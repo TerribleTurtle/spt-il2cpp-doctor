@@ -1,0 +1,881 @@
+# Diagnostic Rule Reference — `spt-il2cpp-doctor`
+
+Authoritative reference for all **32 diagnostic rules** (`17` Roslyn / unified IL2CPP rules `SPTIL001`–`SPTIL017` + `15` compiled-DLL & manifest rules) and **2 Roslyn IDE suppressors** (`SPTSUP01`–`SPTSUP02`).
+
+Every diagnostic carries both a **Severity** (`Error`, `Warning`, `Info`) and a **Certainty Tier**:
+- **`ConfirmedTrap`** — Deterministic compile-time, load-time, or silent in-raid IL2CPP runtime defect. Fix these first.
+- **`ApiDiffHandoff`** — SPT 4.1 (`EFT 0.16.9` / `Unity 2022`) type, member, or assembly relocated or removed in SPT 5.0 (`EFT 1.3.5.1` / `Unity 6`).
+- **`ManualCheck`** — Dynamic reflection target or missing optional binary artifact requiring quick verification in `BepInEx/LogOutput.log` or a local `--spt5-dir` scan.
+
+> **CLI lookup:** Run `spt-il2cpp-doctor explain` to list all rules in your terminal, or `spt-il2cpp-doctor explain <RULE_ID> [--format json]` for structured rule guidance on demand.
+
+---
+
+## Quick Index
+
+### IL2CPP Semantic & Patch Rules (`SPTIL001`–`SPTIL017`)
+
+| Rule ID | Category | Severity | Certainty | Engine | Summary |
+| :--- | :--- | :--- | :--- | :--- | :--- |
+| [`SPTIL001`](#sptil001) | `Lifecycle` | `Error` | `ConfirmedTrap` | Engine B | Mono `BaseUnityPlugin` cannot load under BepInEx 6 IL2CPP; inherit `BasePlugin` and override `Load()`. |
+| [`SPTIL002`](#sptil002) | `Lifecycle` | `Error` | `ConfirmedTrap` | Engine B | Unity `MonoBehaviour` lifecycle methods declared on `BasePlugin` are never invoked at runtime. |
+| [`SPTIL003`](#sptil003) | `Manifest` | `Warning` | `ConfirmedTrap` | Engine B | `[BepInDependency]` uses a bare exact-match version string or legacy `com.spt.*` / `com.aki.*` GUID. |
+| [`SPTIL004`](#sptil004) | `Patching` | `Error` | `ConfirmedTrap` | Engine A + B | Removed IL transpiler, `ILManipulator`, or reverse patch attribute targets an IL2CPP method. |
+| [`SPTIL005`](#sptil005) | `Patching` | `Error` | `ConfirmedTrap` | Engine A + B | Harmony triple-underscore (`___field`) injection fails on IL2CPP property-backed fields. |
+| [`SPTIL006`](#sptil006) | `Patching` | `Error` | `ConfirmedTrap` | Engine A + B | Patch parameter or return type conflicts with the IL2CPP target signature (`PatchSignatureCheck` parity). |
+| [`SPTIL007`](#sptil007) | `Patching` | `Error` | `ConfirmedTrap` | Engine A + B | Patch targets an unpatchable IL2CPP field accessor or synthetic `[OverloadResolutionPriority(-1)]` overload. |
+| [`SPTIL008`](#sptil008) | `Patching` | `Warning` | `ConfirmedTrap` | Engine A + B | Patch targets an AOT-inlined IL2CPP method whose native callers bypass detours. |
+| [`SPTIL009`](#sptil009) | `Patching` | `Warning` | `ConfirmedTrap` | Engine A + B | Patch targets a generic method or reference-type generic class sharing one native IL2CPP body. |
+| [`SPTIL010`](#sptil010) | `ClassInjection` | `Error` | `ConfirmedTrap` | Engine B | Non-abstract managed `Il2CppObjectBase` subclass lacks `public T(IntPtr ptr) : base(ptr)`. |
+| [`SPTIL011`](#sptil011) | `ClassInjection` | `Warning` | `ConfirmedTrap` | Engine B | Managed `Il2CppObjectBase` constructor uses `DerivedConstructorPointer<T>()` without `InvokeBaseConstructor`. |
+| [`SPTIL012`](#sptil012) | `ClassInjection` | `Error` | `ConfirmedTrap` | Engine B | Injected `Il2CppObjectBase` instance member uses an unsupported IL2CPP-export signature without `[HideFromIl2Cpp]`. |
+| [`SPTIL013`](#sptil013) | `TypeBoundary` | `Error` | `ConfirmedTrap` | Engine B | C# `is`, `as`, or pattern match silently fails across IL2CPP generic, array, boxed-value, or unimplemented-interface boundaries. |
+| [`SPTIL014`](#sptil014) | `RuntimeFootgun` | `Warning` | `ConfirmedTrap` | Engine B | Generic `AddDisposable<T>(T)` binds a managed delegate instead of `AddDisposable(Il2CppSystem.Action)`. |
+| [`SPTIL015`](#sptil015) | `RuntimeFootgun` | `Warning` | `ConfirmedTrap` | Engine B | Copied non-blittable IL2CPP struct wrapper is mutated without calling `.Clone()`. |
+| [`SPTIL016`](#sptil016) | `Serialization` | `Warning` | `ConfirmedTrap` | Engine B | Managed subclass of EFT native-Newtonsoft model declares plain C# field or auto-property instead of `Il2Cpp*Field`. |
+| [`SPTIL017`](#sptil017) | `ClassInjection` | `Error` | `ConfirmedTrap` | Engine B | Non-abstract managed `Il2CppObjectBase` constructor chains directly to a non-`IntPtr` base constructor instead of `DerivedConstructorPointer<T>()`. |
+
+### Binary Metadata, API Diff, & Project Manifest Rules
+
+| Rule ID | Category | Severity | Certainty | Engine | Summary |
+| :--- | :--- | :--- | :--- | :--- | :--- |
+| [`SHARED_NATIVE_BODY`](#shared_native_body) | `Patching` | `Warning` | `ConfirmedTrap` | Engine A | Target method shares its native COMDAT/folded RVA with other IL2CPP methods in `MethodAddressToToken.db`. |
+| [`MISSING_TARGET`](#missing_target) | `Patching` | `Error` | `ConfirmedTrap` | Engine A | Static patch target type or method could not be found in SPT 5.0 assemblies. |
+| [`UNRESOLVED_DYNAMIC_TARGET`](#unresolved_dynamic_target) | `Patching` | `Info` | `ManualCheck` | Engine A | Dynamic `GetTargetMethod()` body cannot be resolved statically; verify startup registration in `LogOutput.log`. |
+| [`CI_DEGRADED_MODE`](#ci_degraded_mode) | `Environment` | `Info` | `ManualCheck` | Engine A | Optional SPT 5.0 binary artifacts (`--spt5-dir`, `.db`, `.pdata`) were omitted; binary-only checks were skipped. |
+| [`MOVED_ASSEMBLY`](#moved_assembly) | `ApiDiff` | `Warning` | `ApiDiffHandoff` | Engine A | Referenced EFT type moved out of `Assembly-CSharp` into a split SPT 5.0 assembly. |
+| [`MISSING_TYPE`](#missing_type) | `ApiDiff` | `Error` | `ApiDiffHandoff` | Engine A | Referenced EFT or Unity type no longer exists in SPT 5.0 assemblies. |
+| [`MISSING_MEMBER`](#missing_member) | `ApiDiff` | `Error` | `ApiDiffHandoff` | Engine A | Referenced method, field, or property no longer exists on the SPT 5.0 target type. |
+| [`LEGACY_FRAMEWORK`](#legacy_framework) | `ApiDiff` | `Error` | `ApiDiffHandoff` | Engine A | Assembly references legacy SPT 4.1 / BepInEx 5 Mono packages or server-only `SPTarkov.*` assemblies. |
+| [`TARGET_FRAMEWORK_MISMATCH`](#target_framework_mismatch) | `Manifest` | `Error` | `ConfirmedTrap` | Engine A | Client project `<TargetFramework>` must be `net10.0` for SPT 5.0 CoreCLR 10. |
+| [`NUGET_SOURCE_MAPPING`](#nuget_source_mapping) | `Manifest` | `Warning` | `ConfirmedTrap` | Engine A | `nuget.config` must map SPT 5.0 packages exclusively to `nuget.sp-tushonka.com` via `<packageSourceMapping>`. |
+| [`SERVER_PACKAGE_TRAP`](#server_package_trap) | `Manifest` | `Error` | `ConfirmedTrap` | Engine A | Client mod references server-only `SPTushonka.Reflection` or `SPTarkov.*` NuGet packages instead of `SPTushonka.Modules`. |
+| [`PREPATCH_VERSION_GATE`](#prepatch_version_gate) | `Manifest` | `Error` | `ConfirmedTrap` | Engine A | `SPTushonka.*` package dependency version breaches the `SPTushonka.PrePatch` `Major.Minor` startup gate. |
+| [`LEGACY_SPT_GUID`](#legacy_spt_guid) | `Manifest` | `Warning` | `ConfirmedTrap` | Engine A | Legacy `com.spt.*` or `com.aki.*` plugin GUID literal must be migrated to `com.sptushonka.*`. |
+| [`LEGACY_SPT_DATA_PATH`](#legacy_spt_data_path) | `Manifest` | `Warning` | `ConfirmedTrap` | Engine A | Root-level `SPT_Data` or `Aki_Data` path literal moved under `SPT_Runtime` in SPT 5.0. |
+| [`UNBUILT_PROJECT_ASSEMBLY`](#unbuilt_project_assembly) | `Environment` | `Info` | `ManualCheck` | Engine A | No compiled output `.dll` was found on disk for project; ran manifest and in-memory Roslyn checks only. |
+
+### Roslyn IDE Diagnostic Suppressors
+
+| Suppressor ID | Suppressed ID | Scope | Purpose |
+| :--- | :--- | :--- | :--- |
+| [`SPTSUP01`](#sptsup01) | `BepInEx002` | `SptIl2CppDoctor.Analyzers` | Suppresses false `BepInEx.Analyzers` warning demanding Mono `BaseUnityPlugin` on `[BepInPlugin]` classes inheriting `BepInEx.Unity.IL2CPP.BasePlugin`. |
+| [`SPTSUP02`](#sptsup02) | `IDE0051` | `SptIl2CppDoctor.Analyzers` | Suppresses false unused-private-member warnings on `[PatchPrefix]`, `[PatchPostfix]`, `[PatchFinalizer]`, Harmony callbacks, and Unity messages on `Il2CppObjectBase` subclasses. |
+
+---
+
+## IL2CPP Semantic & Patch Rules (`SPTIL001`–`SPTIL017`)
+
+### SPTIL001
+**Mono `BaseUnityPlugin` cannot load under BepInEx 6 IL2CPP**
+- **Category:** `Lifecycle` · **Severity:** `Error` · **Certainty:** `ConfirmedTrap` · **Engine:** `Engine B (Roslyn)`
+- **Trigger:** A class decorated with `[BepInPlugin]` inherits `BepInEx.BaseUnityPlugin` (or `BepInEx.Unity.Mono.BaseUnityPlugin`) inside a compilation referencing `BepInEx.Unity.IL2CPP`.
+- **Why it breaks in SPT 5.0 IL2CPP:** BepInEx 6 IL2CPP loads plugins through `IL2CPPChainloader`, which discovers subclasses of `BepInEx.Unity.IL2CPP.BasePlugin` and invokes `public override void Load()`. Mono `BaseUnityPlugin` types cannot be instantiated by the IL2CPP chainloader and fail at startup.
+
+**Before (SPT 4.1 Mono):**
+```csharp
+[BepInPlugin("com.author.mymod", "MyMod", "1.0.0")]
+public class MyPlugin : BaseUnityPlugin
+{
+    private void Awake()
+    {
+        Logger.LogInfo("Loaded");
+    }
+}
+```
+
+**After (SPT 5.0 IL2CPP):**
+```csharp
+using BepInEx;
+using BepInEx.Unity.IL2CPP;
+
+[BepInPlugin("com.author.mymod", "MyMod", "2.0.0")]
+public class MyPlugin : BasePlugin
+{
+    public override void Load()
+    {
+        Log.LogInfo("Loaded");
+    }
+}
+```
+
+---
+
+### SPTIL002
+**Unity `MonoBehaviour` lifecycle methods are never called on `BasePlugin`**
+- **Category:** `Lifecycle` · **Severity:** `Error` · **Certainty:** `ConfirmedTrap` · **Engine:** `Engine B (Roslyn)`
+- **Trigger:** A subclass of `BepInEx.Unity.IL2CPP.BasePlugin` declares a Unity message callback (`Awake`, `Start`, `Update`, `FixedUpdate`, `LateUpdate`, `OnEnable`, `OnDisable`, `OnDestroy`, or `OnGUI`) that is not explicitly invoked by the plugin's own `Load()` body.
+- **Why it breaks in SPT 5.0 IL2CPP:** Unlike Mono `BaseUnityPlugin` (which inherited `UnityEngine.MonoBehaviour`), `BepInEx.Unity.IL2CPP.BasePlugin` inherits `System.Object`. Unity's player loop never dispatches `Awake`, `Update`, or `OnGUI` to `BasePlugin`, so hotkeys, HUD overlays, and deferred init silently never run.
+
+**Before (silent no-op in SPT 5.0):**
+```csharp
+public class MyPlugin : BasePlugin
+{
+    public override void Load() => Log.LogInfo("Init");
+
+    private void Update()
+    {
+        PollHotkey(); // Never called!
+    }
+}
+```
+
+**After (register and attach an injected `MonoBehaviour`):**
+```csharp
+using BepInEx.Unity.IL2CPP;
+using SPTushonka.Reflection.Il2Cpp;
+using UnityEngine;
+
+public class MyPlugin : BasePlugin
+{
+    public override void Load()
+    {
+        Il2CppInjection.RegisterAll(typeof(MyPlugin).Assembly, Log);
+        AddComponent<HotkeyBehaviour>();
+    }
+}
+
+public sealed class HotkeyBehaviour : MonoBehaviour
+{
+    public HotkeyBehaviour(IntPtr ptr) : base(ptr) { }
+
+    private void Update() => PollHotkey();
+}
+```
+
+---
+
+### SPTIL003
+**`[BepInDependency]` uses bare exact-version string or legacy SPT GUID**
+- **Category:** `Manifest` · **Severity:** `Warning` · **Certainty:** `ConfirmedTrap` · **Engine:** `Engine B (Roslyn)`
+- **Trigger:** `[BepInDependency(guid, version)]` specifies a bare `Major.Minor.Patch` string without a SemVer range operator (`>=`, `^`, `~`, `*`, `[`, `(`) or references a legacy `com.spt.*` / `com.aki.*` GUID (case-insensitive).
+- **Why it breaks in SPT 5.0 IL2CPP:** BepInEx 5 treated `"5.0.0"` as a minimum version (`>= 5.0.0`), whereas BepInEx 6 `SemanticVersioning.Range` parses a bare `"5.0.0"` as an **exact-only** match—breaking your mod on `5.0.1` or `5.0.0-pre.*`. In addition, all first-party SPT 5.0 client plugins migrated from `com.spt.*` to `com.sptushonka.*`.
+
+**Before:**
+```csharp
+[BepInDependency("com.spt.core", "5.0.0")]
+```
+
+**After:**
+```csharp
+[BepInDependency("com.sptushonka.core", ">=5.0.0")]
+```
+
+---
+
+### SPTIL004
+**IL transpilers, `ILManipulator`s, and reverse patches cannot patch IL2CPP targets**
+- **Category:** `Patching` · **Severity:** `Error` · **Certainty:** `ConfirmedTrap` · **Engine:** `Engine A + Engine B`
+- **Trigger:** A patch class or method uses `[PatchTranspiler]`, `[PatchILManipulator]`, `[PatchReverse]`, `[HarmonyTranspiler]`, `[HarmonyILManipulator]`, or `[HarmonyReversePatch]` against an IL2CPP-backed target type (or calls `Harmony.ReversePatch` / passes a `transpiler:` `HarmonyMethod` targeting an IL2CPP method).
+- **Why it breaks in SPT 5.0 IL2CPP:** EFT's game logic was AOT-compiled by Unity IL2CPP into native x64 machine code inside `GameAssembly.dll`. Interop DLL methods only contain thin `il2cpp_runtime_invoke` stubs rather than original CIL instructions, so CIL transpilers have no game instructions to rewrite and `SPTushonka.Reflection` removed `[PatchTranspiler]` / `[PatchReverse]`.
+
+**Before:**
+```csharp
+[PatchTranspiler]
+private static IEnumerable<CodeInstruction> PatchTranspile(IEnumerable<CodeInstruction> instructions)
+{
+    // Rewriting CIL opcodes that no longer exist in IL2CPP wrappers
+    return instructions;
+}
+```
+
+**After:**
+```csharp
+[PatchPrefix]
+private static bool PatchPrefix(Player __instance)
+{
+    // Express behavior via state check / replacement in Prefix, Postfix, or Finalizer
+    return true;
+}
+```
+
+---
+
+### SPTIL005
+**Harmony triple-underscore (`___field`) injection fails on IL2CPP wrapper properties**
+- **Category:** `Patching` · **Severity:** `Error` · **Certainty:** `ConfirmedTrap` · **Engine:** `Engine A + Engine B`
+- **Trigger:** A `[PatchPrefix]`, `[PatchPostfix]`, `[PatchFinalizer]`, or Harmony patch handler targeting an IL2CPP type declares a `___fieldName` parameter.
+- **Why it breaks in SPT 5.0 IL2CPP:** `Il2CppInterop` exposes native C++ instance and static fields as generated C# **properties** (reading/writing raw memory at `IL2CPP.Il2CppObjectBaseToPtrNotNull(this) + offset`) rather than CLR `FieldInfo` metadata. Harmony's `___fieldName` binding searches for CLR fields and throws a patch initialization exception at startup.
+
+**Before:**
+```csharp
+[PatchPostfix]
+private static void Postfix(Player __instance, ref float ___health)
+{
+    ___health = 100f;
+}
+```
+
+**After:**
+```csharp
+[PatchPostfix]
+private static void Postfix(Player __instance)
+{
+    __instance.health = 100f;
+}
+```
+
+---
+
+### SPTIL006
+**Patch parameter type conflicts with IL2CPP target signature**
+- **Category:** `Patching` · **Severity:** `Error` · **Certainty:** `ConfirmedTrap` · **Engine:** `Engine A + Engine B`
+- **Trigger:** A patch handler's `__instance`, `__result`, `__N` positional parameter, or named target parameter uses a managed CLR type (such as `System.Collections.Generic.List<T>`, `T[]`, `System.Action`, or an incompatible wrapper) that is not assignable from the IL2CPP target method's `Il2CppSystem.*` / `Il2CppArrayBase<T>` parameter or return type (`PatchSignatureCheck` parity).
+- **Why it breaks in SPT 5.0 IL2CPP:** Native-to-managed detours marshal IL2CPP pointers into `Il2CppInterop` wrapper types (`Il2CppSystem.Collections.Generic.List<T>`, `Il2CppReferenceArray<T>`, `Il2CppStructArray<T>`), never auto-converting them into managed `System.Collections.Generic.List<T>` or CLR arrays. Signature mismatches fail `PatchSignatureCheck` or throw `InvalidCastException` on detour entry.
+
+**Before:**
+```csharp
+[PatchPrefix]
+private static void Prefix(System.Collections.Generic.List<Item> items) { }
+```
+
+**After:**
+```csharp
+[PatchPrefix]
+private static void Prefix(Il2CppSystem.Collections.Generic.List<Item> items) { }
+```
+
+---
+
+### SPTIL007
+**Patch targets an unpatchable IL2CPP field accessor or synthetic `[OverloadResolutionPriority(-1)]` overload**
+- **Category:** `Patching` · **Severity:** `Error` · **Certainty:** `ConfirmedTrap` · **Engine:** `Engine A + Engine B`
+- **Trigger:** `GetTargetMethod()` or `[HarmonyPatch]` resolves to a generated `Il2CppInterop` property getter/setter backed solely by `NativeFieldInfoPtr_*` / `NativeFieldOffset_*` (no `NativeMethodInfoPtr_*`), or resolves to a synthetic convenience overload marked `[OverloadResolutionPriority(-1)]`.
+- **Why it breaks in SPT 5.0 IL2CPP:** Field-backed interop properties are pure managed pointer-offset helpers with no native function address in `GameAssembly.dll` to detour. Synthetic `[OverloadResolutionPriority(-1)]` overloads (`PassSptArgumentExtensions` / `System.Collections.IEnumerator` convenience wrappers) exist only in managed interop assemblies and are never called by native C++ game code.
+
+**Before:**
+```csharp
+protected override MethodBase GetTargetMethod() =>
+    typeof(MonoBehaviour).GetMethod(
+        nameof(MonoBehaviour.StartCoroutine),
+        new[] { typeof(System.Collections.IEnumerator) })!;
+```
+
+**After:**
+```csharp
+protected override MethodBase GetTargetMethod() =>
+    typeof(MonoBehaviour).GetMethod(
+        nameof(MonoBehaviour.StartCoroutine),
+        new[] { typeof(Il2CppSystem.Collections.IEnumerator) })!;
+```
+
+---
+
+### SPTIL008
+**Patch targets an AOT-inlined IL2CPP method whose native callers bypass detours**
+- **Category:** `Patching` · **Severity:** `Warning` · **Certainty:** `ConfirmedTrap` · **Engine:** `Engine A + Engine B`
+- **Trigger:** `GetTargetMethod()` or `[HarmonyPatch]` resolves to an IL2CPP method carrying `[InlinedInto]` (`Count > 0` or `DirectCalls == 0`) or a zero-caller leaf method with no `GameAssembly.dll` `.pdata` runtime-function entry.
+- **Why it breaks in SPT 5.0 IL2CPP:** During C++ AOT compilation, MSVC inlined small getters and helpers (such as `AbstractGame.get_InRaid` or `Succeed = true` wrappers) directly into their C++ callers. Hooking the standalone function entry point succeeds without throwing an error, yet inlined native call sites execute their embedded copy and silently bypass your patch in raid. (Global `UnityEngine.*` and `System.*` `ForwardsTo` thunks are automatically filtered out of fix hints so you never hook engine-wide primitives.)
+
+**Before:**
+```csharp
+protected override MethodBase GetTargetMethod() =>
+    AccessTools.PropertyGetter(typeof(AbstractGame), nameof(AbstractGame.InRaid));
+```
+
+**After:**
+```csharp
+// Patch the specific non-inlined EFT caller listed in [InlinedInto.Callers]
+protected override MethodBase GetTargetMethod() =>
+    AccessTools.Method(typeof(LocalGame), nameof(LocalGame.Stop));
+```
+
+---
+
+### SPTIL009
+**Patch targets a generic method or reference-type generic IL2CPP class sharing one native body**
+- **Category:** `Patching` · **Severity:** `Warning` · **Certainty:** `ConfirmedTrap` · **Engine:** `Engine A + Engine B`
+- **Trigger:** `GetTargetMethod()` or `[HarmonyPatch]` targets a generic method (`IsGenericMethod`, including closed `MakeGenericMethod(...)` instantiations) or an instance/static method on a generic IL2CPP type instantiated with reference-type arguments.
+- **Why it breaks in SPT 5.0 IL2CPP:** IL2CPP generic sharing compiles one shared C++ function body (`__Canon`) for all reference-type instantiations (`PoolManager.CreateFromPool<Player>`, `PoolManager.CreateFromPool<LootItem>`, `BaseLocalGame<TPlayerOwner>`). Placing a native detour on one closed instantiation intercepts **every** reference-type call across the game, corrupting state or failing type checks on unrelated `T` instances.
+
+**Before:**
+```csharp
+protected override MethodBase GetTargetMethod() =>
+    typeof(PoolManager)
+        .GetMethod(nameof(PoolManager.CreateFromPool))!
+        .MakeGenericMethod(typeof(Player));
+```
+
+**After:**
+```csharp
+// Detour a non-generic caller or non-generic inner method instead
+protected override MethodBase GetTargetMethod() =>
+    AccessTools.Method(typeof(LocalGame), nameof(LocalGame.SpawnPlayer));
+```
+
+---
+
+### SPTIL010
+**Non-abstract managed `Il2CppObjectBase` subclass lacks `public (IntPtr)` constructor chaining to `base(ptr)`**
+- **Category:** `ClassInjection` · **Severity:** `Error` · **Certainty:** `ConfirmedTrap` · **Engine:** `Engine B (Roslyn)`
+- **Trigger:** A non-abstract managed class inherits `Il2CppObjectBase` (directly or indirectly, such as `MonoBehaviour`, `ScriptableObject`, or an EFT class) without declaring `public T(IntPtr ptr) : base(ptr)`.
+- **Why it breaks in SPT 5.0 IL2CPP:** Whenever Unity or `Il2CppObjectPool.Get<T>(IntPtr)` marshals a native C++ pointer back into managed C# (for example, `GetComponent<CustomHud>()` or a Unity `Update()` trampoline), `Il2CppInterop` invokes `Activator.CreateInstance` / compiled constructor delegates expecting `public T(IntPtr)`. Without it, `ClassInjector.RegisterTypeInIl2Cpp<T>()` or runtime wrapper materialization throws `MissingMethodException`.
+
+**Before:**
+```csharp
+public sealed class CustomHud : MonoBehaviour
+{
+    private void Update() { }
+}
+```
+
+**After:**
+```csharp
+public sealed class CustomHud : MonoBehaviour
+{
+    public CustomHud(IntPtr ptr) : base(ptr) { }
+
+    private void Update() { }
+}
+```
+
+---
+
+### SPTIL011
+**Managed `Il2CppObjectBase` constructor allocates via `DerivedConstructorPointer<T>()` without calling `ClassInjector.InvokeBaseConstructor`**
+- **Category:** `ClassInjection` · **Severity:** `Warning` · **Certainty:** `ConfirmedTrap` · **Engine:** `Engine B (Roslyn)`
+- **Trigger:** A managed `Il2CppObjectBase` subclass constructor chains to `: base(ClassInjector.DerivedConstructorPointer<T>())` on a native base hierarchy that declares instance constructors (excluding Unity `Object`/`Component`/`Behaviour`/`MonoBehaviour`/`ScriptableObject`, which Unity constructs natively via `AddComponent` / `CreateInstance`), without calling `ClassInjector.InvokeBaseConstructor(...)`.
+- **Why it breaks in SPT 5.0 IL2CPP:** `ClassInjector.DerivedConstructorPointer<T>()` allocates zeroed native object memory (`il2cpp_object_new`) without executing any native C++ base constructor. Internal native collections, default field values, and state machines initialized by the EFT base `.ctor` stay null (`IntPtr.Zero`), causing `AccessViolationException` or `NullReferenceException` when EFT reads the object.
+
+**Before:**
+```csharp
+public CustomError() : base(ClassInjector.DerivedConstructorPointer<CustomError>())
+{
+    ClassInjector.DerivedConstructorBody(this);
+}
+```
+
+**After:**
+```csharp
+public CustomError() : base(ClassInjector.DerivedConstructorPointer<CustomError>())
+{
+    ClassInjector.DerivedConstructorBody(this);
+    ClassInjector.InvokeBaseConstructor<InventoryError>(this);
+}
+```
+
+---
+
+### SPTIL012
+**Injected `Il2CppObjectBase` instance member uses unsupported IL2CPP-export signature without `[HideFromIl2Cpp]`**
+- **Category:** `ClassInjection` · **Severity:** `Error` · **Certainty:** `ConfirmedTrap` · **Engine:** `Engine B (Roslyn)`
+- **Trigger:** A public/exported instance method or property on a non-abstract managed `Il2CppObjectBase` subclass (or any Unity message / native virtual override / explicit IL2CPP interface implementation) lacks `[HideFromIl2Cpp]` while using generic type parameters, `ref` returns, closed generic managed `Il2CppObjectBase` parameters, or non-blittable managed CLR types (`Task`, `Span<T>`, `List<T>`, `Dictionary<K,V>`, managed delegates, `string[]`, etc.).
+- **Why it breaks in SPT 5.0 IL2CPP:** During `ClassInjector.RegisterTypeInIl2Cpp<T>()`, `Il2CppInterop` synthesizes native-to-managed function-pointer trampolines for every public instance method not marked `[HideFromIl2Cpp]`. Signatures that cannot map to an `Il2CppClass*` ABI throw `NotSupportedException` / `ArgumentException` and abort plugin startup.
+
+**Before:**
+```csharp
+public sealed class CustomHud : MonoBehaviour
+{
+    public CustomHud(IntPtr ptr) : base(ptr) { }
+
+    public Task RefreshAsync(List<string> itemIds) => Task.CompletedTask;
+}
+```
+
+**After:**
+```csharp
+using Il2CppInterop.Runtime.Attributes;
+
+public sealed class CustomHud : MonoBehaviour
+{
+    public CustomHud(IntPtr ptr) : base(ptr) { }
+
+    [HideFromIl2Cpp]
+    public Task RefreshAsync(List<string> itemIds) => Task.CompletedTask;
+}
+```
+
+---
+
+### SPTIL013
+**C# `is`, `as`, or pattern match silently fails across IL2CPP generic, array, boxed-value, or unimplemented-interface boundaries**
+- **Category:** `TypeBoundary` · **Severity:** `Error` · **Certainty:** `ConfirmedTrap` · **Engine:** `Engine B (Roslyn)`
+- **Trigger:** Managed C# `is`, `as`, or `switch` / pattern matching tests an `Il2CppObjectBase` or `IIl2CppObjectBase` value against:
+  1. A closed generic IL2CPP class or interface (`Il2CppSystem.Collections.Generic.List<Item>`),
+  2. An `Il2CppArrayBase<T>` wrapper (`Il2CppReferenceArray<T>`, `Il2CppStructArray<T>`, `Il2CppStringArray`),
+  3. A CLR primitive, enum, struct, or `Il2CppSystem.ValueType` box (`obj is int`, `obj is MongoID`), or
+  4. An IL2CPP interface not statically declared on the compile-time source wrapper type (where `PassSptUnsealClasses` suppressed `CS8121`).
+- **Why it breaks in SPT 5.0 IL2CPP:** `Il2CppObjectPool` materializes generic instances, native arrays, and boxed value types as base `Il2CppSystem.Object` (or open/untyped) CLR wrappers rather than their closed C# target types, and C# `is`/`as` inspects only the managed CLR wrapper object—not `il2cpp_class_is_assignable_from` on the native `Il2CppClass*`. As a result, `is` and `as` silently evaluate to `false` / `null` at runtime even when the native object matches.
+
+**Before:**
+```csharp
+if (il2cppObj is Il2CppSystem.Collections.Generic.List<Item> items)
+{
+    Process(items); // Silently skipped at runtime!
+}
+```
+
+**After:**
+```csharp
+if (il2cppObj.TryCast<Il2CppSystem.Collections.Generic.List<Item>>() is { } items)
+{
+    Process(items);
+}
+// For boxed value types (int, float, Vector3, etc.), use il2cppObj.Unbox<int>().
+```
+
+---
+
+### SPTIL014
+**Generic `AddDisposable<T>(T)` binds managed delegate instead of `Il2CppSystem.Action` overload**
+- **Category:** `RuntimeFootgun` · **Severity:** `Warning` · **Certainty:** `ConfirmedTrap` · **Engine:** `Engine B (Roslyn)`
+- **Trigger:** An invocation of unconstrained generic `AddDisposable<T>(T)` on `CompositeDisposable`, `UIInputNode`, or an EFT UI class binds `T` to a managed delegate (`System.Action` or natural-type C# lambda `() => ...`).
+- **Why it breaks in SPT 5.0 IL2CPP:** In SPT 4.1 Mono, `T` had `where T : IDisposable`, so `UI.AddDisposable(() => Cleanup())` bound `AddDisposable(Action)`. In generated IL2CPP interop assemblies, `AddDisposable<T>(T)` has no generic constraint and outranks synthetic `[OverloadResolutionPriority(-1)]` `System.Action` overloads in C# 13 overload resolution. At runtime, `CompositeDisposable` tries `TryCast<Il2CppSystem.IDisposable>()` on your `System.Action`, silently drops the callback, and leaks event subscriptions across raid transitions.
+
+**Before:**
+```csharp
+UI.AddDisposable(() => Unsubscribe());
+```
+
+**After:**
+```csharp
+UI.AddDisposable((Il2CppSystem.Action)(() => Unsubscribe()));
+```
+
+---
+
+### SPTIL015
+**Copied non-blittable IL2CPP struct wrapper is mutated without calling `.Clone()`**
+- **Category:** `RuntimeFootgun` · **Severity:** `Warning` · **Certainty:** `ConfirmedTrap` · **Engine:** `Engine B (Roslyn)`
+- **Trigger:** A non-blittable IL2CPP struct wrapper (`Il2CppSystem.ValueType` subclass, such as `EFT.MongoID` or a struct containing `string` / reference fields) is copied by reference (`var copy = src;`) and mutated in place without calling `.Clone()`.
+  - **Excluded safe patterns (`BL-20`):**
+    1. `Il2CppSystem.Nullable<T>`, `Il2CppSystem.Enum`, and shared native buffer handles (`Unity.Collections.NativeArray<T>`, `Unity.Collections.NativeSlice<T>`, `Il2CppSystem.ArraySegment<T>`, `Il2CppSystem.Span<T>`, `Il2CppSystem.ReadOnlySpan<T>`, `Il2CppSystem.Memory<T>`, `Il2CppSystem.ReadOnlyMemory<T>`) that view shared unmanaged/array buffers by design.
+    2. Fresh boxes returned directly by native IL2CPP wrapper properties or `Il2CppReferenceArray<T>` indexers (`il2cpp_value_box`).
+    3. Strict same-block straight-line `CS1612` copy-mutate-writeback on properties, indexers, array slots, or fields (`var x = holder.Prop; x._counter = 1; holder.Prop = x;` or `var x = list[i]; x._counter++; list[i] = x;`) when there is **no** pre-existing live alias observing the slot, **no** early exit (`return`, `throw`, outer `break`/`continue`), **no** intervening read of the source slot, **no** receiver escape or index mutation before write-back, and **no** mutation of `x` after write-back.
+- **Why it breaks in SPT 5.0 IL2CPP:** C# cannot represent structs containing managed/IL2CPP reference pointers as unmanaged blittable value types, so `Il2CppInterop` emits them as C# **classes** inheriting `Il2CppSystem.ValueType` backed by a boxed native heap allocation. Plain variable assignment (`var nextId = baseId;`) copies the wrapper reference rather than the struct bytes, silently mutating `baseId` whenever `nextId` is modified.
+
+**Before:**
+```csharp
+var nextId = baseMongoId;
+nextId._counter++; // Corrupts baseMongoId in place!
+```
+
+**After:**
+```csharp
+var nextId = baseMongoId.Clone();
+nextId._counter++;
+```
+
+---
+
+### SPTIL016
+**Managed subclass of EFT native-Newtonsoft model declares plain C# field or auto-property instead of `Il2Cpp*Field`**
+- **Category:** `Serialization` · **Severity:** `Warning` · **Certainty:** `ConfirmedTrap` · **Engine:** `Engine B (Roslyn)`
+- **Trigger:** A managed subclass of an EFT model serialized by EFT's native IL2CPP `Newtonsoft.Json` pipeline (`BaseInventoryCommand`, `CommandWithOwner`, `EFT.Quests.Condition`, `ItemTemplate`, `EFT.Hideout.Requirement`, `DialogAction`, `DialogCondition`, `BackendDialogNodeConditionData`) declares an exported plain C# field or auto-property (unless marked `[NonSerialized]`, `[JsonIgnore]`, or `[HideFromIl2Cpp]`, or declared `private` without JSON attributes).
+- **Why it breaks in SPT 5.0 IL2CPP:** EFT's client-server inventory commands, quest conditions, and hideout requirements are serialized by the native C++ `Newtonsoft.Json` compiled inside `GameAssembly.dll`. That serializer reflects over the native `Il2CppClass` field table—it cannot see managed CoreCLR fields or auto-properties unless they are registered via `ClassInjector` `Il2CppStringField`, `Il2CppValueField<T>`, or `Il2CppReferenceField<T>`. Plain C# fields serialize as empty `{}` payloads without throwing an exception.
+
+**Before:**
+```csharp
+public sealed class SendItemsPayload : CommandWithOwner
+{
+    public SendItemsPayload(IntPtr ptr) : base(ptr) { }
+
+    public string Action = "SendToPlayer"; // Silently omitted from JSON!
+}
+```
+
+**After:**
+```csharp
+using Il2CppInterop.Runtime.Injection;
+using Il2CppInterop.Runtime.InteropTypes.Fields;
+
+public sealed class SendItemsPayload : CommandWithOwner
+{
+    public Il2CppStringField Action = null!;
+
+    public SendItemsPayload(IntPtr ptr) : base(ptr) { }
+
+    public SendItemsPayload() : base(ClassInjector.DerivedConstructorPointer<SendItemsPayload>())
+    {
+        ClassInjector.DerivedConstructorBody(this);
+        ClassInjector.InvokeBaseConstructor<CommandWithOwner>(this);
+        Action.Set("SendToPlayer");
+    }
+}
+```
+
+---
+
+### SPTIL017
+**Non-abstract managed `Il2CppObjectBase` constructor chains directly to non-`IntPtr` base constructor instead of `ClassInjector.DerivedConstructorPointer<T>()`**
+- **Category:** `ClassInjection` · **Severity:** `Error` · **Certainty:** `ConfirmedTrap` · **Engine:** `Engine B (Roslyn)`
+- **Trigger:** A constructor on a non-abstract managed `Il2CppObjectBase` subclass chains directly to a generated parameterless or parameterized non-`IntPtr` IL2CPP base constructor (`: base()` or `: base(arg)`), or passes `IntPtr.Zero` / `default` to `: base(...)`, instead of `ClassInjector.DerivedConstructorPointer<T>()`.
+- **Why it breaks in SPT 5.0 IL2CPP:** Generated non-`IntPtr` IL2CPP constructors allocate `il2cpp_object_new(BaseType.NativeClassPtr)`—creating a native object typed as the **base** C++ class without `InjectedClassData` `GCHandle` storage, `Il2Cpp*Field` offsets, or virtual method overrides for your derived managed class. Any virtual call from native code dispatches to the base class and any `Il2Cpp*Field` access reads out-of-bounds memory.
+
+**Before:**
+```csharp
+public sealed class CustomHealthController : BotHealthController
+{
+    public CustomHealthController(IntPtr ptr) : base(ptr) { }
+
+    public CustomHealthController() : base() { } // Allocates BaseType.NativeClassPtr!
+}
+```
+
+**After:**
+```csharp
+using Il2CppInterop.Runtime.Injection;
+
+public sealed class CustomHealthController : BotHealthController
+{
+    public CustomHealthController(IntPtr ptr) : base(ptr) { }
+
+    public CustomHealthController()
+        : base(ClassInjector.DerivedConstructorPointer<CustomHealthController>())
+    {
+        ClassInjector.DerivedConstructorBody(this);
+        ClassInjector.InvokeBaseConstructor<BotHealthController>(this);
+    }
+}
+```
+
+---
+
+## Binary Metadata, API Diff, & Project Manifest Rules
+
+### SHARED_NATIVE_BODY
+**Target method shares its native COMDAT/folded RVA with other IL2CPP methods**
+- **Category:** `Patching` · **Severity:** `Warning` · **Certainty:** `ConfirmedTrap` · **Engine:** `Engine A (Compiled DLL + MethodAddressToToken.db)`
+- **Trigger:** `PatchSafetyAnalyzer` resolves a static patch target whose native RVA in `MethodAddressToToken.db` (`60,528` folded entries in SPT 5.0) maps to multiple distinct IL2CPP `MethodDef` tokens.
+- **Why it breaks in SPT 5.0 IL2CPP:** MSVC identical-COMDAT folding (`/OPT:ICF`) merges byte-identical native C++ functions (such as `return true;`, `return 0;`, or identical field getters across unrelated classes) onto a single x64 address in `GameAssembly.dll`. Detouring that RVA fires your Prefix/Postfix for **every** folded method sharing that address across EFT.
+
+**Before:**
+```csharp
+protected override MethodBase GetTargetMethod() =>
+    AccessTools.Method(typeof(FoldedHelper), nameof(FoldedHelper.IsActive));
+```
+
+**After:**
+```csharp
+// Detour a caller or lifecycle method that owns a unique native RVA
+protected override MethodBase GetTargetMethod() =>
+    AccessTools.Method(typeof(RaidController), nameof(RaidController.TickActiveState));
+```
+
+---
+
+### MISSING_TARGET
+**Static patch target type or method could not be found in SPT 5.0 assemblies**
+- **Category:** `Patching` · **Severity:** `Error` · **Certainty:** `ConfirmedTrap` · **Engine:** `Engine A (Compiled DLL)`
+- **Trigger:** A static `[HarmonyPatch]` or `ModulePatch.GetTargetMethod()` target type or method signature cannot be found in SPT 5.0 interop / framework assemblies.
+- **Why it breaks in SPT 5.0 IL2CPP:** `Enable()` or `Harmony.PatchAll()` throws `NullReferenceException` or fails target lookup at startup because EFT `1.3.5.1` / Unity 6 renamed, moved, or changed the signature of the 4.1 target method (for example, numbered `smethod_8` methods or deobfuscated types).
+
+**Before:**
+```csharp
+[HarmonyPatch(typeof(LocalGame), "smethod_8")]
+```
+
+**After:**
+```csharp
+// Use 'spt-il2cpp-doctor map-symbols EFT.LocalGame.smethod_8' to locate the 5.0 symbol
+[HarmonyPatch(typeof(LocalGame), nameof(LocalGame.ModifyBossWaveSettings))]
+```
+
+---
+
+### UNRESOLVED_DYNAMIC_TARGET
+**Dynamic `GetTargetMethod()` body cannot be resolved statically**
+- **Category:** `Patching` · **Severity:** `Info` · **Certainty:** `ManualCheck` · **Engine:** `Engine A (Compiled DLL)`
+- **Trigger:** `GetTargetMethod()` computes its `MethodBase` via runtime-only state (config values, arbitrary delegates, or unsupported dynamic reflection) beyond Engine A's static IL / LINQ predicate evaluator.
+- **Why it matters in SPT 5.0 IL2CPP:** Static analysis refuses to guess dynamic targets to preserve zero false positives. Confirm at SPT 5.0 startup that `BepInEx/LogOutput.log` shows clean patch registration with zero `[Warning:Il2CppInterop]` inlining or shared-RVA warnings.
+
+**Before (dynamic runtime lookup):**
+```csharp
+protected override MethodBase GetTargetMethod() =>
+    CustomRuntimeFinder.FindByConfig(PluginConfig.TargetMethodName.Value);
+```
+
+**After (prefer direct `AccessTools` / `typeof` when target is fixed):**
+```csharp
+protected override MethodBase GetTargetMethod() =>
+    AccessTools.Method(typeof(Player), nameof(Player.Init));
+```
+
+---
+
+### CI_DEGRADED_MODE
+**Optional SPT 5.0 binary artifacts were omitted; binary-only checks were skipped**
+- **Category:** `Environment` · **Severity:** `Info` · **Certainty:** `ManualCheck` · **Engine:** `Engine A`
+- **Trigger:** `check-patches` or `scan` ran without `--spt5-dir` (or against `EscapeFromTushonka.GameLibs` NuGet reference stubs that omit `MethodAddressToToken.db` and `GameAssembly.dll`).
+- **Why it matters in SPT 5.0 IL2CPP:** Offline CI runs still enforce manifest, Roslyn semantic (`SPTIL001`–`SPTIL017`), and self-contained IL rules, while `SHARED_NATIVE_BODY` (`MethodAddressToToken.db`), `.pdata` leaf-size inlining, and interop signature checks require a full SPT 5.0 install directory.
+
+**Before:**
+```powershell
+spt-il2cpp-doctor scan ./MyMod.sln
+```
+
+**After:**
+```powershell
+spt-il2cpp-doctor scan ./MyMod.sln --spt5-dir D:\SPT5.0
+```
+
+---
+
+### MOVED_ASSEMBLY
+**Referenced EFT type moved out of `Assembly-CSharp` into a split SPT 5.0 assembly**
+- **Category:** `ApiDiff` · **Severity:** `Warning` · **Certainty:** `ApiDiffHandoff` · **Engine:** `Engine A (diff-api / scan)`
+- **Trigger:** A compiled mod assembly references a type inside `Assembly-CSharp` that still exists in SPT 5.0 under a split interop assembly (such as `Comfort`, `CommonAssets`, `ItemComponent.Types`, `Bsg.*`, or split Unity 6 modules).
+- **Why it breaks in SPT 5.0 IL2CPP:** Old local `<Reference Include="Assembly-CSharp">` hint paths fail to bind relocated types at load time unless the project recompiles against `EscapeFromTushonka.GameLibs` on `net10.0`.
+
+**Before:**
+```xml
+<Reference Include="Assembly-CSharp">
+  <HintPath>..\EscapeFromTarkov_Data\Managed\Assembly-CSharp.dll</HintPath>
+</Reference>
+```
+
+**After:**
+```xml
+<PackageReference Include="EscapeFromTushonka.GameLibs" Version="1.3.5.1-*" PrivateAssets="all" />
+```
+
+---
+
+### MISSING_TYPE
+**Referenced EFT or Unity type no longer exists in SPT 5.0 assemblies**
+- **Category:** `ApiDiff` · **Severity:** `Error` · **Certainty:** `ApiDiffHandoff` · **Engine:** `Engine A (diff-api / scan)`
+- **Trigger:** A compiled mod assembly references an EFT (`0.16.9`) or Unity (`2022.3`) `TypeRef` that does not exist in any SPT 5.0 (`EFT 1.3.5.1` / `Unity 6000`) interop or framework assembly.
+- **Why it breaks in SPT 5.0 IL2CPP:** Calling code referencing removed types throws `TypeLoadException` at JIT/load time until migrated to the EFT 1.3.5.1 / Unity 6 counterpart.
+
+**Before:**
+```csharp
+using LegacyHelper = OldRemoved41Type;
+```
+
+**After:**
+```csharp
+// Migrate to the EFT 1.3.5.1 / Unity 6 type exposed by EscapeFromTushonka.GameLibs
+using EFT.UI;
+```
+
+---
+
+### MISSING_MEMBER
+**Referenced method, field, or property no longer exists on the SPT 5.0 target type**
+- **Category:** `ApiDiff` · **Severity:** `Error` · **Certainty:** `ApiDiffHandoff` · **Engine:** `Engine A (diff-api / scan)`
+- **Trigger:** A compiled mod assembly references a `MemberRef` whose declaring type exists in SPT 5.0, but no matching method or field/property signature exists on that type or its base hierarchy.
+- **Why it breaks in SPT 5.0 IL2CPP:** EFT `1.3.5.1`, Unity 6 (for example, `Rigidbody.velocity` -> `Rigidbody.linearVelocity`), and `Il2CppInterop` (`Il2CppSystem.*` collection signatures, property-backed fields) changed member names and parameter types; unported binaries throw `MissingMethodException` or `MissingFieldException`. For numbered 4.1 `method_N` / `smethod_N` targets, run `spt-il2cpp-doctor map-symbols`.
+
+**Before:**
+```csharp
+rigidbody.velocity = Vector3.zero;
+```
+
+**After:**
+```csharp
+rigidbody.linearVelocity = Vector3.zero;
+```
+
+---
+
+### LEGACY_FRAMEWORK
+**Assembly references legacy SPT 4.1 / BepInEx 5 Mono packages or server-only `SPTarkov.*` assemblies**
+- **Category:** `ApiDiff` · **Severity:** `Error` · **Certainty:** `ApiDiffHandoff` · **Engine:** `Engine A (check-project / diff-api / scan)`
+- **Trigger:** A compiled mod `.dll` or `.csproj` manifest carries references to `spt-common`, `spt-reflection`, `spt-core`, `spt-custom`, `spt-singleplayer`, `Aki.*`, `BepInEx` v5 (`5.*`), or server-only `SPTarkov.*` assemblies.
+- **Why it breaks in SPT 5.0 IL2CPP:** SPT 5.0 replaced Mono BepInEx 5 and `spt-*` client assemblies with CoreCLR 10 `BepInEx.Unity.IL2CPP` (`6.0.0-be.*`) and unified `SPTushonka.Modules`. Legacy assembly references fail binding in `IL2CPPChainloader`.
+
+**Before:**
+```xml
+<Reference Include="spt-reflection" />
+<PackageReference Include="BepInEx.Core" Version="5.*" />
+```
+
+**After:**
+```xml
+<PackageReference Include="BepInEx.Unity.IL2CPP" Version="6.0.0-be.*" PrivateAssets="all" />
+<PackageReference Include="SPTushonka.Modules" Version="5.0.0-pre.*" PrivateAssets="all" />
+```
+
+---
+
+### TARGET_FRAMEWORK_MISMATCH
+**Project `TargetFramework` must be `net10.0` for SPT 5.0 CoreCLR 10**
+- **Category:** `Manifest` · **Severity:** `Error` · **Certainty:** `ConfirmedTrap` · **Engine:** `Engine A (check-project / scan)`
+- **Trigger:** A discovered client mod `.csproj` (excluding dedicated server projects, test/benchmark projects, and build-suppressed packaging projects) resolves `<TargetFramework>` / `<TargetFrameworks>` without `net10.0` (for example, `netstandard2.1`, `net472`, `net6.0`, or `net9.0`).
+- **Why it breaks in SPT 5.0 IL2CPP:** SPT 5.0 embeds the `.NET 10` CoreCLR host (`BepInXDX`) and publishes `SPTushonka.Modules` + `EscapeFromTushonka.GameLibs` (`OverloadResolutionPriorityAttribute`, C# 13 interop extensions) exclusively for `net10.0`. Older TFMs fail NuGet restore against `SPTushonka.Modules` or miss `net10.0` runtime APIs.
+
+**Before:**
+```xml
+<PropertyGroup>
+  <TargetFramework>netstandard2.1</TargetFramework>
+</PropertyGroup>
+```
+
+**After:**
+```xml
+<PropertyGroup>
+  <TargetFramework>net10.0</TargetFramework>
+</PropertyGroup>
+```
+
+---
+
+### NUGET_SOURCE_MAPPING
+**`nuget.config` must map SPT 5.0 packages exclusively to `nuget.sp-tushonka.com` via `packageSourceMapping`**
+- **Category:** `Manifest` · **Severity:** `Warning` · **Certainty:** `ConfirmedTrap` · **Engine:** `Engine A (check-project / scan)`
+- **Trigger:** An SPT 5.0 `net10.0` client project using `<PackageReference>` for `BepInEx.*`, `Il2CppInterop.*`, `UnityEngine.Modules.IL2CPP`, `EscapeFromTushonka.*`, or `SPTushonka.*` lacks a `nuget.config` declaring `https://nuget.sp-tushonka.com/v3/index.json` with exclusive `<packageSourceMapping>` rules preventing `nuget.org` / `nuget.bepinex.dev` shadowing.
+- **Why it breaks in SPT 5.0 IL2CPP:** Upstream `nuget.org` and `nuget.bepinex.dev` host incompatible generic `Il2CppInterop.*`, `BepInEx.*`, and server-only `SPTushonka.Reflection` packages that lack SPT's `PassSpt*` interop extensions (`[InlinedInto]`, `.Unbox<T>()`, `Il2Cpp*Field`, EFT v107 metadata support). Without `<packageSourceMapping>`, `dotnet restore` can silently pull the wrong feed's package.
+
+**Before:**
+```xml
+<configuration>
+  <packageSources>
+    <add key="NuGet" value="https://api.nuget.org/v3/index.json" />
+    <add key="BepInEx" value="https://nuget.bepinex.dev/v3/index.json" />
+  </packageSources>
+</configuration>
+```
+
+**After:**
+```xml
+<configuration>
+  <packageSources>
+    <clear />
+    <add key="NuGet" value="https://api.nuget.org/v3/index.json" />
+    <add key="SP-Tushonka" value="https://nuget.sp-tushonka.com/v3/index.json" />
+  </packageSources>
+  <packageSourceMapping>
+    <packageSource key="SP-Tushonka">
+      <package pattern="BepInEx.*" />
+      <package pattern="Il2CppInterop.*" />
+      <package pattern="UnityEngine.Modules.IL2CPP" />
+      <package pattern="EscapeFromTushonka.*" />
+      <package pattern="SPTushonka.*" />
+    </packageSource>
+    <packageSource key="NuGet">
+      <package pattern="*" />
+    </packageSource>
+  </packageSourceMapping>
+</configuration>
+```
+
+---
+
+### SERVER_PACKAGE_TRAP
+**Client mod references server-only `SPTushonka.Reflection` NuGet package instead of `SPTushonka.Modules`**
+- **Category:** `Manifest` · **Severity:** `Error` · **Certainty:** `ConfirmedTrap` · **Engine:** `Engine A (check-project / scan)`
+- **Trigger:** A client mod `.csproj` (one that also references `BepInEx.*`, `Il2CppInterop.*`, `EscapeFromTushonka.*`, or `UnityEngine*`) includes a `<PackageReference>` or `<Reference>` to `SPTushonka.Reflection` or `SPTarkov.*`.
+- **Why it breaks in SPT 5.0 IL2CPP:** Despite the similar name to client namespace `SPTushonka.Reflection.Patching`, the NuGet package ID `SPTushonka.Reflection` on `nuget.org` is an ASP.NET server-side reflection package—**not** the client patching SDK. Client mods must reference `SPTushonka.Modules` from `nuget.sp-tushonka.com`.
+
+**Before:**
+```xml
+<PackageReference Include="SPTushonka.Reflection" Version="5.0.0-pre.*" />
+```
+
+**After:**
+```xml
+<PackageReference Include="SPTushonka.Modules" Version="5.0.0-pre.*" PrivateAssets="all" />
+```
+
+---
+
+### PREPATCH_VERSION_GATE
+**`SPTushonka.*` package dependency version breaches `SPTushonka.PrePatch` `Major.Minor` startup gate**
+- **Category:** `Manifest` · **Severity:** `Error` · **Certainty:** `ConfirmedTrap` · **Engine:** `Engine A (check-project / scan)`
+- **Trigger:** A `<PackageReference Include="SPTushonka.*" Version="..." />` omits a version, uses an unconstrained wildcard (`*`), or specifies a `Major.Minor` range outside `5.0.*`.
+- **Why it breaks in SPT 5.0 IL2CPP:** `SPTushonka.PrePatch` validates compiled assembly reference versions before `IL2CPPChainloader` runs and blocks client plugins whose `SPTushonka.*` `Major.Minor` version does not match the running SPT `5.0` client.
+
+**Before:**
+```xml
+<PackageReference Include="SPTushonka.Modules" Version="*" />
+```
+
+**After:**
+```xml
+<PackageReference Include="SPTushonka.Modules" Version="5.0.0-pre.*" PrivateAssets="all" />
+```
+
+---
+
+### LEGACY_SPT_GUID
+**Legacy `com.spt.*` or `com.aki.*` plugin GUID literal must be migrated to `com.sptushonka.*`**
+- **Category:** `Manifest` · **Severity:** `Warning` · **Certainty:** `ConfirmedTrap` · **Engine:** `Engine A (check-project / scan)`
+- **Trigger:** C# source files in a discovered client project contain string literals starting with `"com.spt."` or `"com.aki."` (case-insensitive, such as `"com.SPT.core"` or `"com.spt.singleplayer"`).
+- **Why it breaks in SPT 5.0 IL2CPP:** SPT 5.0 renamed its core client plugin GUIDs to `com.sptushonka.core`, `com.sptushonka.singleplayer`, `com.sptushonka.custom`, etc. Referencing `com.spt.*` in `[BepInDependency]` or `Chainloader.PluginInfos` causes hard dependencies to fail load-order checks or report SPT as missing.
+
+**Before:**
+```csharp
+public const string SptCoreGuid = "com.SPT.core";
+```
+
+**After:**
+```csharp
+public const string SptCoreGuid = "com.sptushonka.core";
+```
+
+---
+
+### LEGACY_SPT_DATA_PATH
+**Legacy `SPT_Data` or `Aki_Data` path literal moved to `SPT_Runtime` in SPT 5.0**
+- **Category:** `Manifest` · **Severity:** `Warning` · **Certainty:** `ConfirmedTrap` · **Engine:** `Engine A (check-project / scan)`
+- **Trigger:** C# source files in a discovered client project contain path string literals referencing root-level `SPT_Data` or `Aki_Data`.
+- **Why it breaks in SPT 5.0 IL2CPP:** SPT 5.0 relocated the server and runtime folder tree from top-level `SPT/` / `SPT_Data/` into `SPT_Runtime/` (for example, `SPT_Runtime/user/` and `SPT_Runtime/SPT_Data/`). Hardcoded root-level `Path.Combine(Environment.CurrentDirectory, "SPT_Data", ...)` paths fail with `DirectoryNotFoundException`—and client mods should prefer `RequestHandler` HTTP routes over reading server files from disk directly so remote/headless Fika sessions continue to work.
+
+**Before:**
+```csharp
+var profilesDir = Path.Combine(Environment.CurrentDirectory, "SPT_Data", "Server");
+```
+
+**After:**
+```csharp
+// Prefer RequestHandler HTTP endpoints for server data; if local runtime path is required:
+var runtimeDir = Path.Combine(Environment.CurrentDirectory, "SPT_Runtime");
+```
+
+---
+
+### UNBUILT_PROJECT_ASSEMBLY
+**No compiled output assembly was found on disk for project; binary checks were skipped**
+- **Category:** `Environment` · **Severity:** `Info` · **Certainty:** `ManualCheck` · **Engine:** `Engine A (scan)`
+- **Trigger:** `spt-il2cpp-doctor scan` discovered a client `.csproj`, ran XML manifest checks (`check-project`) and in-memory Roslyn semantic checks (`SPTIL001`–`SPTIL017`), and found no compiled `<AssemblyName>.dll` under `bin/`.
+- **Why it matters in SPT 5.0 IL2CPP:** In-memory Roslyn analysis catches C# source traps even before your first build, while compiled-binary checks (`SHARED_NATIVE_BODY` in `MethodAddressToToken.db`, `.pdata` leaf inlining, `IlTargetResolver` IL body evaluation, and `diff-api`) inspect the compiled `.dll`. Build the project once and re-run `scan` before shipping.
+
+**Before:**
+```powershell
+spt-il2cpp-doctor scan ./MyMod.csproj --spt5-dir D:\SPT5.0
+```
+
+**After:**
+```powershell
+dotnet build ./MyMod.csproj -c Release
+spt-il2cpp-doctor scan ./MyMod.csproj --spt5-dir D:\SPT5.0
+```
+
+---
+
+## Roslyn IDE Diagnostic Suppressors (`SPTSUP01`–`SPTSUP02`)
+
+### SPTSUP01
+**Suppress `BepInEx002` on `[BepInPlugin]` classes inheriting `BepInEx.Unity.IL2CPP.BasePlugin`**
+- **Suppressed Diagnostic:** `BepInEx002` (`BepInEx.Analyzers`) · **Engine:** `Engine B (DiagnosticSuppressor)`
+- **Trigger:** `BepInEx.Analyzers` reports `BepInEx002` on a `[BepInPlugin]` class that already inherits `BepInEx.Unity.IL2CPP.BasePlugin`.
+- **Why it exists:** Legacy versions of `BepInEx.Analyzers` check only for Mono `BepInEx.BaseUnityPlugin` and offer a CodeFix that breaks IL2CPP plugins (`SPTIL001`). `SPTSUP01` automatically silences `BepInEx002` when `BasePlugin` is used correctly.
+
+```csharp
+[BepInPlugin("com.author.mymod", "MyMod", "2.0.0")]
+public sealed class MyPlugin : BasePlugin // BepInEx002 automatically suppressed by SPTSUP01
+{
+    public override void Load() { }
+}
+```
+
+---
+
+### SPTSUP02
+**Suppress `IDE0051` on SPT/Harmony patch callbacks and injected Unity messages**
+- **Suppressed Diagnostic:** `IDE0051` (Remove unused private members) · **Engine:** `Engine B (DiagnosticSuppressor)`
+- **Trigger:** Roslyn reports `IDE0051` on a private method decorated with `[PatchPrefix]`, `[PatchPostfix]`, `[PatchFinalizer]`, `[HarmonyPrefix]`, `[HarmonyPostfix]`, `[HarmonyFinalizer]`, `[HarmonyPrepare]`, `[HarmonyCleanup]`, `[HarmonyTargetMethod]`, or `[HarmonyTargetMethods]`, or on a Unity message callback (`Awake`, `Start`, `Update`, `FixedUpdate`, `LateUpdate`, `OnEnable`, `OnDisable`, `OnDestroy`, `OnGUI`, etc.) declared on a managed `Il2CppObjectBase` subclass.
+- **Why it exists:** Both `ModulePatch` / Harmony and Unity's IL2CPP player loop invoke these private methods dynamically via reflection or `ClassInjector` trampolines. `SPTSUP02` prevents Visual Studio and Rider from dimming them as dead code or offering destructive "Remove unused member" quick-fixes.
+
+```csharp
+internal sealed class PlayerInitPatch : ModulePatch
+{
+    protected override MethodBase GetTargetMethod() =>
+        AccessTools.Method(typeof(Player), nameof(Player.Init));
+
+    [PatchPostfix]
+    private static void Postfix(Player __instance) // IDE0051 automatically suppressed by SPTSUP02
+    {
+    }
+}
+```

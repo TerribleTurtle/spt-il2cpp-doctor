@@ -1,16 +1,25 @@
 using System.Globalization;
-using System.Text;
-using System.Text.Json;
 using SptIl2CppDoctor.Core.Models;
 
 namespace SptIl2CppDoctor.Core.Formatting;
 
 public static class ReportFormatter
 {
-    private const string SarifSchemaUrl = "https://json.schemastore.org/sarif-2.1.0.json";
-    private const string ToolInformationUri = "https://github.com/TerribleTurtle/spt-il2cpp-doctor";
+    public const int DefaultApiDiffHandoffCap = 20;
 
-    public static void Format(DoctorReport report, ReportFormat format, TextWriter writer)
+    internal static readonly DiagnosticCertainty[] DisplayCertaintyOrder =
+    [
+        DiagnosticCertainty.ConfirmedTrap,
+        DiagnosticCertainty.ApiDiffHandoff,
+        DiagnosticCertainty.ManualCheck,
+    ];
+
+    public static void Format(
+        DoctorReport report,
+        ReportFormat format,
+        TextWriter writer,
+        bool full = false,
+        string? baseDirectory = null)
     {
         ArgumentNullException.ThrowIfNull(report);
         ArgumentNullException.ThrowIfNull(writer);
@@ -18,13 +27,16 @@ public static class ReportFormatter
         switch (format)
         {
             case ReportFormat.Text:
-                FormatText(report, writer);
+                TextReportRenderer.Render(report, writer, full, baseDirectory);
+                break;
+            case ReportFormat.Markdown:
+                MarkdownReportRenderer.Render(report, writer, full, baseDirectory);
                 break;
             case ReportFormat.Json:
-                writer.WriteLine(FormatJsonString(report));
+                JsonReportRenderer.Render(report, writer);
                 break;
             case ReportFormat.Sarif:
-                writer.WriteLine(FormatSarifString(report));
+                SarifReportRenderer.Render(report, writer, baseDirectory);
                 break;
             default:
                 throw new ArgumentOutOfRangeException(nameof(format), format, "Unsupported report format.");
@@ -39,285 +51,179 @@ public static class ReportFormatter
         switch (format)
         {
             case ReportFormat.Text:
-                FormatSymbolText(report, writer);
+                SymbolReportRenderer.RenderText(report, writer);
                 break;
             case ReportFormat.Json:
-                writer.WriteLine(FormatSymbolJsonString(report));
+                SymbolReportRenderer.RenderJson(report, writer);
                 break;
             default:
                 throw new ArgumentOutOfRangeException(nameof(format), format, "map-symbols supports only Text and Json formats.");
         }
     }
 
-    private static void FormatText(DoctorReport report, TextWriter writer)
-    {
-        writer.WriteLine($"spt-il2cpp-doctor v{report.ToolVersion} :: {report.Command}");
-        writer.WriteLine($"Scanned assemblies: {report.ScannedAssemblies.Count}");
-        writer.WriteLine(
-            $"Capabilities: interop={report.Capabilities.InteropAssembliesLoaded}, " +
-            $"refStubsOnly={report.Capabilities.ReferenceStubsOnly}, " +
-            $"methodDb={report.Capabilities.MethodAddressDbLoaded}, " +
-            $"pdata={report.Capabilities.PdataLoaded}");
-
-        if (report.PatchResolution is { } pr)
+    internal static string GetCertaintyHeadingTitle(DiagnosticCertainty certainty) =>
+        certainty switch
         {
-            var pct = (pr.ResolutionRate * 100.0).ToString("F1", CultureInfo.InvariantCulture);
-            writer.WriteLine(
-                $"Patch resolution: {pr.ResolvedPatches}/{pr.TotalPatches} ({pct}%), " +
-                $"dynamic={pr.UnresolvedDynamicPatches}, missing={pr.MissingTargetPatches}, dbMatched={pr.MatchedMethodAddressDbPatches}");
-        }
-
-        writer.WriteLine(
-            $"Summary: errors={report.ErrorCount}, warnings={report.WarningCount}, info={report.InfoCount} | " +
-            $"ConfirmedTrap={report.ConfirmedTrapCount}, ManualCheck={report.ManualCheckCount}, ApiDiffHandoff={report.ApiDiffHandoffCount}");
-
-        if (report.Diagnostics.Count == 0)
-        {
-            writer.WriteLine("No diagnostics reported.");
-            return;
-        }
-
-        writer.WriteLine();
-        foreach (var d in report.Diagnostics)
-        {
-            var source = FormatSymbol(d.SourceType, d.SourceMember);
-            var target = FormatSymbol(d.TargetType, d.TargetMember, d.TargetAssembly);
-            var context = BuildContextLabel(d.AssemblyName, source, target);
-            writer.WriteLine($"[{d.Severity}][{d.Certainty}] {d.RuleId}: {d.Message} ({context})");
-            if (!string.IsNullOrWhiteSpace(d.RecommendedFix))
-            {
-                writer.WriteLine($"  Fix: {d.RecommendedFix}");
-            }
-        }
-    }
-
-    private static string FormatJsonString(DoctorReport report)
-    {
-        using var buffer = new MemoryStream();
-        using (var writer = new Utf8JsonWriter(buffer, new JsonWriterOptions { Indented = true }))
-        {
-            writer.WriteStartObject();
-            writer.WriteString("schemaVersion", report.SchemaVersion);
-            writer.WriteString("toolVersion", report.ToolVersion);
-            writer.WriteString("command", report.Command);
-
-            writer.WriteStartArray("scannedAssemblies");
-            foreach (var asm in report.ScannedAssemblies)
-            {
-                writer.WriteStringValue(asm);
-            }
-            writer.WriteEndArray();
-
-            writer.WriteStartObject("capabilities");
-            writer.WriteBoolean("interopAssembliesLoaded", report.Capabilities.InteropAssembliesLoaded);
-            writer.WriteBoolean("referenceStubsOnly", report.Capabilities.ReferenceStubsOnly);
-            writer.WriteBoolean("methodAddressDbLoaded", report.Capabilities.MethodAddressDbLoaded);
-            writer.WriteBoolean("pdataLoaded", report.Capabilities.PdataLoaded);
-            writer.WriteEndObject();
-
-            if (report.PatchResolution is { } pr)
-            {
-                writer.WriteStartObject("patchResolution");
-                writer.WriteNumber("totalPatches", pr.TotalPatches);
-                writer.WriteNumber("resolvedPatches", pr.ResolvedPatches);
-                writer.WriteNumber("unresolvedDynamicPatches", pr.UnresolvedDynamicPatches);
-                writer.WriteNumber("missingTargetPatches", pr.MissingTargetPatches);
-                writer.WriteNumber("matchedMethodAddressDbPatches", pr.MatchedMethodAddressDbPatches);
-                writer.WriteNumber("resolutionRate", Math.Round(pr.ResolutionRate, 4));
-                writer.WriteEndObject();
-            }
-
-            writer.WriteStartObject("summary");
-            writer.WriteNumber("totalDiagnostics", report.TotalDiagnostics);
-            writer.WriteNumber("errorCount", report.ErrorCount);
-            writer.WriteNumber("warningCount", report.WarningCount);
-            writer.WriteNumber("infoCount", report.InfoCount);
-            writer.WriteNumber("confirmedTrapCount", report.ConfirmedTrapCount);
-            writer.WriteNumber("manualCheckCount", report.ManualCheckCount);
-            writer.WriteNumber("apiDiffHandoffCount", report.ApiDiffHandoffCount);
-            writer.WriteEndObject();
-
-            writer.WriteStartArray("diagnostics");
-            foreach (var d in report.Diagnostics)
-            {
-                writer.WriteStartObject();
-                writer.WriteString("ruleId", d.RuleId);
-                writer.WriteString("severity", d.Severity.ToString());
-                writer.WriteString("certainty", d.Certainty.ToString());
-                writer.WriteString("message", d.Message);
-                writer.WriteString("recommendedFix", d.RecommendedFix);
-                writer.WriteString("assemblyName", d.AssemblyName);
-                writer.WriteString("assemblyPath", d.AssemblyPath);
-                writer.WriteString("sourceType", d.SourceType);
-                writer.WriteString("sourceMember", d.SourceMember);
-                writer.WriteString("targetAssembly", d.TargetAssembly);
-                writer.WriteString("targetType", d.TargetType);
-                writer.WriteString("targetMember", d.TargetMember);
-                writer.WriteEndObject();
-            }
-            writer.WriteEndArray();
-
-            writer.WriteEndObject();
-        }
-
-        return Encoding.UTF8.GetString(buffer.ToArray());
-    }
-
-    private static string FormatSarifString(DoctorReport report)
-    {
-        var orderedRules = new List<RuleDescriptor>();
-        var ruleIndexById = new Dictionary<string, int>(StringComparer.Ordinal);
-        foreach (var diag in report.Diagnostics)
-        {
-            if (!ruleIndexById.ContainsKey(diag.RuleId))
-            {
-                ruleIndexById[diag.RuleId] = orderedRules.Count;
-                orderedRules.Add(RuleCatalog.GetOrCreate(diag.RuleId, diag.Severity, diag.Certainty));
-            }
-        }
-
-        using var buffer = new MemoryStream();
-        using (var writer = new Utf8JsonWriter(buffer, new JsonWriterOptions { Indented = true }))
-        {
-            writer.WriteStartObject();
-            writer.WriteString("$schema", SarifSchemaUrl);
-            writer.WriteString("version", "2.1.0");
-
-            writer.WriteStartArray("runs");
-            writer.WriteStartObject();
-
-            writer.WriteStartObject("tool");
-            writer.WriteStartObject("driver");
-            writer.WriteString("name", "spt-il2cpp-doctor");
-            writer.WriteString("version", report.ToolVersion);
-            writer.WriteString("informationUri", ToolInformationUri);
-
-            writer.WriteStartArray("rules");
-            foreach (var rule in orderedRules)
-            {
-                writer.WriteStartObject();
-                writer.WriteString("id", rule.Id);
-                writer.WriteStartObject("shortDescription");
-                writer.WriteString("text", rule.ShortDescription);
-                writer.WriteEndObject();
-                writer.WriteStartObject("defaultConfiguration");
-                writer.WriteString("level", ToSarifLevel(rule.DefaultSeverity));
-                writer.WriteEndObject();
-                writer.WriteStartObject("properties");
-                writer.WriteString("certainty", rule.DefaultCertainty.ToString());
-                writer.WriteStartArray("tags");
-                writer.WriteStringValue(rule.DefaultCertainty.ToString());
-                writer.WriteEndArray();
-                writer.WriteEndObject();
-                writer.WriteEndObject();
-            }
-            writer.WriteEndArray(); // rules
-
-            writer.WriteEndObject(); // driver
-            writer.WriteEndObject(); // tool
-
-            writer.WriteStartArray("invocations");
-            writer.WriteStartObject();
-            writer.WriteBoolean("executionSuccessful", true);
-            writer.WriteStartObject("properties");
-            writer.WriteString("command", report.Command);
-            writer.WriteStartObject("capabilities");
-            writer.WriteBoolean("interopAssembliesLoaded", report.Capabilities.InteropAssembliesLoaded);
-            writer.WriteBoolean("referenceStubsOnly", report.Capabilities.ReferenceStubsOnly);
-            writer.WriteBoolean("methodAddressDbLoaded", report.Capabilities.MethodAddressDbLoaded);
-            writer.WriteBoolean("pdataLoaded", report.Capabilities.PdataLoaded);
-            writer.WriteEndObject();
-            writer.WriteEndObject();
-            writer.WriteEndObject();
-            writer.WriteEndArray(); // invocations
-
-            writer.WriteStartArray("results");
-            foreach (var d in report.Diagnostics)
-            {
-                writer.WriteStartObject();
-                writer.WriteString("ruleId", d.RuleId);
-                writer.WriteNumber("ruleIndex", ruleIndexById[d.RuleId]);
-                writer.WriteString("level", ToSarifLevel(d.Severity));
-
-                writer.WriteStartObject("message");
-                var fullMessage = string.IsNullOrWhiteSpace(d.RecommendedFix)
-                    ? d.Message
-                    : $"{d.Message} Fix: {d.RecommendedFix}";
-                writer.WriteString("text", fullMessage);
-                writer.WriteEndObject();
-
-                writer.WriteStartArray("locations");
-                writer.WriteStartObject();
-                writer.WriteStartObject("physicalLocation");
-                writer.WriteStartObject("artifactLocation");
-                writer.WriteString("uri", NormalizeSarifUri(d.AssemblyPath));
-                writer.WriteEndObject();
-                writer.WriteEndObject();
-
-                var logicalFqn = FormatSymbol(d.SourceType, d.SourceMember) ?? FormatSymbol(d.TargetType, d.TargetMember) ?? d.AssemblyName;
-                var logicalKind = !string.IsNullOrWhiteSpace(d.SourceMember) || !string.IsNullOrWhiteSpace(d.TargetMember)
-                    ? "member"
-                    : !string.IsNullOrWhiteSpace(d.SourceType) || !string.IsNullOrWhiteSpace(d.TargetType)
-                        ? "type"
-                        : "module";
-                writer.WriteStartArray("logicalLocations");
-                writer.WriteStartObject();
-                writer.WriteString("name", d.SourceMember ?? d.SourceType ?? d.TargetMember ?? d.TargetType ?? d.AssemblyName);
-                writer.WriteString("fullyQualifiedName", logicalFqn);
-                writer.WriteString("kind", logicalKind);
-                writer.WriteEndObject();
-                writer.WriteEndArray();
-
-                writer.WriteEndObject();
-                writer.WriteEndArray(); // locations
-
-                writer.WriteStartObject("properties");
-                writer.WriteString("certainty", d.Certainty.ToString());
-                if (!string.IsNullOrWhiteSpace(d.RecommendedFix))
-                {
-                    writer.WriteString("recommendedFix", d.RecommendedFix);
-                }
-                if (FormatSymbol(d.SourceType, d.SourceMember) is { } srcSym)
-                {
-                    writer.WriteString("sourceSymbol", srcSym);
-                }
-                if (FormatSymbol(d.TargetType, d.TargetMember, d.TargetAssembly) is { } tgtSym)
-                {
-                    writer.WriteString("targetSymbol", tgtSym);
-                }
-                writer.WriteEndObject();
-
-                writer.WriteEndObject();
-            }
-            writer.WriteEndArray(); // results
-
-            writer.WriteEndObject(); // run
-            writer.WriteEndArray(); // runs
-            writer.WriteEndObject();
-        }
-
-        return Encoding.UTF8.GetString(buffer.ToArray());
-    }
-
-    private static string ToSarifLevel(DiagnosticSeverity severity) =>
-        severity switch
-        {
-            DiagnosticSeverity.Error => "error",
-            DiagnosticSeverity.Warning => "warning",
-            _ => "note",
+            DiagnosticCertainty.ConfirmedTrap => "ConfirmedTrap — Must-Fix Runtime & Compile Traps",
+            DiagnosticCertainty.ApiDiffHandoff => "ApiDiffHandoff — SPT 4.1 -> 5.0 API Relocations & Removals",
+            _ => "ManualCheck — Dynamic & Environment Verification Notes",
         };
 
-    private static string NormalizeSarifUri(string path)
+    internal static (string Summary, bool IsDegraded) BuildCheckScopeSummary(DoctorReport report)
     {
-        if (Uri.TryCreate(path, UriKind.Absolute, out var uri) && uri.IsFile)
+        ArgumentNullException.ThrowIfNull(report);
+
+        var cap = report.Capabilities;
+
+        if (string.Equals(report.Command, "check-project", StringComparison.OrdinalIgnoreCase))
         {
-            return uri.AbsoluteUri;
+            if (!cap.InteropAssembliesLoaded)
+            {
+                return (
+                    "Project & manifest checks only (no SPT 5.0 interop loaded; binary and native checks not run by check-project).",
+                    false);
+            }
+
+            return cap.ReferenceStubsOnly
+                ? ("Project & manifest checks with SPT 5.0 reference stubs (binary and native checks not run by check-project).", false)
+                : ("Project & manifest checks with SPT 5.0 interop metadata (binary and native checks not run by check-project).", false);
         }
 
-        return path.Replace('\\', '/');
+        if (string.Equals(report.Command, "diff-api", StringComparison.OrdinalIgnoreCase))
+        {
+            if (!cap.InteropAssembliesLoaded)
+            {
+                return (
+                    "Degraded — no SPT 5.0 interop assemblies loaded; pass --spt5-dir <SPT5.0 root> to diff against SPT 5.0 APIs.",
+                    true);
+            }
+
+            return cap.ReferenceStubsOnly
+                ? ("Partial SPT 5.0 API diff (reference stubs only; pass full --spt5-dir <SPT5.0 root> for runtime BepInEx/interop DLLs).", true)
+                : ("Full SPT 5.0 API diff (interop assemblies loaded).", false);
+        }
+
+        if (!cap.InteropAssembliesLoaded)
+        {
+            var loadedMaps = FormatLoadedNativeMaps(cap.MethodAddressDbLoaded, cap.PdataLoaded);
+            return loadedMaps is null
+                ? ("Degraded — no SPT 5.0 interop loaded; pass --spt5-dir <SPT5.0 root> for interop, MethodAddressToToken.db, and GameAssembly.dll .pdata checks.", true)
+                : ($"Degraded — no SPT 5.0 interop assemblies loaded ({loadedMaps} found, but BepInEx/interop DLLs missing; launch SPT 5.0 once or pass --spt5-dir with interop DLLs).", true);
+        }
+
+        if (cap.ReferenceStubsOnly)
+        {
+            var loadedMaps = FormatLoadedNativeMaps(cap.MethodAddressDbLoaded, cap.PdataLoaded);
+            var missingMaps = FormatMissingNativeMaps(cap.MethodAddressDbLoaded, cap.PdataLoaded);
+
+            if (loadedMaps is null)
+            {
+                return (
+                    "Partial SPT 5.0 checks (reference stubs only; MethodAddressToToken.db and GameAssembly.dll .pdata not loaded — pass full --spt5-dir <SPT5.0 root> for runtime interop and inlining checks).",
+                    true);
+            }
+
+            if (missingMaps is null)
+            {
+                return (
+                    $"Partial SPT 5.0 checks (reference stubs only with {loadedMaps}; pass full --spt5-dir <SPT5.0 root> for runtime BepInEx/interop DLLs).",
+                    true);
+            }
+
+            return (
+                $"Partial SPT 5.0 checks (reference stubs only with {loadedMaps}; {missingMaps} not loaded — pass full --spt5-dir <SPT5.0 root> for runtime interop and native checks).",
+                true);
+        }
+
+        if (cap.MethodAddressDbLoaded && cap.PdataLoaded)
+        {
+            return (
+                "Full SPT 5.0 checks (interop DLLs, MethodAddressToToken.db, and GameAssembly.dll .pdata).",
+                false);
+        }
+
+        if (cap.MethodAddressDbLoaded)
+        {
+            return (
+                "Partial SPT 5.0 checks (interop DLLs and MethodAddressToToken.db; GameAssembly.dll .pdata not loaded — leaf-function inlining checks skipped).",
+                true);
+        }
+
+        if (cap.PdataLoaded)
+        {
+            return (
+                "Partial SPT 5.0 checks (interop DLLs and GameAssembly.dll .pdata; MethodAddressToToken.db not loaded — shared native RVA checks skipped).",
+                true);
+        }
+
+        var hasCompiledDll = report.PatchResolution is not null ||
+                             report.ScannedAssemblies.Any(static p => p.EndsWith(".dll", StringComparison.OrdinalIgnoreCase));
+
+        if (!hasCompiledDll && report.ScannedAssemblies.Count > 0)
+        {
+            return report.HasMatchedRule(RuleIds.UnbuiltProjectAssembly)
+                ? ("Partial SPT 5.0 checks (interop DLLs loaded; no compiled mod .dll found — run 'dotnet build' for MethodAddressToToken.db and GameAssembly.dll .pdata checks).", true)
+                : ("Partial SPT 5.0 checks (interop DLLs loaded; no compiled mod .dll scanned — build a client .dll for MethodAddressToToken.db and GameAssembly.dll .pdata checks).", true);
+        }
+
+        return (
+            "Partial SPT 5.0 checks (interop DLLs only; MethodAddressToToken.db and GameAssembly.dll .pdata not loaded — pass full --spt5-dir <SPT5.0 root> for RVA and inlining checks).",
+            true);
     }
 
-    private static string? FormatSymbol(string? typeName, string? memberName, string? assemblyName = null)
+    internal static string BuildPatchResolutionSummary(PatchResolutionSummary pr, ScanCapabilities capabilities)
+    {
+        ArgumentNullException.ThrowIfNull(pr);
+        ArgumentNullException.ThrowIfNull(capabilities);
+
+        if (pr.TotalPatches == 0)
+        {
+            return "0 Harmony patches found.";
+        }
+
+        var pct = (pr.ResolutionRate * 100.0).ToString("F1", CultureInfo.InvariantCulture);
+        var nativePart = capabilities.MethodAddressDbLoaded || pr.MatchedMethodAddressDbPatches > 0
+            ? string.Create(CultureInfo.InvariantCulture, $", {pr.MatchedMethodAddressDbPatches} verified in native RVA map")
+            : " (native RVA map not loaded)";
+
+        return string.Create(
+            CultureInfo.InvariantCulture,
+            $"{pr.ResolvedPatches}/{pr.TotalPatches} resolved ({pct}%) — {pr.UnresolvedDynamicPatches} dynamic, {pr.MissingTargetPatches} missing{nativePart}");
+    }
+
+    private static string? FormatLoadedNativeMaps(bool methodDbLoaded, bool pdataLoaded) =>
+        (methodDbLoaded, pdataLoaded) switch
+        {
+            (true, true) => "MethodAddressToToken.db and GameAssembly.dll .pdata",
+            (true, false) => "MethodAddressToToken.db",
+            (false, true) => "GameAssembly.dll .pdata",
+            _ => null,
+        };
+
+    private static string? FormatMissingNativeMaps(bool methodDbLoaded, bool pdataLoaded) =>
+        (methodDbLoaded, pdataLoaded) switch
+        {
+            (false, false) => "MethodAddressToToken.db and GameAssembly.dll .pdata",
+            (false, true) => "MethodAddressToToken.db",
+            (true, false) => "GameAssembly.dll .pdata",
+            _ => null,
+        };
+
+    internal static string BuildOmittedPerRuleSummary(IReadOnlyList<DoctorDiagnostic> omitted)
+    {
+        return string.Join(
+            ", ",
+            omitted
+                .GroupBy(static d => d.RuleId, StringComparer.Ordinal)
+                .OrderByDescending(static g => g.Count())
+                .ThenBy(static g => g.Key, StringComparer.Ordinal)
+                .Select(static g => $"{g.Key}={g.Count().ToString(CultureInfo.InvariantCulture)}"));
+    }
+
+    internal static (string Status, string Next) BuildStatusAndNextFooter(DoctorReport report) =>
+        report.GetStatusAndNextSummary();
+
+    internal static string? FormatSymbol(string? typeName, string? memberName, string? assemblyName = null)
     {
         if (string.IsNullOrWhiteSpace(typeName) && string.IsNullOrWhiteSpace(memberName))
         {
@@ -332,7 +238,7 @@ public static class ReportFormatter
         return string.IsNullOrWhiteSpace(assemblyName) ? core : $"[{assemblyName}]{core}";
     }
 
-    private static string BuildContextLabel(string assemblyName, string? source, string? target)
+    internal static string BuildContextLabel(string assemblyName, string? source, string? target)
     {
         if (source is not null && target is not null)
         {
@@ -352,134 +258,289 @@ public static class ReportFormatter
         return assemblyName;
     }
 
-    private static void FormatSymbolText(SymbolMappingReport report, TextWriter writer)
+    internal static string? FormatClickableLocation(DoctorDiagnostic diagnostic, string normalizedRoot)
     {
-        writer.WriteLine($"spt-il2cpp-doctor v{report.ToolVersion} :: {report.Command}");
-        writer.WriteLine($"Query: {report.TargetQuery}");
-        writer.WriteLine(
-            $"Summary: total={report.TotalEntries} | High={report.HighCount}, Medium={report.MediumCount}, " +
-            $"Ambiguous={report.AmbiguousCount}, Unmatched={report.UnmatchedCount}");
-
-        if (report.Entries.Count == 0)
+        var rawPath = diagnostic.FilePath ?? diagnostic.AssemblyPath;
+        if (string.IsNullOrWhiteSpace(rawPath))
         {
-            writer.WriteLine("No numbered or local-function symbols found to map.");
-            return;
+            return null;
         }
 
-        writer.WriteLine();
-        foreach (var entry in report.Entries)
+        var displayPath = TryGetRelativeForwardSlashPath(rawPath, normalizedRoot, out var relative)
+            ? relative
+            : NormalizeSlashPath(rawPath);
+
+        if (diagnostic.Line is { } line and >= 1)
         {
-            var anchorSpan = $"[{entry.LeftNeighborAnchor ?? "^"} .. {entry.RightNeighborAnchor ?? "$"}] (sharedAnchors={entry.SharedAnchorCount})";
-            if (entry.BestMatch is { } best)
-            {
-                writer.WriteLine(
-                    $"[{entry.Confidence}] {entry.QuerySymbol} -> [{best.TargetAssembly}]{best.TargetType}.{best.TargetMethod} " +
-                    $"(score={best.Score.ToString("F1", CultureInfo.InvariantCulture)}, window={anchorSpan})");
-                writer.WriteLine($"  5.0 sig: {best.Signature}");
-            }
-            else
-            {
-                writer.WriteLine($"[{entry.Confidence}] {entry.QuerySymbol} -> <no deterministic single match> (window={anchorSpan})");
-            }
-
-            if (entry.Confidence == SymbolConfidenceBand.Ambiguous || entry.Candidates.Count > 1)
-            {
-                foreach (var cand in entry.Candidates)
-                {
-                    var pdmTag = cand.IsPdmLocalFunction ? " [PDM]" : string.Empty;
-                    var inlinedTag = cand.IsInlined ? " [InlinedInto]" : string.Empty;
-                    writer.WriteLine(
-                        $"  Candidate: [{cand.TargetAssembly}]{cand.TargetType}.{cand.TargetMethod} " +
-                        $"(score={cand.Score.ToString("F1", CultureInfo.InvariantCulture)}){pdmTag}{inlinedTag} :: {cand.Signature}");
-                }
-            }
-
-            if (!string.IsNullOrWhiteSpace(entry.Notes))
-            {
-                writer.WriteLine($"  Note: {entry.Notes}");
-            }
+            return diagnostic.Column is { } col and >= 1
+                ? string.Create(CultureInfo.InvariantCulture, $"{displayPath}:{line}:{col}")
+                : string.Create(CultureInfo.InvariantCulture, $"{displayPath}:{line}");
         }
+
+        return displayPath;
     }
 
-    private static string FormatSymbolJsonString(SymbolMappingReport report)
+    internal static string ResolveEffectiveRootDirectory(DoctorReport report, string? explicitBaseDirectory)
     {
-        using var buffer = new MemoryStream();
-        using (var writer = new Utf8JsonWriter(buffer, new JsonWriterOptions { Indented = true }))
+        if (!string.IsNullOrWhiteSpace(explicitBaseDirectory))
         {
-            writer.WriteStartObject();
-            writer.WriteString("schemaVersion", report.SchemaVersion);
-            writer.WriteString("toolVersion", report.ToolVersion);
-            writer.WriteString("command", report.Command);
-            writer.WriteString("query", report.TargetQuery);
-
-            writer.WriteStartObject("summary");
-            writer.WriteNumber("totalEntries", report.TotalEntries);
-            writer.WriteNumber("highCount", report.HighCount);
-            writer.WriteNumber("mediumCount", report.MediumCount);
-            writer.WriteNumber("ambiguousCount", report.AmbiguousCount);
-            writer.WriteNumber("unmatchedCount", report.UnmatchedCount);
-            writer.WriteEndObject();
-
-            writer.WriteStartArray("entries");
-            foreach (var entry in report.Entries)
-            {
-                writer.WriteStartObject();
-                writer.WriteString("querySymbol", entry.QuerySymbol);
-                writer.WriteString("sourceType", entry.SourceType);
-                writer.WriteString("sourceMethod", entry.SourceMethod);
-                writer.WriteString("sourceSignature", entry.SourceSignature);
-                writer.WriteString("leftNeighborAnchor", entry.LeftNeighborAnchor);
-                writer.WriteString("rightNeighborAnchor", entry.RightNeighborAnchor);
-                writer.WriteNumber("sharedAnchorCount", entry.SharedAnchorCount);
-                writer.WriteString("confidence", entry.Confidence.ToString());
-
-                if (entry.BestMatch is { } best)
-                {
-                    writer.WritePropertyName("bestMatch");
-                    WriteSymbolCandidateJson(writer, best);
-                }
-                else
-                {
-                    writer.WriteNull("bestMatch");
-                }
-
-                writer.WriteStartArray("candidates");
-                foreach (var cand in entry.Candidates)
-                {
-                    WriteSymbolCandidateJson(writer, cand);
-                }
-                writer.WriteEndArray();
-
-                writer.WriteString("notes", entry.Notes);
-                writer.WriteEndObject();
-            }
-            writer.WriteEndArray();
-
-            writer.WriteEndObject();
+            var trimmedExplicit = explicitBaseDirectory.Trim();
+            return IsRootedCrossPlatformPath(trimmedExplicit)
+                ? NormalizeSlashPath(trimmedExplicit)
+                : NormalizeSlashPath(Path.GetFullPath(trimmedExplicit));
         }
 
-        return Encoding.UTF8.GetString(buffer.ToArray());
+        var candidatePaths = new List<string>();
+        foreach (var scanned in report.ScannedAssemblies)
+        {
+            if (!string.IsNullOrWhiteSpace(scanned))
+            {
+                candidatePaths.Add(scanned);
+            }
+        }
+
+        foreach (var d in report.Diagnostics)
+        {
+            var p = d.FilePath ?? d.AssemblyPath;
+            if (!string.IsNullOrWhiteSpace(p))
+            {
+                candidatePaths.Add(p);
+            }
+        }
+
+        var cwdNorm = NormalizeSlashPath(Directory.GetCurrentDirectory());
+        if (candidatePaths.Count == 0)
+        {
+            return cwdNorm;
+        }
+
+        var rootedCandidates = candidatePaths
+            .Select(NormalizeSlashPath)
+            .Where(IsRootedCrossPlatformPath)
+            .ToList();
+
+        if (rootedCandidates.Count == 0)
+        {
+            return cwdNorm;
+        }
+
+        if (rootedCandidates.All(p => TryGetRelativeForwardSlashPath(p, cwdNorm, out _)))
+        {
+            return cwdNorm;
+        }
+
+        var candidateDirs = rootedCandidates
+            .Select(GetDirectoryPortionNormalized)
+            .ToList();
+
+        var common = candidateDirs[0];
+        for (var i = 1; i < candidateDirs.Count; i++)
+        {
+            if (!TryGetCommonRootedDirectory(common, candidateDirs[i], out var narrowed))
+            {
+                break;
+            }
+
+            common = narrowed;
+        }
+
+        return common;
     }
 
-    private static void WriteSymbolCandidateJson(Utf8JsonWriter writer, SymbolCandidateMatch cand)
+    internal static bool TryGetRelativeForwardSlashPath(
+        string rawTargetPath,
+        string normalizedRootDir,
+        out string relativePath)
     {
-        writer.WriteStartObject();
-        writer.WriteString("targetAssembly", cand.TargetAssembly);
-        writer.WriteString("targetType", cand.TargetType);
-        writer.WriteString("targetMethod", cand.TargetMethod);
-        writer.WriteString("signature", cand.Signature);
-        writer.WriteNumber("score", Math.Round(cand.Score, 2));
-        writer.WriteBoolean("isPdmLocalFunction", cand.IsPdmLocalFunction);
-        writer.WriteString("obfuscatedNativeName", cand.ObfuscatedNativeName);
-        writer.WriteBoolean("isInlined", cand.IsInlined);
-        if (cand.CallerCount.HasValue)
+        relativePath = string.Empty;
+        var normTarget = NormalizeSlashPath(rawTargetPath);
+        if (string.IsNullOrWhiteSpace(normTarget))
         {
-            writer.WriteNumber("callerCount", cand.CallerCount.Value);
+            return false;
         }
-        else
+
+        if (!IsRootedCrossPlatformPath(normTarget))
         {
-            writer.WriteNull("callerCount");
+            var trimmedRel = normTarget.StartsWith("./", StringComparison.Ordinal) ? normTarget[2..] : normTarget;
+            if (!ContainsParentTraversalSegment(trimmedRel))
+            {
+                relativePath = trimmedRel;
+                return true;
+            }
+
+            return false;
         }
-        writer.WriteEndObject();
+
+        if (!IsRootedCrossPlatformPath(normalizedRootDir))
+        {
+            return false;
+        }
+
+        var cmp = IsWindowsDrivePath(normalizedRootDir) || OperatingSystem.IsWindows() || OperatingSystem.IsMacOS()
+            ? StringComparison.OrdinalIgnoreCase
+            : StringComparison.Ordinal;
+
+        if (string.Equals(normTarget, normalizedRootDir, cmp))
+        {
+            var lastSlash = normTarget.LastIndexOf('/');
+            relativePath = lastSlash >= 0 && lastSlash + 1 < normTarget.Length
+                ? normTarget[(lastSlash + 1)..]
+                : ".";
+            return true;
+        }
+
+        if (normalizedRootDir.EndsWith('/'))
+        {
+            if (normTarget.StartsWith(normalizedRootDir, cmp))
+            {
+                var slice = normTarget[normalizedRootDir.Length..];
+                if (!string.IsNullOrEmpty(slice) && !ContainsParentTraversalSegment(slice))
+                {
+                    relativePath = slice;
+                    return true;
+                }
+            }
+
+            return false;
+        }
+
+        if (normTarget.Length > normalizedRootDir.Length &&
+            normTarget.StartsWith(normalizedRootDir, cmp) &&
+            normTarget[normalizedRootDir.Length] == '/')
+        {
+            var slice = normTarget[(normalizedRootDir.Length + 1)..];
+            if (!string.IsNullOrEmpty(slice) && !ContainsParentTraversalSegment(slice))
+            {
+                relativePath = slice;
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    internal static bool IsWindowsDrivePath(string path) =>
+        path.Length >= 2 &&
+        char.IsAsciiLetter(path[0]) &&
+        path[1] == ':' &&
+        (path.Length == 2 || path[2] is '/' or '\\');
+
+    internal static bool IsRootedCrossPlatformPath(string path) =>
+        path.StartsWith('/') || IsWindowsDrivePath(path);
+
+    internal static string NormalizeSlashPath(string rawPath)
+    {
+        var s = rawPath.Trim().Replace('\\', '/');
+        while (s.Contains("//", StringComparison.Ordinal))
+        {
+            s = s.Replace("//", "/", StringComparison.Ordinal);
+        }
+
+        if (s.Length == 2 && IsWindowsDrivePath(s))
+        {
+            return $"{char.ToUpperInvariant(s[0])}:/";
+        }
+
+        if (s.Length == 3 && IsWindowsDrivePath(s) && s[2] == '/')
+        {
+            return $"{char.ToUpperInvariant(s[0])}:/";
+        }
+
+        if (s.Length > 1 && s.EndsWith('/'))
+        {
+            s = s.TrimEnd('/');
+        }
+
+        if (IsWindowsDrivePath(s))
+        {
+            s = $"{char.ToUpperInvariant(s[0])}{s[1..]}";
+        }
+
+        return s;
+    }
+
+    private static string GetDirectoryPortionNormalized(string normalizedRootedPath)
+    {
+        if (Directory.Exists(normalizedRootedPath))
+        {
+            return normalizedRootedPath;
+        }
+
+        if ((normalizedRootedPath.Length == 3 && IsWindowsDrivePath(normalizedRootedPath)) ||
+            normalizedRootedPath == "/")
+        {
+            return normalizedRootedPath;
+        }
+
+        var lastSlash = normalizedRootedPath.LastIndexOf('/');
+        if (lastSlash < 0)
+        {
+            return normalizedRootedPath;
+        }
+
+        if (lastSlash == 0)
+        {
+            return "/";
+        }
+
+        if (lastSlash == 2 && IsWindowsDrivePath(normalizedRootedPath))
+        {
+            return normalizedRootedPath[..3];
+        }
+
+        return normalizedRootedPath[..lastSlash];
+    }
+
+    private static bool TryGetCommonRootedDirectory(string dirA, string dirB, out string commonDir)
+    {
+        commonDir = dirA;
+        var winA = IsWindowsDrivePath(dirA);
+        var winB = IsWindowsDrivePath(dirB);
+        if (winA != winB)
+        {
+            return false;
+        }
+
+        if (winA && char.ToUpperInvariant(dirA[0]) != char.ToUpperInvariant(dirB[0]))
+        {
+            return false;
+        }
+
+        var cmp = winA || OperatingSystem.IsWindows() || OperatingSystem.IsMacOS()
+            ? StringComparison.OrdinalIgnoreCase
+            : StringComparison.Ordinal;
+
+        var prefixRoot = winA ? $"{char.ToUpperInvariant(dirA[0])}:/" : "/";
+        var restA = dirA.Length > prefixRoot.Length
+            ? dirA[prefixRoot.Length..].TrimStart('/').Split('/', StringSplitOptions.RemoveEmptyEntries)
+            : [];
+        var restB = dirB.Length > prefixRoot.Length
+            ? dirB[prefixRoot.Length..].TrimStart('/').Split('/', StringSplitOptions.RemoveEmptyEntries)
+            : [];
+
+        var sharedCount = 0;
+        var minLen = Math.Min(restA.Length, restB.Length);
+        while (sharedCount < minLen && string.Equals(restA[sharedCount], restB[sharedCount], cmp))
+        {
+            sharedCount++;
+        }
+
+        commonDir = sharedCount == 0
+            ? prefixRoot
+            : (winA ? $"{prefixRoot[..2]}/{string.Join('/', restA.Take(sharedCount))}" : $"/{string.Join('/', restA.Take(sharedCount))}");
+        return true;
+    }
+
+    private static bool ContainsParentTraversalSegment(string forwardSlashPath)
+    {
+        foreach (var seg in forwardSlashPath.Split('/', StringSplitOptions.RemoveEmptyEntries))
+        {
+            if (seg == "..")
+            {
+                return true;
+            }
+        }
+
+        return false;
     }
 }

@@ -1,3 +1,5 @@
+using System.Diagnostics.CodeAnalysis;
+
 namespace SptIl2CppDoctor.Core.Models;
 
 public static class RuleIds
@@ -41,177 +43,379 @@ public static class RuleIds
 
 public static class RuleCatalog
 {
-    private static readonly Dictionary<string, RuleDescriptor> Rules = new(StringComparer.Ordinal)
-    {
-        [RuleIds.Sptil001BaseUnityPluginOnIl2Cpp] = new(
+    private static readonly RuleDescriptor[] OrderedRules =
+    [
+        Create(
             RuleIds.Sptil001BaseUnityPluginOnIl2Cpp,
+            "Lifecycle",
             "Mono BaseUnityPlugin cannot load under BepInEx 6 IL2CPP; inherit BasePlugin and override Load().",
             DiagnosticSeverity.Error,
-            DiagnosticCertainty.ConfirmedTrap),
-        [RuleIds.Sptil002StrandedUnityMessageOnBasePlugin] = new(
+            DiagnosticCertainty.ConfirmedTrap,
+            "Inherit BepInEx.Unity.IL2CPP.BasePlugin instead of Mono BaseUnityPlugin and move startup logic to override void Load().",
+            "public class MyPlugin : BaseUnityPlugin\n{\n    private void Awake() => Logger.LogInfo(\"Loaded\");\n}",
+            "public class MyPlugin : BasePlugin\n{\n    public override void Load() => Log.LogInfo(\"Loaded\");\n}"),
+
+        Create(
             RuleIds.Sptil002StrandedUnityMessageOnBasePlugin,
+            "Lifecycle",
             "Unity MonoBehaviour lifecycle methods declared on BasePlugin are never invoked at runtime.",
             DiagnosticSeverity.Error,
-            DiagnosticCertainty.ConfirmedTrap),
-        [RuleIds.Sptil003BepInDependencyRangeOrLegacyGuid] = new(
+            DiagnosticCertainty.ConfirmedTrap,
+            "Move Awake/Start/Update/OnGUI callbacks out of BasePlugin into override void Load() or an injected MonoBehaviour added via AddComponent<T>().",
+            "public class MyPlugin : BasePlugin\n{\n    public override void Load() { }\n    private void Update() { }\n}",
+            "public class MyPlugin : BasePlugin\n{\n    public override void Load()\n    {\n        Il2CppInjection.RegisterAll(typeof(MyPlugin).Assembly, Log);\n        AddComponent<MyUpdateBehaviour>();\n    }\n}"),
+
+        Create(
             RuleIds.Sptil003BepInDependencyRangeOrLegacyGuid,
+            "Manifest",
             "[BepInDependency] uses a bare exact-match version string or legacy com.spt.*/com.aki.* GUID.",
             DiagnosticSeverity.Warning,
-            DiagnosticCertainty.ConfirmedTrap),
-        [RuleIds.Sptil004RemovedPatchKind] = new(
+            DiagnosticCertainty.ConfirmedTrap,
+            "Use a SemVer range operator (e.g. \">=5.0.0\") in [BepInDependency] and migrate com.spt.*/com.aki.* GUIDs to com.sptushonka.*.",
+            "[BepInDependency(\"com.spt.core\", \"5.0.0\")]",
+            "[BepInDependency(\"com.sptushonka.core\", \">=5.0.0\")]"),
+
+        Create(
             RuleIds.Sptil004RemovedPatchKind,
+            "Patching",
             "Removed IL transpiler, ILManipulator, or reverse patch attribute on IL2CPP target.",
             DiagnosticSeverity.Error,
-            DiagnosticCertainty.ConfirmedTrap),
-        [RuleIds.Sptil005TripleUnderscoreField] = new(
+            DiagnosticCertainty.ConfirmedTrap,
+            "Replace removed IL transpilers, ILManipulators, or reverse patches with [PatchPrefix], [PatchPostfix], or [PatchFinalizer].",
+            "[PatchTranspiler]\nprivate static IEnumerable<CodeInstruction> Transpile(IEnumerable<CodeInstruction> instructions) => instructions;",
+            "[PatchPrefix]\nprivate static bool Prefix(Player __instance) => true;"),
+
+        Create(
             RuleIds.Sptil005TripleUnderscoreField,
+            "Patching",
             "Harmony triple-underscore (___field) injection fails on IL2CPP property-backed fields.",
             DiagnosticSeverity.Error,
-            DiagnosticCertainty.ConfirmedTrap),
-        [RuleIds.Sptil006PatchSignatureMismatch] = new(
+            DiagnosticCertainty.ConfirmedTrap,
+            "Remove Harmony triple-underscore (___field) parameters and access the generated wrapper property on __instance directly.",
+            "[PatchPostfix]\nprivate static void Postfix(Player __instance, ref float ___health) => ___health = 100f;",
+            "[PatchPostfix]\nprivate static void Postfix(Player __instance) => __instance.health = 100f;"),
+
+        Create(
             RuleIds.Sptil006PatchSignatureMismatch,
+            "Patching",
             "Patch parameter type conflicts with IL2CPP target parameter/return signature.",
             DiagnosticSeverity.Error,
-            DiagnosticCertainty.ConfirmedTrap),
-        [RuleIds.Sptil007SyntheticOrFieldAccessorTarget] = new(
+            DiagnosticCertainty.ConfirmedTrap,
+            "Use the exact Il2CppSystem.* or IL2CPP interop wrapper parameter and return types expected by the target signature.",
+            "[PatchPrefix]\nprivate static void Prefix(System.Collections.Generic.List<Item> items) { }",
+            "[PatchPrefix]\nprivate static void Prefix(Il2CppSystem.Collections.Generic.List<Item> items) { }"),
+
+        Create(
             RuleIds.Sptil007SyntheticOrFieldAccessorTarget,
+            "Patching",
             "Patch targets an unpatchable IL2CPP field accessor or synthetic [OverloadResolutionPriority(-1)] overload.",
             DiagnosticSeverity.Error,
-            DiagnosticCertainty.ConfirmedTrap),
-        [RuleIds.Sptil008InlinedTarget] = new(
+            DiagnosticCertainty.ConfirmedTrap,
+            "Target the native-backed IL2CPP method overload using Il2CppSystem.* parameter types, or patch a caller that accesses the field.",
+            "protected override MethodBase GetTargetMethod() =>\n    typeof(MonoBehaviour).GetMethod(nameof(MonoBehaviour.StartCoroutine), new[] { typeof(System.Collections.IEnumerator) })!;",
+            "protected override MethodBase GetTargetMethod() =>\n    typeof(MonoBehaviour).GetMethod(nameof(MonoBehaviour.StartCoroutine), new[] { typeof(Il2CppSystem.Collections.IEnumerator) })!;"),
+
+        Create(
             RuleIds.Sptil008InlinedTarget,
+            "Patching",
             "Patch targets an AOT-inlined IL2CPP method whose native callers bypass detours.",
             DiagnosticSeverity.Warning,
-            DiagnosticCertainty.ConfirmedTrap),
-        [RuleIds.Sptil009GenericSharedBody] = new(
+            DiagnosticCertainty.ConfirmedTrap,
+            "Patch the EFT/game callers listed in [InlinedInto.Callers] or a non-global ForwardsTo target instead of the AOT-inlined method.",
+            "protected override MethodBase GetTargetMethod() =>\n    AccessTools.PropertyGetter(typeof(AbstractGame), nameof(AbstractGame.InRaid));",
+            "protected override MethodBase GetTargetMethod() =>\n    AccessTools.Method(typeof(LocalGame), nameof(LocalGame.Stop));"),
+
+        Create(
             RuleIds.Sptil009GenericSharedBody,
+            "Patching",
             "Patch targets a generic method or reference-type generic class sharing one native IL2CPP body.",
             DiagnosticSeverity.Warning,
-            DiagnosticCertainty.ConfirmedTrap),
-        [RuleIds.Sptil010MissingIntPtrConstructor] = new(
+            DiagnosticCertainty.ConfirmedTrap,
+            "Patch a non-generic caller or inner helper instead of detouring a shared reference-type generic IL2CPP method body.",
+            "protected override MethodBase GetTargetMethod() =>\n    typeof(PoolManager).GetMethod(nameof(PoolManager.CreateFromPool))!.MakeGenericMethod(typeof(Player));",
+            "protected override MethodBase GetTargetMethod() =>\n    AccessTools.Method(typeof(LocalGame), nameof(LocalGame.SpawnPlayer));"),
+
+        Create(
             RuleIds.Sptil010MissingIntPtrConstructor,
+            "ClassInjection",
             "Non-abstract managed Il2CppObjectBase subclass lacks a public (IntPtr) constructor chaining to base(ptr).",
             DiagnosticSeverity.Error,
-            DiagnosticCertainty.ConfirmedTrap),
-        [RuleIds.Sptil011MissingInvokeBaseConstructor] = new(
+            DiagnosticCertainty.ConfirmedTrap,
+            "Add public T(IntPtr ptr) : base(ptr) { } on non-abstract managed Il2CppObjectBase subclasses and call Il2CppInjection.RegisterAll.",
+            "public sealed class CustomHud : MonoBehaviour\n{\n    private void Update() { }\n}",
+            "public sealed class CustomHud : MonoBehaviour\n{\n    public CustomHud(IntPtr ptr) : base(ptr) { }\n    private void Update() { }\n}"),
+
+        Create(
             RuleIds.Sptil011MissingInvokeBaseConstructor,
+            "ClassInjection",
             "Managed Il2CppObjectBase constructor allocates via DerivedConstructorPointer<T>() without calling ClassInjector.InvokeBaseConstructor.",
             DiagnosticSeverity.Warning,
-            DiagnosticCertainty.ConfirmedTrap),
-        [RuleIds.Sptil012UnsupportedIl2CppExportSignature] = new(
+            DiagnosticCertainty.ConfirmedTrap,
+            "Call ClassInjector.InvokeBaseConstructor(this, ...) after ClassInjector.DerivedConstructorBody(this) so native base fields initialize.",
+            "public CustomController() : base(ClassInjector.DerivedConstructorPointer<CustomController>())\n{\n    ClassInjector.DerivedConstructorBody(this);\n}",
+            "public CustomController() : base(ClassInjector.DerivedConstructorPointer<CustomController>())\n{\n    ClassInjector.DerivedConstructorBody(this);\n    ClassInjector.InvokeBaseConstructor(this);\n}"),
+
+        Create(
             RuleIds.Sptil012UnsupportedIl2CppExportSignature,
+            "ClassInjection",
             "Injected Il2CppObjectBase instance member uses unsupported IL2CPP-export signature without [HideFromIl2Cpp].",
             DiagnosticSeverity.Error,
-            DiagnosticCertainty.ConfirmedTrap),
-        [RuleIds.Sptil013InvalidIl2CppCastOrPattern] = new(
+            DiagnosticCertainty.ConfirmedTrap,
+            "Add [HideFromIl2Cpp] to managed-only members using generics, Task, Span<T>, or managed delegates/collections on Il2CppObjectBase subclasses.",
+            "public sealed class CustomHud : MonoBehaviour\n{\n    public CustomHud(IntPtr p) : base(p) { }\n    public Task RefreshAsync(List<string> ids) => Task.CompletedTask;\n}",
+            "public sealed class CustomHud : MonoBehaviour\n{\n    public CustomHud(IntPtr p) : base(p) { }\n    [HideFromIl2Cpp]\n    public Task RefreshAsync(List<string> ids) => Task.CompletedTask;\n}"),
+
+        Create(
             RuleIds.Sptil013InvalidIl2CppCastOrPattern,
+            "TypeBoundary",
             "C# 'is', 'as', or pattern match silently fails across IL2CPP generic, array, boxed-value, or unimplemented-interface boundaries.",
             DiagnosticSeverity.Error,
-            DiagnosticCertainty.ConfirmedTrap),
-        [RuleIds.Sptil014AddDisposableDelegateBinding] = new(
+            DiagnosticCertainty.ConfirmedTrap,
+            "Use .TryCast<T>() / .Cast<T>() for IL2CPP generic, array, or unimplemented-interface casts, and .Unbox<T>() for boxed value types.",
+            "if (il2cppObj is Il2CppSystem.Collections.Generic.List<Item> list) { }",
+            "if (il2cppObj.TryCast<Il2CppSystem.Collections.Generic.List<Item>>() is { } list) { }"),
+
+        Create(
             RuleIds.Sptil014AddDisposableDelegateBinding,
+            "RuntimeFootgun",
             "Generic AddDisposable<T>(T) binds a managed delegate instead of AddDisposable(Il2CppSystem.Action).",
             DiagnosticSeverity.Warning,
-            DiagnosticCertainty.ConfirmedTrap),
-        [RuleIds.Sptil015UnclonedValueTypeMutation] = new(
+            DiagnosticCertainty.ConfirmedTrap,
+            "Cast or convert the cleanup callback to Il2CppSystem.Action so AddDisposable(Il2CppSystem.Action) executes on UI disposal.",
+            "UI.AddDisposable(() => Unsubscribe());",
+            "UI.AddDisposable((Il2CppSystem.Action)(() => Unsubscribe()));"),
+
+        Create(
             RuleIds.Sptil015UnclonedValueTypeMutation,
+            "RuntimeFootgun",
             "Copied non-blittable IL2CPP struct wrapper is mutated without calling .Clone().",
             DiagnosticSeverity.Warning,
-            DiagnosticCertainty.ConfirmedTrap),
-        [RuleIds.Sptil016NativeJsonPlainField] = new(
+            DiagnosticCertainty.ConfirmedTrap,
+            "Call .Clone() before mutating a copied non-blittable Il2CppSystem.ValueType wrapper to allocate an independent native box.",
+            "var nextId = baseMongoId;\nnextId._counter++;",
+            "var nextId = baseMongoId.Clone();\nnextId._counter++;"),
+
+        Create(
             RuleIds.Sptil016NativeJsonPlainField,
+            "Serialization",
             "Managed subclass of EFT native-Newtonsoft model declares plain C# field or auto-property instead of Il2Cpp*Field.",
             DiagnosticSeverity.Warning,
-            DiagnosticCertainty.ConfirmedTrap),
-        [RuleIds.Sptil017NonPointerBaseConstructor] = new(
+            DiagnosticCertainty.ConfirmedTrap,
+            "Declare serialized fields on injected EFT native-Newtonsoft models using Il2CppStringField, Il2CppValueField<T>, or Il2CppReferenceField<T>.",
+            "public sealed class ConditionCustom : Condition\n{\n    public ConditionCustom(IntPtr p) : base(p) { }\n    public string targetId = \"\";\n}",
+            "public sealed class ConditionCustom : Condition\n{\n    public ConditionCustom(IntPtr p) : base(p) { }\n    public Il2CppStringField targetId;\n}"),
+
+        Create(
             RuleIds.Sptil017NonPointerBaseConstructor,
+            "ClassInjection",
             "Non-abstract managed Il2CppObjectBase constructor chains directly to a non-IntPtr base constructor instead of ClassInjector.DerivedConstructorPointer<T>().",
             DiagnosticSeverity.Error,
-            DiagnosticCertainty.ConfirmedTrap),
-        [RuleIds.SharedNativeBody] = new(
+            DiagnosticCertainty.ConfirmedTrap,
+            "Chain managed constructors to : base(ClassInjector.DerivedConstructorPointer<T>()) and call ClassInjector.DerivedConstructorBody(this).",
+            "public CustomPayload() : base() { }",
+            "public CustomPayload() : base(ClassInjector.DerivedConstructorPointer<CustomPayload>())\n{\n    ClassInjector.DerivedConstructorBody(this);\n    ClassInjector.InvokeBaseConstructor(this);\n}"),
+
+        Create(
             RuleIds.SharedNativeBody,
+            "Patching",
             "Target method shares its native COMDAT/folded RVA with other IL2CPP methods.",
             DiagnosticSeverity.Warning,
-            DiagnosticCertainty.ConfirmedTrap),
-        [RuleIds.MissingTarget] = new(
+            DiagnosticCertainty.ConfirmedTrap,
+            "Patch a caller or callee that owns an unshared native RVA in MethodAddressToToken.db.",
+            "protected override MethodBase GetTargetMethod() =>\n    AccessTools.Method(typeof(FoldedHelper), nameof(FoldedHelper.IsActive));",
+            "protected override MethodBase GetTargetMethod() =>\n    AccessTools.Method(typeof(RaidController), nameof(RaidController.TickActiveState));"),
+
+        Create(
             RuleIds.MissingTarget,
+            "Patching",
             "Static patch target type or method could not be found in SPT 5.0 assemblies.",
             DiagnosticSeverity.Error,
-            DiagnosticCertainty.ConfirmedTrap),
-        [RuleIds.UnresolvedDynamicTarget] = new(
+            DiagnosticCertainty.ConfirmedTrap,
+            "Update GetTargetMethod() or [HarmonyPatch] to the renamed or relocated SPT 5.0 target type and method signature.",
+            "[HarmonyPatch(typeof(LocalGame), \"smethod_8\")]",
+            "[HarmonyPatch(typeof(LocalGame), nameof(LocalGame.ModifyBossWaveSettings))]"),
+
+        Create(
             RuleIds.UnresolvedDynamicTarget,
+            "Patching",
             "Dynamic GetTargetMethod() body cannot be resolved statically; manual runtime check advised.",
             DiagnosticSeverity.Info,
-            DiagnosticCertainty.ManualCheck),
-        [RuleIds.CiDegradedMode] = new(
+            DiagnosticCertainty.ManualCheck,
+            "Verify dynamic GetTargetMethod() registration and [Warning:Il2CppInterop] notices in BepInEx/LogOutput.log at startup.",
+            "protected override MethodBase GetTargetMethod() =>\n    CustomRuntimeFinder.FindByConfig(PluginConfig.TargetName.Value);",
+            "protected override MethodBase GetTargetMethod() =>\n    AccessTools.Method(typeof(Player), nameof(Player.Init));"),
+
+        Create(
             RuleIds.CiDegradedMode,
+            "Environment",
             "Optional SPT 5.0 binary artifacts were omitted; checks requiring missing artifacts were skipped.",
             DiagnosticSeverity.Info,
-            DiagnosticCertainty.ManualCheck),
-        [RuleIds.MovedAssembly] = new(
+            DiagnosticCertainty.ManualCheck,
+            "Pass --spt5-dir <SPT5.0 root> locally to enable full target, signature, [InlinedInto], .pdata, and shared-RVA checks.",
+            "spt-il2cpp-doctor check-patches ./MyMod.dll",
+            "spt-il2cpp-doctor check-patches ./MyMod.dll --spt5-dir D:\\SPT5.0"),
+
+        Create(
             RuleIds.MovedAssembly,
+            "ApiDiff",
             "Referenced EFT type moved out of Assembly-CSharp into a split SPT 5.0 assembly.",
             DiagnosticSeverity.Warning,
-            DiagnosticCertainty.ApiDiffHandoff),
-        [RuleIds.MissingType] = new(
+            DiagnosticCertainty.ApiDiffHandoff,
+            "Reference the split SPT 5.0 assembly via EscapeFromTushonka.GameLibs (1.3.5.1+) on net10.0 and recompile.",
+            "<Reference Include=\"Assembly-CSharp\">\n  <HintPath>..\\EscapeFromTarkov_Data\\Managed\\Assembly-CSharp.dll</HintPath>\n</Reference>",
+            "<PackageReference Include=\"EscapeFromTushonka.GameLibs\" Version=\"1.3.5.1-*\" PrivateAssets=\"all\" />"),
+
+        Create(
             RuleIds.MissingType,
+            "ApiDiff",
             "Referenced EFT or Unity type no longer exists in SPT 5.0 assemblies.",
             DiagnosticSeverity.Error,
-            DiagnosticCertainty.ApiDiffHandoff),
-        [RuleIds.MissingMember] = new(
+            DiagnosticCertainty.ApiDiffHandoff,
+            "Migrate references from removed EFT 0.16.9 / Unity 2022 types to their EFT 1.3.5.1 / Unity 6 counterparts.",
+            "using LegacyHelper = OldRemoved41Type;",
+            "// Replace with the EFT 1.3.5.1 / Unity 6 equivalent from EscapeFromTushonka.GameLibs"),
+
+        Create(
             RuleIds.MissingMember,
+            "ApiDiff",
             "Referenced method, field, or property no longer exists on the SPT 5.0 target type.",
             DiagnosticSeverity.Error,
-            DiagnosticCertainty.ApiDiffHandoff),
-        [RuleIds.LegacyFramework] = new(
+            DiagnosticCertainty.ApiDiffHandoff,
+            "Update member calls and accesses to match the EFT 1.3.5.1 / Unity 6 signature (use map-symbols for numbered method_N targets).",
+            "rigidbody.velocity = Vector3.zero;",
+            "rigidbody.linearVelocity = Vector3.zero;"),
+
+        Create(
             RuleIds.LegacyFramework,
+            "ApiDiff",
             "Assembly references legacy SPT 4.1 / BepInEx 5 Mono packages or server-only SPTarkov assemblies.",
             DiagnosticSeverity.Error,
-            DiagnosticCertainty.ApiDiffHandoff),
-        [RuleIds.TargetFrameworkMismatch] = new(
+            DiagnosticCertainty.ApiDiffHandoff,
+            "Replace legacy SPT 4.1 / BepInEx 5 Mono references with SPTushonka.Modules and BepInEx.Unity.IL2CPP from nuget.sp-tushonka.com.",
+            "<Reference Include=\"spt-reflection\" />\n<PackageReference Include=\"BepInEx.Core\" Version=\"5.*\" />",
+            "<PackageReference Include=\"SPTushonka.Modules\" Version=\"5.0.0-pre.*\" />\n<PackageReference Include=\"BepInEx.Unity.IL2CPP\" Version=\"6.0.0-be.*\" />"),
+
+        Create(
             RuleIds.TargetFrameworkMismatch,
+            "Manifest",
             "Project TargetFramework must be net10.0 for SPT 5.0 CoreCLR 10.",
             DiagnosticSeverity.Error,
-            DiagnosticCertainty.ConfirmedTrap),
-        [RuleIds.NuGetSourceMapping] = new(
+            DiagnosticCertainty.ConfirmedTrap,
+            "Set <TargetFramework>net10.0</TargetFramework> in your .csproj or imported Build.props.",
+            "<TargetFramework>netstandard2.1</TargetFramework>",
+            "<TargetFramework>net10.0</TargetFramework>"),
+
+        Create(
             RuleIds.NuGetSourceMapping,
+            "Manifest",
             "nuget.config must map SPT 5.0 packages exclusively to nuget.sp-tushonka.com via packageSourceMapping.",
             DiagnosticSeverity.Warning,
-            DiagnosticCertainty.ConfirmedTrap),
-        [RuleIds.ServerPackageTrap] = new(
+            DiagnosticCertainty.ConfirmedTrap,
+            "Add nuget.config mapping BepInEx.*, Il2CppInterop.*, UnityEngine.Modules.IL2CPP, EscapeFromTushonka.*, and SPTushonka.* exclusively to nuget.sp-tushonka.com.",
+            "<packageSources>\n  <add key=\"BepInEx\" value=\"https://nuget.bepinex.dev/v3/index.json\" />\n</packageSources>",
+            "<packageSourceMapping>\n  <packageSource key=\"SP-Tushonka\">\n    <package pattern=\"BepInEx.*\" />\n    <package pattern=\"Il2CppInterop.*\" />\n    <package pattern=\"UnityEngine.Modules.IL2CPP\" />\n    <package pattern=\"EscapeFromTushonka.*\" />\n    <package pattern=\"SPTushonka.*\" />\n  </packageSource>\n</packageSourceMapping>"),
+
+        Create(
             RuleIds.ServerPackageTrap,
+            "Manifest",
             "Client mod references server-only SPTushonka.Reflection NuGet package instead of SPTushonka.Modules.",
             DiagnosticSeverity.Error,
-            DiagnosticCertainty.ConfirmedTrap),
-        [RuleIds.PrePatchVersionGate] = new(
+            DiagnosticCertainty.ConfirmedTrap,
+            "Replace server-only SPTushonka.Reflection (from nuget.org) or SPTarkov.* packages with client SPTushonka.Modules from nuget.sp-tushonka.com.",
+            "<PackageReference Include=\"SPTushonka.Reflection\" Version=\"5.0.0-pre.*\" />",
+            "<PackageReference Include=\"SPTushonka.Modules\" Version=\"5.0.0-pre.*\" />"),
+
+        Create(
             RuleIds.PrePatchVersionGate,
+            "Manifest",
             "SPTushonka package dependency version breaches SPTushonka.PrePatch Major.Minor startup gate.",
             DiagnosticSeverity.Error,
-            DiagnosticCertainty.ConfirmedTrap),
-        [RuleIds.LegacySptGuid] = new(
+            DiagnosticCertainty.ConfirmedTrap,
+            "Constrain SPTushonka.* PackageReference versions to SPT 5.0 Major.Minor (e.g. \"5.0.0-pre.*\" or \"[5.0.0, 5.1.0)\").",
+            "<PackageReference Include=\"SPTushonka.Modules\" Version=\"*\" />",
+            "<PackageReference Include=\"SPTushonka.Modules\" Version=\"5.0.0-pre.*\" />"),
+
+        Create(
             RuleIds.LegacySptGuid,
+            "Manifest",
             "Legacy com.spt.* or com.aki.* plugin GUID literal must be migrated to com.sptushonka.*.",
             DiagnosticSeverity.Warning,
-            DiagnosticCertainty.ConfirmedTrap),
-        [RuleIds.LegacySptDataPath] = new(
+            DiagnosticCertainty.ConfirmedTrap,
+            "Update legacy com.spt.* or com.aki.* plugin GUID literals to com.sptushonka.*.",
+            "[BepInDependency(\"com.spt.singleplayer\", \">=5.0.0\")]",
+            "[BepInDependency(\"com.sptushonka.singleplayer\", \">=5.0.0\")]"),
+
+        Create(
             RuleIds.LegacySptDataPath,
+            "Manifest",
             "Legacy SPT_Data or Aki_Data path literal moved to SPT_Runtime in SPT 5.0.",
             DiagnosticSeverity.Warning,
-            DiagnosticCertainty.ConfirmedTrap),
-        [RuleIds.UnbuiltProjectAssembly] = new(
+            DiagnosticCertainty.ConfirmedTrap,
+            "Replace legacy SPT_Data or Aki_Data runtime directory literals with SPT_Runtime.",
+            "var dataDir = Path.Combine(rootDir, \"SPT_Data\");",
+            "var dataDir = Path.Combine(rootDir, \"SPT_Runtime\");"),
+
+        Create(
             RuleIds.UnbuiltProjectAssembly,
+            "Environment",
             "No compiled output assembly was found on disk for project; binary checks were skipped.",
             DiagnosticSeverity.Info,
-            DiagnosticCertainty.ManualCheck),
-    };
+            DiagnosticCertainty.ManualCheck,
+            "Run dotnet build on the project (or pass the compiled .dll path) to include binary RVA, .pdata, and API diff checks.",
+            "spt-il2cpp-doctor scan ./MyMod.csproj --spt5-dir D:\\SPT5.0",
+            "dotnet build ./MyMod.csproj -c Release\nspt-il2cpp-doctor scan ./MyMod.csproj --spt5-dir D:\\SPT5.0"),
+    ];
+
+    private static readonly Dictionary<string, RuleDescriptor> RulesById =
+        OrderedRules.ToDictionary(static r => r.Id, StringComparer.OrdinalIgnoreCase);
+
+    public static IReadOnlyList<RuleDescriptor> All => OrderedRules;
+
+    public static bool TryGet(string? ruleId, [NotNullWhen(true)] out RuleDescriptor? descriptor)
+    {
+        if (string.IsNullOrWhiteSpace(ruleId))
+        {
+            descriptor = null;
+            return false;
+        }
+
+        return RulesById.TryGetValue(ruleId.Trim(), out descriptor);
+    }
 
     public static RuleDescriptor GetOrCreate(string ruleId, DiagnosticSeverity severity, DiagnosticCertainty certainty)
     {
-        if (Rules.TryGetValue(ruleId, out var existing))
+        if (RulesById.TryGetValue(ruleId, out var existing))
         {
             return existing;
         }
 
-        return new RuleDescriptor(ruleId, ruleId, severity, certainty);
+        return new RuleDescriptor(
+            Id: ruleId,
+            Category: "General",
+            ShortDescription: ruleId,
+            DefaultSeverity: severity,
+            DefaultCertainty: certainty,
+            DefaultRecommendedFix: string.Empty,
+            HelpUri: null);
     }
+
+    private static RuleDescriptor Create(
+        string id,
+        string category,
+        string shortDescription,
+        DiagnosticSeverity severity,
+        DiagnosticCertainty certainty,
+        string recommendedFix,
+        string beforeSnippet,
+        string afterSnippet) =>
+        new(
+            Id: id,
+            Category: category,
+            ShortDescription: shortDescription,
+            DefaultSeverity: severity,
+            DefaultCertainty: certainty,
+            DefaultRecommendedFix: recommendedFix,
+            HelpUri: SchemaConstants.BuildRuleHelpUri(id),
+            BeforeSnippet: beforeSnippet,
+            AfterSnippet: afterSnippet);
 }

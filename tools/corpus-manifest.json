@@ -1,0 +1,425 @@
+{
+  "schemaVersion": 1,
+  "description": "Pinned SPT 5.0 and SPT 4.1 external client-mod validation corpus (multi-repo cells expanded explicitly).",
+  "entries": [
+    {
+      "id": "spt-modules-50",
+      "era": "spt50",
+      "stratum": "Tier1",
+      "repo": "SP-Tushonka/modules",
+      "gitUrl": "https://github.com/SP-Tushonka/modules.git",
+      "ref": "5.0x-dev",
+      "zeroFpGate": true,
+      "notes": "First-party SPT 5.0 client modules source & manifest zero-FP baseline.",
+      "releaseAssets": []
+    },
+    {
+      "id": "fika-plugin-50",
+      "era": "spt50",
+      "stratum": "Tier3A",
+      "repo": "project-fika/Fika-Plugin",
+      "gitUrl": "https://github.com/project-fika/Fika-Plugin.git",
+      "ref": "dev-5.0",
+      "zeroFpGate": false,
+      "notes": "Flagship multiplayer client mod port (ClassInjector, networking, differential bugfix oracle).",
+      "releaseAssets": []
+    },
+    {
+      "id": "fika-headless-50",
+      "era": "spt50",
+      "stratum": "Tier3A",
+      "repo": "project-fika/Fika-Headless",
+      "gitUrl": "https://github.com/project-fika/Fika-Headless.git",
+      "ref": "dev-5.0",
+      "zeroFpGate": false,
+      "notes": "Headless client/asset-nuker multi-project port.",
+      "releaseAssets": []
+    },
+    {
+      "id": "wtt-commonlib-50",
+      "era": "spt50",
+      "stratum": "Tier3A",
+      "repo": "WelcomeToThursday/WTT-CommonLib",
+      "gitUrl": "https://github.com/WelcomeToThursday/WTT-CommonLib.git",
+      "ref": "5.0.x-dev",
+      "zeroFpGate": false,
+      "notes": "Shared client/server mod library with custom Condition Newtonsoft models.",
+      "releaseAssets": []
+    },
+    {
+      "id": "wtt-cag-50",
+      "era": "spt50",
+      "stratum": "Tier3A",
+      "repo": "WelcomeToThursday/WTT-CAG",
+      "gitUrl": "https://github.com/WelcomeToThursday/WTT-CAG.git",
+      "ref": "5.0.x-dev",
+      "zeroFpGate": false,
+      "notes": "Multi-project client/server gear & AssetBundle port.",
+      "releaseAssets": []
+    },
+    {
+      "id": "packnstrap-50",
+      "era": "spt50",
+      "stratum": "Tier3A",
+      "repo": "WelcomeToThursday/PackNStrap",
+      "gitUrl": "https://github.com/WelcomeToThursday/PackNStrap.git",
+      "ref": "5.0.x-dev",
+      "zeroFpGate": false,
+      "notes": "Equipment/inventory slot patches with mixed client and server projects.",
+      "releaseAssets": []
+    },
+    {
+      "id": "uifixes-50",
+      "era": "spt50",
+      "stratum": "Tier3A",
+      "repo": "tyfon7/UIFixes",
+      "gitUrl": "https://github.com/tyfon7/UIFixes.git",
+      "ref": "dev5",
+      "zeroFpGate": false,
+      "notes": "Root .csproj with nested server/net/test child projects; dense UI & Harmony patching.",
+      "releaseAssets": []
+    },
+    {
+      "id": "sain-50",
+      "era": "spt50",
+      "stratum": "Tier3A",
+      "repo": "NeoMindStd/SAIN",
+      "gitUrl": "https://github.com/NeoMindStd/SAIN.git",
+      "ref": "port/spt5-48982",
+      "zeroFpGate": false,
+      "notes": "Largest AI/bot codebase; dual-version repo with unlisted SPT5/SAIN.SPT5.csproj.",
+      "releaseAssets": []
+    },
+    {
+      "id": "bigbrain-50",
+      "era": "spt50",
+      "stratum": "Tier3A",
+      "repo": "NeoMindStd/SPT-BigBrain",
+      "gitUrl": "https://github.com/NeoMindStd/SPT-BigBrain.git",
+      "ref": "port/spt5-48982",
+      "zeroFpGate": false,
+      "notes": "Dual-version repo with root 4.1 .sln/.csproj, unlisted SPT5/*.SPT5.csproj, and nested SPT5/Tests.",
+      "releaseAssets": []
+    },
+    {
+      "id": "waypoints-50",
+      "era": "spt50",
+      "stratum": "Tier3A",
+      "repo": "NeoMindStd/SPT-Waypoints",
+      "gitUrl": "https://github.com/NeoMindStd/SPT-Waypoints.git",
+      "ref": "port/spt5-48982",
+      "zeroFpGate": false,
+      "notes": "Dual-version repo with root 4.1 .sln/.csproj and unlisted SPT5/*.SPT5.csproj.",
+      "releaseAssets": []
+    },
+    {
+      "id": "questtracker-50",
+      "era": "spt50",
+      "stratum": "Tier3A",
+      "repo": "NeoMindStd/SPT-QuestTracker",
+      "gitUrl": "https://github.com/NeoMindStd/SPT-QuestTracker.git",
+      "ref": "compat/spt5-48982",
+      "zeroFpGate": false,
+      "notes": "Compact in-raid HUD/quest tracker targeting EFT 48982.",
+      "releaseAssets": []
+    },
+    {
+      "id": "tinker-50",
+      "era": "spt50",
+      "stratum": "Tier3B",
+      "repo": "925316/SPTushonka.Tinker",
+      "gitUrl": "https://github.com/925316/SPTushonka.Tinker.git",
+      "ref": "master",
+      "zeroFpGate": false,
+      "notes": "22-.csproj client/server monorepo built against local compile-time IL2CPP stubs.",
+      "releaseAssets": [
+        "https://github.com/925316/SPTushonka.Tinker/releases/download/latest/BrighterInteriors-1.0.0.zip",
+        "https://github.com/925316/SPTushonka.Tinker/releases/download/latest/GameplayTweaks-1.3.0.zip",
+        "https://github.com/925316/SPTushonka.Tinker/releases/download/latest/LootFlow-0.1.0.zip",
+        "https://github.com/925316/SPTushonka.Tinker/releases/download/latest/MapAccess-0.1.0.zip",
+        "https://github.com/925316/SPTushonka.Tinker/releases/download/latest/PresetTrader-2.0.0.zip",
+        "https://github.com/925316/SPTushonka.Tinker/releases/download/latest/PriceSync-0.1.0.zip",
+        "https://github.com/925316/SPTushonka.Tinker/releases/download/latest/QuestPass-0.1.0.zip",
+        "https://github.com/925316/SPTushonka.Tinker/releases/download/latest/QuickSell-0.2.1.zip",
+        "https://github.com/925316/SPTushonka.Tinker/releases/download/latest/SeasonFlow-0.1.0.zip",
+        "https://github.com/925316/SPTushonka.Tinker/releases/download/latest/TarWallet-0.1.0.zip"
+      ]
+    },
+    {
+      "id": "ayahitmarker-50",
+      "era": "spt50",
+      "stratum": "Tier3B",
+      "repo": "ChenRuoT/AyaHitmarker",
+      "gitUrl": "https://github.com/ChenRuoT/AyaHitmarker.git",
+      "ref": "main",
+      "zeroFpGate": false,
+      "notes": "Combat HUD & audio IL2CPP client port with compiled release archive.",
+      "releaseAssets": [
+        "https://github.com/ChenRuoT/AyaHitmarker/releases/download/v0.7.1/AyaHitmarker-v0.7.1-EFT-1.2.0.0.zip"
+      ]
+    },
+    {
+      "id": "spt-vzor-50",
+      "era": "spt50",
+      "stratum": "Tier3B",
+      "repo": "Vonbraunz/Spt-Vzor",
+      "gitUrl": "https://github.com/Vonbraunz/Spt-Vzor.git",
+      "ref": "main",
+      "zeroFpGate": false,
+      "notes": "Shaders, chams, OnGUI, and native Unity/EFT iteration.",
+      "releaseAssets": []
+    },
+    {
+      "id": "norvinskmaps-50",
+      "era": "spt50",
+      "stratum": "Tier3B",
+      "repo": "zzzzNIKOzzzz/NorvinskMaps_SPT5.0_BEM_1.3.5.1.48982",
+      "gitUrl": "https://github.com/zzzzNIKOzzzz/NorvinskMaps_SPT5.0_BEM_1.3.5.1.48982.git",
+      "ref": "SPT5.0_BEM_1.3.5.1.48982",
+      "zeroFpGate": false,
+      "notes": "Standalone net6.0 IL2CPP community port alongside net10.0 server project.",
+      "releaseAssets": [
+        "https://github.com/zzzzNIKOzzzz/NorvinskMaps_SPT5.0_BEM_1.3.5.1.48982/releases/download/NorvinskMaps_2.0.0/NorvinskMaps_2.0.0.zip"
+      ]
+    },
+    {
+      "id": "menuoverhaul-50",
+      "era": "spt50",
+      "stratum": "Tier3B",
+      "repo": "zzzzNIKOzzzz/MenuOverhaul_SPT5.0_BEM_1.3.5.1.48982",
+      "gitUrl": "https://github.com/zzzzNIKOzzzz/MenuOverhaul_SPT5.0_BEM_1.3.5.1.48982.git",
+      "ref": "main",
+      "zeroFpGate": false,
+      "notes": "Standalone net6.0 IL2CPP community port validating TARGET_FRAMEWORK_MISMATCH preservation.",
+      "releaseAssets": [
+        "https://github.com/zzzzNIKOzzzz/MenuOverhaul_SPT5.0_BEM_1.3.5.1.48982/releases/download/MenuOverhaul_2.0.0/MenuOverhaul_2.0.0.zip"
+      ]
+    },
+    {
+      "id": "impactcue-50",
+      "era": "spt50",
+      "stratum": "Tier3C",
+      "repo": "ImRaven83/ImpactCue-UI-MOD5.0",
+      "gitUrl": "https://github.com/ImRaven83/ImpactCue-UI-MOD5.0.git",
+      "ref": "claude/spt-5-0-port-dotebs",
+      "zeroFpGate": false,
+      "notes": "LLM-ported SPT 5.0 HUD mod branch.",
+      "releaseAssets": []
+    },
+    {
+      "id": "manimal-ammo-50",
+      "era": "spt50",
+      "stratum": "Tier3C",
+      "repo": "ImRaven83/ManimalAmmoLoadingAnimations-5.0",
+      "gitUrl": "https://github.com/ImRaven83/ManimalAmmoLoadingAnimations-5.0.git",
+      "ref": "claude/wonderful-archimedes-j3lya1",
+      "zeroFpGate": false,
+      "notes": "LLM-ported SPT 5.0 animation mod branch.",
+      "releaseAssets": []
+    },
+    {
+      "id": "dynamicmaps-llm-50",
+      "era": "spt50",
+      "stratum": "Tier3C",
+      "repo": "ImRaven83/SPT-DynamicMaps-5.0.0",
+      "gitUrl": "https://github.com/ImRaven83/SPT-DynamicMaps-5.0.0.git",
+      "ref": "claude/clever-ride-3zaa98",
+      "zeroFpGate": false,
+      "notes": "LLM-ported SPT 5.0 DynamicMaps branch.",
+      "releaseAssets": []
+    },
+    {
+      "id": "spt-modules-41",
+      "era": "spt41",
+      "stratum": "Matched41Pair",
+      "repo": "SP-Tushonka/modules",
+      "gitUrl": "https://github.com/SP-Tushonka/modules.git",
+      "ref": "4.1x-dev",
+      "zeroFpGate": false,
+      "notes": "Matched 4.1 first-party SPT client modules baseline.",
+      "releaseAssets": []
+    },
+    {
+      "id": "wtt-commonlib-41",
+      "era": "spt41",
+      "stratum": "Matched41Pair",
+      "repo": "WelcomeToThursday/WTT-CommonLib",
+      "gitUrl": "https://github.com/WelcomeToThursday/WTT-CommonLib.git",
+      "ref": "4.1.x-dev",
+      "zeroFpGate": false,
+      "notes": "Matched 4.1 WTT-CommonLib source + compiled v3.0.8 release DLL.",
+      "releaseAssets": [
+        "https://github.com/WelcomeToThursday/WTT-CommonLib/releases/download/v3.0.8/WTT-CommonLib-v3.0.8.zip"
+      ]
+    },
+    {
+      "id": "uifixes-41",
+      "era": "spt41",
+      "stratum": "Matched41Pair",
+      "repo": "tyfon7/UIFixes",
+      "gitUrl": "https://github.com/tyfon7/UIFixes.git",
+      "ref": "main",
+      "zeroFpGate": false,
+      "notes": "Matched 4.1 UIFixes source + compiled v6.0.4 release DLL.",
+      "releaseAssets": [
+        "https://github.com/tyfon7/UIFixes/releases/download/v6.0.4/Tyfon-UIFixes-6.0.4.zip"
+      ]
+    },
+    {
+      "id": "sain-41",
+      "era": "spt41",
+      "stratum": "Matched41Pair",
+      "repo": "Solarint/SAIN",
+      "gitUrl": "https://github.com/Solarint/SAIN.git",
+      "ref": "4.1.0",
+      "zeroFpGate": false,
+      "notes": "Matched 4.1 SAIN source + compiled v4.1.3 release DLL.",
+      "releaseAssets": [
+        "https://github.com/Solarint/SAIN/releases/download/v4.1.3/SAIN-4.1.3.zip"
+      ]
+    },
+    {
+      "id": "bigbrain-41",
+      "era": "spt41",
+      "stratum": "Matched41Pair",
+      "repo": "DrakiaXYZ/SPT-BigBrain",
+      "gitUrl": "https://github.com/DrakiaXYZ/SPT-BigBrain.git",
+      "ref": "master",
+      "zeroFpGate": false,
+      "notes": "Matched 4.1 BigBrain source + compiled 1.5.0 release DLL.",
+      "releaseAssets": [
+        "https://github.com/DrakiaXYZ/SPT-BigBrain/releases/download/1.5.0/DrakiaXYZ-BigBrain-1.5.0.7z"
+      ]
+    },
+    {
+      "id": "waypoints-41",
+      "era": "spt41",
+      "stratum": "Matched41Pair",
+      "repo": "DrakiaXYZ/SPT-Waypoints",
+      "gitUrl": "https://github.com/DrakiaXYZ/SPT-Waypoints.git",
+      "ref": "master",
+      "zeroFpGate": false,
+      "notes": "Matched 4.1 Waypoints source + compiled 1.9.0 release DLL.",
+      "releaseAssets": [
+        "https://github.com/DrakiaXYZ/SPT-Waypoints/releases/download/1.9.0/DrakiaXYZ-Waypoints-1.9.0.7z"
+      ]
+    },
+    {
+      "id": "questingbots-41",
+      "era": "spt41",
+      "stratum": "Archetype41",
+      "repo": "dwesterwick/SPTQuestingBots",
+      "gitUrl": "https://github.com/dwesterwick/SPTQuestingBots.git",
+      "ref": "master",
+      "zeroFpGate": false,
+      "notes": "Bot AI & conditional Fika sync multi-project 4.1 mod.",
+      "releaseAssets": [
+        "https://github.com/dwesterwick/SPTQuestingBots/releases/download/1.2.0/QuestingBots-1.2.0.7z",
+        "https://github.com/dwesterwick/SPTQuestingBots/releases/download/1.2.0/QuestingBotsFikaSync-1.2.0.7z"
+      ]
+    },
+    {
+      "id": "dynamicmaps-41",
+      "era": "spt41",
+      "stratum": "Archetype41",
+      "repo": "acidphantasm/SPT-DynamicMaps",
+      "gitUrl": "https://github.com/acidphantasm/SPT-DynamicMaps.git",
+      "ref": "main",
+      "zeroFpGate": false,
+      "notes": "Heavy Unity UI & map markers 4.1 mod.",
+      "releaseAssets": [
+        "https://github.com/acidphantasm/SPT-DynamicMaps/releases/download/1.3.1/DynamicMaps-1.3.1.zip"
+      ]
+    },
+    {
+      "id": "realisticnvg-41",
+      "era": "spt41",
+      "stratum": "Archetype41",
+      "repo": "Borkel/RealisticNVG-client-2",
+      "gitUrl": "https://github.com/Borkel/RealisticNVG-client-2.git",
+      "ref": "4.1-new-shader",
+      "zeroFpGate": false,
+      "notes": "Post-processing shaders & Unity 6 API drift 4.1 mod.",
+      "releaseAssets": [
+        "https://github.com/Borkel/RealisticNVG-client-2/releases/download/3.0.4/BRNVG-3.0.4-SPT4.1.zip"
+      ]
+    },
+    {
+      "id": "skillsextended-41",
+      "era": "spt41",
+      "stratum": "Archetype41",
+      "repo": "CJ-SPT/Skills-Extended",
+      "gitUrl": "https://github.com/CJ-SPT/Skills-Extended.git",
+      "ref": "4.1.x-dev",
+      "zeroFpGate": false,
+      "notes": "16-project RPG skills solution + Fika split build.",
+      "releaseAssets": [
+        "https://github.com/CJ-SPT/Skills-Extended/releases/download/V3.1.4/SkillsExtended-3.1.4-Release.zip",
+        "https://github.com/CJ-SPT/Skills-Extended/releases/download/V3.1.4/SkillsExtendedFika-1.2.5-Release.zip"
+      ]
+    },
+    {
+      "id": "enginefixes-41",
+      "era": "spt41",
+      "stratum": "Archetype41",
+      "repo": "odt1/SPT-EngineFixes",
+      "gitUrl": "https://github.com/odt1/SPT-EngineFixes.git",
+      "ref": "main",
+      "zeroFpGate": false,
+      "notes": "Low-level UnityPlayer/Mono patches & Harmony transpilers.",
+      "releaseAssets": [
+        "https://github.com/odt1/SPT-EngineFixes/releases/download/0.26.1/ODT-EngineFixes-0.26.1.zip"
+      ]
+    },
+    {
+      "id": "morecheckmarks-41",
+      "era": "spt41",
+      "stratum": "Archetype41",
+      "repo": "TommySoucy/MoreCheckmarks",
+      "gitUrl": "https://github.com/TommySoucy/MoreCheckmarks.git",
+      "ref": "main",
+      "zeroFpGate": false,
+      "notes": "Classic Harmony item/quest UI QoL mod.",
+      "releaseAssets": [
+        "https://github.com/TommySoucy/MoreCheckmarks/releases/download/v2.2.0/MoreCheckmarks-v2.2.0.7z"
+      ]
+    },
+    {
+      "id": "smoker-41",
+      "era": "spt41",
+      "stratum": "Archetype41",
+      "repo": "JoelHauser/Smoker",
+      "gitUrl": "https://github.com/JoelHauser/Smoker.git",
+      "ref": "main",
+      "zeroFpGate": false,
+      "notes": "First-person animations, bundles, & Fika compat 4.1 mod.",
+      "releaseAssets": [
+        "https://github.com/JoelHauser/Smoker/releases/download/v1.0.3/Smoker-1.0.3.zip"
+      ]
+    },
+    {
+      "id": "tasklistfixes-41",
+      "era": "spt41",
+      "stratum": "Archetype41",
+      "repo": "DrakiaXYZ/SPT-TaskListFixes",
+      "gitUrl": "https://github.com/DrakiaXYZ/SPT-TaskListFixes.git",
+      "ref": "master",
+      "zeroFpGate": false,
+      "notes": "Small QoL plugin baseline (10 .cs files).",
+      "releaseAssets": [
+        "https://github.com/DrakiaXYZ/SPT-TaskListFixes/releases/download/1.8.0/DrakiaXYZ-TaskListFixes-1.8.0.7z"
+      ]
+    },
+    {
+      "id": "lacywaypvetweaks-41",
+      "era": "spt41",
+      "stratum": "Archetype41",
+      "repo": "Lacyway/LacywayPvETweaks",
+      "gitUrl": "https://github.com/Lacyway/LacywayPvETweaks.git",
+      "ref": "master",
+      "zeroFpGate": false,
+      "notes": "Tiny 2-file dedicated SPT 4.1 server-only mod (Sdk.Web + SPTarkov.Server.Core); verifies zero false positives on pure server repos.",
+      "releaseAssets": []
+    }
+  ]
+}

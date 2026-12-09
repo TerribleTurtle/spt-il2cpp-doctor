@@ -1,0 +1,997 @@
+using System.Text;
+using System.Text.Json;
+using SptIl2CppDoctor.Cli;
+using SptIl2CppDoctor.Core.Models;
+using SptIl2CppDoctor.Core.Tests.TestHelpers;
+using Xunit;
+
+namespace SptIl2CppDoctor.Core.Tests;
+
+public sealed class CliOptionsAndSlicingTests
+{
+    [Fact]
+    public void CliOptionsParser_TopicHelp_Version_FormatInference_AndUnsupportedFlagValidation_AreDeterministic()
+    {
+        // 1. Overview help and per-command topic --help
+        foreach (var topic in new[] { "scan", "check-project", "check-patches", "diff-api", "map-symbols", "explain" })
+        {
+            using var outHelpFlag = new StringWriter();
+            using var errHelpFlag = new StringWriter();
+            var exitFlag = CliRunner.Run([topic, "--help"], outHelpFlag, errHelpFlag, getEnvironmentVariable: static _ => null);
+            Assert.Equal(0, exitFlag);
+            Assert.Empty(errHelpFlag.ToString());
+            Assert.Contains(topic, outHelpFlag.ToString(), StringComparison.Ordinal);
+            Assert.Contains("Exit codes:", outHelpFlag.ToString(), StringComparison.Ordinal);
+
+            using var outHelpCmd = new StringWriter();
+            using var errHelpCmd = new StringWriter();
+            var exitCmd = CliRunner.Run(["help", topic], outHelpCmd, errHelpCmd, getEnvironmentVariable: static _ => null);
+            Assert.Equal(0, exitCmd);
+            Assert.Empty(errHelpCmd.ToString());
+            Assert.Equal(outHelpFlag.ToString(), outHelpCmd.ToString());
+        }
+
+        // 2. --version outputs tool version cleanly and rejects extra tokens
+        using (var outVer = new StringWriter())
+        using (var errVer = new StringWriter())
+        {
+            Assert.Equal(0, CliRunner.Run(["--version"], outVer, errVer, getEnvironmentVariable: static _ => null));
+            Assert.Equal(DoctorReport.CurrentToolVersion, outVer.ToString().Trim());
+        }
+
+        using (var outVerBad = new StringWriter())
+        using (var errVerBad = new StringWriter())
+        {
+            Assert.Equal(2, CliRunner.Run(["--version", "extra"], outVerBad, errVerBad, getEnvironmentVariable: static _ => null));
+            Assert.NotEmpty(errVerBad.ToString());
+        }
+
+        // 3. Format auto-inference from -o extension when --format is omitted
+        var parsedMd = CliOptionsParser.Parse(["scan", "./MyMod.csproj", "-o", "report.md"], static _ => null);
+        var analyzeMd = Assert.IsType<AnalyzeCliCommand>(parsedMd);
+        Assert.Equal(ReportFormat.Markdown, analyzeMd.Format);
+
+        var parsedJson = CliOptionsParser.Parse(["scan", "./MyMod.csproj", "--out=report.json"], static _ => null);
+        var analyzeJson = Assert.IsType<AnalyzeCliCommand>(parsedJson);
+        Assert.Equal(ReportFormat.Json, analyzeJson.Format);
+
+        var parsedSarif = CliOptionsParser.Parse(["check-project", "./MyMod.csproj", "-o", "report.sarif"], static _ => null);
+        var analyzeSarif = Assert.IsType<AnalyzeCliCommand>(parsedSarif);
+        Assert.Equal(ReportFormat.Sarif, analyzeSarif.Format);
+
+        // Explicit --format always overrides -o file extension
+        var parsedOverride = CliOptionsParser.Parse(["scan", "./MyMod.csproj", "-o", "report.md", "--format", "json"], static _ => null);
+        var analyzeOverride = Assert.IsType<AnalyzeCliCommand>(parsedOverride);
+        Assert.Equal(ReportFormat.Json, analyzeOverride.Format);
+
+        // 4. Reject unsupported flags & invalid values loudly (exit 2)
+        string[][] invalidInvocations =
+        [
+            ["scan", "./Mod.csproj", "--limit", "-1"],
+            ["scan", "./Mod.csproj", "--limit", "abc"],
+            ["scan", "./Mod.csproj", "--certainty", "BogusTier"],
+            ["scan", "./Mod.csproj", "--rule", "NOT_A_REAL_RULE"],
+            ["scan", "./Mod.csproj", "--spt4-dir", "C:\\spt4"],
+            ["map-symbols", "EFT.LocalGame.smethod_8", "--spt4-dir", "C:\\a", "--spt5-dir", "C:\\b", "--certainty", "ConfirmedTrap"],
+            ["map-symbols", "EFT.LocalGame.smethod_8", "--spt4-dir", "C:\\a", "--spt5-dir", "C:\\b", "--rule", "SPTIL008"],
+            ["map-symbols", "EFT.LocalGame.smethod_8", "--spt4-dir", "C:\\a", "--spt5-dir", "C:\\b", "--limit", "5"],
+            ["map-symbols", "EFT.LocalGame.smethod_8", "--spt4-dir", "C:\\a", "--spt5-dir", "C:\\b", "--sarif", "out.sarif"],
+            ["map-symbols", "EFT.LocalGame.smethod_8", "--spt4-dir", "C:\\a", "--spt5-dir", "C:\\b", "--full"],
+            ["map-symbols", "EFT.LocalGame.smethod_8", "--spt4-dir", "C:\\a", "--spt5-dir", "C:\\b", "--format", "markdown"],
+            ["explain", "--spt5-dir", "C:\\spt5"],
+            ["explain", "--certainty", "ConfirmedTrap"],
+            ["explain", "--limit", "1"],
+            ["explain", "--sarif", "out.sarif"],
+            ["explain", "--fail-on", "error"],
+            ["explain", "--format", "sarif"],
+            ["help", "unknown-topic"],
+        ];
+
+        foreach (var badArgs in invalidInvocations)
+        {
+            using var stdout = new StringWriter();
+            using var stderr = new StringWriter();
+            var code = CliRunner.Run(badArgs, stdout, stderr, getEnvironmentVariable: static _ => null);
+            Assert.True(code == 2, $"Expected exit 2 for [{string.Join(' ', badArgs)}], got {code}.");
+            Assert.Empty(stdout.ToString());
+            Assert.NotEmpty(stderr.ToString());
+        }
+    }
+
+    [Fact]
+    public void HermeticEnvironmentFallback_ResolvesSpt5DirAndSpt4Dir_OverridesViaFlags_AndNeverBreaksScanWhenSpt4DirIsSet()
+    {
+        var tempRoot = Path.Combine(Path.GetTempPath(), $"spt_wave8_env_{Guid.NewGuid():N}");
+        try
+        {
+            var spt4Dir = Path.Combine(tempRoot, "spt4");
+            var spt5Dir = Path.Combine(tempRoot, "spt5");
+            var spt5Interop = Path.Combine(spt5Dir, "BepInEx", "interop");
+            var overrideSpt5Dir = Path.Combine(tempRoot, "spt5_override");
+            var overrideSpt5Interop = Path.Combine(overrideSpt5Dir, "BepInEx", "interop");
+            var modDir = Path.Combine(tempRoot, "mod");
+            Directory.CreateDirectory(spt4Dir);
+            Directory.CreateDirectory(spt5Interop);
+            Directory.CreateDirectory(overrideSpt5Interop);
+            Directory.CreateDirectory(modDir);
+
+            SyntheticAssemblyCompiler.WriteAssembly(
+                spt4Dir,
+                "Assembly-CSharp",
+                """
+                namespace EFT
+                {
+                    public class LocalGame
+                    {
+                        public void StartRaid() { }
+                        public void method_1(int x) { }
+                        public void EndRaid() { }
+                    }
+                }
+                """);
+
+            var spt5Bytes = SyntheticAssemblyCompiler.CompileToBytes(
+                "Assembly-CSharp",
+                """
+                using System;
+                namespace EFT
+                {
+                    public class LocalGame
+                    {
+                        private static readonly IntPtr NativeMethodInfoPtr_Stub = new IntPtr(1);
+                        public void StartRaid() { _ = NativeMethodInfoPtr_Stub; }
+                        public void TickRaidTimer(int x) { _ = NativeMethodInfoPtr_Stub; }
+                        public void EndRaid() { _ = NativeMethodInfoPtr_Stub; }
+                    }
+                }
+                """);
+            File.WriteAllBytes(Path.Combine(spt5Interop, "Assembly-CSharp.dll"), spt5Bytes);
+            File.WriteAllBytes(Path.Combine(overrideSpt5Interop, "Assembly-CSharp.dll"), spt5Bytes);
+
+            var modDll = SyntheticAssemblyCompiler.WriteAssembly(
+                modDir,
+                "CleanMod",
+                "namespace CleanMod { public sealed class Ok { public int Run() => 1; } }");
+
+            var bothEnv = new Dictionary<string, string?>(StringComparer.OrdinalIgnoreCase)
+            {
+                ["SPT4_DIR"] = spt4Dir,
+                ["SPT5_DIR"] = spt5Dir,
+            };
+            Func<string, string?> getBothEnv = key => bothEnv.GetValueOrDefault(key);
+
+            // 1. diff-api succeeds without --spt5-dir when SPT5_DIR is provided via hermetic delegate, EVEN with SPT4_DIR also set!
+            using (var stdout = new StringWriter())
+            using (var stderr = new StringWriter())
+            {
+                var exit = CliRunner.Run(["diff-api", modDll, "--format", "json"], stdout, stderr, getBothEnv);
+                Assert.Equal(0, exit);
+                Assert.Empty(stderr.ToString());
+                using var doc = JsonDocument.Parse(stdout.ToString());
+                Assert.True(doc.RootElement.GetProperty("capabilities").GetProperty("interopAssembliesLoaded").GetBoolean());
+            }
+
+            // 2. scan, check-patches, and explain do NOT fail with '--spt4-dir is not supported' when SPT4_DIR is present in env
+            using (var stdout = new StringWriter())
+            using (var stderr = new StringWriter())
+            {
+                var exit = CliRunner.Run(["scan", modDll, "--format", "json"], stdout, stderr, getBothEnv);
+                Assert.Equal(0, exit);
+                Assert.Empty(stderr.ToString());
+            }
+
+            // 3. map-symbols uses both SPT4_DIR and SPT5_DIR from hermetic delegate without CLI flags
+            using (var stdout = new StringWriter())
+            using (var stderr = new StringWriter())
+            {
+                var exit = CliRunner.Run(["map-symbols", "EFT.LocalGame.method_1", "--format", "json"], stdout, stderr, getBothEnv);
+                Assert.Equal(0, exit);
+                Assert.Empty(stderr.ToString());
+                using var doc = JsonDocument.Parse(stdout.ToString());
+                Assert.Equal("TickRaidTimer", doc.RootElement.GetProperty("entries")[0].GetProperty("bestMatch").GetProperty("targetMethod").GetString());
+            }
+
+            // 4. Explicit --spt5-dir overrides a broken SPT5_DIR in env
+            var brokenEnv = new Dictionary<string, string?>(StringComparer.OrdinalIgnoreCase)
+            {
+                ["SPT5_DIR"] = Path.Combine(tempRoot, "does_not_exist"),
+            };
+            using (var stdout = new StringWriter())
+            using (var stderr = new StringWriter())
+            {
+                var exit = CliRunner.Run(
+                    ["diff-api", modDll, "--spt5-dir", overrideSpt5Dir, "--format", "json"],
+                    stdout,
+                    stderr,
+                    key => brokenEnv.GetValueOrDefault(key));
+                Assert.Equal(0, exit);
+                Assert.Empty(stderr.ToString());
+            }
+
+            // 5. Broken SPT5_DIR without explicit override fails loudly with exit 2
+            using (var stdout = new StringWriter())
+            using (var stderr = new StringWriter())
+            {
+                var exit = CliRunner.Run(
+                    ["diff-api", modDll, "--format", "json"],
+                    stdout,
+                    stderr,
+                    key => brokenEnv.GetValueOrDefault(key));
+                Assert.Equal(2, exit);
+                Assert.Contains("does_not_exist", stderr.ToString(), StringComparison.Ordinal);
+            }
+        }
+        finally
+        {
+            if (Directory.Exists(tempRoot))
+            {
+                Directory.Delete(tempRoot, recursive: true);
+            }
+        }
+    }
+
+    [Fact]
+    public void EnsureOutputDoesNotOverlapInput_BlocksInputSptDirsJunctionsAndSourceArtifacts_WhileSinglePassOutAndSarifSucceed()
+    {
+        var tempRoot = Path.Combine(Path.GetTempPath(), $"spt_wave8_overlap_{Guid.NewGuid():N}");
+        try
+        {
+            var spt5Dir = Path.Combine(tempRoot, "spt5");
+            var spt5Interop = Path.Combine(spt5Dir, "BepInEx", "interop");
+            var repoDir = Path.Combine(tempRoot, "mod_repo");
+            var reportsDir = Path.Combine(tempRoot, "reports");
+            Directory.CreateDirectory(spt5Interop);
+            Directory.CreateDirectory(repoDir);
+            Directory.CreateDirectory(reportsDir);
+
+            var spt5Bytes = SyntheticAssemblyCompiler.CompileToBytes(
+                "Assembly-CSharp",
+                "namespace EFT { public class Player { } }");
+            File.WriteAllBytes(Path.Combine(spt5Interop, "Assembly-CSharp.dll"), spt5Bytes);
+
+            var csprojPath = Path.Combine(repoDir, "OverlapMod.csproj");
+            var csprojContent = """
+                <Project Sdk="Microsoft.NET.Sdk">
+                  <PropertyGroup>
+                    <TargetFramework>netstandard2.1</TargetFramework>
+                  </PropertyGroup>
+                </Project>
+                """;
+            File.WriteAllText(csprojPath, csprojContent);
+            var csFilePath = Path.Combine(repoDir, "Plugin.cs");
+            File.WriteAllText(csFilePath, "namespace OverlapMod; public sealed class Plugin { }");
+
+            // 1. Reject overwriting exact input file, writing inside input directory, writing inside --spt5-dir (flag or env),
+            //    writing over source/manifest/binary extensions, directory output path, and colliding -o == --sarif
+            string[][] blockedCases =
+            [
+                ["scan", csprojPath, "--spt5-dir", spt5Dir, "-o", csprojPath],
+                ["scan", csprojPath, "--spt5-dir", spt5Dir, "-o", csFilePath],
+                ["scan", csprojPath, "--spt5-dir", spt5Dir, "-o", Path.Combine(repoDir, "README.md")],
+                ["scan", csprojPath, "--spt5-dir", spt5Dir, "-o", Path.Combine(reportsDir, "report.md:hidden")],
+                ["scan", csprojPath, "--spt5-dir", spt5Dir, "-o", Path.Combine(reportsDir, "Fake.dll")],
+                ["scan", csprojPath, "--spt5-dir", spt5Dir, "-o", Path.Combine(reportsDir, "nuget.config")],
+                ["scan", repoDir, "--spt5-dir", spt5Dir, "-o", Path.Combine(repoDir, "report.md")],
+                ["scan", repoDir, "--spt5-dir", spt5Dir, "--sarif", Path.Combine(repoDir, "nested", "out.sarif")],
+                ["scan", repoDir, "--spt5-dir", spt5Dir, "-o", Path.Combine(repoDir, "..", "mod_repo", "report.md")],
+                ["scan", csprojPath, "--spt5-dir", spt5Dir, "-o", Path.Combine(spt5Dir, "report.md")],
+                ["scan", csprojPath, "--spt5-dir", spt5Dir, "--sarif", Path.Combine(spt5Interop, "out.sarif")],
+                ["scan", csprojPath, "--spt5-dir", spt5Dir, "-o", reportsDir],
+                ["scan", csprojPath, "--spt5-dir", spt5Dir, "-o", Path.Combine(reportsDir, "same.sarif"), "--sarif", Path.Combine(reportsDir, "same.sarif")],
+            ];
+
+            foreach (var args in blockedCases)
+            {
+                using var stdout = new StringWriter();
+                using var stderr = new StringWriter();
+                var code = CliRunner.Run(args, stdout, stderr, getEnvironmentVariable: static _ => null);
+                Assert.True(code == 2, $"Expected exit 2 for [{string.Join(' ', args)}], got {code}.");
+                Assert.Empty(stdout.ToString());
+                Assert.NotEmpty(stderr.ToString());
+            }
+
+            // Also block overlap when SPT5_DIR or SPT4_DIR comes from environment variables, even on commands that do not consume that flag (e.g. scan vs SPT4_DIR, explain vs SPT5_DIR)
+            var overlapSpt4Dir = Path.Combine(tempRoot, "spt4_env_protected");
+            Directory.CreateDirectory(overlapSpt4Dir);
+            Func<string, string?> getOverlapEnv = key =>
+                string.Equals(key, "SPT5_DIR", StringComparison.OrdinalIgnoreCase) ? spt5Dir :
+                string.Equals(key, "SPT4_DIR", StringComparison.OrdinalIgnoreCase) ? overlapSpt4Dir :
+                null;
+
+            foreach (var envBlockedArgs in new string[][]
+                     {
+                         ["scan", csprojPath, "-o", Path.Combine(spt5Dir, "from-env.md")],
+                         ["scan", csprojPath, "-o", Path.Combine(overlapSpt4Dir, "into-spt4.md")],
+                         ["explain", "-o", Path.Combine(spt5Dir, "rules-in-spt5.json")],
+                         ["explain", "-o", Path.Combine(overlapSpt4Dir, "rules-in-spt4.txt")],
+                     })
+            {
+                using var stdout = new StringWriter();
+                using var stderr = new StringWriter();
+                var code = CliRunner.Run(envBlockedArgs, stdout, stderr, getOverlapEnv);
+                Assert.True(code == 2, $"Expected exit 2 for [{string.Join(' ', envBlockedArgs)}], got {code}.");
+                Assert.NotEmpty(stderr.ToString());
+            }
+
+            // Optional symlink/junction test (if OS permits creating a directory symbolic link without elevation)
+            var linkToSpt5 = Path.Combine(tempRoot, "spt5_link");
+            var createdSymlink = false;
+            try
+            {
+                Directory.CreateSymbolicLink(linkToSpt5, spt5Dir);
+                createdSymlink = Directory.Exists(linkToSpt5);
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                // Windows without Developer Mode may disallow unprivileged symlinks
+            }
+
+            if (createdSymlink)
+            {
+                using var stdout = new StringWriter();
+                using var stderr = new StringWriter();
+                var code = CliRunner.Run(
+                    ["scan", csprojPath, "--spt5-dir", spt5Dir, "-o", Path.Combine(linkToSpt5, "uncreated_sub", "sneaky.md")],
+                    stdout,
+                    stderr,
+                    getEnvironmentVariable: static _ => null);
+                Assert.Equal(2, code);
+                Assert.False(File.Exists(Path.Combine(spt5Dir, "uncreated_sub", "sneaky.md")));
+
+                // Symmetric symlink check: --spt5-dir passed via symlink while -o targets the real underlying directory
+                using var stdoutRev = new StringWriter();
+                using var stderrRev = new StringWriter();
+                var codeRev = CliRunner.Run(
+                    ["scan", csprojPath, "--spt5-dir", linkToSpt5, "-o", Path.Combine(spt5Dir, "BepInEx", "sneaky2.md")],
+                    stdoutRev,
+                    stderrRev,
+                    getEnvironmentVariable: static _ => null);
+                Assert.Equal(2, codeRev);
+                Assert.False(File.Exists(Path.Combine(spt5Dir, "BepInEx", "sneaky2.md")));
+
+                // Dangling file symlink check: reports/dangling.md -> mod_repo/Injected.cs (non-existent target!)
+                var danglingLink = Path.Combine(reportsDir, "dangling.md");
+                var injectedTarget = Path.Combine(repoDir, "Injected.cs");
+                File.CreateSymbolicLink(danglingLink, injectedTarget);
+                using var stdoutDang = new StringWriter();
+                using var stderrDang = new StringWriter();
+                var codeDang = CliRunner.Run(
+                    ["scan", csprojPath, "--spt5-dir", spt5Dir, "-o", danglingLink],
+                    stdoutDang,
+                    stderrDang,
+                    getEnvironmentVariable: static _ => null);
+                Assert.Equal(2, codeDang);
+                Assert.False(File.Exists(injectedTarget));
+                File.Delete(danglingLink);
+            }
+
+            // Verify input file was completely untouched by blocked runs
+            Assert.Equal(csprojContent, File.ReadAllText(csprojPath));
+
+            // 2. Valid single-pass -o report.md + --sarif results.sarif writes UTF-8 without BOM and prints concise receipt
+            var mdOut = Path.Combine(reportsDir, "porting-report.md");
+            var sarifOut = Path.Combine(reportsDir, "porting-report.sarif");
+            using (var stdout = new StringWriter())
+            using (var stderr = new StringWriter())
+            {
+                var code = CliRunner.Run(
+                    ["scan", csprojPath, "--spt5-dir", spt5Dir, "-o", mdOut, "--sarif", sarifOut, "--fail-on", "error"],
+                    stdout,
+                    stderr,
+                    getEnvironmentVariable: static _ => null);
+                // netstandard2.1 triggers TARGET_FRAMEWORK_MISMATCH (Error) -> exit 1
+                Assert.Equal(1, code);
+                Assert.Empty(stderr.ToString());
+                Assert.Contains("Wrote Markdown report", stdout.ToString(), StringComparison.Ordinal);
+                Assert.Contains("Wrote SARIF 2.1.0 report", stdout.ToString(), StringComparison.Ordinal);
+                Assert.Contains("Status:", stdout.ToString(), StringComparison.Ordinal);
+            }
+
+            var mdBytes = File.ReadAllBytes(mdOut);
+            Assert.False(mdBytes.AsSpan().StartsWith(new byte[] { 0xEF, 0xBB, 0xBF }), "Markdown file must not contain UTF-8 BOM.");
+            Assert.Contains(RuleIds.TargetFrameworkMismatch, Encoding.UTF8.GetString(mdBytes), StringComparison.Ordinal);
+
+            var sarifBytes = File.ReadAllBytes(sarifOut);
+            Assert.False(sarifBytes.AsSpan().StartsWith(new byte[] { 0xEF, 0xBB, 0xBF }), "SARIF file must not contain UTF-8 BOM.");
+            using (var sarifDoc = JsonDocument.Parse(sarifBytes))
+            {
+                Assert.Equal("2.1.0", sarifDoc.RootElement.GetProperty("version").GetString());
+            }
+
+            // 3. --format json --sarif sidecar.sarif (without -o) keeps stdout pure parseable JSON!
+            var sidecarSarif = Path.Combine(reportsDir, "sidecar.sarif");
+            using (var stdout = new StringWriter())
+            using (var stderr = new StringWriter())
+            {
+                var code = CliRunner.Run(
+                    ["scan", csprojPath, "--spt5-dir", spt5Dir, "--format", "json", "--sarif", sidecarSarif, "--fail-on", "none"],
+                    stdout,
+                    stderr,
+                    getEnvironmentVariable: static _ => null);
+                Assert.Equal(0, code);
+                Assert.Empty(stderr.ToString());
+                using var jsonDoc = JsonDocument.Parse(stdout.ToString());
+                Assert.Equal(1, jsonDoc.RootElement.GetProperty("schemaVersion").GetInt32());
+                Assert.True(File.Exists(sidecarSarif));
+            }
+        }
+        finally
+        {
+            if (Directory.Exists(tempRoot))
+            {
+                Directory.Delete(tempRoot, recursive: true);
+            }
+        }
+    }
+
+    [Fact]
+    public void Slicing_Certainty_Rule_AndLimitZero_PreserveSummaryCounts_PriorityOrder_AndFailOnTruth()
+    {
+        var tempRoot = Path.Combine(Path.GetTempPath(), $"spt_wave8_slice_{Guid.NewGuid():N}");
+        try
+        {
+            var spt5Dir = Path.Combine(tempRoot, "spt5");
+            var spt5Interop = Path.Combine(spt5Dir, "BepInEx", "interop");
+            var repoDir = Path.Combine(tempRoot, "mod_repo");
+            var projDir = Path.Combine(repoDir, "SliceMod");
+            var binDir = Path.Combine(projDir, "bin", "Release", "net10.0");
+            Directory.CreateDirectory(spt5Interop);
+            Directory.CreateDirectory(binDir);
+
+            var spt5Bytes = SyntheticAssemblyCompiler.CompileToBytes(
+                "Assembly-CSharp",
+                """
+                using System;
+                namespace Il2CppInterop.Common.Attributes
+                {
+                    [AttributeUsage(AttributeTargets.Method)]
+                    public sealed class InlinedIntoAttribute : Attribute
+                    {
+                        public InlinedIntoAttribute(string[] callers, int count, int directCalls, string? forwardsTo) { }
+                    }
+                }
+                namespace Il2CppInterop.Runtime.InteropTypes
+                {
+                    public class Il2CppObjectBase { public Il2CppObjectBase(IntPtr p) { } }
+                }
+                namespace EFT
+                {
+                    using Il2CppInterop.Common.Attributes;
+                    using Il2CppInterop.Runtime.InteropTypes;
+                    public class Player : Il2CppObjectBase
+                    {
+                        private static readonly IntPtr NativeMethodInfoPtr_Stub = new IntPtr(1);
+                        public Player(IntPtr p) : base(p) { }
+                        [InlinedInto(new[] { "EFT.Player.Update()" }, 1, 0, null)]
+                        public void InlinedJump() { _ = NativeMethodInfoPtr_Stub; }
+                    }
+                }
+                """);
+            File.WriteAllBytes(Path.Combine(spt5Interop, "Assembly-CSharp.dll"), spt5Bytes);
+
+            var harmonyBytes = SyntheticAssemblyCompiler.CompileToBytes(
+                "0Harmony",
+                """
+                using System;
+                namespace HarmonyLib
+                {
+                    [AttributeUsage(AttributeTargets.Class)]
+                    public sealed class HarmonyPatch : Attribute { public HarmonyPatch(Type t, string m) { } }
+                    [AttributeUsage(AttributeTargets.Method)]
+                    public sealed class HarmonyPrefix : Attribute { }
+                }
+                """);
+
+            var oldAcsBytes = SyntheticAssemblyCompiler.CompileToBytes(
+                "Assembly-CSharp",
+                """
+                namespace EFT
+                {
+                    public class Player
+                    {
+                        public void InlinedJump() { }
+                        public void RemovedMethod1() { }
+                        public void RemovedMethod2() { }
+                    }
+                }
+                """);
+
+            // Project omits nuget.config (NUGET_SOURCE_MAPPING Warning/ConfirmedTrap), has SERVER_PACKAGE_TRAP (Error/ConfirmedTrap),
+            // SPTIL008 (Warning/ConfirmedTrap), and 2 MISSING_MEMBER hits (Error/ApiDiffHandoff)
+            var csprojPath = Path.Combine(projDir, "SliceMod.csproj");
+            File.WriteAllText(
+                csprojPath,
+                """
+                <Project Sdk="Microsoft.NET.Sdk">
+                  <PropertyGroup>
+                    <TargetFramework>net10.0</TargetFramework>
+                  </PropertyGroup>
+                  <ItemGroup>
+                    <PackageReference Include="BepInEx.Unity.IL2CPP" Version="6.0.0-be.*" />
+                    <PackageReference Include="SPTushonka.Reflection" Version="5.0.0-pre.*" />
+                  </ItemGroup>
+                </Project>
+                """);
+
+            SyntheticAssemblyCompiler.WriteAssembly(
+                binDir,
+                "SliceMod",
+                """
+                using EFT;
+                using HarmonyLib;
+                namespace SliceMod;
+
+                [HarmonyPatch(typeof(Player), nameof(Player.InlinedJump))]
+                public static class JumpPatch
+                {
+                    [HarmonyPrefix]
+                    public static void Prefix(Player p)
+                    {
+                        p.RemovedMethod1();
+                        p.RemovedMethod2();
+                    }
+                }
+                """,
+                [oldAcsBytes, harmonyBytes]);
+
+            // 1. --limit 0 (summary-only): returns 0 rows, preserves full totalDiagnostics & counts, and exits 1 under --fail-on error!
+            int baselineTotal;
+            int baselineErrors;
+            int baselineTraps;
+            using (var stdout = new StringWriter())
+            using (var stderr = new StringWriter())
+            {
+                var exit = CliRunner.Run(
+                    ["scan", csprojPath, "--spt5-dir", spt5Dir, "--format", "json", "--limit", "0", "--fail-on", "error"],
+                    stdout,
+                    stderr,
+                    getEnvironmentVariable: static _ => null);
+                Assert.Equal(1, exit);
+                Assert.Empty(stderr.ToString());
+
+                using var doc = JsonDocument.Parse(stdout.ToString());
+                var summary = doc.RootElement.GetProperty("summary");
+                baselineTotal = summary.GetProperty("totalDiagnostics").GetInt32();
+                baselineErrors = summary.GetProperty("errorCount").GetInt32();
+                baselineTraps = summary.GetProperty("confirmedTrapCount").GetInt32();
+
+                Assert.True(baselineTotal >= 5);
+                Assert.True(baselineErrors >= 3);
+                Assert.True(baselineTraps >= 3);
+                Assert.Equal(0, summary.GetProperty("returnedDiagnostics").GetInt32());
+                Assert.Equal(baselineTotal, summary.GetProperty("omittedDiagnostics").GetInt32());
+                Assert.Empty(doc.RootElement.GetProperty("diagnostics").EnumerateArray());
+            }
+
+            // 2. --limit 1 without --certainty returns the highest-priority ConfirmedTrap Error first (SERVER_PACKAGE_TRAP)
+            using (var stdout = new StringWriter())
+            using (var stderr = new StringWriter())
+            {
+                var exit = CliRunner.Run(
+                    ["scan", csprojPath, "--spt5-dir", spt5Dir, "--format", "json", "--limit", "1", "--fail-on", "none"],
+                    stdout,
+                    stderr,
+                    getEnvironmentVariable: static _ => null);
+                Assert.Equal(0, exit);
+
+                using var doc = JsonDocument.Parse(stdout.ToString());
+                var summary = doc.RootElement.GetProperty("summary");
+                Assert.Equal(baselineTotal, summary.GetProperty("totalDiagnostics").GetInt32());
+                Assert.Equal(1, summary.GetProperty("returnedDiagnostics").GetInt32());
+                Assert.Equal(baselineTotal - 1, summary.GetProperty("omittedDiagnostics").GetInt32());
+
+                var single = Assert.Single(doc.RootElement.GetProperty("diagnostics").EnumerateArray());
+                Assert.Equal("ConfirmedTrap", single.GetProperty("certainty").GetString());
+                Assert.Equal("Error", single.GetProperty("severity").GetString());
+                Assert.Equal(RuleIds.ServerPackageTrap, single.GetProperty("ruleId").GetString());
+            }
+
+            // 3. --certainty ConfirmedTrap --limit 2 filters out ApiDiffHandoff, keeps full ConfirmedTrap summary counts, and returns 2 items
+            using (var stdout = new StringWriter())
+            using (var stderr = new StringWriter())
+            {
+                var exit = CliRunner.Run(
+                    ["scan", csprojPath, "--spt5-dir", spt5Dir, "--format", "json", "--certainty", "ConfirmedTrap", "--limit", "2", "--fail-on", "error"],
+                    stdout,
+                    stderr,
+                    getEnvironmentVariable: static _ => null);
+                Assert.Equal(1, exit);
+
+                using var doc = JsonDocument.Parse(stdout.ToString());
+                var summary = doc.RootElement.GetProperty("summary");
+                Assert.Equal(baselineTraps, summary.GetProperty("totalDiagnostics").GetInt32());
+                Assert.Equal(baselineTraps, summary.GetProperty("confirmedTrapCount").GetInt32());
+                Assert.Equal(0, summary.GetProperty("apiDiffHandoffCount").GetInt32());
+                Assert.Equal(2, summary.GetProperty("returnedDiagnostics").GetInt32());
+                Assert.Equal(baselineTraps - 2, summary.GetProperty("omittedDiagnostics").GetInt32());
+            }
+
+            // 4. --rule sptil008 (Warning-only rule): --fail-on error exits 0 while --fail-on warn exits 1 even under --limit 0!
+            using (var stdoutErr = new StringWriter())
+            using (var stderrErr = new StringWriter())
+            {
+                var exitErr = CliRunner.Run(
+                    ["scan", csprojPath, "--spt5-dir", spt5Dir, "--format", "json", "--rule", "sptil008", "--limit", "0", "--fail-on", "error"],
+                    stdoutErr,
+                    stderrErr,
+                    getEnvironmentVariable: static _ => null);
+                Assert.Equal(0, exitErr);
+            }
+
+            using (var stdoutWarn = new StringWriter())
+            using (var stderrWarn = new StringWriter())
+            {
+                var exitWarn = CliRunner.Run(
+                    ["scan", csprojPath, "--spt5-dir", spt5Dir, "--format", "json", "--rule", "sptil008", "--limit", "0", "--fail-on", "warn"],
+                    stdoutWarn,
+                    stderrWarn,
+                    getEnvironmentVariable: static _ => null);
+                Assert.Equal(1, exitWarn);
+            }
+
+            // 5. --limit 0 in Text and Markdown modes never claims "No diagnostics reported." when diagnostics were omitted,
+            //    and preserves UNBUILT_PROJECT_ASSEMBLY 'dotnet build' Next: guidance even when Diagnostics array is empty!
+            using (var stdoutTextZero = new StringWriter())
+            using (var stderrTextZero = new StringWriter())
+            {
+                var exitTextZero = CliRunner.Run(
+                    ["scan", csprojPath, "--spt5-dir", spt5Dir, "--format", "text", "--limit", "0", "--fail-on", "error"],
+                    stdoutTextZero,
+                    stderrTextZero,
+                    getEnvironmentVariable: static _ => null);
+                Assert.Equal(1, exitTextZero);
+                var renderedTextZero = stdoutTextZero.ToString();
+                Assert.DoesNotContain("No diagnostics reported.", renderedTextZero, StringComparison.Ordinal);
+                Assert.Contains("--limit 0", renderedTextZero, StringComparison.Ordinal);
+                Assert.Contains("ACTION REQUIRED", renderedTextZero, StringComparison.Ordinal);
+            }
+
+            var unbuiltDir = Path.Combine(tempRoot, "unbuilt_clean_repo");
+            var outDir = Path.Combine(tempRoot, "limit0_reports");
+            Directory.CreateDirectory(unbuiltDir);
+            Directory.CreateDirectory(outDir);
+            File.WriteAllText(
+                Path.Combine(unbuiltDir, "nuget.config"),
+                """
+                <configuration>
+                  <packageSources>
+                    <add key="NuGet" value="https://api.nuget.org/v3/index.json" />
+                    <add key="SP-Tushonka" value="https://nuget.sp-tushonka.com/v3/index.json" />
+                  </packageSources>
+                  <packageSourceMapping>
+                    <packageSource key="SP-Tushonka">
+                      <package pattern="BepInEx.*" />
+                      <package pattern="Il2CppInterop.*" />
+                      <package pattern="UnityEngine.Modules.IL2CPP" />
+                      <package pattern="EscapeFromTushonka.*" />
+                      <package pattern="SPTushonka.*" />
+                    </packageSource>
+                    <packageSource key="NuGet">
+                      <package pattern="*" />
+                    </packageSource>
+                  </packageSourceMapping>
+                </configuration>
+                """);
+            var unbuiltCsproj = Path.Combine(unbuiltDir, "UnbuiltClean.csproj");
+            File.WriteAllText(
+                unbuiltCsproj,
+                """
+                <Project Sdk="Microsoft.NET.Sdk">
+                  <PropertyGroup>
+                    <TargetFramework>net10.0</TargetFramework>
+                  </PropertyGroup>
+                  <ItemGroup>
+                    <PackageReference Include="BepInEx.Unity.IL2CPP" Version="6.0.0-be.*" />
+                    <PackageReference Include="SPTushonka.Modules" Version="5.0.0-pre.*" />
+                  </ItemGroup>
+                </Project>
+                """);
+
+            var unbuiltMdOut = Path.Combine(outDir, "unbuilt-limit0.md");
+            using (var stdoutUnbuilt = new StringWriter())
+            using (var stderrUnbuilt = new StringWriter())
+            {
+                var exitUnbuilt = CliRunner.Run(
+                    ["scan", unbuiltCsproj, "--spt5-dir", spt5Dir, "--limit", "0", "-o", unbuiltMdOut],
+                    stdoutUnbuilt,
+                    stderrUnbuilt,
+                    getEnvironmentVariable: static _ => null);
+                Assert.Equal(0, exitUnbuilt);
+                Assert.Contains("dotnet build", stdoutUnbuilt.ToString(), StringComparison.Ordinal);
+
+                var mdContent = File.ReadAllText(unbuiltMdOut);
+                Assert.DoesNotContain("No diagnostics reported.", mdContent, StringComparison.Ordinal);
+                Assert.Contains("--limit 0", mdContent, StringComparison.Ordinal);
+                Assert.Contains("dotnet build", mdContent, StringComparison.Ordinal);
+            }
+        }
+        finally
+        {
+            if (Directory.Exists(tempRoot))
+            {
+                Directory.Delete(tempRoot, recursive: true);
+            }
+        }
+    }
+
+    [Fact]
+    public void DirectoryDllScan_SkipsNativeNonEcma335CompanionDlls_WhileSingleNativeDllAndNativeOnlyDirFailLoudly()
+    {
+        var tempRoot = Path.Combine(Path.GetTempPath(), $"spt_wave8_bl19_{Guid.NewGuid():N}");
+        try
+        {
+            var mixedDir = Path.Combine(tempRoot, "mixed_plugin");
+            var nativeOnlyDir = Path.Combine(tempRoot, "native_only");
+            Directory.CreateDirectory(mixedDir);
+            Directory.CreateDirectory(nativeOnlyDir);
+
+            SyntheticAssemblyCompiler.WriteAssembly(
+                mixedDir,
+                "ODT.EngineFixes",
+                "namespace ODT { public sealed class ManagedPlugin { public int Ping() => 42; } }");
+
+            var nativePeBytes = CreateMinimalNativePe64WithoutClrMetadata();
+            var mixedNativeDll = Path.Combine(mixedDir, "EngineFixesNative.dll");
+            var loneNativeDll = Path.Combine(nativeOnlyDir, "EngineFixesNative.dll");
+            File.WriteAllBytes(mixedNativeDll, nativePeBytes);
+            File.WriteAllBytes(loneNativeDll, nativePeBytes);
+
+            // 1. Directory check-patches and scan succeed on mixedDir, scanning only ODT.EngineFixes.dll and skipping EngineFixesNative.dll
+            foreach (var cmd in new[] { "check-patches", "scan" })
+            {
+                using var stdout = new StringWriter();
+                using var stderr = new StringWriter();
+                var exit = CliRunner.Run([cmd, mixedDir, "--format", "json"], stdout, stderr, getEnvironmentVariable: static _ => null);
+                Assert.Equal(0, exit);
+                Assert.Empty(stderr.ToString());
+                using var doc = JsonDocument.Parse(stdout.ToString());
+                var scanned = doc.RootElement.GetProperty("scannedAssemblies").EnumerateArray().Select(static e => e.GetString()!).ToArray();
+                var singleScanned = Assert.Single(scanned);
+                Assert.EndsWith("ODT.EngineFixes.dll", singleScanned, StringComparison.OrdinalIgnoreCase);
+            }
+
+            // 2. Explicit single-file native .dll fails loudly with exit 2
+            foreach (var cmd in new[] { "check-patches", "scan" })
+            {
+                using var stdout = new StringWriter();
+                using var stderr = new StringWriter();
+                var exit = CliRunner.Run([cmd, mixedNativeDll, "--format", "json"], stdout, stderr, getEnvironmentVariable: static _ => null);
+                Assert.Equal(2, exit);
+                Assert.NotEmpty(stderr.ToString());
+            }
+
+            // 3. Directory containing ONLY native non-ECMA-335 .dlls fails loudly with exit 2
+            foreach (var cmd in new[] { "check-patches", "scan" })
+            {
+                using var stdout = new StringWriter();
+                using var stderr = new StringWriter();
+                var exit = CliRunner.Run([cmd, nativeOnlyDir, "--format", "json"], stdout, stderr, getEnvironmentVariable: static _ => null);
+                Assert.Equal(2, exit);
+                Assert.NotEmpty(stderr.ToString());
+            }
+        }
+        finally
+        {
+            if (Directory.Exists(tempRoot))
+            {
+                Directory.Delete(tempRoot, recursive: true);
+            }
+        }
+    }
+
+    [Fact]
+    public void ExplainCommand_ListsAll32Rules_ExplainsSingleRuleCaseInsensitively_AndRejectsUnknownRuleId()
+    {
+        // 1. explain (all rules) in JSON and Text
+        using (var outAllJson = new StringWriter())
+        using (var errAllJson = new StringWriter())
+        {
+            var exit = CliRunner.Run(["explain", "--format", "json"], outAllJson, errAllJson, getEnvironmentVariable: static _ => null);
+            Assert.Equal(0, exit);
+            Assert.Empty(errAllJson.ToString());
+
+            using var doc = JsonDocument.Parse(outAllJson.ToString());
+            Assert.Equal(SchemaConstants.CurrentSchemaVersion, doc.RootElement.GetProperty("schemaVersion").GetInt32());
+            Assert.Equal("explain", doc.RootElement.GetProperty("command").GetString());
+            Assert.Equal(32, doc.RootElement.GetProperty("totalRules").GetInt32());
+            var rules = doc.RootElement.GetProperty("rules").EnumerateArray().ToArray();
+            Assert.Equal(32, rules.Length);
+            Assert.All(rules, static r =>
+            {
+                Assert.False(string.IsNullOrWhiteSpace(r.GetProperty("id").GetString()));
+                Assert.False(string.IsNullOrWhiteSpace(r.GetProperty("helpUri").GetString()));
+                Assert.False(string.IsNullOrWhiteSpace(r.GetProperty("recommendedFix").GetString()));
+            });
+        }
+
+        using (var outAllText = new StringWriter())
+        using (var errAllText = new StringWriter())
+        {
+            var exit = CliRunner.Run(["explain"], outAllText, errAllText, getEnvironmentVariable: static _ => null);
+            Assert.Equal(0, exit);
+            Assert.Contains("SPTIL001", outAllText.ToString(), StringComparison.Ordinal);
+            Assert.Contains("SPTIL017", outAllText.ToString(), StringComparison.Ordinal);
+            Assert.Contains("TARGET_FRAMEWORK_MISMATCH", outAllText.ToString(), StringComparison.Ordinal);
+        }
+
+        // 2. explain <ruleId> (case-insensitive) in Text and JSON
+        using (var outOneText = new StringWriter())
+        using (var errOneText = new StringWriter())
+        {
+            var exit = CliRunner.Run(["explain", "sptil015"], outOneText, errOneText, getEnvironmentVariable: static _ => null);
+            Assert.Equal(0, exit);
+            var text = outOneText.ToString();
+            Assert.Contains("SPTIL015", text, StringComparison.Ordinal);
+            Assert.Contains("docs/RULES.md#sptil015", text, StringComparison.Ordinal);
+            Assert.Contains("Before:", text, StringComparison.Ordinal);
+            Assert.Contains("After:", text, StringComparison.Ordinal);
+        }
+
+        using (var outOneJson = new StringWriter())
+        using (var errOneJson = new StringWriter())
+        {
+            var exit = CliRunner.Run(["explain", "target_framework_mismatch", "--format", "json"], outOneJson, errOneJson, getEnvironmentVariable: static _ => null);
+            Assert.Equal(0, exit);
+            using var doc = JsonDocument.Parse(outOneJson.ToString());
+            Assert.Equal(1, doc.RootElement.GetProperty("totalRules").GetInt32());
+            Assert.Equal("TARGET_FRAMEWORK_MISMATCH", doc.RootElement.GetProperty("rules")[0].GetProperty("id").GetString());
+        }
+
+        // 3. explain <unknown> exits 2
+        using (var outBad = new StringWriter())
+        using (var errBad = new StringWriter())
+        {
+            var exit = CliRunner.Run(["explain", "SPTIL999"], outBad, errBad, getEnvironmentVariable: static _ => null);
+            Assert.Equal(2, exit);
+            Assert.Empty(outBad.ToString());
+            Assert.Contains("SPTIL999", errBad.ToString(), StringComparison.Ordinal);
+        }
+    }
+
+    [Fact]
+    public void OutputPathValidation_TrimsWhitespace_BlocksSymlinkedManifestDir_AndExits2OnInvalidPaths()
+    {
+        var tempRoot = Path.Combine(Path.GetTempPath(), "spt_cli_guard_regress_" + Guid.NewGuid().ToString("N"));
+        var repoDir = Path.Combine(tempRoot, "mod_repo");
+        var linksDir = Path.Combine(tempRoot, "links");
+        var reportsDir = Path.Combine(tempRoot, "reports");
+        Directory.CreateDirectory(repoDir);
+        Directory.CreateDirectory(linksDir);
+        Directory.CreateDirectory(reportsDir);
+
+        try
+        {
+            var csprojPath = Path.Combine(repoDir, "GuardMod.csproj");
+            File.WriteAllText(
+                csprojPath,
+                """
+                <Project Sdk="Microsoft.NET.Sdk">
+                  <PropertyGroup>
+                    <TargetFramework>net10.0</TargetFramework>
+                  </PropertyGroup>
+                </Project>
+                """);
+
+            // 1. Padded --out / --sarif must be trimmed consistently for format inference, distinctness, and writing
+            var sameSarif = Path.Combine(reportsDir, "dup.sarif");
+            using (var stdout = new StringWriter())
+            using (var stderr = new StringWriter())
+            {
+                var exit = CliRunner.Run(
+                    ["scan", csprojPath, "-o", sameSarif, "--sarif", $"{sameSarif} "],
+                    stdout,
+                    stderr,
+                    getEnvironmentVariable: static _ => null);
+                Assert.Equal(2, exit);
+                Assert.Contains("distinct", stderr.ToString(), StringComparison.OrdinalIgnoreCase);
+            }
+
+            var paddedJsonOut = Path.Combine(reportsDir, "padded.json");
+            var parsedPadded = CliOptionsParser.Parse(
+                ["scan", csprojPath, "-o", $" {paddedJsonOut} "],
+                getEnvironmentVariable: static _ => null);
+            var analyzePadded = Assert.IsType<AnalyzeCliCommand>(parsedPadded);
+            Assert.Equal(paddedJsonOut, analyzePadded.OutputPath);
+            Assert.Equal(ReportFormat.Json, analyzePadded.Format);
+
+            // 2. Null-byte / invalid path must exit 2 cleanly (never throw unhandled ArgumentException)
+            using (var stdout = new StringWriter())
+            using (var stderr = new StringWriter())
+            {
+                var exit = CliRunner.Run(
+                    ["scan", "bad\0path.csproj"],
+                    stdout,
+                    stderr,
+                    getEnvironmentVariable: static _ => null);
+                Assert.Equal(2, exit);
+                Assert.NotEmpty(stderr.ToString());
+            }
+
+            using (var stdout = new StringWriter())
+            using (var stderr = new StringWriter())
+            {
+                var exit = CliRunner.Run(
+                    ["scan", csprojPath, "-o", Path.Combine(reportsDir, "ok.md"), "--sarif", "bad\0out.sarif"],
+                    stdout,
+                    stderr,
+                    getEnvironmentVariable: static _ => null);
+                Assert.Equal(2, exit);
+                Assert.NotEmpty(stderr.ToString());
+            }
+
+            // 3. Symlinked manifest file must also protect canonical manifest directory
+            var symlinkManifest = Path.Combine(linksDir, "LinkedGuardMod.csproj");
+            var createdFileLink = false;
+            try
+            {
+                File.CreateSymbolicLink(symlinkManifest, csprojPath);
+                createdFileLink = File.Exists(symlinkManifest);
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                // Unprivileged symlinks disabled on this Windows host
+            }
+
+            if (createdFileLink)
+            {
+                var sneakyInsideRepo = Path.Combine(repoDir, "sneaky-via-link.md");
+                using var stdout = new StringWriter();
+                using var stderr = new StringWriter();
+                var exit = CliRunner.Run(
+                    ["scan", symlinkManifest, "-o", sneakyInsideRepo],
+                    stdout,
+                    stderr,
+                    getEnvironmentVariable: static _ => null);
+                Assert.Equal(2, exit);
+                Assert.False(File.Exists(sneakyInsideRepo));
+            }
+        }
+        finally
+        {
+            if (Directory.Exists(tempRoot))
+            {
+                Directory.Delete(tempRoot, recursive: true);
+            }
+        }
+    }
+
+    private static byte[] CreateMinimalNativePe64WithoutClrMetadata()
+    {
+        // Minimal valid 512-byte x64 PE DLL with 1 .text section and 16 zeroed data directories (HasMetadata == false)
+        var pe = new byte[512];
+        pe[0] = (byte)'M';
+        pe[1] = (byte)'Z';
+        BitConverter.TryWriteBytes(pe.AsSpan(0x3C, 4), 0x80); // e_lfanew = 0x80
+
+        // PE\0\0 signature
+        pe[0x80] = (byte)'P';
+        pe[0x81] = (byte)'E';
+        pe[0x82] = 0;
+        pe[0x83] = 0;
+
+        // COFF File Header (20 bytes at 0x84)
+        BitConverter.TryWriteBytes(pe.AsSpan(0x84, 2), (ushort)0x8664); // Machine = AMD64
+        BitConverter.TryWriteBytes(pe.AsSpan(0x86, 2), (ushort)1);      // NumberOfSections = 1
+        BitConverter.TryWriteBytes(pe.AsSpan(0x94, 2), (ushort)240);    // SizeOfOptionalHeader = 240 (PE32+)
+        BitConverter.TryWriteBytes(pe.AsSpan(0x96, 2), (ushort)0x2022); // Characteristics = EXECUTABLE_IMAGE | LARGE_ADDRESS_AWARE | DLL
+
+        // Optional Header PE32+ (240 bytes at 0x98)
+        BitConverter.TryWriteBytes(pe.AsSpan(0x98, 2), (ushort)0x020B); // Magic = PE32+
+        BitConverter.TryWriteBytes(pe.AsSpan(0xB8, 4), 0x1000);         // SectionAlignment
+        BitConverter.TryWriteBytes(pe.AsSpan(0xBC, 4), 0x0200);         // FileAlignment
+        BitConverter.TryWriteBytes(pe.AsSpan(0xD0, 4), 0x2000);         // SizeOfImage
+        BitConverter.TryWriteBytes(pe.AsSpan(0xD4, 4), 0x0200);         // SizeOfHeaders
+        BitConverter.TryWriteBytes(pe.AsSpan(0xDC, 2), (ushort)3);      // Subsystem = WINDOWS_CUI
+        BitConverter.TryWriteBytes(pe.AsSpan(0x10C, 4), 16);            // NumberOfRvaAndSizes = 16 (all zero -> no CLR metadata!)
+
+        // Section Header #1 (.text, 40 bytes at 0x188)
+        Encoding.ASCII.GetBytes(".text").CopyTo(pe.AsSpan(0x188));
+        BitConverter.TryWriteBytes(pe.AsSpan(0x190, 4), 16);     // VirtualSize
+        BitConverter.TryWriteBytes(pe.AsSpan(0x194, 4), 0x1000); // VirtualAddress
+        BitConverter.TryWriteBytes(pe.AsSpan(0x198, 4), 0x0010); // SizeOfRawData
+        BitConverter.TryWriteBytes(pe.AsSpan(0x19C, 4), 0x01F0); // PointerToRawData
+        BitConverter.TryWriteBytes(pe.AsSpan(0x1AC, 4), 0x60000020u); // CNT_CODE | MEM_EXECUTE | MEM_READ
+
+        return pe;
+    }
+}

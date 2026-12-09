@@ -183,7 +183,11 @@ public sealed class UnifiedScanAndWave3CliTests
             using (var outProj = new StringWriter())
             using (var errProj = new StringWriter())
             {
-                var code = CliRunner.Run(["check-project", csprojPath, "--format", "json", "--fail-on", "warn"], outProj, errProj);
+                var code = CliRunner.Run(
+                    ["check-project", csprojPath, "--format", "json", "--fail-on", "warn"],
+                    outProj,
+                    errProj,
+                    getEnvironmentVariable: static _ => null);
                 Assert.Equal(1, code);
                 Assert.Equal(string.Empty, errProj.ToString());
                 using var doc = JsonDocument.Parse(outProj.ToString());
@@ -762,6 +766,513 @@ public sealed class UnifiedScanAndWave3CliTests
                 report.Diagnostics,
                 static d => d.AssemblyName is "PlainHelperLib" or "Legacy41Mod" &&
                             d.RuleId.StartsWith("SPTIL", StringComparison.Ordinal));
+        }
+        finally
+        {
+            if (Directory.Exists(tempRoot))
+            {
+                Directory.Delete(tempRoot, recursive: true);
+            }
+        }
+    }
+
+    [Fact]
+    public void UnifiedScan_DirectoryDiscovery_ExcludesChildCsprojFoldersAcrossBothEngines_AndScansUnlistedSpt5DualRepo()
+    {
+        var tempRoot = Path.Combine(Path.GetTempPath(), $"spt_wave6_scan_{Guid.NewGuid():N}");
+        try
+        {
+            var spt5Root = Path.Combine(tempRoot, "spt5");
+            var spt5Core = Path.Combine(spt5Root, "BepInEx", "core");
+            Directory.CreateDirectory(spt5Core);
+
+            var bepCoreBytes = SyntheticAssemblyCompiler.CompileToBytes(
+                "BepInEx.Core",
+                """
+                using System;
+                namespace BepInEx
+                {
+                    [AttributeUsage(AttributeTargets.Class)]
+                    public sealed class BepInPlugin : Attribute
+                    {
+                        public BepInPlugin(string g, string n, string v) { }
+                    }
+                }
+                """);
+            File.WriteAllBytes(Path.Combine(spt5Core, "BepInEx.Core.dll"), bepCoreBytes);
+
+            var bepIl2CppBytes = SyntheticAssemblyCompiler.CompileToBytes(
+                "BepInEx.Unity.IL2CPP",
+                """
+                namespace BepInEx.Unity.IL2CPP
+                {
+                    public abstract class BasePlugin
+                    {
+                        public abstract void Load();
+                    }
+                }
+                """,
+                [bepCoreBytes]);
+            File.WriteAllBytes(Path.Combine(spt5Core, "BepInEx.Unity.IL2CPP.dll"), bepIl2CppBytes);
+
+            // Part A: Root net10.0 client project with nested child .csproj folders (UIFixes layout: root UIFixes.csproj + child Test/Subproj)
+            var parentRepo = Path.Combine(tempRoot, "parent_child_repo");
+            var childTestsDir = Path.Combine(parentRepo, "ParentMod.Tests");
+            var deepChildDir = Path.Combine(parentRepo, "modules", "ChildAddon");
+            Directory.CreateDirectory(childTestsDir);
+            Directory.CreateDirectory(deepChildDir);
+
+            File.WriteAllText(
+                Path.Combine(parentRepo, "nuget.config"),
+                """
+                <configuration>
+                  <packageSources>
+                    <add key="NuGet" value="https://api.nuget.org/v3/index.json" />
+                    <add key="SP-Tushonka" value="https://nuget.sp-tushonka.com/v3/index.json" />
+                  </packageSources>
+                  <packageSourceMapping>
+                    <packageSource key="SP-Tushonka">
+                      <package pattern="BepInEx.*" />
+                      <package pattern="Il2CppInterop.*" />
+                      <package pattern="UnityEngine.Modules.IL2CPP" />
+                      <package pattern="EscapeFromTushonka.*" />
+                      <package pattern="SPTushonka.Modules" />
+                    </packageSource>
+                    <packageSource key="NuGet">
+                      <package pattern="*" />
+                    </packageSource>
+                  </packageSourceMapping>
+                </configuration>
+                """);
+
+            var parentCsproj = Path.Combine(parentRepo, "ParentMod.csproj");
+            File.WriteAllText(
+                parentCsproj,
+                """
+                <Project Sdk="Microsoft.NET.Sdk">
+                  <PropertyGroup><TargetFramework>net10.0</TargetFramework></PropertyGroup>
+                  <ItemGroup>
+                    <PackageReference Include="BepInEx.Unity.IL2CPP" Version="6.0.0-be.71" />
+                  </ItemGroup>
+                </Project>
+                """);
+            File.WriteAllText(
+                Path.Combine(parentRepo, "ParentPlugin.cs"),
+                """
+                using BepInEx;
+                using BepInEx.Unity.IL2CPP;
+                namespace ParentMod;
+
+                [BepInPlugin("com.author.parent", "Parent", "1.0.0")]
+                public sealed class ParentPlugin : BasePlugin
+                {
+                    public override void Load() { }
+                }
+                """);
+
+            // Child 1: skipped test project containing BOTH an Engine A legacy GUID and an Engine B SPTIL002 trap
+            File.WriteAllText(
+                Path.Combine(childTestsDir, "ParentMod.Tests.csproj"),
+                """
+                <Project Sdk="Microsoft.NET.Sdk">
+                  <PropertyGroup>
+                    <TargetFramework>net10.0</TargetFramework>
+                    <IsTestProject>true</IsTestProject>
+                  </PropertyGroup>
+                </Project>
+                """);
+            File.WriteAllText(
+                Path.Combine(childTestsDir, "FakeTestPlugin.cs"),
+                """
+                using BepInEx;
+                using BepInEx.Unity.IL2CPP;
+                namespace ParentMod.Tests;
+
+                [BepInPlugin("com.spt.core", "Test", "1.0.0")]
+                public sealed class FakeTestPlugin : BasePlugin
+                {
+                    public override void Load() { }
+                    private void Update() { }
+                }
+                """);
+
+            // Child 2: 2-level nested child .csproj (modules/ChildAddon/ChildAddon.csproj) scanned when ParentMod.csproj is targeted directly
+            File.WriteAllText(
+                Path.Combine(deepChildDir, "ChildAddon.csproj"),
+                """
+                <Project Sdk="Microsoft.NET.Sdk">
+                  <PropertyGroup><TargetFramework>net10.0</TargetFramework></PropertyGroup>
+                  <ItemGroup>
+                    <PackageReference Include="BepInEx.Unity.IL2CPP" Version="6.0.0-be.71" />
+                  </ItemGroup>
+                </Project>
+                """);
+            File.WriteAllText(
+                Path.Combine(deepChildDir, "ChildPlugin.cs"),
+                """
+                using BepInEx;
+                using BepInEx.Unity.IL2CPP;
+                namespace ChildAddon;
+
+                [BepInPlugin("com.spt.custom", "Child", "1.0.0")]
+                public sealed class ChildPlugin : BasePlugin
+                {
+                    public override void Load() { }
+                    private void Awake() { }
+                }
+                """);
+
+            // Direct scan of ParentMod.csproj must exclude BOTH ParentMod.Tests/** and modules/ChildAddon/**
+            var directParentReport = SptIl2CppDoctor.Core.Analysis.UnifiedEngineScanner.Scan(parentCsproj, spt5Root);
+            Assert.DoesNotContain(directParentReport.Diagnostics, static d => d.RuleId == RuleIds.LegacySptGuid);
+            Assert.DoesNotContain(directParentReport.Diagnostics, static d => d.RuleId == RuleIds.Sptil002StrandedUnityMessageOnBasePlugin);
+
+            // Directory scan of parentRepo discovers ParentMod and ChildAddon separately (never attributing ChildPlugin to ParentMod, and skipping ParentMod.Tests)
+            var dirParentReport = SptIl2CppDoctor.Core.Analysis.UnifiedEngineScanner.Scan(parentRepo, spt5Root);
+            Assert.DoesNotContain(dirParentReport.Diagnostics, static d => d.AssemblyName == "ParentMod.Tests");
+            Assert.DoesNotContain(
+                dirParentReport.Diagnostics,
+                static d => d.AssemblyName == "ParentMod" &&
+                            d.RuleId is RuleIds.LegacySptGuid or RuleIds.Sptil002StrandedUnityMessageOnBasePlugin);
+            Assert.Single(
+                dirParentReport.Diagnostics,
+                static d => d.RuleId == RuleIds.Sptil002StrandedUnityMessageOnBasePlugin &&
+                            d.AssemblyName == "ChildAddon");
+
+            // Part B: Dual-version directory scan with root .sln listing only 4.1 project and unlisted SPT5/DualMod.SPT5.csproj
+            var dualRepo = Path.Combine(tempRoot, "dual_scan_repo");
+            var legacySrcDir = Path.Combine(dualRepo, "DualMod");
+            var dualSpt5Dir = Path.Combine(dualRepo, "SPT5");
+            Directory.CreateDirectory(legacySrcDir);
+            Directory.CreateDirectory(dualSpt5Dir);
+
+            File.WriteAllText(
+                Path.Combine(dualRepo, "DualMod.sln"),
+                """
+                Microsoft Visual Studio Solution File, Format Version 12.00
+                Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "DualMod", "DualMod\DualMod.csproj", "{11111111-1111-1111-1111-111111111111}"
+                EndProject
+                """);
+            File.WriteAllText(
+                Path.Combine(legacySrcDir, "DualMod.csproj"),
+                """
+                <Project Sdk="Microsoft.NET.Sdk">
+                  <PropertyGroup><TargetFramework>netstandard2.1</TargetFramework></PropertyGroup>
+                  <ItemGroup><Reference Include="spt-common" /></ItemGroup>
+                </Project>
+                """);
+            File.WriteAllText(
+                Path.Combine(legacySrcDir, "DualPlugin.cs"),
+                """
+                using BepInEx;
+                using BepInEx.Unity.IL2CPP;
+                namespace DualMod;
+
+                [BepInPlugin("com.author.dual", "Dual", "1.0.0")]
+                public sealed class DualPlugin : BasePlugin
+                {
+                    public override void Load() { }
+                    private void OnGUI() { } // SPTIL002 caught via EnableDefaultCompileItems=false + ../DualMod/**/*.cs + @(LoaderAssembly)
+                }
+                """);
+            File.WriteAllText(
+                Path.Combine(dualSpt5Dir, "DualMod.SPT5.csproj"),
+                """
+                <Project Sdk="Microsoft.NET.Sdk">
+                  <PropertyGroup>
+                    <TargetFramework>net10.0</TargetFramework>
+                    <AssemblyName>DualMod</AssemblyName>
+                    <EnableDefaultCompileItems>false</EnableDefaultCompileItems>
+                  </PropertyGroup>
+                  <ItemGroup>
+                    <Compile Include="../DualMod/**/*.cs" />
+                    <LoaderAssembly Include="BepInEx.Core;BepInEx.Unity.IL2CPP" />
+                    <Reference Include="@(LoaderAssembly)">
+                      <HintPath>$(Spt5GameDir)/BepInEx/core/%(Identity).dll</HintPath>
+                    </Reference>
+                  </ItemGroup>
+                </Project>
+                """);
+
+            var dualScanReport = SptIl2CppDoctor.Core.Analysis.UnifiedEngineScanner.Scan(dualRepo, spt5Root);
+            Assert.DoesNotContain(dualScanReport.Diagnostics, static d => d.RuleId == RuleIds.TargetFrameworkMismatch);
+            Assert.Contains(
+                dualScanReport.Diagnostics,
+                static d => d.RuleId == RuleIds.Sptil002StrandedUnityMessageOnBasePlugin &&
+                            d.SourceType == "DualMod.DualPlugin" &&
+                            d.SourceMember == "OnGUI");
+
+            // Part C: Multi-segment wildcard after '**' in <Compile Remove="**/Legacy/*.cs" /> and <Compile Include="features/**/Client/*.cs" />
+            //         must NEVER strip intermediate segments and wipe active project .cs files (or over-include Server/*.cs).
+            var globRepo = Path.Combine(tempRoot, "glob_compile_repo");
+            var legacySubDir = Path.Combine(globRepo, "Patches", "Legacy");
+            var featClientDir = Path.Combine(globRepo, "features", "Quests", "Client");
+            var featServerDir = Path.Combine(globRepo, "features", "Quests", "Server");
+            Directory.CreateDirectory(legacySubDir);
+            Directory.CreateDirectory(featClientDir);
+            Directory.CreateDirectory(featServerDir);
+
+            File.WriteAllText(
+                Path.Combine(globRepo, "nuget.config"),
+                File.ReadAllText(Path.Combine(parentRepo, "nuget.config")));
+
+            var globCsproj = Path.Combine(globRepo, "GlobMod.csproj");
+            File.WriteAllText(
+                globCsproj,
+                """
+                <Project Sdk="Microsoft.NET.Sdk">
+                  <PropertyGroup><TargetFramework>net10.0</TargetFramework></PropertyGroup>
+                  <ItemGroup>
+                    <PackageReference Include="BepInEx.Unity.IL2CPP" Version="6.0.0-be.71" />
+                    <Compile Remove="**/Legacy/*.cs;features/**" />
+                    <Compile Include="features/**/Client/*.cs" />
+                  </ItemGroup>
+                </Project>
+                """);
+            File.WriteAllText(
+                Path.Combine(globRepo, "ActivePlugin.cs"),
+                """
+                using BepInEx;
+                using BepInEx.Unity.IL2CPP;
+                namespace GlobMod;
+
+                [BepInPlugin("com.author.glob", "Glob", "1.0.0")]
+                public sealed class ActivePlugin : BasePlugin
+                {
+                    public override void Load() { }
+                    private void Start() { } // SPTIL002 MUST still be detected (not wiped by Remove="**/Legacy/*.cs")!
+                }
+                """);
+            File.WriteAllText(
+                Path.Combine(legacySubDir, "RemovedOld.cs"),
+                """
+                namespace GlobMod;
+                public static class RemovedOld { public const string Old = "com.spt.removed"; }
+                """);
+            File.WriteAllText(
+                Path.Combine(featClientDir, "ClientFeature.cs"),
+                """
+                namespace GlobMod;
+                public static class ClientFeature { public const string Path = "SPT_Data/Client"; }
+                """);
+            File.WriteAllText(
+                Path.Combine(featServerDir, "ServerFeature.cs"),
+                """
+                namespace GlobMod;
+                public static class ServerFeature { public const string Old = "com.spt.serverfeature"; }
+                """);
+
+            var globReport = SptIl2CppDoctor.Core.Analysis.UnifiedEngineScanner.Scan(globCsproj, spt5Root);
+            Assert.Contains(
+                globReport.Diagnostics,
+                static d => d.RuleId == RuleIds.Sptil002StrandedUnityMessageOnBasePlugin &&
+                            d.SourceType == "GlobMod.ActivePlugin" &&
+                            d.SourceMember == "Start");
+            Assert.Contains(
+                globReport.Diagnostics,
+                static d => d.RuleId == RuleIds.LegacySptDataPath);
+            Assert.DoesNotContain(
+                globReport.Diagnostics,
+                static d => d.RuleId == RuleIds.LegacySptGuid);
+        }
+        finally
+        {
+            if (Directory.Exists(tempRoot))
+            {
+                Directory.Delete(tempRoot, recursive: true);
+            }
+        }
+    }
+
+    [Fact]
+    public void UnifiedScan_PreservesSameMethodMultiLineHits_Populates1BasedLineColumnEndLine_RecommendedFix_AndDllOnlyAssemblyPath()
+    {
+        var tempRoot = Path.Combine(Path.GetTempPath(), $"spt_wave7_provenance_{Guid.NewGuid():N}");
+        try
+        {
+            var spt5Root = Path.Combine(tempRoot, "spt5");
+            var spt5Core = Path.Combine(spt5Root, "BepInEx", "core");
+            var spt5Interop = Path.Combine(spt5Root, "BepInEx", "interop");
+            var repoDir = Path.Combine(tempRoot, "mod_repo");
+            var projDir = Path.Combine(repoDir, "ProvenanceMod");
+            Directory.CreateDirectory(spt5Core);
+            Directory.CreateDirectory(spt5Interop);
+            Directory.CreateDirectory(projDir);
+
+            var bepCoreBytes = SyntheticAssemblyCompiler.CompileToBytes(
+                "BepInEx.Core",
+                """
+                using System;
+                namespace BepInEx
+                {
+                    [AttributeUsage(AttributeTargets.Class)]
+                    public sealed class BepInPlugin : Attribute
+                    {
+                        public BepInPlugin(string g, string n, string v) { }
+                    }
+                }
+                """);
+            File.WriteAllBytes(Path.Combine(spt5Core, "BepInEx.Core.dll"), bepCoreBytes);
+
+            var bepIl2CppBytes = SyntheticAssemblyCompiler.CompileToBytes(
+                "BepInEx.Unity.IL2CPP",
+                """
+                namespace BepInEx.Unity.IL2CPP
+                {
+                    public abstract class BasePlugin
+                    {
+                        public abstract void Load();
+                    }
+                }
+                """,
+                [bepCoreBytes]);
+            File.WriteAllBytes(Path.Combine(spt5Core, "BepInEx.Unity.IL2CPP.dll"), bepIl2CppBytes);
+
+            var il2cppRuntimeBytes = SyntheticAssemblyCompiler.CompileToBytes(
+                "Il2CppInterop.Runtime",
+                """
+                using System;
+                namespace Il2CppInterop.Runtime.InteropTypes
+                {
+                    public interface IIl2CppObjectBase { }
+                    public class Il2CppObjectBase : IIl2CppObjectBase
+                    {
+                        public Il2CppObjectBase(IntPtr p) { }
+                    }
+                }
+                namespace Il2CppSystem
+                {
+                    using Il2CppInterop.Runtime.InteropTypes;
+                    public class Object : Il2CppObjectBase { public Object(IntPtr p) : base(p) { } }
+                    public class Action : Object
+                    {
+                        public Action(IntPtr p) : base(p) { }
+                        public static implicit operator Action(System.Action a) => new Action(IntPtr.Zero);
+                    }
+                }
+                """);
+            File.WriteAllBytes(Path.Combine(spt5Core, "Il2CppInterop.Runtime.dll"), il2cppRuntimeBytes);
+
+            var acsBytes = SyntheticAssemblyCompiler.CompileToBytes(
+                "Assembly-CSharp",
+                """
+                using System;
+                public class CompositeDisposable : Il2CppSystem.Object
+                {
+                    private static readonly IntPtr NativeMethodInfoPtr_Add = new IntPtr(1);
+                    public CompositeDisposable(IntPtr p) : base(p) { }
+                    public void AddDisposable(Il2CppSystem.Action a) { _ = NativeMethodInfoPtr_Add; }
+                    public T AddDisposable<T>(T d) => d;
+                }
+                """,
+                [il2cppRuntimeBytes]);
+            File.WriteAllBytes(Path.Combine(spt5Interop, "Assembly-CSharp.dll"), acsBytes);
+
+            File.WriteAllText(
+                Path.Combine(repoDir, "nuget.config"),
+                """
+                <configuration>
+                  <packageSources>
+                    <add key="NuGet" value="https://api.nuget.org/v3/index.json" />
+                    <add key="SP-Tushonka" value="https://nuget.sp-tushonka.com/v3/index.json" />
+                  </packageSources>
+                  <packageSourceMapping>
+                    <packageSource key="SP-Tushonka">
+                      <package pattern="BepInEx.*" />
+                      <package pattern="Il2CppInterop.*" />
+                      <package pattern="UnityEngine.Modules.IL2CPP" />
+                      <package pattern="EscapeFromTushonka.*" />
+                      <package pattern="SPTushonka.Modules" />
+                    </packageSource>
+                    <packageSource key="NuGet">
+                      <package pattern="*" />
+                    </packageSource>
+                  </packageSourceMapping>
+                </configuration>
+                """);
+
+            var csprojPath = Path.Combine(projDir, "ProvenanceMod.csproj");
+            File.WriteAllText(
+                csprojPath,
+                """
+                <Project Sdk="Microsoft.NET.Sdk">
+                  <PropertyGroup>
+                    <TargetFramework>net10.0</TargetFramework>
+                  </PropertyGroup>
+                  <ItemGroup>
+                    <PackageReference Include="BepInEx.Unity.IL2CPP" Version="6.0.0-be.*" />
+                    <PackageReference Include="EscapeFromTushonka.GameLibs" Version="1.3.5.1-*" />
+                    <PackageReference Include="SPTushonka.Modules" Version="5.0.0-pre.*" />
+                  </ItemGroup>
+                </Project>
+                """);
+
+            var csFilePath = Path.Combine(projDir, "SameMethodMultiLine.cs");
+            const string source =
+                "using System;\n" +                                                               // 1
+                "namespace ProvenanceMod;\n" +                                                    // 2
+                "\n" +                                                                            // 3
+                "public static class SameMethodMultiLine\n" +                                     // 4
+                "{\n" +                                                                           // 5
+                "    public static void Run(CompositeDisposable ui, Action cb, Il2CppSystem.Object obj)\n" + // 6
+                "    {\n" +                                                                       // 7
+                "        ui.AddDisposable(cb);\n" +                                               // 8
+                "        ui.AddDisposable(cb);\n" +                                               // 9
+                "        _ = (obj is int) || (obj is int);\n" +                                   // 10
+                "        _ = obj\n" +                                                             // 11
+                "            is float;\n" +                                                       // 12
+                "    }\n" +                                                                       // 13
+                "}\n";                                                                            // 14
+            File.WriteAllText(csFilePath, source);
+
+            var report = SptIl2CppDoctor.Core.Analysis.UnifiedEngineScanner.Scan(csprojPath, spt5Root);
+
+            // 1. UNBUILT_PROJECT_ASSEMBLY must set FilePath to .csproj and keep AssemblyPath null (.dll-only)
+            var unbuilt = Assert.Single(report.Diagnostics, static d => d.RuleId == RuleIds.UnbuiltProjectAssembly);
+            Assert.Null(unbuilt.AssemblyPath);
+            Assert.Equal(Path.GetFullPath(csprojPath), unbuilt.FilePath);
+
+            // 2. Same-method multi-line SPTIL014 calls (lines 8 and 9) with identical messages must NEVER collapse
+            var addDisposableHits = report.Diagnostics
+                .Where(static d => d.RuleId == RuleIds.Sptil014AddDisposableDelegateBinding)
+                .OrderBy(static d => d.Line)
+                .ToArray();
+            Assert.Equal(2, addDisposableHits.Length);
+            Assert.Equal(8, addDisposableHits[0].Line);
+            Assert.Equal(9, addDisposableHits[0].Column);
+            Assert.Equal(8, addDisposableHits[0].EndLine);
+            Assert.Equal(9, addDisposableHits[1].Line);
+            Assert.Equal(9, addDisposableHits[1].Column);
+            Assert.Equal(9, addDisposableHits[1].EndLine);
+
+            // 3. Same-line distinct-column SPTIL013 hits (line 10) + multi-line span hit (lines 11..12) must all survive
+            var castHits = report.Diagnostics
+                .Where(static d => d.RuleId == RuleIds.Sptil013InvalidIl2CppCastOrPattern)
+                .OrderBy(static d => d.Line)
+                .ThenBy(static d => d.Column)
+                .ToArray();
+            Assert.Equal(3, castHits.Length);
+            Assert.Equal(10, castHits[0].Line);
+            Assert.Equal(10, castHits[1].Line);
+            Assert.True(castHits[0].Column < castHits[1].Column);
+            Assert.Equal(11, castHits[2].Line);
+            Assert.Equal(12, castHits[2].EndLine);
+
+            // 4. Every Engine B diagnostic populates RecommendedFix from RuleCatalog, Category, FilePath (.cs), and null AssemblyPath
+            var engineBHits = report.Diagnostics.Where(static d => d.RuleId.StartsWith("SPTIL", StringComparison.Ordinal)).ToArray();
+            Assert.Equal(5, engineBHits.Length);
+            foreach (var hit in engineBHits)
+            {
+                Assert.Null(hit.AssemblyPath);
+                Assert.Equal(Path.GetFullPath(csFilePath), hit.FilePath);
+                Assert.False(string.IsNullOrWhiteSpace(hit.RecommendedFix));
+                Assert.Equal(
+                    RuleCatalog.GetOrCreate(hit.RuleId, hit.Severity, hit.Certainty).DefaultRecommendedFix,
+                    hit.RecommendedFix);
+                Assert.False(string.IsNullOrWhiteSpace(hit.Category));
+                Assert.Equal("ProvenanceMod.SameMethodMultiLine", hit.SourceType);
+                Assert.Equal("Run", hit.SourceMember);
+            }
         }
         finally
         {

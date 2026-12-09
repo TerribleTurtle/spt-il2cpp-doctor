@@ -1,0 +1,1186 @@
+#Requires -Version 7.0
+[CmdletBinding()]
+param(
+    [Parameter()]
+    [switch]$CheckOnly,
+
+    [Parameter()]
+    [switch]$Update,
+
+    [Parameter()]
+    [switch]$RunScorecard,
+
+    [Parameter()]
+    [switch]$WriteBaseline,
+
+    [Parameter()]
+    [string]$Spt5Dir,
+
+    [Parameter()]
+    [string]$Spt4Dir,
+
+    [Parameter()]
+    [string]$CorpusDir,
+
+    [Parameter()]
+    [string]$Il2CppInteropDir,
+
+    [Parameter()]
+    [string]$BaselinePath = (Join-Path $PSScriptRoot "upstream-baseline.json"),
+
+    [Parameter()]
+    [int]$TimeoutSec = 20
+)
+
+Set-StrictMode -Version Latest
+$ErrorActionPreference = 'Stop'
+
+function Get-OptionalPropertyValue {
+    param(
+        [object]$Object,
+        [Parameter(Mandatory)]
+        [string]$PropertyName
+    )
+
+    if ($null -eq $Object) {
+        return $null
+    }
+
+    $prop = $Object.PSObject.Properties[$PropertyName]
+    if ($null -eq $prop) {
+        return $null
+    }
+
+    return $prop.Value
+}
+
+function Format-ShortSha {
+    param([string]$Sha)
+
+    if ([string]::IsNullOrWhiteSpace($Sha)) {
+        return "<none>"
+    }
+
+    $trimmed = $Sha.Trim()
+    if ($trimmed.Length -gt 10) {
+        return $trimmed.Substring(0, 10)
+    }
+
+    return $trimmed
+}
+
+function Format-IsoUtc {
+    param([object]$DateValue)
+
+    if ($null -eq $DateValue) {
+        return ""
+    }
+
+    if ($DateValue -is [DateTime]) {
+        return $DateValue.ToUniversalTime().ToString("yyyy-MM-ddTHH:mm:ssZ")
+    }
+
+    if ($DateValue -is [DateTimeOffset]) {
+        return $DateValue.ToUniversalTime().ToString("yyyy-MM-ddTHH:mm:ssZ")
+    }
+
+    $text = [string]$DateValue
+    $parsed = [DateTimeOffset]::MinValue
+    if ([DateTimeOffset]::TryParse($text, [System.Globalization.CultureInfo]::InvariantCulture, [System.Globalization.DateTimeStyles]::AssumeUniversal, [ref]$parsed)) {
+        return $parsed.ToUniversalTime().ToString("yyyy-MM-ddTHH:mm:ssZ")
+    }
+
+    return $text
+}
+
+function Test-ShaPrefixMatch {
+    param(
+        [string]$ShaA,
+        [string]$ShaB
+    )
+
+    if ([string]::IsNullOrWhiteSpace($ShaA) -or [string]::IsNullOrWhiteSpace($ShaB)) {
+        return $false
+    }
+
+    $a = $ShaA.Trim().ToLowerInvariant()
+    $b = $ShaB.Trim().ToLowerInvariant()
+    $minLen = [Math]::Min($a.Length, $b.Length)
+    if ($minLen -lt 7) {
+        return $false
+    }
+
+    return $a.Substring(0, $minLen) -eq $b.Substring(0, $minLen)
+}
+
+function Resolve-FullPathFromPwd {
+    param([Parameter(Mandatory)][string]$RawPath)
+
+    if ([System.IO.Path]::IsPathRooted($RawPath)) {
+        return [System.IO.Path]::GetFullPath($RawPath)
+    }
+
+    return [System.IO.Path]::GetFullPath($RawPath, $PWD.ProviderPath)
+}
+
+function Resolve-CanonicalPath {
+    param([Parameter(Mandatory)][string]$RawPath)
+
+    $comparison = if ($IsWindows -or $IsMacOS) { [System.StringComparison]::OrdinalIgnoreCase } else { [System.StringComparison]::Ordinal }
+    $full = Resolve-FullPathFromPwd -RawPath $RawPath
+
+    for ($hop = 0; $hop -lt 16; $hop++) {
+        $tail = [System.Collections.Generic.Stack[string]]::new()
+        $current = $full
+        while (-not [string]::IsNullOrEmpty($current) -and -not (Test-Path -LiteralPath $current)) {
+            $leaf = [System.IO.Path]::GetFileName($current)
+            $parent = [System.IO.Path]::GetDirectoryName($current)
+            if ([string]::IsNullOrEmpty($parent) -or $parent -eq $current) {
+                break
+            }
+            if (-not [string]::IsNullOrEmpty($leaf)) {
+                $tail.Push($leaf)
+            }
+            $current = $parent
+        }
+
+        if ([string]::IsNullOrEmpty($current) -or -not (Test-Path -LiteralPath $current)) {
+            return $full.TrimEnd('\', '/')
+        }
+
+        $root = [System.IO.Path]::GetPathRoot($current)
+        $segments = [System.Collections.Generic.Stack[string]]::new()
+        $probe = $current
+        while (-not [string]::IsNullOrEmpty($probe) -and -not $probe.Equals($root, $comparison)) {
+            $trimmed = $probe.TrimEnd('\', '/')
+            $name = [System.IO.Path]::GetFileName($trimmed)
+            if (-not [string]::IsNullOrEmpty($name)) {
+                $segments.Push($name)
+            }
+            $parent = [System.IO.Path]::GetDirectoryName($trimmed)
+            if ([string]::IsNullOrEmpty($parent) -or $parent -eq $probe) {
+                break
+            }
+            $probe = $parent
+        }
+
+        $rebuilt = if ([string]::IsNullOrEmpty($root)) { $current } else { $root }
+        $redirected = $false
+        while ($segments.Count -gt 0) {
+            $rebuilt = Join-Path $rebuilt $segments.Pop()
+            $targetInfo = $null
+            if (Test-Path -LiteralPath $rebuilt -PathType Container) {
+                $targetInfo = ([System.IO.DirectoryInfo]::new($rebuilt)).ResolveLinkTarget($true)
+            }
+            elseif (Test-Path -LiteralPath $rebuilt -PathType Leaf) {
+                $targetInfo = ([System.IO.FileInfo]::new($rebuilt)).ResolveLinkTarget($true)
+            }
+
+            if ($null -ne $targetInfo) {
+                $rebuilt = $targetInfo.FullName
+                $redirected = $true
+            }
+        }
+
+        while ($tail.Count -gt 0) {
+            $rebuilt = Join-Path $rebuilt $tail.Pop()
+        }
+
+        $nextFull = [System.IO.Path]::GetFullPath($rebuilt)
+        if (-not $redirected -or $nextFull.Equals($full, $comparison)) {
+            return $nextFull.TrimEnd('\', '/')
+        }
+        $full = $nextFull
+    }
+
+    throw "Symbolic link cycle or excessive reparse depth while resolving '$RawPath'."
+}
+
+function Resolve-ExternalCorpusRoot {
+    param(
+        [string]$ExplicitDir,
+        [string]$RepoRoot,
+        [bool]$Required
+    )
+
+    $candidate = if (-not [string]::IsNullOrWhiteSpace($ExplicitDir)) {
+        $ExplicitDir
+    }
+    else {
+        $env:SPT_CORPUS_DIR
+    }
+
+    $normalizedRepo = (Resolve-FullPathFromPwd -RawPath $RepoRoot).TrimEnd('\', '/')
+    $canonicalRepo = Resolve-CanonicalPath -RawPath $RepoRoot
+    if ([string]::IsNullOrWhiteSpace($candidate)) {
+        if ($Required) {
+            throw "Corpus directory is required for -Update / -RunScorecard. Pass -CorpusDir <external-path> or set `$env:SPT_CORPUS_DIR to a path strictly outside '$normalizedRepo'."
+        }
+        return $null
+    }
+
+    $normalizedCorpus = (Resolve-FullPathFromPwd -RawPath $candidate).TrimEnd('\', '/')
+    $canonicalCorpus = Resolve-CanonicalPath -RawPath $candidate
+    $sep = [System.IO.Path]::DirectorySeparatorChar
+    $comparison = if ($IsWindows -or $IsMacOS) { [System.StringComparison]::OrdinalIgnoreCase } else { [System.StringComparison]::Ordinal }
+
+    foreach ($corpusCheck in @($normalizedCorpus, $canonicalCorpus)) {
+        foreach ($repoCheck in @($normalizedRepo, $canonicalRepo)) {
+            if ($corpusCheck.Equals($repoCheck, $comparison) -or
+                $corpusCheck.StartsWith("$repoCheck$sep", $comparison)) {
+                throw "Refusing CorpusDir '$corpusCheck': corpus root must be strictly outside repository root '$repoCheck'."
+            }
+        }
+    }
+
+    return $normalizedCorpus
+}
+
+function Resolve-OptionalExistingDir {
+    param(
+        [string]$ExplicitDir,
+        [string]$EnvVarName,
+        [string]$Label
+    )
+
+    $candidate = if (-not [string]::IsNullOrWhiteSpace($ExplicitDir)) {
+        $ExplicitDir
+    }
+    else {
+        [Environment]::GetEnvironmentVariable($EnvVarName)
+    }
+
+    if ([string]::IsNullOrWhiteSpace($candidate)) {
+        return $null
+    }
+
+    $fullPath = Resolve-FullPathFromPwd -RawPath $candidate
+    if (-not (Test-Path -LiteralPath $fullPath -PathType Container)) {
+        throw "$Label directory not found at '$fullPath'."
+    }
+
+    return $fullPath
+}
+
+function Invoke-JsonApi {
+    param(
+        [Parameter(Mandatory)]
+        [string]$Uri,
+
+        [Parameter()]
+        [ValidateSet("NuGet", "GitHub")]
+        [string]$Kind = "NuGet",
+
+        [Parameter()]
+        [int]$RequestTimeoutSec = 20
+    )
+
+    $parsedUri = $null
+    if (-not [System.Uri]::TryCreate($Uri, [System.UriKind]::Absolute, [ref]$parsedUri)) {
+        throw "Invalid $Kind API URL '$Uri'."
+    }
+    if (-not $parsedUri.Scheme.Equals("https", [System.StringComparison]::OrdinalIgnoreCase)) {
+        throw "Refusing non-HTTPS $Kind API URL '$Uri'."
+    }
+
+    $headers = @{
+        "User-Agent" = "spt-il2cpp-doctor-upstream-check/1.0"
+    }
+
+    if ($Kind -eq "GitHub") {
+        $headers["Accept"] = "application/vnd.github+json"
+        $headers["X-GitHub-Api-Version"] = "2022-11-28"
+        if ($parsedUri.Host.Equals("api.github.com", [System.StringComparison]::OrdinalIgnoreCase)) {
+            $token = if (-not [string]::IsNullOrWhiteSpace($env:GITHUB_TOKEN)) {
+                $env:GITHUB_TOKEN
+            }
+            elseif (-not [string]::IsNullOrWhiteSpace($env:GH_TOKEN)) {
+                $env:GH_TOKEN
+            }
+            else {
+                $null
+            }
+            if (-not [string]::IsNullOrWhiteSpace($token)) {
+                $headers["Authorization"] = "Bearer $token"
+            }
+        }
+    }
+    else {
+        $headers["Accept"] = "application/json"
+    }
+
+    try {
+        return Invoke-RestMethod -Uri $Uri -Headers $headers -TimeoutSec $RequestTimeoutSec -Method Get
+    }
+    catch {
+        $statusCode = $null
+        $rateLimitHint = ""
+        $resp = Get-OptionalPropertyValue -Object $_.Exception -PropertyName "Response"
+        if ($null -ne $resp) {
+            $codeProp = Get-OptionalPropertyValue -Object $resp -PropertyName "StatusCode"
+            if ($null -ne $codeProp) {
+                $statusCode = [int]$codeProp
+            }
+
+            $respHeaders = Get-OptionalPropertyValue -Object $resp -PropertyName "Headers"
+            if ($Kind -eq "GitHub" -and $null -ne $respHeaders -and ($statusCode -eq 403 -or $statusCode -eq 429)) {
+                $remaining = $null
+                $reset = $null
+                try {
+                    if ($respHeaders.Contains("X-RateLimit-Remaining")) {
+                        $remaining = ($respHeaders.GetValues("X-RateLimit-Remaining") | Select-Object -First 1)
+                    }
+                    if ($respHeaders.Contains("X-RateLimit-Reset")) {
+                        $reset = ($respHeaders.GetValues("X-RateLimit-Reset") | Select-Object -First 1)
+                    }
+                }
+                catch {
+                    # Ignore header inspection differences across HTTP client implementations.
+                }
+
+                if ($remaining -eq "0") {
+                    $resetText = ""
+                    $unixSec = [long]0
+                    if ($null -ne $reset -and [long]::TryParse([string]$reset, [ref]$unixSec)) {
+                        $resetText = " (resets at $([DateTimeOffset]::FromUnixTimeSeconds($unixSec).ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ')))"
+                    }
+                    $rateLimitHint = " GitHub API rate limit exhausted$resetText; set `$env:GITHUB_TOKEN to increase limits."
+                }
+            }
+        }
+
+        $statusLabel = if ($null -ne $statusCode) { "HTTP $statusCode" } else { "network/request error" }
+        throw "$Kind API request failed ($statusLabel) for '$Uri': $($_.Exception.Message)$rateLimitHint"
+    }
+}
+
+function Parse-NuGetVersion {
+    param([Parameter(Mandatory)][string]$VersionString)
+
+    $cleaned = ($VersionString.Trim() -split '\+', 2)[0]
+    $dashIdx = $cleaned.IndexOf('-')
+    $mainPart = if ($dashIdx -ge 0) { $cleaned.Substring(0, $dashIdx) } else { $cleaned }
+    $prePart = if ($dashIdx -ge 0) { $cleaned.Substring($dashIdx + 1) } else { $null }
+
+    $rawNums = $mainPart -split '\.'
+    $nums = [System.Collections.Generic.List[System.Numerics.BigInteger]]::new()
+    foreach ($token in $rawNums) {
+        $val = [System.Numerics.BigInteger]::Zero
+        if (-not [System.Numerics.BigInteger]::TryParse($token, [ref]$val)) {
+            throw "Invalid numeric component '$token' in NuGet version '$VersionString'."
+        }
+        $nums.Add($val)
+    }
+    while ($nums.Count -lt 4) {
+        $nums.Add([System.Numerics.BigInteger]::Zero)
+    }
+
+    $preTokens = if ([string]::IsNullOrWhiteSpace($prePart)) {
+        @()
+    }
+    else {
+        @($prePart -split '\.')
+    }
+
+    return [pscustomobject]@{
+        Raw       = $VersionString
+        MainNums  = $nums.ToArray()
+        PreTokens = $preTokens
+    }
+}
+
+function Compare-NuGetVersion {
+    param(
+        [Parameter(Mandatory)][string]$Left,
+        [Parameter(Mandatory)][string]$Right
+    )
+
+    $a = Parse-NuGetVersion -VersionString $Left
+    $b = Parse-NuGetVersion -VersionString $Right
+
+    $maxMain = [Math]::Max($a.MainNums.Length, $b.MainNums.Length)
+    for ($i = 0; $i -lt $maxMain; $i++) {
+        $va = if ($i -lt $a.MainNums.Length) { $a.MainNums[$i] } else { [System.Numerics.BigInteger]::Zero }
+        $vb = if ($i -lt $b.MainNums.Length) { $b.MainNums[$i] } else { [System.Numerics.BigInteger]::Zero }
+        $cmp = $va.CompareTo($vb)
+        if ($cmp -ne 0) {
+            return $cmp
+        }
+    }
+
+    $aHasPre = $a.PreTokens.Length -gt 0
+    $bHasPre = $b.PreTokens.Length -gt 0
+    if (-not $aHasPre -and -not $bHasPre) { return 0 }
+    if (-not $aHasPre -and $bHasPre) { return 1 }
+    if ($aHasPre -and -not $bHasPre) { return -1 }
+
+    $minPre = [Math]::Min($a.PreTokens.Length, $b.PreTokens.Length)
+    for ($i = 0; $i -lt $minPre; $i++) {
+        $ta = $a.PreTokens[$i]
+        $tb = $b.PreTokens[$i]
+        $na = [System.Numerics.BigInteger]::Zero
+        $nb = [System.Numerics.BigInteger]::Zero
+        $aIsNum = $ta -match '^\d+$' -and [System.Numerics.BigInteger]::TryParse($ta, [ref]$na)
+        $bIsNum = $tb -match '^\d+$' -and [System.Numerics.BigInteger]::TryParse($tb, [ref]$nb)
+
+        if ($aIsNum -and $bIsNum) {
+            $cmp = $na.CompareTo($nb)
+            if ($cmp -ne 0) { return $cmp }
+        }
+        elseif ($aIsNum -and -not $bIsNum) {
+            return -1
+        }
+        elseif (-not $aIsNum -and $bIsNum) {
+            return 1
+        }
+        else {
+            $cmp = [string]::Compare($ta, $tb, [System.StringComparison]::OrdinalIgnoreCase)
+            if ($cmp -ne 0) { return $cmp }
+        }
+    }
+
+    return $a.PreTokens.Length.CompareTo($b.PreTokens.Length)
+}
+
+function Select-LatestNuGetVersion {
+    param(
+        [Parameter(Mandatory)][string[]]$Versions,
+        [string]$FilterRegex,
+        [Parameter(Mandatory)][string]$PackageId
+    )
+
+    $candidates = @($Versions | Where-Object { -not [string]::IsNullOrWhiteSpace($_) })
+    if (-not [string]::IsNullOrWhiteSpace($FilterRegex)) {
+        $candidates = @($candidates | Where-Object { $_ -match $FilterRegex })
+    }
+
+    if ($candidates.Count -eq 0) {
+        throw "No NuGet versions found for '$PackageId' matching filter '$FilterRegex'."
+    }
+
+    $best = $candidates[0]
+    for ($i = 1; $i -lt $candidates.Count; $i++) {
+        if ((Compare-NuGetVersion -Left $candidates[$i] -Right $best) -gt 0) {
+            $best = $candidates[$i]
+        }
+    }
+
+    return $best
+}
+
+function Get-NuGetPackageBaseUrl {
+    param(
+        [Parameter(Mandatory)][string]$ServiceIndexUrl,
+        [int]$RequestTimeoutSec = 20
+    )
+
+    $index = Invoke-JsonApi -Uri $ServiceIndexUrl -Kind "NuGet" -RequestTimeoutSec $RequestTimeoutSec
+    $resources = @(Get-OptionalPropertyValue -Object $index -PropertyName "resources")
+    if ($resources.Count -eq 0) {
+        throw "NuGet service index '$ServiceIndexUrl' returned zero resources."
+    }
+
+    foreach ($res in $resources) {
+        $typeVal = Get-OptionalPropertyValue -Object $res -PropertyName "@type"
+        $types = @($typeVal | ForEach-Object { [string]$_ })
+        $isPackageBase = @($types | Where-Object { $_ -like "PackageBaseAddress*" }).Count -gt 0
+        if ($isPackageBase) {
+            $idUrl = [string](Get-OptionalPropertyValue -Object $res -PropertyName "@id")
+            if (-not [string]::IsNullOrWhiteSpace($idUrl)) {
+                if (-not $idUrl.EndsWith("/")) {
+                    $idUrl += "/"
+                }
+                return $idUrl
+            }
+        }
+    }
+
+    throw "NuGet service index '$ServiceIndexUrl' does not advertise a PackageBaseAddress resource."
+}
+
+function Get-LocalBinaryVersionInfo {
+    param([Parameter(Mandatory)][string]$FilePath)
+
+    if (-not (Test-Path -LiteralPath $FilePath -PathType Leaf)) {
+        return $null
+    }
+
+    $vi = [System.Diagnostics.FileVersionInfo]::GetVersionInfo($FilePath)
+    $productVer = if (-not [string]::IsNullOrWhiteSpace($vi.ProductVersion)) { $vi.ProductVersion.Trim() } else { "" }
+    $fileVer = if (-not [string]::IsNullOrWhiteSpace($vi.FileVersion)) { $vi.FileVersion.Trim() } else { "" }
+
+    $version = $null
+    $commitSha = $null
+    if ($productVer -match '^(?<ver>[^+]+)\+(?<sha>[0-9a-fA-F]{7,40})$') {
+        $version = $Matches['ver'].Trim()
+        $commitSha = $Matches['sha'].ToLowerInvariant()
+    }
+    elseif (-not [string]::IsNullOrWhiteSpace($productVer)) {
+        $version = $productVer
+    }
+    elseif (-not [string]::IsNullOrWhiteSpace($fileVer)) {
+        $version = $fileVer
+    }
+
+    $eftBuild = $null
+    if ($productVer -match '^(?<eft>\d+\.\d+\.\d+\.\d+-\d+)') {
+        $eftBuild = $Matches['eft']
+    }
+
+    return [pscustomobject]@{
+        ProductVersion = $productVer
+        FileVersion    = $fileVer
+        Version        = $version
+        CommitSha      = $commitSha
+        EftBuild       = $eftBuild
+    }
+}
+
+function Compute-PassesAggregateSha256 {
+    param([System.Collections.IDictionary]$PassesMap)
+
+    $lines = [System.Collections.Generic.List[string]]::new()
+    foreach ($key in @($PassesMap.Keys | Sort-Object)) {
+        $lines.Add("${key}:$($PassesMap[$key])")
+    }
+    $payload = ($lines -join "`n")
+    $bytes = [System.Text.Encoding]::UTF8.GetBytes($payload)
+    $sha256 = [System.Security.Cryptography.SHA256]::Create()
+    try {
+        $hashBytes = $sha256.ComputeHash($bytes)
+        return ([System.BitConverter]::ToString($hashBytes).Replace("-", "").ToLowerInvariant())
+    }
+    finally {
+        $sha256.Dispose()
+    }
+}
+
+function Get-GitCloneState {
+    param([Parameter(Mandatory)][string]$RepoDir)
+
+    $headSha = (& git -C $RepoDir rev-parse --verify HEAD 2>&1 | Out-String).Trim()
+    if ($LASTEXITCODE -ne 0 -or $headSha -notmatch '^[0-9a-fA-F]{40}$') {
+        throw "Directory '$RepoDir' is not a valid git repository with a resolvable HEAD."
+    }
+
+    $branch = (& git -C $RepoDir rev-parse --abbrev-ref HEAD 2>&1 | Out-String).Trim()
+    if ($LASTEXITCODE -ne 0) {
+        $branch = "HEAD"
+    }
+
+    $porcelain = @(& git -C $RepoDir status --porcelain)
+    if ($LASTEXITCODE -ne 0) {
+        throw "git status failed in '$RepoDir' (exit $LASTEXITCODE)."
+    }
+
+    return [pscustomobject]@{
+        HeadSha = $headSha.ToLowerInvariant()
+        Branch  = $branch
+        IsDirty = ($porcelain.Count -gt 0)
+    }
+}
+
+function Invoke-ChildPwshScript {
+    param(
+        [Parameter(Mandatory)][string]$ScriptPath,
+        [string[]]$Arguments = @()
+    )
+
+    $pwshExe = (Get-Process -Id $PID).Path
+    if ([string]::IsNullOrWhiteSpace($pwshExe)) {
+        $pwshCmd = Get-Command pwsh -ErrorAction Stop
+        $pwshExe = $pwshCmd.Source
+    }
+
+    & $pwshExe -NoProfile -File $ScriptPath @Arguments | Out-Host
+    return [int]$LASTEXITCODE
+}
+
+function Format-Truncated {
+    param(
+        [string]$Text,
+        [int]$MaxLength = 42
+    )
+
+    if ([string]::IsNullOrWhiteSpace($Text)) {
+        return ""
+    }
+
+    if ($Text.Length -le $MaxLength) {
+        return $Text
+    }
+
+    return $Text.Substring(0, $MaxLength - 3) + "..."
+}
+
+function Format-DriftTable {
+    param([System.Collections.Generic.List[object]]$Rows)
+
+    $cols = @("Scope", "Signal", "Status", "Expected", "Observed", "Action")
+    $widths = @{}
+    foreach ($c in $cols) {
+        $maxW = $c.Length
+        foreach ($r in $Rows) {
+            $val = [string](Get-OptionalPropertyValue -Object $r -PropertyName $c)
+            if ($val.Length -gt $maxW) {
+                $maxW = $val.Length
+            }
+        }
+        $widths[$c] = $maxW
+    }
+
+    $sb = [System.Text.StringBuilder]::new()
+    $headerParts = foreach ($c in $cols) { $c.PadRight($widths[$c]) }
+    $sepParts = foreach ($c in $cols) { ('-' * $widths[$c]) }
+    [void]$sb.AppendLine(($headerParts -join "  ").TrimEnd())
+    [void]$sb.AppendLine(($sepParts -join "  ").TrimEnd())
+    foreach ($r in $Rows) {
+        $rowParts = foreach ($c in $cols) {
+            $val = [string](Get-OptionalPropertyValue -Object $r -PropertyName $c)
+            $val.PadRight($widths[$c])
+        }
+        [void]$sb.AppendLine(($rowParts -join "  ").TrimEnd())
+    }
+    return $sb.ToString().TrimEnd()
+}
+
+function Add-CheckRow {
+    param(
+        [System.Collections.Generic.List[object]]$Rows,
+        [string]$Scope,
+        [string]$Signal,
+        [string]$Expected,
+        [string]$Observed,
+        [string]$Status,
+        [string]$Action
+    )
+
+    $Rows.Add([pscustomobject]@{
+        Scope    = $Scope
+        Signal   = $Signal
+        Expected = $Expected
+        Observed = $Observed
+        Status   = $Status
+        Action   = $Action
+    })
+}
+
+try {
+    if ($CheckOnly -and ($Update -or $WriteBaseline)) {
+        throw "-CheckOnly cannot be combined with -Update or -WriteBaseline."
+    }
+
+    if ($TimeoutSec -lt 1 -or $TimeoutSec -gt 300) {
+        throw "-TimeoutSec must be between 1 and 300 seconds."
+    }
+
+    $repoRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot "..")).Path
+    if (-not (Test-Path -LiteralPath $BaselinePath -PathType Leaf)) {
+        throw "Upstream baseline file not found at '$BaselinePath'."
+    }
+
+    $baseline = Get-Content -LiteralPath $BaselinePath -Raw -Encoding UTF8 | ConvertFrom-Json
+    if ($null -eq $baseline -or (Get-OptionalPropertyValue -Object $baseline -PropertyName "schemaVersion") -ne 1) {
+        throw "Unsupported or invalid baseline schema in '$BaselinePath' (expected schemaVersion = 1)."
+    }
+
+    $nugetCfg = Get-OptionalPropertyValue -Object $baseline -PropertyName "nuget"
+    $githubCfg = Get-OptionalPropertyValue -Object $baseline -PropertyName "github"
+    $surfacesCfg = Get-OptionalPropertyValue -Object $baseline -PropertyName "il2cppInteropSurfaces"
+    if ($null -eq $nugetCfg -or $null -eq $githubCfg -or $null -eq $surfacesCfg) {
+        throw "Baseline '$BaselinePath' is missing required sections (nuget, github, il2cppInteropSurfaces)."
+    }
+
+    $resolvedSpt5Dir = Resolve-OptionalExistingDir -ExplicitDir $Spt5Dir -EnvVarName "SPT5_DIR" -Label "SPT 5.0"
+    $resolvedSpt4Dir = Resolve-OptionalExistingDir -ExplicitDir $Spt4Dir -EnvVarName "SPT4_DIR" -Label "SPT 4.1"
+    $resolvedIl2CppDir = Resolve-OptionalExistingDir -ExplicitDir $Il2CppInteropDir -EnvVarName "SPT_IL2CPP_INTEROP_DIR" -Label "Il2CppInterop"
+    $corpusRequired = ($Update.IsPresent -or $RunScorecard.IsPresent)
+    $resolvedCorpusDir = Resolve-ExternalCorpusRoot -ExplicitDir $CorpusDir -RepoRoot $repoRoot -Required $corpusRequired
+
+    $gateFailed = $false
+
+    # 1. Optional -Update phase (external corpus via sync-corpus.ps1 + safe fetch/ff-only on optional local Il2CppInterop clone)
+    if ($Update) {
+        $syncScript = Join-Path $PSScriptRoot "sync-corpus.ps1"
+        if (-not (Test-Path -LiteralPath $syncScript -PathType Leaf)) {
+            throw "Required corpus sync script not found at '$syncScript'."
+        }
+
+        Write-Host "==> Updating external corpus via tools/sync-corpus.ps1 -Update..."
+        $syncArgs = @("-CorpusDir", $resolvedCorpusDir, "-Update")
+        $syncExit = Invoke-ChildPwshScript -ScriptPath $syncScript -Arguments $syncArgs
+        if ($syncExit -ne 0) {
+            throw "tools/sync-corpus.ps1 -Update failed with exit code $syncExit."
+        }
+
+        if ($null -ne $resolvedIl2CppDir) {
+            Write-Host "==> Fetching optional local Il2CppInterop clone at '$resolvedIl2CppDir'..."
+            $cloneState = Get-GitCloneState -RepoDir $resolvedIl2CppDir
+            $targetBranch = [string]$surfacesCfg.branch
+            & git -C $resolvedIl2CppDir fetch origin $targetBranch --quiet
+            if ($LASTEXITCODE -ne 0) {
+                throw "git fetch origin $targetBranch failed in '$resolvedIl2CppDir' (exit $LASTEXITCODE)."
+            }
+
+            if ($cloneState.IsDirty) {
+                Write-Warning "Local Il2CppInterop clone at '$resolvedIl2CppDir' has uncommitted edits on branch '$($cloneState.Branch)'; fetched origin/$targetBranch only without touching working tree."
+            }
+            elseif ($cloneState.Branch -ne $targetBranch) {
+                Write-Warning "Local Il2CppInterop clone at '$resolvedIl2CppDir' is on branch '$($cloneState.Branch)' (not '$targetBranch'); fetched origin/$targetBranch only."
+            }
+            else {
+                & git -C $resolvedIl2CppDir merge --ff-only "origin/$targetBranch" --quiet
+                if ($LASTEXITCODE -ne 0) {
+                    Write-Warning "Fast-forward merge to origin/$targetBranch was not possible in '$resolvedIl2CppDir'; inspect branch history manually."
+                }
+            }
+        }
+    }
+
+    # 2. Fetch live upstream signals (NuGet v3 + GitHub commits + Il2CppInterop git tree)
+    $packageBaseUrl = Get-NuGetPackageBaseUrl -ServiceIndexUrl ([string]$nugetCfg.serviceIndexUrl) -RequestTimeoutSec $TimeoutSec
+    $liveNuGet = @{}
+    foreach ($pkg in @($nugetCfg.packages)) {
+        $pkgId = [string]$pkg.id
+        $lowerId = $pkgId.ToLowerInvariant()
+        $indexUrl = "${packageBaseUrl}${lowerId}/index.json"
+        $pkgIndex = Invoke-JsonApi -Uri $indexUrl -Kind "NuGet" -RequestTimeoutSec $TimeoutSec
+        $versions = @((Get-OptionalPropertyValue -Object $pkgIndex -PropertyName "versions") | ForEach-Object { [string]$_ })
+        $filterRegex = [string](Get-OptionalPropertyValue -Object $pkg -PropertyName "versionFilterRegex")
+        $latest = Select-LatestNuGetVersion -Versions $versions -FilterRegex $filterRegex -PackageId $pkgId
+        $liveNuGet[$pkgId] = $latest
+    }
+
+    $liveGitHub = @{}
+    foreach ($repoSpec in @($githubCfg.repos)) {
+        $repoName = [string]$repoSpec.repo
+        $branch = [string]$repoSpec.branch
+        $escapedBranch = [System.Uri]::EscapeDataString($branch)
+        $commitUrl = "https://api.github.com/repos/$repoName/commits/$escapedBranch"
+        $commitResp = Invoke-JsonApi -Uri $commitUrl -Kind "GitHub" -RequestTimeoutSec $TimeoutSec
+        $sha = [string](Get-OptionalPropertyValue -Object $commitResp -PropertyName "sha")
+        if ($sha -notmatch '^[0-9a-fA-F]{40}$') {
+            throw "GitHub commit response for '$repoName@$branch' returned invalid SHA '$sha'."
+        }
+
+        $commitObj = Get-OptionalPropertyValue -Object $commitResp -PropertyName "commit"
+        $committerObj = Get-OptionalPropertyValue -Object $commitObj -PropertyName "committer"
+        $rawMessage = [string](Get-OptionalPropertyValue -Object $commitObj -PropertyName "message")
+        $subject = (($rawMessage -split "`r?`n")[0]).Trim()
+        $dateUtc = Format-IsoUtc (Get-OptionalPropertyValue -Object $committerObj -PropertyName "date")
+
+        $liveGitHub[$repoName] = [pscustomobject]@{
+            Repo          = $repoName
+            Branch        = $branch
+            HeadSha       = $sha.ToLowerInvariant()
+            CommitDateUtc = $dateUtc
+            CommitSubject = $subject
+        }
+    }
+
+    $surfaceRepo = [string]$surfacesCfg.repo
+    if (-not $liveGitHub.ContainsKey($surfaceRepo)) {
+        throw "Baseline il2cppInteropSurfaces.repo '$surfaceRepo' is not present in github.repos."
+    }
+
+    $surfaceHeadSha = $liveGitHub[$surfaceRepo].HeadSha
+    $treeUrl = "https://api.github.com/repos/$surfaceRepo/git/trees/${surfaceHeadSha}?recursive=1"
+    $treeResp = Invoke-JsonApi -Uri $treeUrl -Kind "GitHub" -RequestTimeoutSec $TimeoutSec
+    if ([bool](Get-OptionalPropertyValue -Object $treeResp -PropertyName "truncated")) {
+        throw "GitHub git tree response for '$surfaceRepo@$surfaceHeadSha' was truncated; cannot safely verify generator passes."
+    }
+
+    $treeEntries = @(Get-OptionalPropertyValue -Object $treeResp -PropertyName "tree")
+    if ($treeEntries.Count -eq 0) {
+        throw "GitHub git tree response for '$surfaceRepo@$surfaceHeadSha' returned zero entries."
+    }
+
+    $sptAddPath = [string]$surfacesCfg.sptAdditionsPath
+    $sptAddEntry = $treeEntries | Where-Object { $_.type -eq "blob" -and $_.path -eq $sptAddPath } | Select-Object -First 1
+    if ($null -eq $sptAddEntry -or [string]$sptAddEntry.sha -notmatch '^[0-9a-fA-F]{40}$') {
+        throw "Could not locate blob '$sptAddPath' in '$surfaceRepo@$surfaceHeadSha'."
+    }
+    $liveSptAddSha = ([string]$sptAddEntry.sha).ToLowerInvariant()
+
+    $passesPrefix = [string]$surfacesCfg.passesDirectoryPrefix
+    $livePasses = [ordered]@{}
+    $passEntries = @($treeEntries | Where-Object {
+        $_.type -eq "blob" -and
+        $_.path.StartsWith($passesPrefix, [System.StringComparison]::Ordinal) -and
+        $_.path.EndsWith(".cs", [System.StringComparison]::OrdinalIgnoreCase)
+    } | Sort-Object -Property path)
+    if ($passEntries.Count -eq 0) {
+        throw "Found zero .cs pass blobs under '$passesPrefix' in '$surfaceRepo@$surfaceHeadSha'."
+    }
+    foreach ($pe in $passEntries) {
+        $relPass = $pe.path.Substring($passesPrefix.Length)
+        $livePasses[$relPass] = ([string]$pe.sha).ToLowerInvariant()
+    }
+    $livePassesAggSha = Compute-PassesAggregateSha256 -PassesMap $livePasses
+
+    # Optional -WriteBaseline updates tools/upstream-baseline.json with freshly fetched upstream state
+    if ($WriteBaseline) {
+        $newPackages = @()
+        foreach ($pkg in @($nugetCfg.packages)) {
+            $newPackages += [ordered]@{
+                id                 = [string]$pkg.id
+                versionFilterRegex = (Get-OptionalPropertyValue -Object $pkg -PropertyName "versionFilterRegex")
+                latestVersion      = $liveNuGet[[string]$pkg.id]
+                localRelativePath  = (Get-OptionalPropertyValue -Object $pkg -PropertyName "localRelativePath")
+                localCompareMode   = (Get-OptionalPropertyValue -Object $pkg -PropertyName "localCompareMode")
+                linkedGitHubRepo   = (Get-OptionalPropertyValue -Object $pkg -PropertyName "linkedGitHubRepo")
+                impact             = [string]$pkg.impact
+            }
+        }
+
+        $newRepos = @()
+        foreach ($repoSpec in @($githubCfg.repos)) {
+            $liveR = $liveGitHub[[string]$repoSpec.repo]
+            $entry = [ordered]@{
+                repo          = $liveR.Repo
+                branch        = $liveR.Branch
+                headSha       = $liveR.HeadSha
+                commitDateUtc = $liveR.CommitDateUtc
+                commitSubject = $liveR.CommitSubject
+            }
+            $corpusEntryId = Get-OptionalPropertyValue -Object $repoSpec -PropertyName "corpusEntryId"
+            if (-not [string]::IsNullOrWhiteSpace([string]$corpusEntryId)) {
+                $entry["corpusEntryId"] = [string]$corpusEntryId
+            }
+            $entry["impact"] = [string]$repoSpec.impact
+            $newRepos += $entry
+        }
+
+        $updatedBaseline = [ordered]@{
+            schemaVersion         = 1
+            capturedAtUtc         = [DateTimeOffset]::UtcNow.ToString("yyyy-MM-ddTHH:mm:ssZ")
+            description           = [string]$baseline.description
+            nuget                 = [ordered]@{
+                serviceIndexUrl = [string]$nugetCfg.serviceIndexUrl
+                packages        = $newPackages
+            }
+            github                = [ordered]@{
+                repos = $newRepos
+            }
+            il2cppInteropSurfaces = [ordered]@{
+                repo                  = $surfaceRepo
+                branch                = [string]$surfacesCfg.branch
+                sptAdditionsPath      = $sptAddPath
+                sptAdditionsBlobSha   = $liveSptAddSha
+                passesDirectoryPrefix = $passesPrefix
+                passesCount           = $livePasses.Count
+                passesAggregateSha256 = $livePassesAggSha
+                passes                = $livePasses
+            }
+        }
+
+        $updatedBaseline | ConvertTo-Json -Depth 6 | Set-Content -LiteralPath $BaselinePath -Encoding UTF8
+        Write-Host "Updated upstream baseline at '$BaselinePath'."
+        $baseline = Get-Content -LiteralPath $BaselinePath -Raw -Encoding UTF8 | ConvertFrom-Json
+        $nugetCfg = $baseline.nuget
+        $githubCfg = $baseline.github
+        $surfacesCfg = $baseline.il2cppInteropSurfaces
+    }
+
+    # 3. Compare live upstream vs baseline + optional local environment parity
+    $rows = [System.Collections.Generic.List[object]]::new()
+
+    # 3a. Upstream NuGet vs baseline
+    foreach ($pkg in @($nugetCfg.packages)) {
+        $pkgId = [string]$pkg.id
+        $expectedVer = [string]$pkg.latestVersion
+        $observedVer = $liveNuGet[$pkgId]
+        $isMatch = ($expectedVer -eq $observedVer)
+        Add-CheckRow -Rows $rows `
+            -Scope "Upstream" `
+            -Signal "NuGet:$pkgId" `
+            -Expected $expectedVer `
+            -Observed $observedVer `
+            -Status $(if ($isMatch) { "UP_TO_DATE" } else { "DRIFT_DETECTED" }) `
+            -Action $(if ($isMatch) { "None" } else { "Review $($pkg.impact); refresh baseline" })
+    }
+
+    # 3b. Upstream GitHub HEADs vs baseline
+    foreach ($repoSpec in @($githubCfg.repos)) {
+        $repoName = [string]$repoSpec.repo
+        $branch = [string]$repoSpec.branch
+        $expectedSha = ([string]$repoSpec.headSha).ToLowerInvariant()
+        $liveR = $liveGitHub[$repoName]
+        $isMatch = ($expectedSha -eq $liveR.HeadSha)
+        $obsLabel = "$(Format-ShortSha $liveR.HeadSha) ($(Format-Truncated -Text $liveR.CommitSubject -MaxLength 36))"
+        Add-CheckRow -Rows $rows `
+            -Scope "Upstream" `
+            -Signal "GitHub:$repoName@$branch" `
+            -Expected (Format-ShortSha $expectedSha) `
+            -Observed $obsLabel `
+            -Status $(if ($isMatch) { "UP_TO_DATE" } else { "DRIFT_DETECTED" }) `
+            -Action $(if ($isMatch) { "None" } else { "Review $($repoSpec.impact); refresh baseline" })
+    }
+
+    # 3c. Upstream Il2CppInterop rule-relevant surfaces vs baseline
+    $baseSptAddSha = ([string]$surfacesCfg.sptAdditionsBlobSha).ToLowerInvariant()
+    $sptAddMatch = ($baseSptAddSha -eq $liveSptAddSha)
+    Add-CheckRow -Rows $rows `
+        -Scope "Upstream" `
+        -Signal "Il2CppInterop:SPT-Additions.md" `
+        -Expected (Format-ShortSha $baseSptAddSha) `
+        -Observed (Format-ShortSha $liveSptAddSha) `
+        -Status $(if ($sptAddMatch) { "UP_TO_DATE" } else { "DRIFT_DETECTED" }) `
+        -Action $(if ($sptAddMatch) { "None" } else { "Review doctor rules (SPT-Additions.md changed)" })
+
+    $basePassesMap = @{}
+    $basePassesObj = Get-OptionalPropertyValue -Object $surfacesCfg -PropertyName "passes"
+    if ($null -ne $basePassesObj) {
+        foreach ($p in $basePassesObj.PSObject.Properties) {
+            $basePassesMap[$p.Name] = ([string]$p.Value).ToLowerInvariant()
+        }
+    }
+
+    $addedPasses = @($livePasses.Keys | Where-Object { -not $basePassesMap.ContainsKey($_) })
+    $removedPasses = @($basePassesMap.Keys | Where-Object { -not $livePasses.Contains($_) })
+    $modifiedPasses = @($livePasses.Keys | Where-Object { $basePassesMap.ContainsKey($_) -and $basePassesMap[$_] -ne $livePasses[$_] })
+    $basePassesAgg = ([string]$surfacesCfg.passesAggregateSha256).ToLowerInvariant()
+    $passesMatch = ($addedPasses.Count -eq 0 -and $removedPasses.Count -eq 0 -and $modifiedPasses.Count -eq 0 -and $basePassesAgg -eq $livePassesAggSha)
+
+    $passDiffParts = [System.Collections.Generic.List[string]]::new()
+    if ($addedPasses.Count -gt 0) { $passDiffParts.Add("+$($addedPasses.Count) ($($addedPasses -join ', '))") }
+    if ($removedPasses.Count -gt 0) { $passDiffParts.Add("-$($removedPasses.Count) ($($removedPasses -join ', '))") }
+    if ($modifiedPasses.Count -gt 0) { $passDiffParts.Add("~$($modifiedPasses.Count) ($($modifiedPasses -join ', '))") }
+    $passObs = if ($passesMatch) {
+        "$($livePasses.Count) files ($(Format-ShortSha $livePassesAggSha))"
+    }
+    elseif ($passDiffParts.Count -gt 0) {
+        "$($livePasses.Count) files: $($passDiffParts -join '; ')"
+    }
+    else {
+        "$($livePasses.Count) files ($(Format-ShortSha $livePassesAggSha))"
+    }
+
+    Add-CheckRow -Rows $rows `
+        -Scope "Upstream" `
+        -Signal "Il2CppInterop:Generator/Passes" `
+        -Expected "$($surfacesCfg.passesCount) files ($(Format-ShortSha $basePassesAgg))" `
+        -Observed $passObs `
+        -Status $(if ($passesMatch) { "UP_TO_DATE" } else { "DRIFT_DETECTED" }) `
+        -Action $(if ($passesMatch) { "None" } else { "Review doctor rules (generator passes changed)" })
+
+    # 3d. Local $env:SPT5_DIR binary parity vs live upstream
+    if ($null -eq $resolvedSpt5Dir) {
+        Add-CheckRow -Rows $rows `
+            -Scope "Local" `
+            -Signal "Local:SPT5_DIR binaries" `
+            -Expected "Live upstream" `
+            -Observed "<unset>" `
+            -Status "SKIPPED" `
+            -Action "Set `$env:SPT5_DIR or pass -Spt5Dir to check local SPT 5.0 DLLs"
+    }
+    else {
+        foreach ($pkg in @($nugetCfg.packages)) {
+            $relPath = [string](Get-OptionalPropertyValue -Object $pkg -PropertyName "localRelativePath")
+            $compareMode = [string](Get-OptionalPropertyValue -Object $pkg -PropertyName "localCompareMode")
+            if ([string]::IsNullOrWhiteSpace($relPath) -or $compareMode -eq "none") {
+                continue
+            }
+
+            $pkgId = [string]$pkg.id
+            $liveVer = $liveNuGet[$pkgId]
+            $linkedRepo = [string](Get-OptionalPropertyValue -Object $pkg -PropertyName "linkedGitHubRepo")
+            $linkedHead = if (-not [string]::IsNullOrWhiteSpace($linkedRepo) -and $liveGitHub.ContainsKey($linkedRepo)) {
+                $liveGitHub[$linkedRepo].HeadSha
+            }
+            else {
+                $null
+            }
+
+            $fullBinPath = Join-Path $resolvedSpt5Dir $relPath
+            $binInfo = Get-LocalBinaryVersionInfo -FilePath $fullBinPath
+            if ($null -eq $binInfo) {
+                Add-CheckRow -Rows $rows `
+                    -Scope "Local" `
+                    -Signal "Local:$pkgId" `
+                    -Expected $liveVer `
+                    -Observed "missing ($relPath)" `
+                    -Status "DRIFT_DETECTED" `
+                    -Action "Verify local SPT 5.0 install ($relPath missing)"
+                continue
+            }
+
+            $localMatch = $false
+            $expectedLabel = $liveVer
+            $observedLabel = if (-not [string]::IsNullOrWhiteSpace($binInfo.ProductVersion)) { $binInfo.ProductVersion } else { [string]$binInfo.Version }
+
+            switch ($compareMode) {
+                "nugetAndGitCommit" {
+                    $verOk = ($binInfo.Version -eq $liveVer)
+                    $shaOk = if ($null -ne $linkedHead -and -not [string]::IsNullOrWhiteSpace($binInfo.CommitSha)) {
+                        Test-ShaPrefixMatch -ShaA $binInfo.CommitSha -ShaB $linkedHead
+                    }
+                    else {
+                        $true
+                    }
+                    $localMatch = ($verOk -and $shaOk)
+                    if ($null -ne $linkedHead) {
+                        $expectedLabel = "$liveVer+$(Format-ShortSha $linkedHead)"
+                    }
+                    if (-not [string]::IsNullOrWhiteSpace($binInfo.CommitSha)) {
+                        $observedLabel = "$($binInfo.Version)+$(Format-ShortSha $binInfo.CommitSha)"
+                    }
+                }
+                "gitCommit" {
+                    $majorPrefix = ($liveVer -split '\.')[0] + "."
+                    $majorOk = (-not [string]::IsNullOrWhiteSpace($binInfo.Version)) -and $binInfo.Version.StartsWith($majorPrefix, [System.StringComparison]::Ordinal)
+                    $shaOk = ($null -ne $linkedHead) -and (Test-ShaPrefixMatch -ShaA $binInfo.CommitSha -ShaB $linkedHead)
+                    $localMatch = ($majorOk -and $shaOk)
+                    $expectedLabel = "$liveVer (commit $(Format-ShortSha $linkedHead))"
+                    $observedLabel = "$($binInfo.Version)+$(Format-ShortSha $binInfo.CommitSha)"
+                }
+                "eftBuildPrefix" {
+                    $eftBuild = $binInfo.EftBuild
+                    $localMatch = (-not [string]::IsNullOrWhiteSpace($eftBuild)) -and ($liveVer -match "^$([regex]::Escape($eftBuild))(\.|$)")
+                    $observedLabel = if (-not [string]::IsNullOrWhiteSpace($eftBuild)) { $eftBuild } else { $observedLabel }
+                }
+                default {
+                    throw "Unsupported localCompareMode '$compareMode' on package '$pkgId'."
+                }
+            }
+
+            Add-CheckRow -Rows $rows `
+                -Scope "Local" `
+                -Signal "Local:$pkgId" `
+                -Expected $expectedLabel `
+                -Observed $observedLabel `
+                -Status $(if ($localMatch) { "UP_TO_DATE" } else { "DRIFT_DETECTED" }) `
+                -Action $(if ($localMatch) { "None" } else { "Update local SPT 5.0 install" })
+        }
+    }
+
+    # 3e. Optional local -Il2CppInteropDir clone check
+    if ($null -eq $resolvedIl2CppDir) {
+        Add-CheckRow -Rows $rows `
+            -Scope "Local" `
+            -Signal "Local:Il2CppInterop clone" `
+            -Expected (Format-ShortSha $surfaceHeadSha) `
+            -Observed "<unset>" `
+            -Status "SKIPPED" `
+            -Action "Pass -Il2CppInteropDir to check local Il2CppInterop clone"
+    }
+    else {
+        $cloneState = Get-GitCloneState -RepoDir $resolvedIl2CppDir
+        $cloneMatch = ($cloneState.HeadSha -eq $surfaceHeadSha -and -not $cloneState.IsDirty)
+        $dirtyTag = if ($cloneState.IsDirty) { ", dirty" } else { "" }
+        $obsClone = "$(Format-ShortSha $cloneState.HeadSha) ($($cloneState.Branch)$dirtyTag)"
+        Add-CheckRow -Rows $rows `
+            -Scope "Local" `
+            -Signal "Local:Il2CppInterop clone" `
+            -Expected (Format-ShortSha $surfaceHeadSha) `
+            -Observed $obsClone `
+            -Status $(if ($cloneMatch) { "UP_TO_DATE" } else { "DRIFT_DETECTED" }) `
+            -Action $(if ($cloneMatch) { "None" } else { "Fetch/rebase local Il2CppInterop clone against origin/$($surfacesCfg.branch)" })
+    }
+
+    # 3f. Optional local $env:SPT_CORPUS_DIR Tier-1 spt-modules-50 checkout check
+    $modulesRepoSpec = @($githubCfg.repos | Where-Object { -not [string]::IsNullOrWhiteSpace([string](Get-OptionalPropertyValue -Object $_ -PropertyName "corpusEntryId")) } | Select-Object -First 1)
+    if ($modulesRepoSpec.Count -gt 0) {
+        $entryId = [string]$modulesRepoSpec[0].corpusEntryId
+        $liveModHead = $liveGitHub[[string]$modulesRepoSpec[0].repo].HeadSha
+        if ($null -eq $resolvedCorpusDir) {
+            Add-CheckRow -Rows $rows `
+                -Scope "Local" `
+                -Signal "Corpus:$entryId" `
+                -Expected (Format-ShortSha $liveModHead) `
+                -Observed "<unset>" `
+                -Status "SKIPPED" `
+                -Action "Set `$env:SPT_CORPUS_DIR or pass -CorpusDir to check external corpus"
+        }
+        else {
+            $corpusRepoPath = Join-Path $resolvedCorpusDir "spt50" $entryId "repo"
+            if (-not (Test-Path -LiteralPath (Join-Path $corpusRepoPath ".git"))) {
+                Add-CheckRow -Rows $rows `
+                    -Scope "Local" `
+                    -Signal "Corpus:$entryId" `
+                    -Expected (Format-ShortSha $liveModHead) `
+                    -Observed "not cloned" `
+                    -Status "DRIFT_DETECTED" `
+                    -Action "Run tools/refresh-upstream.ps1 -Update"
+            }
+            else {
+                $corpusState = Get-GitCloneState -RepoDir $corpusRepoPath
+                $corpusMatch = ($corpusState.HeadSha -eq $liveModHead)
+                Add-CheckRow -Rows $rows `
+                    -Scope "Local" `
+                    -Signal "Corpus:$entryId" `
+                    -Expected (Format-ShortSha $liveModHead) `
+                    -Observed (Format-ShortSha $corpusState.HeadSha) `
+                    -Status $(if ($corpusMatch) { "UP_TO_DATE" } else { "DRIFT_DETECTED" }) `
+                    -Action $(if ($corpusMatch) { "None" } else { "Run tools/refresh-upstream.ps1 -Update" })
+            }
+        }
+    }
+
+    # 4. Print UP_TO_DATE vs DRIFT_DETECTED table
+    Write-Host ""
+    Write-Host "=== SPT 5.0 Upstream Drift Report (baseline captured $(Format-IsoUtc $baseline.capturedAtUtc)) ==="
+    Write-Host (Format-DriftTable -Rows $rows)
+    Write-Host ""
+
+    $driftedRows = @($rows | Where-Object { $_.Status -eq "DRIFT_DETECTED" })
+    $skippedRows = @($rows | Where-Object { $_.Status -eq "SKIPPED" })
+    $checkedRows = @($rows | Where-Object { $_.Status -ne "SKIPPED" })
+    $overallStatus = if ($driftedRows.Count -gt 0) { "DRIFT_DETECTED" } else { "UP_TO_DATE" }
+
+    # 5. Optional -RunScorecard phase (dotnet test + tools/run-corpus-scorecard.ps1)
+    if ($RunScorecard) {
+        Write-Host "==> Running dotnet build & dotnet test..."
+        Push-Location $repoRoot
+        try {
+            & dotnet build -warnaserror
+            if ($LASTEXITCODE -ne 0) {
+                $gateFailed = $true
+                throw "dotnet build -warnaserror failed with exit code $LASTEXITCODE."
+            }
+
+            & dotnet test --no-build
+            if ($LASTEXITCODE -ne 0) {
+                $gateFailed = $true
+                throw "dotnet test --no-build failed with exit code $LASTEXITCODE."
+            }
+        }
+        finally {
+            Pop-Location
+        }
+
+        $scorecardScript = Join-Path $PSScriptRoot "run-corpus-scorecard.ps1"
+        if (-not (Test-Path -LiteralPath $scorecardScript -PathType Leaf)) {
+            throw "Required scorecard script not found at '$scorecardScript'."
+        }
+
+        Write-Host "==> Running tools/run-corpus-scorecard.ps1 (fresh Release CLI build)..."
+        $scoreArgs = @("-CorpusDir", $resolvedCorpusDir)
+        if ($null -ne $resolvedSpt5Dir) {
+            $scoreArgs += @("-Spt5Dir", $resolvedSpt5Dir)
+        }
+        if ($null -ne $resolvedSpt4Dir) {
+            $scoreArgs += @("-Spt4Dir", $resolvedSpt4Dir)
+        }
+
+        $scoreExit = Invoke-ChildPwshScript -ScriptPath $scorecardScript -Arguments $scoreArgs
+        if ($scoreExit -ne 0) {
+            $gateFailed = $true
+            [Console]::Error.WriteLine("ERROR: tools/run-corpus-scorecard.ps1 failed with exit code $scoreExit.")
+        }
+    }
+
+    $failedCount = if ($gateFailed) { 1 } else { 0 }
+    Write-Host ("Upstream drift summary: status={0}, processed={1}, drifted={2}, skipped={3}, failed={4}" -f `
+        $overallStatus, $checkedRows.Count, $driftedRows.Count, $skippedRows.Count, $failedCount)
+
+    if ($gateFailed -or $driftedRows.Count -gt 0) {
+        exit 1
+    }
+
+    exit 0
+}
+catch {
+    [Console]::Error.WriteLine("ERROR: $($_.Exception.Message)")
+    exit 2
+}

@@ -37,8 +37,8 @@ public sealed class SymbolMappingReport
     public SymbolMappingReport(
         string TargetQuery,
         IReadOnlyList<SymbolMappingEntry> Entries,
-        string SchemaVersion = DoctorReport.CurrentSchemaVersion,
-        string ToolVersion = DoctorReport.CurrentToolVersion)
+        int SchemaVersion = SchemaConstants.CurrentSchemaVersion,
+        string? ToolVersion = null)
     {
         ArgumentNullException.ThrowIfNull(TargetQuery);
         ArgumentNullException.ThrowIfNull(Entries);
@@ -46,7 +46,7 @@ public sealed class SymbolMappingReport
         this.TargetQuery = TargetQuery;
         this.Entries = Entries;
         this.SchemaVersion = SchemaVersion;
-        this.ToolVersion = ToolVersion;
+        this.ToolVersion = string.IsNullOrWhiteSpace(ToolVersion) ? DoctorReport.CurrentToolVersion : ToolVersion;
 
         foreach (var entry in Entries)
         {
@@ -68,7 +68,7 @@ public sealed class SymbolMappingReport
         }
     }
 
-    public string SchemaVersion { get; }
+    public int SchemaVersion { get; }
     public string ToolVersion { get; }
     public string Command { get; } = "map-symbols";
     public string TargetQuery { get; }

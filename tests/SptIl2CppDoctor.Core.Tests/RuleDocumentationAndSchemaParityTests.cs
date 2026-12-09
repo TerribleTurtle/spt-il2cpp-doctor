@@ -1,0 +1,782 @@
+using System.Diagnostics;
+using System.Reflection;
+using System.Text;
+using System.Text.Json;
+using System.Text.Json.Nodes;
+using Microsoft.CodeAnalysis.Diagnostics;
+using SptIl2CppDoctor.Analyzers;
+using SptIl2CppDoctor.Core.Formatting;
+using SptIl2CppDoctor.Core.Models;
+using Xunit;
+using DoctorSeverity = SptIl2CppDoctor.Core.Models.DiagnosticSeverity;
+using RoslynSeverity = Microsoft.CodeAnalysis.DiagnosticSeverity;
+
+namespace SptIl2CppDoctor.Core.Tests;
+
+public sealed class RuleDocumentationAndSchemaParityTests
+{
+    [Fact]
+    public void RuleIds_RuleCatalog_AndRoslynDiagnosticDescriptors_Have100PercentParity()
+    {
+        // 1. Reflect all public const string rule IDs on RuleIds
+        var ruleIdFields = typeof(RuleIds)
+            .GetFields(BindingFlags.Public | BindingFlags.Static | BindingFlags.DeclaredOnly)
+            .Where(static f => f.IsLiteral && !f.IsInitOnly && f.FieldType == typeof(string))
+            .ToArray();
+
+        Assert.Equal(32, ruleIdFields.Length);
+        var reflectedRuleIds = ruleIdFields
+            .Select(static f => (string)f.GetRawConstantValue()!)
+            .ToArray();
+        Assert.Equal(32, reflectedRuleIds.Distinct(StringComparer.Ordinal).Count());
+
+        // 2. Verify 100% set equality and metadata completeness in RuleCatalog.All
+        Assert.Equal(32, RuleCatalog.All.Count);
+        var catalogIds = RuleCatalog.All.Select(static r => r.Id).ToArray();
+        Assert.Equal(
+            reflectedRuleIds.OrderBy(static x => x, StringComparer.Ordinal),
+            catalogIds.OrderBy(static x => x, StringComparer.Ordinal));
+
+        foreach (var rule in RuleCatalog.All)
+        {
+            Assert.True(RuleCatalog.TryGet(rule.Id.ToLowerInvariant(), out var lookedUp));
+            Assert.Same(rule, lookedUp);
+            Assert.False(string.IsNullOrWhiteSpace(rule.Category), $"Rule {rule.Id} missing Category.");
+            Assert.False(string.IsNullOrWhiteSpace(rule.ShortDescription), $"Rule {rule.Id} missing ShortDescription.");
+            Assert.False(string.IsNullOrWhiteSpace(rule.DefaultRecommendedFix), $"Rule {rule.Id} missing DefaultRecommendedFix.");
+            Assert.Equal(SchemaConstants.BuildRuleHelpUri(rule.Id), rule.HelpUri);
+            Assert.False(string.IsNullOrWhiteSpace(rule.BeforeSnippet), $"Rule {rule.Id} missing BeforeSnippet.");
+            Assert.False(string.IsNullOrWhiteSpace(rule.AfterSnippet), $"Rule {rule.Id} missing AfterSnippet.");
+        }
+
+        // 3. Reflect DiagnosticDescriptors (SPTIL001-SPTIL017 + SPTSUP01-SPTSUP02) and live Roslyn analyzers/suppressors
+        var analyzersAssembly = typeof(PluginLifecycleAnalyzer).Assembly;
+        var descriptorsClass = analyzersAssembly.GetType("SptIl2CppDoctor.Analyzers.DiagnosticDescriptors", throwOnError: true)!;
+
+        var descriptorFields = descriptorsClass
+            .GetFields(BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Static | BindingFlags.DeclaredOnly)
+            .Where(static f => f.FieldType == typeof(Microsoft.CodeAnalysis.DiagnosticDescriptor))
+            .Select(static f => (Microsoft.CodeAnalysis.DiagnosticDescriptor)f.GetValue(null)!)
+            .ToArray();
+
+        var suppressionFields = descriptorsClass
+            .GetFields(BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Static | BindingFlags.DeclaredOnly)
+            .Where(static f => f.FieldType == typeof(Microsoft.CodeAnalysis.SuppressionDescriptor))
+            .Select(static f => (Microsoft.CodeAnalysis.SuppressionDescriptor)f.GetValue(null)!)
+            .ToArray();
+
+        Assert.Equal(17, descriptorFields.Length);
+        Assert.Equal(2, suppressionFields.Length);
+        Assert.Equal(["SPTSUP01", "SPTSUP02"], suppressionFields.Select(static s => s.Id).OrderBy(static x => x, StringComparer.Ordinal).ToArray());
+
+        var concreteAnalyzers = analyzersAssembly
+            .GetExportedTypes()
+            .Where(static t => !t.IsAbstract && typeof(DiagnosticAnalyzer).IsAssignableFrom(t) && !typeof(DiagnosticSuppressor).IsAssignableFrom(t))
+            .Select(static t => (DiagnosticAnalyzer)Activator.CreateInstance(t)!)
+            .ToArray();
+        var supportedByAnalyzers = concreteAnalyzers
+            .SelectMany(static a => a.SupportedDiagnostics)
+            .DistinctBy(static d => d.Id)
+            .ToArray();
+        Assert.Equal(17, supportedByAnalyzers.Length);
+
+        var concreteSuppressors = analyzersAssembly
+            .GetExportedTypes()
+            .Where(static t => !t.IsAbstract && typeof(DiagnosticSuppressor).IsAssignableFrom(t))
+            .Select(static t => (DiagnosticSuppressor)Activator.CreateInstance(t)!)
+            .ToArray();
+        var supportedSuppressions = concreteSuppressors
+            .SelectMany(static s => s.SupportedSuppressions)
+            .Select(static s => s.Id)
+            .Distinct(StringComparer.Ordinal)
+            .OrderBy(static x => x, StringComparer.Ordinal)
+            .ToArray();
+        Assert.Equal(["SPTSUP01", "SPTSUP02"], supportedSuppressions);
+
+        foreach (var roslynDesc in descriptorFields)
+        {
+            Assert.True(RuleCatalog.TryGet(roslynDesc.Id, out var catalogRule), $"Roslyn rule {roslynDesc.Id} missing from RuleCatalog.");
+            Assert.Equal(catalogRule.Category, roslynDesc.Category);
+            Assert.Equal(catalogRule.DefaultSeverity, MapRoslynSeverity(roslynDesc.DefaultSeverity));
+            Assert.Equal(SchemaConstants.BuildRuleHelpUri(roslynDesc.Id), roslynDesc.HelpLinkUri);
+            Assert.Equal(catalogRule.HelpUri, roslynDesc.HelpLinkUri);
+        }
+    }
+
+    [Fact]
+    public void RulesMarkdown_Anchors_QuickIndexLinks_AndCodeBlocks_MatchAll32RulesAnd2Suppressors()
+    {
+        var repoRoot = FindRepositoryRoot();
+        var rulesMdPath = Path.Combine(repoRoot, "docs", "RULES.md");
+        Assert.True(File.Exists(rulesMdPath), $"Missing {rulesMdPath}.");
+
+        var fullText = File.ReadAllText(rulesMdPath);
+        var lines = fullText.Split('\n').Select(static l => l.TrimEnd('\r')).ToArray();
+
+        var sectionLinesBySlug = new Dictionary<string, List<string>>(StringComparer.Ordinal);
+        string? currentRuleSlug = null;
+        var inCodeFence = false;
+
+        foreach (var line in lines)
+        {
+            if (line.StartsWith("```", StringComparison.Ordinal))
+            {
+                inCodeFence = !inCodeFence;
+                if (currentRuleSlug is not null)
+                {
+                    sectionLinesBySlug[currentRuleSlug].Add(line);
+                }
+                continue;
+            }
+
+            if (!inCodeFence && line.StartsWith("### ", StringComparison.Ordinal))
+            {
+                var headingText = line[4..].Trim();
+                var slug = ComputeGitHubHeadingSlug(headingText);
+                if (!headingText.Contains(' ', StringComparison.Ordinal))
+                {
+                    Assert.False(sectionLinesBySlug.ContainsKey(slug), $"Duplicate rule heading anchor #{slug} in docs/RULES.md.");
+                    sectionLinesBySlug[slug] = [];
+                    currentRuleSlug = slug;
+                    continue;
+                }
+            }
+
+            if (!inCodeFence && line.StartsWith("## ", StringComparison.Ordinal))
+            {
+                currentRuleSlug = null;
+                continue;
+            }
+
+            if (currentRuleSlug is not null)
+            {
+                sectionLinesBySlug[currentRuleSlug].Add(line);
+            }
+        }
+
+        Assert.False(inCodeFence, "Unclosed fenced code block in docs/RULES.md.");
+
+        var expectedRuleIds = RuleCatalog.All.Select(static r => r.Id).ToArray();
+        var expectedSuppressorIds = new[] { "SPTSUP01", "SPTSUP02" };
+        var expectedAllSlugs = expectedRuleIds
+            .Concat(expectedSuppressorIds)
+            .Select(static id => id.ToLowerInvariant())
+            .OrderBy(static s => s, StringComparer.Ordinal)
+            .ToArray();
+
+        Assert.Equal(expectedAllSlugs, sectionLinesBySlug.Keys.OrderBy(static s => s, StringComparer.Ordinal).ToArray());
+
+        foreach (var rule in RuleCatalog.All)
+        {
+            var slug = rule.Id.ToLowerInvariant();
+            Assert.Contains($"[`{rule.Id}`](#{slug})", fullText, StringComparison.Ordinal);
+
+            var sectionText = string.Join('\n', sectionLinesBySlug[slug]);
+            Assert.Contains($"**Category:** `{rule.Category}`", sectionText, StringComparison.Ordinal);
+            Assert.Contains($"**Severity:** `{rule.DefaultSeverity}`", sectionText, StringComparison.Ordinal);
+            Assert.Contains($"**Certainty:** `{rule.DefaultCertainty}`", sectionText, StringComparison.Ordinal);
+            Assert.Contains("- **Trigger:**", sectionText, StringComparison.Ordinal);
+            Assert.Contains("- **Why it ", sectionText, StringComparison.Ordinal);
+
+            var fenceOpeners = sectionLinesBySlug[slug].Count(static l => l.StartsWith("```", StringComparison.Ordinal) && l.Length > 3);
+            Assert.True(fenceOpeners >= 2, $"Rule {rule.Id} in docs/RULES.md must include Before and After fenced code blocks (found {fenceOpeners}).");
+        }
+
+        foreach (var supId in expectedSuppressorIds)
+        {
+            var slug = supId.ToLowerInvariant();
+            Assert.Contains($"[`{supId}`](#{slug})", fullText, StringComparison.Ordinal);
+            var sectionText = string.Join('\n', sectionLinesBySlug[slug]);
+            Assert.Contains("- **Trigger:**", sectionText, StringComparison.Ordinal);
+            var fenceOpeners = sectionLinesBySlug[slug].Count(static l => l.StartsWith("```", StringComparison.Ordinal) && l.Length > 3);
+            Assert.True(fenceOpeners >= 1, $"Suppressor {supId} in docs/RULES.md must include a fenced code example.");
+        }
+    }
+
+    [Fact]
+    public void PortableSkillMarkdown_StaysUnder80Lines_HasValidL02Frontmatter_AndBinaryDoneWhenGates()
+    {
+        var repoRoot = FindRepositoryRoot();
+        var skillPath = Path.Combine(repoRoot, "skills", "spt-il2cpp-porting", "SKILL.md");
+        Assert.True(File.Exists(skillPath), $"Missing {skillPath}.");
+
+        var lines = File.ReadAllLines(skillPath);
+        Assert.True(lines.Length <= 80, $"SKILL.md must be <= 80 lines, got {lines.Length}.");
+        Assert.Equal("---", lines[0].Trim());
+
+        var closingFrontmatterIdx = Array.FindIndex(lines, startIndex: 1, static l => l.Trim() == "---");
+        Assert.True(closingFrontmatterIdx >= 3, "Missing closing YAML frontmatter fence in SKILL.md.");
+
+        var frontmatterKeys = lines[1..closingFrontmatterIdx]
+            .Where(static l => !string.IsNullOrWhiteSpace(l))
+            .Select(static l => l.Split(':', 2)[0].Trim())
+            .OrderBy(static k => k, StringComparer.Ordinal)
+            .ToArray();
+        Assert.Equal(["description", "name"], frontmatterKeys);
+
+        var nameLine = lines[1..closingFrontmatterIdx].Single(static l => l.StartsWith("name:", StringComparison.Ordinal));
+        var descLine = lines[1..closingFrontmatterIdx].Single(static l => l.StartsWith("description:", StringComparison.Ordinal));
+        Assert.Equal("spt-il2cpp-porting", nameLine["name:".Length..].Trim());
+        Assert.StartsWith("Use when ", descLine["description:".Length..].Trim(), StringComparison.Ordinal);
+
+        var doneWhenCount = lines.Count(static l => l.Contains("**Done when:**", StringComparison.Ordinal));
+        Assert.True(doneWhenCount >= 4, $"Expected at least 4 binary 'Done when:' gates in SKILL.md, found {doneWhenCount}.");
+    }
+
+    [Fact]
+    public void DoctorReportSchema_Draft2020_12_ValidatesRenderedJson_AndRejectsMalformedPayloads()
+    {
+        var repoRoot = FindRepositoryRoot();
+        var schemaPath = Path.Combine(repoRoot, "schemas", "doctor-report.v1.schema.json");
+        Assert.True(File.Exists(schemaPath), $"Missing {schemaPath}.");
+
+        using var schemaDoc = JsonDocument.Parse(File.ReadAllText(schemaPath));
+        Assert.Equal("https://json-schema.org/draft/2020-12/schema", schemaDoc.RootElement.GetProperty("$schema").GetString());
+        AssertAllObjectsDisallowAdditionalProperties(schemaDoc.RootElement);
+
+        // 1. Clean report (without patchResolution)
+        var cleanReport = new DoctorReport(
+            Command: "check-project",
+            ScannedAssemblies: ["C:/repo/CleanMod.csproj"],
+            Capabilities: new ScanCapabilities(false, false, false, false),
+            PatchResolution: null,
+            Diagnostics: []);
+
+        // 2. Full scan report (with patchResolution, .dll diagnostic, and .cs diagnostic with 1-based line/col/endLine)
+        var fullReport = new DoctorReport(
+            Command: "scan",
+            ScannedAssemblies: ["C:/repo/Mod.csproj", "C:/repo/bin/Release/net10.0/Mod.dll"],
+            Capabilities: new ScanCapabilities(true, false, true, true),
+            PatchResolution: new PatchResolutionSummary(10, 9, 1, 0, 9),
+            Diagnostics:
+            [
+                new DoctorDiagnostic(
+                    RuleId: RuleIds.Sptil008InlinedTarget,
+                    Severity: DoctorSeverity.Warning,
+                    Certainty: DiagnosticCertainty.ConfirmedTrap,
+                    Message: "Target EFT.AbstractGame.get_InRaid is AOT-inlined.",
+                    RecommendedFix: "Patch callers in [InlinedInto.Callers].",
+                    AssemblyName: "Mod",
+                    AssemblyPath: null,
+                    SourceType: "Mod.InRaidPatch",
+                    SourceMember: "GetTargetMethod",
+                    TargetAssembly: "Assembly-CSharp",
+                    TargetType: "EFT.AbstractGame",
+                    TargetMember: "get_InRaid",
+                    FilePath: "C:/repo/Patches/InRaidPatch.cs",
+                    Line: 18,
+                    Column: 13,
+                    EndLine: 19),
+                new DoctorDiagnostic(
+                    RuleId: RuleIds.MissingMember,
+                    Severity: DoctorSeverity.Error,
+                    Certainty: DiagnosticCertainty.ApiDiffHandoff,
+                    Message: "Member RemovedMethod() is missing.",
+                    RecommendedFix: "Migrate to 5.0 counterpart.",
+                    AssemblyName: "Mod",
+                    AssemblyPath: "C:/repo/bin/Release/net10.0/Mod.dll",
+                    SourceType: "Mod.InRaidPatch",
+                    SourceMember: "Postfix",
+                    TargetAssembly: "Assembly-CSharp",
+                    TargetType: "EFT.Player",
+                    TargetMember: "RemovedMethod"),
+            ]);
+
+        // 3. Sliced --limit 0 summary-only report
+        var slicedSummaryOnly = fullReport.Slice(limit: 0);
+
+        string[] validPayloads =
+        [
+            RenderDoctorJson(cleanReport),
+            RenderDoctorJson(fullReport),
+            RenderDoctorJson(slicedSummaryOnly),
+        ];
+
+        foreach (var validJson in validPayloads)
+        {
+            AssertValidAgainstDraft202012Schema(schemaDoc.RootElement, schemaPath, validJson);
+        }
+
+        // Negative mutations must all be rejected
+        var baseNode = JsonNode.Parse(validPayloads[1])!.AsObject();
+
+        var wrongSchemaVersion = baseNode.DeepClone().AsObject();
+        wrongSchemaVersion["schemaVersion"] = 2;
+
+        var unknownRootProperty = baseNode.DeepClone().AsObject();
+        unknownRootProperty["unexpectedField"] = "nope";
+
+        var unknownDiagProperty = baseNode.DeepClone().AsObject();
+        unknownDiagProperty["diagnostics"]![0]!.AsObject()["snippet"] = "forbidden";
+
+        var invalidCommand = baseNode.DeepClone().AsObject();
+        invalidCommand["command"] = "explain";
+
+        var zeroLineNumber = baseNode.DeepClone().AsObject();
+        zeroLineNumber["diagnostics"]![0]!.AsObject()["line"] = 0;
+
+        var missingSummaryField = baseNode.DeepClone().AsObject();
+        missingSummaryField["summary"]!.AsObject().Remove("omittedDiagnostics");
+
+        string[] invalidPayloads =
+        [
+            wrongSchemaVersion.ToJsonString(),
+            unknownRootProperty.ToJsonString(),
+            unknownDiagProperty.ToJsonString(),
+            invalidCommand.ToJsonString(),
+            zeroLineNumber.ToJsonString(),
+            missingSummaryField.ToJsonString(),
+        ];
+
+        foreach (var badJson in invalidPayloads)
+        {
+            AssertInvalidAgainstDraft202012Schema(schemaDoc.RootElement, schemaPath, badJson);
+        }
+    }
+
+    [Fact]
+    public void SymbolMappingSchema_Draft2020_12_ValidatesRenderedJson_AndRejectsMalformedPayloads()
+    {
+        var repoRoot = FindRepositoryRoot();
+        var schemaPath = Path.Combine(repoRoot, "schemas", "symbol-mapping.v1.schema.json");
+        Assert.True(File.Exists(schemaPath), $"Missing {schemaPath}.");
+
+        using var schemaDoc = JsonDocument.Parse(File.ReadAllText(schemaPath));
+        Assert.Equal("https://json-schema.org/draft/2020-12/schema", schemaDoc.RootElement.GetProperty("$schema").GetString());
+        AssertAllObjectsDisallowAdditionalProperties(schemaDoc.RootElement);
+
+        var candidate = new SymbolCandidateMatch(
+            TargetAssembly: "Assembly-CSharp",
+            TargetType: "EFT.LocalGame",
+            TargetMethod: "ModifyBossWaveSettings",
+            Signature: "static BossLocationSpawn[] ModifyBossWaveSettings(ELocalMode, WavesSettings, BossLocationSpawn[])",
+            Score: 98.5,
+            IsPdmLocalFunction: false,
+            ObfuscatedNativeName: null,
+            IsInlined: false,
+            CallerCount: 3);
+
+        var symReport = new SymbolMappingReport(
+            TargetQuery: "EFT.LocalGame.smethod_8",
+            Entries:
+            [
+                new SymbolMappingEntry(
+                    QuerySymbol: "EFT.LocalGame.smethod_8",
+                    SourceType: "EFT.LocalGame",
+                    SourceMethod: "smethod_8",
+                    SourceSignature: "static BossLocationSpawn[] smethod_8(Boolean, WavesSettings, BossLocationSpawn[])",
+                    LeftNeighborAnchor: "ModifySettings",
+                    RightNeighborAnchor: "CreateBotByProfile",
+                    SharedAnchorCount: 14,
+                    Confidence: SymbolConfidenceBand.High,
+                    BestMatch: candidate,
+                    Candidates: [candidate],
+                    Notes: string.Empty),
+                new SymbolMappingEntry(
+                    QuerySymbol: "UnknownType.method_99",
+                    SourceType: "UnknownType",
+                    SourceMethod: null,
+                    SourceSignature: null,
+                    LeftNeighborAnchor: null,
+                    RightNeighborAnchor: null,
+                    SharedAnchorCount: 0,
+                    Confidence: SymbolConfidenceBand.Unmatched,
+                    BestMatch: null,
+                    Candidates: [],
+                    Notes: "Type 'UnknownType' was not found in SPT 4.1 assemblies."),
+            ]);
+
+        string validJson;
+        using (var sw = new StringWriter())
+        {
+            ReportFormatter.Format(symReport, ReportFormat.Json, sw);
+            validJson = sw.ToString();
+        }
+
+        AssertValidAgainstDraft202012Schema(schemaDoc.RootElement, schemaPath, validJson);
+
+        var baseNode = JsonNode.Parse(validJson)!.AsObject();
+
+        var wrongCommand = baseNode.DeepClone().AsObject();
+        wrongCommand["command"] = "scan";
+
+        var extraCandidateProp = baseNode.DeepClone().AsObject();
+        extraCandidateProp["entries"]![0]!["bestMatch"]!.AsObject()["extra"] = 123;
+
+        var badConfidence = baseNode.DeepClone().AsObject();
+        badConfidence["entries"]![0]!.AsObject()["confidence"] = "Guaranteed";
+
+        var missingEntries = baseNode.DeepClone().AsObject();
+        missingEntries.Remove("entries");
+
+        foreach (var badJson in new[]
+                 {
+                     wrongCommand.ToJsonString(),
+                     extraCandidateProp.ToJsonString(),
+                     badConfidence.ToJsonString(),
+                     missingEntries.ToJsonString(),
+                 })
+        {
+            AssertInvalidAgainstDraft202012Schema(schemaDoc.RootElement, schemaPath, badJson);
+        }
+    }
+
+    private static string RenderDoctorJson(DoctorReport report)
+    {
+        using var sw = new StringWriter();
+        ReportFormatter.Format(report, ReportFormat.Json, sw);
+        return sw.ToString();
+    }
+
+    private static DoctorSeverity MapRoslynSeverity(RoslynSeverity severity) =>
+        severity switch
+        {
+            RoslynSeverity.Error => DoctorSeverity.Error,
+            RoslynSeverity.Warning => DoctorSeverity.Warning,
+            _ => DoctorSeverity.Info,
+        };
+
+    private static string ComputeGitHubHeadingSlug(string rawHeading)
+    {
+        var sb = new StringBuilder(rawHeading.Length);
+        foreach (var ch in rawHeading.ToLowerInvariant())
+        {
+            if ((ch >= 'a' && ch <= 'z') || (ch >= '0' && ch <= '9') || ch is '-' or '_')
+            {
+                sb.Append(ch);
+            }
+            else if (ch == ' ')
+            {
+                sb.Append('-');
+            }
+        }
+
+        return sb.ToString();
+    }
+
+    private static string FindRepositoryRoot()
+    {
+        var dir = new DirectoryInfo(AppContext.BaseDirectory);
+        while (dir is not null)
+        {
+            if (File.Exists(Path.Combine(dir.FullName, "spt-il2cpp-doctor.sln")))
+            {
+                return dir.FullName;
+            }
+
+            dir = dir.Parent;
+        }
+
+        throw new DirectoryNotFoundException("Could not locate spt-il2cpp-doctor.sln above test base directory.");
+    }
+
+    private static void AssertAllObjectsDisallowAdditionalProperties(JsonElement element)
+    {
+        if (element.ValueKind == JsonValueKind.Object)
+        {
+            if (element.TryGetProperty("type", out var typeProp) &&
+                typeProp.ValueKind == JsonValueKind.String &&
+                typeProp.GetString() == "object")
+            {
+                Assert.True(
+                    element.TryGetProperty("additionalProperties", out var addProps) &&
+                    addProps.ValueKind == JsonValueKind.False,
+                    "Every JSON Schema object definition must set 'additionalProperties: false'.");
+            }
+
+            foreach (var prop in element.EnumerateObject())
+            {
+                AssertAllObjectsDisallowAdditionalProperties(prop.Value);
+            }
+        }
+        else if (element.ValueKind == JsonValueKind.Array)
+        {
+            foreach (var item in element.EnumerateArray())
+            {
+                AssertAllObjectsDisallowAdditionalProperties(item);
+            }
+        }
+    }
+
+    private static void AssertValidAgainstDraft202012Schema(JsonElement rootSchema, string schemaFilePath, string jsonPayload)
+    {
+        using var doc = JsonDocument.Parse(jsonPayload);
+        var errors = new List<string>();
+        ValidateElementAgainstSchema(doc.RootElement, rootSchema, rootSchema, "$", errors);
+        Assert.True(errors.Count == 0, $"In-process Draft 2020-12 validation failed:\n{string.Join('\n', errors)}");
+
+        if (TryRunPwshTestJson(schemaFilePath, jsonPayload, out var pwshValid, out var pwshStderr))
+        {
+            Assert.True(pwshValid, $"pwsh Test-Json rejected valid payload: {pwshStderr}");
+        }
+    }
+
+    private static void AssertInvalidAgainstDraft202012Schema(JsonElement rootSchema, string schemaFilePath, string jsonPayload)
+    {
+        using var doc = JsonDocument.Parse(jsonPayload);
+        var errors = new List<string>();
+        ValidateElementAgainstSchema(doc.RootElement, rootSchema, rootSchema, "$", errors);
+        Assert.NotEmpty(errors);
+
+        if (TryRunPwshTestJson(schemaFilePath, jsonPayload, out var pwshValid, out _))
+        {
+            Assert.False(pwshValid, $"pwsh Test-Json unexpectedly accepted invalid payload: {jsonPayload}");
+        }
+    }
+
+    private static void ValidateElementAgainstSchema(
+        JsonElement instance,
+        JsonElement schema,
+        JsonElement rootSchema,
+        string path,
+        List<string> errors)
+    {
+        if (schema.TryGetProperty("$ref", out var refProp))
+        {
+            var refTarget = ResolveLocalSchemaRef(rootSchema, refProp.GetString()!);
+            ValidateElementAgainstSchema(instance, refTarget, rootSchema, path, errors);
+            return;
+        }
+
+        if (schema.TryGetProperty("anyOf", out var anyOfProp))
+        {
+            var matchedAny = false;
+            foreach (var branch in anyOfProp.EnumerateArray())
+            {
+                var branchErrors = new List<string>();
+                ValidateElementAgainstSchema(instance, branch, rootSchema, path, branchErrors);
+                if (branchErrors.Count == 0)
+                {
+                    matchedAny = true;
+                    break;
+                }
+            }
+
+            if (!matchedAny)
+            {
+                errors.Add($"{path}: did not match any branch in 'anyOf'.");
+            }
+
+            return;
+        }
+
+        if (schema.TryGetProperty("type", out var typeSpec))
+        {
+            if (!MatchesJsonSchemaType(instance, typeSpec))
+            {
+                errors.Add($"{path}: value kind '{instance.ValueKind}' did not match expected type '{typeSpec}'.");
+                return;
+            }
+        }
+
+        if (schema.TryGetProperty("const", out var constProp))
+        {
+            if (!JsonElementEquals(instance, constProp))
+            {
+                errors.Add($"{path}: value '{instance}' did not equal const '{constProp}'.");
+            }
+        }
+
+        if (schema.TryGetProperty("enum", out var enumProp))
+        {
+            var matchedEnum = enumProp.EnumerateArray().Any(item => JsonElementEquals(instance, item));
+            if (!matchedEnum)
+            {
+                errors.Add($"{path}: value '{instance}' not in enum.");
+            }
+        }
+
+        if (instance.ValueKind == JsonValueKind.String &&
+            schema.TryGetProperty("minLength", out var minLenProp) &&
+            (instance.GetString()?.Length ?? 0) < minLenProp.GetInt32())
+        {
+            errors.Add($"{path}: string shorter than minLength {minLenProp.GetInt32()}.");
+        }
+
+        if (instance.ValueKind == JsonValueKind.Number)
+        {
+            var numVal = instance.GetDouble();
+            if (schema.TryGetProperty("minimum", out var minProp) && numVal < minProp.GetDouble())
+            {
+                errors.Add($"{path}: number {numVal} < minimum {minProp.GetDouble()}.");
+            }
+
+            if (schema.TryGetProperty("maximum", out var maxProp) && numVal > maxProp.GetDouble())
+            {
+                errors.Add($"{path}: number {numVal} > maximum {maxProp.GetDouble()}.");
+            }
+        }
+
+        if (instance.ValueKind == JsonValueKind.Array && schema.TryGetProperty("items", out var itemsSchema))
+        {
+            var idx = 0;
+            foreach (var elem in instance.EnumerateArray())
+            {
+                ValidateElementAgainstSchema(elem, itemsSchema, rootSchema, $"{path}[{idx}]", errors);
+                idx++;
+            }
+        }
+
+        if (instance.ValueKind == JsonValueKind.Object)
+        {
+            if (schema.TryGetProperty("required", out var reqArray))
+            {
+                foreach (var reqItem in reqArray.EnumerateArray())
+                {
+                    var reqName = reqItem.GetString()!;
+                    if (!instance.TryGetProperty(reqName, out _))
+                    {
+                        errors.Add($"{path}: missing required property '{reqName}'.");
+                    }
+                }
+            }
+
+            var hasProps = schema.TryGetProperty("properties", out var propsObj);
+            var disallowAdditional = schema.TryGetProperty("additionalProperties", out var addProp) &&
+                                     addProp.ValueKind == JsonValueKind.False;
+
+            foreach (var prop in instance.EnumerateObject())
+            {
+                if (hasProps && propsObj.TryGetProperty(prop.Name, out var propSchema))
+                {
+                    ValidateElementAgainstSchema(prop.Value, propSchema, rootSchema, $"{path}.{prop.Name}", errors);
+                }
+                else if (disallowAdditional)
+                {
+                    errors.Add($"{path}: unexpected additional property '{prop.Name}'.");
+                }
+            }
+        }
+    }
+
+    private static JsonElement ResolveLocalSchemaRef(JsonElement rootSchema, string reference)
+    {
+        Assert.StartsWith("#/", reference, StringComparison.Ordinal);
+        var current = rootSchema;
+        foreach (var part in reference[2..].Split('/'))
+        {
+            current = current.GetProperty(part);
+        }
+
+        return current;
+    }
+
+    private static bool MatchesJsonSchemaType(JsonElement instance, JsonElement typeSpec)
+    {
+        if (typeSpec.ValueKind == JsonValueKind.String)
+        {
+            return MatchesSingleType(instance, typeSpec.GetString()!);
+        }
+
+        if (typeSpec.ValueKind == JsonValueKind.Array)
+        {
+            return typeSpec.EnumerateArray().Any(t => MatchesSingleType(instance, t.GetString()!));
+        }
+
+        return false;
+    }
+
+    private static bool MatchesSingleType(JsonElement instance, string schemaType) =>
+        schemaType switch
+        {
+            "object" => instance.ValueKind == JsonValueKind.Object,
+            "array" => instance.ValueKind == JsonValueKind.Array,
+            "string" => instance.ValueKind == JsonValueKind.String,
+            "boolean" => instance.ValueKind is JsonValueKind.True or JsonValueKind.False,
+            "null" => instance.ValueKind == JsonValueKind.Null,
+            "number" => instance.ValueKind == JsonValueKind.Number,
+            "integer" => instance.ValueKind == JsonValueKind.Number && instance.TryGetInt64(out _),
+            _ => false,
+        };
+
+    private static bool JsonElementEquals(JsonElement a, JsonElement b)
+    {
+        if (a.ValueKind != b.ValueKind)
+        {
+            return false;
+        }
+
+        return a.ValueKind switch
+        {
+            JsonValueKind.String => string.Equals(a.GetString(), b.GetString(), StringComparison.Ordinal),
+            JsonValueKind.Number => a.GetDouble() == b.GetDouble(),
+            JsonValueKind.True or JsonValueKind.False or JsonValueKind.Null => true,
+            _ => string.Equals(a.GetRawText(), b.GetRawText(), StringComparison.Ordinal),
+        };
+    }
+
+    private static readonly Lazy<string?> PwshExecutablePath = new(LocatePwshOnPath);
+
+    private static string? LocatePwshOnPath()
+    {
+        var pathEnv = Environment.GetEnvironmentVariable("PATH") ?? string.Empty;
+        var candidateNames = OperatingSystem.IsWindows() ? new[] { "pwsh.exe" } : new[] { "pwsh" };
+        foreach (var dir in pathEnv.Split(Path.PathSeparator, StringSplitOptions.RemoveEmptyEntries))
+        {
+            foreach (var name in candidateNames)
+            {
+                var full = Path.Combine(dir, name);
+                if (File.Exists(full))
+                {
+                    return full;
+                }
+            }
+        }
+
+        return null;
+    }
+
+    private static bool TryRunPwshTestJson(
+        string schemaFilePath,
+        string jsonPayload,
+        out bool isValid,
+        out string stderr)
+    {
+        isValid = false;
+        stderr = string.Empty;
+
+        if (PwshExecutablePath.Value is not { } pwsh)
+        {
+            return false;
+        }
+
+        var tempJsonPath = Path.Combine(Path.GetTempPath(), $"spt_schema_check_{Guid.NewGuid():N}.json");
+        try
+        {
+            File.WriteAllText(tempJsonPath, jsonPayload, new UTF8Encoding(encoderShouldEmitUTF8Identifier: false));
+            var psi = new ProcessStartInfo(pwsh)
+            {
+                RedirectStandardOutput = true,
+                RedirectStandardError = true,
+                UseShellExecute = false,
+                CreateNoWindow = true,
+            };
+            psi.Environment["SPT_TEST_JSON_PATH"] = tempJsonPath;
+            psi.Environment["SPT_TEST_SCHEMA_PATH"] = schemaFilePath;
+            psi.ArgumentList.Add("-NoProfile");
+            psi.ArgumentList.Add("-NonInteractive");
+            psi.ArgumentList.Add("-Command");
+            psi.ArgumentList.Add(
+                "if (Test-Json -Path $env:SPT_TEST_JSON_PATH -SchemaFile $env:SPT_TEST_SCHEMA_PATH -ErrorAction SilentlyContinue) { exit 0 } else { exit 1 }");
+
+            using var proc = Process.Start(psi);
+            if (proc is null)
+            {
+                return false;
+            }
+
+            _ = proc.StandardOutput.ReadToEnd();
+            stderr = proc.StandardError.ReadToEnd();
+            proc.WaitForExit();
+            isValid = proc.ExitCode == 0;
+            return true;
+        }
+        finally
+        {
+            if (File.Exists(tempJsonPath))
+            {
+                File.Delete(tempJsonPath);
+            }
+        }
+    }
+}

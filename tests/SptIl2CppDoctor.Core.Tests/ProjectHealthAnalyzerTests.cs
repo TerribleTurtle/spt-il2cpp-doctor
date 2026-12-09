@@ -453,6 +453,386 @@ public sealed class ProjectHealthAnalyzerTests
         }
     }
 
+    [Fact]
+    public void Analyze_DirectoryDiscovery_UnionsRootSlnWithUnlistedSpt5Csproj_AutoPrefersNet10ClientOver41_AndSkipsTests()
+    {
+        var tempRoot = Path.Combine(Path.GetTempPath(), $"spt_proj_dual_{Guid.NewGuid():N}");
+        try
+        {
+            // 1. Dual-version repo (BigBrain / SAIN layout):
+            //    - Root .sln only lists legacy 4.1 project + shared netstandard2.1 lib + test project
+            //    - Unlisted SPT5/Mod.SPT5.csproj targets net10.0 with @(LoaderAssembly) + <Compile Include="../Mod/**/*.cs" />
+            //    - Nested SPT5/Tests/VersionContract.csproj lives inside a Tests subfolder under SPT5/
+            var dualRepo = Path.Combine(tempRoot, "dual_repo");
+            var legacyModDir = Path.Combine(dualRepo, "Mod");
+            var sharedLibDir = Path.Combine(dualRepo, "Mod.Shared");
+            var rootTestsDir = Path.Combine(dualRepo, "Mod.Tests");
+            var spt5Dir = Path.Combine(dualRepo, "SPT5");
+            var spt5NestedTestsDir = Path.Combine(spt5Dir, "Tests");
+            Directory.CreateDirectory(legacyModDir);
+            Directory.CreateDirectory(sharedLibDir);
+            Directory.CreateDirectory(rootTestsDir);
+            Directory.CreateDirectory(spt5NestedTestsDir);
+
+            File.WriteAllText(
+                Path.Combine(dualRepo, "Mod.sln"),
+                """
+                Microsoft Visual Studio Solution File, Format Version 12.00
+                Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "Mod", "Mod\Mod.csproj", "{11111111-1111-1111-1111-111111111111}"
+                EndProject
+                Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "Mod.Shared", "Mod.Shared\Mod.Shared.csproj", "{22222222-2222-2222-2222-222222222222}"
+                EndProject
+                Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "Mod.Tests", "Mod.Tests\Mod.Tests.csproj", "{33333333-3333-3333-3333-333333333333}"
+                EndProject
+                """);
+
+            File.WriteAllText(
+                Path.Combine(legacyModDir, "Mod.csproj"),
+                """
+                <Project Sdk="Microsoft.NET.Sdk">
+                  <PropertyGroup><TargetFramework>netstandard2.1</TargetFramework></PropertyGroup>
+                  <ItemGroup>
+                    <PackageReference Include="BepInEx.Core" Version="5.*" />
+                    <Reference Include="spt-reflection" />
+                  </ItemGroup>
+                </Project>
+                """);
+            File.WriteAllText(
+                Path.Combine(legacyModDir, "Plugin.cs"),
+                """
+                namespace Mod;
+                public sealed class Plugin
+                {
+                    public string Path => "SPT_Runtime/Mod";
+                }
+                """);
+
+            File.WriteAllText(
+                Path.Combine(sharedLibDir, "Mod.Shared.csproj"),
+                """
+                <Project Sdk="Microsoft.NET.Sdk">
+                  <PropertyGroup><TargetFramework>netstandard2.1</TargetFramework></PropertyGroup>
+                </Project>
+                """);
+
+            File.WriteAllText(
+                Path.Combine(rootTestsDir, "Mod.Tests.csproj"),
+                """
+                <Project Sdk="Microsoft.NET.Sdk">
+                  <PropertyGroup>
+                    <TargetFramework>net8.0</TargetFramework>
+                    <IsTestProject>true</IsTestProject>
+                  </PropertyGroup>
+                  <ItemGroup>
+                    <PackageReference Include="Microsoft.NET.Test.Sdk" Version="17.8.0" />
+                    <PackageReference Include="xunit" Version="2.9.0" />
+                  </ItemGroup>
+                </Project>
+                """);
+
+            File.WriteAllText(
+                Path.Combine(spt5Dir, "Mod.SPT5.csproj"),
+                """
+                <Project Sdk="Microsoft.NET.Sdk">
+                  <PropertyGroup>
+                    <TargetFramework>net10.0</TargetFramework>
+                    <AssemblyName>Mod</AssemblyName>
+                    <EnableDefaultCompileItems>false</EnableDefaultCompileItems>
+                  </PropertyGroup>
+                  <ItemGroup>
+                    <Compile Include="../Mod/**/*.cs" />
+                    <LoaderAssembly Include="BepInEx.Core;BepInEx.Unity.IL2CPP;Il2CppInterop.Runtime" />
+                    <SptAssembly Include="SPTushonka.Common;SPTushonka.Reflection" />
+                    <Reference Include="@(LoaderAssembly)">
+                      <HintPath>$(Spt5GameDir)/BepInEx/core/%(Identity).dll</HintPath>
+                    </Reference>
+                    <Reference Include="@(SptAssembly)">
+                      <HintPath>$(Spt5GameDir)/BepInEx/plugins/sptushonka/%(Identity).dll</HintPath>
+                    </Reference>
+                  </ItemGroup>
+                </Project>
+                """);
+
+            // Nested test utility under SPT5/Tests/ with legacy literal that must NEVER bleed into Mod.SPT5
+            File.WriteAllText(
+                Path.Combine(spt5NestedTestsDir, "VersionContract.csproj"),
+                """
+                <Project Sdk="Microsoft.NET.Sdk">
+                  <PropertyGroup>
+                    <OutputType>Exe</OutputType>
+                    <TargetFramework>net8.0</TargetFramework>
+                  </PropertyGroup>
+                </Project>
+                """);
+            File.WriteAllText(
+                Path.Combine(spt5NestedTestsDir, "Program.cs"),
+                """
+                public static class Program { public const string Legacy = "com.spt.core"; }
+                """);
+
+            var dualDirReport = ProjectHealthAnalyzer.Analyze(dualRepo);
+            var scannedSingle = Assert.Single(dualDirReport.ScannedAssemblies);
+            Assert.EndsWith("Mod.SPT5.csproj", scannedSingle, StringComparison.OrdinalIgnoreCase);
+            Assert.Empty(dualDirReport.Diagnostics);
+
+            // Explicit .csproj target on the legacy 4.1 manifest must STILL analyze the 4.1 project directly
+            var explicitLegacyReport = ProjectHealthAnalyzer.Analyze(Path.Combine(legacyModDir, "Mod.csproj"));
+            Assert.Contains(explicitLegacyReport.Diagnostics, static d => d.RuleId == RuleIds.TargetFrameworkMismatch);
+
+            // Explicit .sln target preserves the solution's non-test projects (while still skipping Mod.Tests)
+            var explicitSlnReport = ProjectHealthAnalyzer.Analyze(Path.Combine(dualRepo, "Mod.sln"));
+            Assert.Contains(explicitSlnReport.ScannedAssemblies, static p => p.EndsWith("Mod.csproj", StringComparison.OrdinalIgnoreCase));
+            Assert.DoesNotContain(explicitSlnReport.ScannedAssemblies, static p => p.EndsWith("Mod.Tests.csproj", StringComparison.OrdinalIgnoreCase));
+        }
+        finally
+        {
+            if (Directory.Exists(tempRoot))
+            {
+                Directory.Delete(tempRoot, recursive: true);
+            }
+        }
+    }
+
+    [Fact]
+    public void Analyze_DirectoryDiscovery_PreservesStandaloneNet60Il2CppPorts_Pure41Repos_AndExcludesChildCsprojFolders()
+    {
+        var tempRoot = Path.Combine(Path.GetTempPath(), $"spt_proj_preserve_{Guid.NewGuid():N}");
+        try
+        {
+            // 1. Standalone net6.0 IL2CPP client port alongside a net10.0 dedicated server project (NorvinskMaps layout):
+            //    Must NOT drop the net6.0 client project!
+            var net6Repo = Path.Combine(tempRoot, "net6_port_repo");
+            var serverDir = Path.Combine(net6Repo, "ModServer");
+            Directory.CreateDirectory(serverDir);
+
+            File.WriteAllText(
+                Path.Combine(net6Repo, "Net6ClientMod.csproj"),
+                """
+                <Project Sdk="Microsoft.NET.Sdk">
+                  <PropertyGroup><TargetFramework>net6.0</TargetFramework></PropertyGroup>
+                  <ItemGroup>
+                    <Reference Include="BepInEx.Unity.IL2CPP" />
+                    <Reference Include="Il2CppInterop.Runtime" />
+                  </ItemGroup>
+                </Project>
+                """);
+            // Child server project sits in a subfolder beneath root Net6ClientMod.csproj and contains legacy string in server code
+            File.WriteAllText(
+                Path.Combine(serverDir, "ModServer.csproj"),
+                """
+                <Project Sdk="Microsoft.NET.Sdk.Web">
+                  <PropertyGroup><TargetFramework>net10.0</TargetFramework></PropertyGroup>
+                  <ItemGroup>
+                    <PackageReference Include="SPTushonka.Server.Core" Version="5.0.0" />
+                  </ItemGroup>
+                </Project>
+                """);
+            File.WriteAllText(
+                Path.Combine(serverDir, "ServerOnly.cs"),
+                """
+                namespace ModServer;
+                public sealed class ServerOnly { public const string Old = "com.spt.server"; }
+                """);
+
+            var net6Report = ProjectHealthAnalyzer.Analyze(net6Repo);
+            Assert.Contains(net6Report.ScannedAssemblies, static p => p.EndsWith("Net6ClientMod.csproj", StringComparison.OrdinalIgnoreCase));
+            Assert.Contains(
+                net6Report.Diagnostics,
+                static d => d.RuleId == RuleIds.TargetFrameworkMismatch &&
+                            d.AssemblyName == "Net6ClientMod" &&
+                            d.Message.Contains("net6.0", StringComparison.Ordinal));
+            // Child ModServer.csproj folder must be excluded from parent Net6ClientMod's C# literal walk
+            Assert.DoesNotContain(net6Report.Diagnostics, static d => d.RuleId == RuleIds.LegacySptGuid);
+
+            // 2. Pure 4.1 repository (zero net10.0 client projects): must preserve 4.1 client manifest
+            var pure41Repo = Path.Combine(tempRoot, "pure41_repo");
+            Directory.CreateDirectory(pure41Repo);
+            File.WriteAllText(
+                Path.Combine(pure41Repo, "Pure41Mod.csproj"),
+                """
+                <Project Sdk="Microsoft.NET.Sdk">
+                  <PropertyGroup><TargetFramework>netstandard2.1</TargetFramework></PropertyGroup>
+                  <ItemGroup>
+                    <Reference Include="spt-common" />
+                  </ItemGroup>
+                </Project>
+                """);
+
+            var pure41Report = ProjectHealthAnalyzer.Analyze(pure41Repo);
+            Assert.Single(pure41Report.ScannedAssemblies);
+            Assert.Contains(pure41Report.Diagnostics, static d => d.RuleId == RuleIds.TargetFrameworkMismatch);
+            Assert.Contains(pure41Report.Diagnostics, static d => d.RuleId == RuleIds.LegacyFramework);
+
+            // 3. Mod directory or explicit .csproj stored underneath an ancestor 'tests' folder (e.g. C:\Users\x\tests\SampleMod):
+            //    Ancestor segments ABOVE the scanned directory/solution root must NEVER trigger IsTestOrBenchmarkProject,
+            //    and explicit .csproj targets must NEVER be silently skipped even if named *.Tests.csproj.
+            var underTestsModDir = Path.Combine(tempRoot, "tests", "fixtures", "UnzippedMod");
+            Directory.CreateDirectory(underTestsModDir);
+            File.WriteAllText(
+                Path.Combine(underTestsModDir, "UnzippedMod.csproj"),
+                """
+                <Project Sdk="Microsoft.NET.Sdk">
+                  <PropertyGroup><TargetFramework>netstandard2.1</TargetFramework></PropertyGroup>
+                  <ItemGroup><Reference Include="spt-common" /></ItemGroup>
+                </Project>
+                """);
+
+            var underTestsDirReport = ProjectHealthAnalyzer.Analyze(underTestsModDir);
+            Assert.Single(underTestsDirReport.ScannedAssemblies);
+            Assert.Contains(underTestsDirReport.Diagnostics, static d => d.RuleId == RuleIds.TargetFrameworkMismatch);
+
+            var explicitTestsNamedCsproj = Path.Combine(tempRoot, "tests", "ExplicitTarget.Tests.csproj");
+            File.WriteAllText(
+                explicitTestsNamedCsproj,
+                """
+                <Project Sdk="Microsoft.NET.Sdk">
+                  <PropertyGroup>
+                    <TargetFramework>netstandard2.1</TargetFramework>
+                    <IsTestProject>true</IsTestProject>
+                  </PropertyGroup>
+                </Project>
+                """);
+
+            var explicitCsprojReport = ProjectHealthAnalyzer.Analyze(explicitTestsNamedCsproj);
+            Assert.Single(explicitCsprojReport.ScannedAssemblies);
+            Assert.Contains(explicitCsprojReport.Diagnostics, static d => d.RuleId == RuleIds.TargetFrameworkMismatch);
+        }
+        finally
+        {
+            if (Directory.Exists(tempRoot))
+            {
+                Directory.Delete(tempRoot, recursive: true);
+            }
+        }
+    }
+
+    [Fact]
+    public void Analyze_Populates1BasedXmlAndCSharpProvenance_RemovesLineLabelFromSourceMember_AndKeepsAssemblyPathNull()
+    {
+        var tempRoot = Path.Combine(Path.GetTempPath(), $"spt_proj_provenance_{Guid.NewGuid():N}");
+        try
+        {
+            var projDir = Path.Combine(tempRoot, "Provenance41Mod");
+            Directory.CreateDirectory(projDir);
+
+            var nugetConfigPath = Path.Combine(tempRoot, "nuget.config");
+            File.WriteAllText(
+                nugetConfigPath,
+                "<configuration>\n" +                                                             // 1
+                "  <packageSources>\n" +                                                          // 2
+                "    <add key=\"NuGet\" value=\"https://api.nuget.org/v3/index.json\" />\n" +     // 3
+                "    <add key=\"SP-Tushonka\" value=\"https://nuget.sp-tushonka.com/v3/index.json\" />\n" + // 4
+                "  </packageSources>\n" +                                                         // 5
+                "  <packageSourceMapping>\n" +                                                    // 6
+                "    <packageSource key=\"SP-Tushonka\">\n" +                                     // 7
+                "      <package pattern=\"SPTushonka.*\" />\n" +                                  // 8
+                "    </packageSource>\n" +                                                        // 9
+                "    <packageSource key=\"NuGet\">\n" +                                           // 10
+                "      <package pattern=\"*\" />\n" +                                             // 11
+                "    </packageSource>\n" +                                                        // 12
+                "  </packageSourceMapping>\n" +                                                   // 13
+                "</configuration>\n");                                                            // 14
+
+            var csprojPath = Path.Combine(projDir, "Provenance41Mod.csproj");
+            File.WriteAllText(
+                csprojPath,
+                "<Project Sdk=\"Microsoft.NET.Sdk\">\n" +                                         // 1
+                "  <PropertyGroup>\n" +                                                           // 2
+                "    <TargetFrameworks>netstandard2.1;net472</TargetFrameworks>\n" +              // 3
+                "    <Description>\n" +                                                           // 4
+                "      Multi-line XML note with com.spt.xmlguid inside\n" +                       // 5
+                "    </Description>\n" +                                                          // 6
+                "  </PropertyGroup>\n" +                                                          // 7
+                "  <ItemGroup>\n" +                                                               // 8
+                "    <PackageReference Include=\"SPTushonka.Reflection\" Version=\"5.0.0-pre.1\" />\n" + // 9
+                "    <PackageReference Include=\"SPTushonka.Modules\" Version=\"4.1.0\" />\n" +   // 10
+                "    <Reference Include=\"Assembly-CSharp\">\n" +                                 // 11
+                "      <HintPath>..\\EscapeFromTarkov_Data\\Managed\\Assembly-CSharp.dll</HintPath>\n" + // 12
+                "    </Reference>\n" +                                                            // 13
+                "  </ItemGroup>\n" +                                                              // 14
+                "</Project>\n");                                                                  // 15
+
+            var csPath = Path.Combine(projDir, "LegacyLiterals.cs");
+            File.WriteAllText(
+                csPath,
+                "namespace Provenance41Mod;\n" +                                                  // 1
+                "\n" +                                                                            // 2
+                "[BepInDependency(\"com.spt.core\", \"4.1.0\")]\n" +                              // 3
+                "public sealed class LegacyLiterals\n" +                                          // 4
+                "{\n" +                                                                           // 5
+                "    public static readonly string MultiLinePaths = \"\"\"\n" +                   // 6
+                "        header\n" +                                                              // 7
+                "        SPT_Data/Server\n" +                                                     // 8
+                "        middle\n" +                                                              // 9
+                "        Aki_Data/Tables\n" +                                                     // 10
+                "        \"\"\";\n" +                                                             // 11
+                "}\n");                                                                           // 12
+
+            var report = ProjectHealthAnalyzer.Analyze(csprojPath);
+            Assert.NotEmpty(report.Diagnostics);
+
+            // Every ProjectHealthAnalyzer diagnostic points to a manifest/.cs FilePath and keeps AssemblyPath strictly null
+            Assert.All(report.Diagnostics, static d =>
+            {
+                Assert.Null(d.AssemblyPath);
+                Assert.False(string.IsNullOrWhiteSpace(d.FilePath));
+                Assert.NotNull(d.Line);
+                Assert.True(d.Line >= 1);
+            });
+
+            var tfmDiag = Assert.Single(report.Diagnostics, static d => d.RuleId == RuleIds.TargetFrameworkMismatch);
+            Assert.Equal(Path.GetFullPath(csprojPath), tfmDiag.FilePath);
+            Assert.Equal(3, tfmDiag.Line);
+
+            var serverPkgDiag = Assert.Single(report.Diagnostics, static d => d.RuleId == RuleIds.ServerPackageTrap);
+            Assert.Equal(Path.GetFullPath(csprojPath), serverPkgDiag.FilePath);
+            Assert.Equal(9, serverPkgDiag.Line);
+
+            var prePatchDiag = Assert.Single(report.Diagnostics, static d => d.RuleId == RuleIds.PrePatchVersionGate);
+            Assert.Equal(Path.GetFullPath(csprojPath), prePatchDiag.FilePath);
+            Assert.Equal(10, prePatchDiag.Line);
+
+            var hintDiag = Assert.Single(report.Diagnostics, static d => d.RuleId == RuleIds.LegacyFramework);
+            Assert.Equal(Path.GetFullPath(csprojPath), hintDiag.FilePath);
+            Assert.Equal(12, hintDiag.Line);
+
+            var nugetDiag = Assert.Single(report.Diagnostics, static d => d.RuleId == RuleIds.NuGetSourceMapping);
+            Assert.Equal(Path.GetFullPath(nugetConfigPath), nugetDiag.FilePath);
+            Assert.Equal(6, nugetDiag.Line);
+
+            var xmlGuidDiag = Assert.Single(
+                report.Diagnostics,
+                d => d.RuleId == RuleIds.LegacySptGuid && d.FilePath == Path.GetFullPath(csprojPath));
+            Assert.Equal(5, xmlGuidDiag.Line);
+            Assert.Null(xmlGuidDiag.SourceMember);
+
+            var csGuidDiag = Assert.Single(
+                report.Diagnostics,
+                d => d.RuleId == RuleIds.LegacySptGuid && d.FilePath == Path.GetFullPath(csPath));
+            Assert.Equal(3, csGuidDiag.Line);
+            Assert.NotNull(csGuidDiag.Column);
+            Assert.True(csGuidDiag.Column >= 1);
+            Assert.Null(csGuidDiag.SourceMember);
+
+            var dataPathDiags = report.Diagnostics
+                .Where(static d => d.RuleId == RuleIds.LegacySptDataPath)
+                .OrderBy(static d => d.Line)
+                .ToArray();
+            Assert.Equal(2, dataPathDiags.Length);
+            Assert.Equal(8, dataPathDiags[0].Line);
+            Assert.Null(dataPathDiags[0].SourceMember);
+            Assert.Equal(10, dataPathDiags[1].Line);
+            Assert.Null(dataPathDiags[1].SourceMember);
+        }
+        finally
+        {
+            if (Directory.Exists(tempRoot))
+            {
+                Directory.Delete(tempRoot, recursive: true);
+            }
+        }
+    }
+
     private static void WriteMinimal50Csproj(string directory)
     {
         File.WriteAllText(

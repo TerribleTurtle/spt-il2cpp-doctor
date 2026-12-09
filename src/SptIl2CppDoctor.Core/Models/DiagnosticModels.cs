@@ -1,3 +1,9 @@
+using System.Globalization;
+using System.Reflection;
+using System.Runtime.CompilerServices;
+
+[assembly: InternalsVisibleTo("SptIl2CppDoctor.Core.Tests")]
+
 namespace SptIl2CppDoctor.Core.Models;
 
 public enum DiagnosticSeverity
@@ -19,6 +25,7 @@ public enum ReportFormat
     Text = 0,
     Json = 1,
     Sarif = 2,
+    Markdown = 3,
 }
 
 public enum FailOnThreshold
@@ -30,23 +37,101 @@ public enum FailOnThreshold
 
 public sealed record RuleDescriptor(
     string Id,
+    string Category,
     string ShortDescription,
     DiagnosticSeverity DefaultSeverity,
-    DiagnosticCertainty DefaultCertainty);
+    DiagnosticCertainty DefaultCertainty,
+    string DefaultRecommendedFix,
+    string? HelpUri,
+    string? BeforeSnippet = null,
+    string? AfterSnippet = null);
 
-public sealed record DoctorDiagnostic(
-    string RuleId,
-    DiagnosticSeverity Severity,
-    DiagnosticCertainty Certainty,
-    string Message,
-    string? RecommendedFix,
-    string AssemblyName,
-    string AssemblyPath,
-    string? SourceType,
-    string? SourceMember,
-    string? TargetAssembly,
-    string? TargetType,
-    string? TargetMember);
+public sealed record DoctorDiagnostic
+{
+    public DoctorDiagnostic(
+        string RuleId,
+        DiagnosticSeverity Severity,
+        DiagnosticCertainty Certainty,
+        string Message,
+        string? RecommendedFix,
+        string AssemblyName,
+        string? AssemblyPath,
+        string? SourceType,
+        string? SourceMember,
+        string? TargetAssembly,
+        string? TargetType,
+        string? TargetMember,
+        string? FilePath = null,
+        int? Line = null,
+        int? Column = null,
+        int? EndLine = null,
+        string? Category = null)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(RuleId);
+        ArgumentNullException.ThrowIfNull(Message);
+        ArgumentNullException.ThrowIfNull(AssemblyName);
+
+        if (Line is <= 0)
+        {
+            throw new ArgumentOutOfRangeException(nameof(Line), Line, "Line must be 1-based (>= 1).");
+        }
+
+        if (Column is <= 0)
+        {
+            throw new ArgumentOutOfRangeException(nameof(Column), Column, "Column must be 1-based (>= 1).");
+        }
+
+        if (EndLine is <= 0)
+        {
+            throw new ArgumentOutOfRangeException(nameof(EndLine), EndLine, "EndLine must be 1-based (>= 1).");
+        }
+
+        this.RuleId = RuleId;
+        this.Category = string.IsNullOrWhiteSpace(Category)
+            ? RuleCatalog.GetOrCreate(RuleId, Severity, Certainty).Category
+            : Category;
+        this.Severity = Severity;
+        this.Certainty = Certainty;
+        this.Message = Message;
+        this.RecommendedFix = RecommendedFix;
+        this.AssemblyName = AssemblyName;
+        this.AssemblyPath = string.IsNullOrWhiteSpace(AssemblyPath) ? null : AssemblyPath;
+        if (this.AssemblyPath is not null && !this.AssemblyPath.EndsWith(".dll", StringComparison.OrdinalIgnoreCase))
+        {
+            throw new ArgumentException(
+                "AssemblyPath is reserved strictly for .dll binaries; use FilePath for .cs or manifest files.",
+                nameof(AssemblyPath));
+        }
+
+        this.FilePath = string.IsNullOrWhiteSpace(FilePath) ? null : FilePath;
+        this.Line = Line;
+        this.Column = Column;
+        this.EndLine = EndLine;
+        this.SourceType = SourceType;
+        this.SourceMember = SourceMember;
+        this.TargetAssembly = TargetAssembly;
+        this.TargetType = TargetType;
+        this.TargetMember = TargetMember;
+    }
+
+    public string RuleId { get; init; }
+    public string Category { get; init; }
+    public DiagnosticSeverity Severity { get; init; }
+    public DiagnosticCertainty Certainty { get; init; }
+    public string Message { get; init; }
+    public string? RecommendedFix { get; init; }
+    public string AssemblyName { get; init; }
+    public string? AssemblyPath { get; init; }
+    public string? FilePath { get; init; }
+    public int? Line { get; init; }
+    public int? Column { get; init; }
+    public int? EndLine { get; init; }
+    public string? SourceType { get; init; }
+    public string? SourceMember { get; init; }
+    public string? TargetAssembly { get; init; }
+    public string? TargetType { get; init; }
+    public string? TargetMember { get; init; }
+}
 
 public sealed record ScanCapabilities(
     bool InteropAssembliesLoaded,
@@ -67,8 +152,11 @@ public sealed record PatchResolutionSummary(
 
 public sealed class DoctorReport
 {
-    public const string CurrentSchemaVersion = "1.0";
-    public const string CurrentToolVersion = "0.1.0";
+    public static string CurrentToolVersion { get; } = ResolveCurrentToolVersion(
+        typeof(DoctorReport).Assembly.GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion,
+        typeof(DoctorReport).Assembly.GetName().Version);
+
+    private readonly HashSet<string> _matchedRuleIds;
 
     public DoctorReport(
         string Command,
@@ -76,8 +164,8 @@ public sealed class DoctorReport
         ScanCapabilities Capabilities,
         PatchResolutionSummary? PatchResolution,
         IReadOnlyList<DoctorDiagnostic> Diagnostics,
-        string SchemaVersion = CurrentSchemaVersion,
-        string ToolVersion = CurrentToolVersion)
+        int SchemaVersion = SchemaConstants.CurrentSchemaVersion,
+        string? ToolVersion = null)
     {
         ArgumentNullException.ThrowIfNull(Command);
         ArgumentNullException.ThrowIfNull(ScannedAssemblies);
@@ -90,10 +178,14 @@ public sealed class DoctorReport
         this.PatchResolution = PatchResolution;
         this.Diagnostics = Diagnostics;
         this.SchemaVersion = SchemaVersion;
-        this.ToolVersion = ToolVersion;
+        this.ToolVersion = string.IsNullOrWhiteSpace(ToolVersion) ? CurrentToolVersion : ToolVersion;
+        TotalDiagnostics = Diagnostics.Count;
+        OmittedDiagnostics = 0;
+        _matchedRuleIds = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
 
         foreach (var d in Diagnostics)
         {
+            _matchedRuleIds.Add(d.RuleId);
             switch (d.Severity)
             {
                 case DiagnosticSeverity.Error:
@@ -122,7 +214,43 @@ public sealed class DoctorReport
         }
     }
 
-    public string SchemaVersion { get; }
+    private DoctorReport(
+        string command,
+        IReadOnlyList<string> scannedAssemblies,
+        ScanCapabilities capabilities,
+        PatchResolutionSummary? patchResolution,
+        IReadOnlyList<DoctorDiagnostic> diagnostics,
+        int schemaVersion,
+        string toolVersion,
+        int totalDiagnostics,
+        int omittedDiagnostics,
+        int errorCount,
+        int warningCount,
+        int infoCount,
+        int confirmedTrapCount,
+        int manualCheckCount,
+        int apiDiffHandoffCount,
+        HashSet<string> matchedRuleIds)
+    {
+        Command = command;
+        ScannedAssemblies = scannedAssemblies;
+        Capabilities = capabilities;
+        PatchResolution = patchResolution;
+        Diagnostics = diagnostics;
+        SchemaVersion = schemaVersion;
+        ToolVersion = toolVersion;
+        TotalDiagnostics = totalDiagnostics;
+        OmittedDiagnostics = omittedDiagnostics;
+        ErrorCount = errorCount;
+        WarningCount = warningCount;
+        InfoCount = infoCount;
+        ConfirmedTrapCount = confirmedTrapCount;
+        ManualCheckCount = manualCheckCount;
+        ApiDiffHandoffCount = apiDiffHandoffCount;
+        _matchedRuleIds = matchedRuleIds;
+    }
+
+    public int SchemaVersion { get; }
     public string ToolVersion { get; }
     public string Command { get; }
     public IReadOnlyList<string> ScannedAssemblies { get; }
@@ -130,7 +258,9 @@ public sealed class DoctorReport
     public PatchResolutionSummary? PatchResolution { get; }
     public IReadOnlyList<DoctorDiagnostic> Diagnostics { get; }
 
-    public int TotalDiagnostics => Diagnostics.Count;
+    public int TotalDiagnostics { get; }
+    public int ReturnedDiagnostics => Diagnostics.Count;
+    public int OmittedDiagnostics { get; }
     public int ErrorCount { get; }
     public int WarningCount { get; }
     public int InfoCount { get; }
@@ -144,5 +274,181 @@ public sealed class DoctorReport
             FailOnThreshold.Error => ErrorCount > 0,
             FailOnThreshold.Warn => ErrorCount > 0 || WarningCount > 0,
             _ => false,
+        };
+
+    public (string Status, string Next) GetStatusAndNextSummary()
+    {
+        if (TotalDiagnostics == 0)
+        {
+            return (
+                $"CLEAN (0 diagnostics across {ScannedAssemblies.Count.ToString(CultureInfo.InvariantCulture)} target(s)).",
+                "Run the 5-item post-scan runtime checklist in game (BepInEx/LogOutput.log, asset bundles, worker threads, dynamic patches).");
+        }
+
+        if (ConfirmedTrapCount > 0)
+        {
+            return (
+                $"ACTION REQUIRED ({ConfirmedTrapCount} ConfirmedTrap, {ApiDiffHandoffCount} ApiDiffHandoff, {ManualCheckCount} ManualCheck).",
+                $"Fix ConfirmedTrap findings first, then re-run 'spt-il2cpp-doctor {Command}' to verify zero traps remain.");
+        }
+
+        if (ApiDiffHandoffCount > 0)
+        {
+            return (
+                $"API MIGRATION NEEDED (0 ConfirmedTrap, {ApiDiffHandoffCount} ApiDiffHandoff, {ManualCheckCount} ManualCheck).",
+                "Migrate relocated or removed 4.1 types and members (use 'spt-il2cpp-doctor map-symbols' for numbered method_N targets), then recompile for net10.0.");
+        }
+
+        var nextManual = HasMatchedRule(RuleIds.UnbuiltProjectAssembly)
+            ? "Run 'dotnet build' so compiled .dll RVA, .pdata, and API-diff checks run, and verify ManualCheck items in BepInEx/LogOutput.log."
+            : HasMatchedRule(RuleIds.CiDegradedMode)
+                ? "Re-run locally with '--spt5-dir <SPT5.0 root>' to verify interop signatures, [InlinedInto], and shared native RVAs."
+                : "Verify dynamic patch targets in BepInEx/LogOutput.log at SPT 5.0 startup.";
+
+        return (
+            $"PASS WITH MANUAL CHECKS (0 ConfirmedTrap, 0 ApiDiffHandoff, {ManualCheckCount} ManualCheck).",
+            nextManual);
+    }
+
+    public bool HasMatchedRule(string ruleId) =>
+        !string.IsNullOrWhiteSpace(ruleId) && _matchedRuleIds.Contains(ruleId);
+
+    public DoctorReport Slice(
+        IReadOnlySet<DiagnosticCertainty>? certainties = null,
+        IReadOnlySet<string>? ruleIds = null,
+        int? limit = null)
+    {
+        if (limit is < 0)
+        {
+            throw new ArgumentOutOfRangeException(nameof(limit), limit, "Limit must be non-negative (>= 0).");
+        }
+
+        var filterCertainties = certainties is { Count: > 0 } ? certainties : null;
+        var filterRuleIds = ruleIds is { Count: > 0 }
+            ? new HashSet<string>(ruleIds, StringComparer.OrdinalIgnoreCase)
+            : null;
+
+        if (filterCertainties is null && filterRuleIds is null && !limit.HasValue)
+        {
+            return this;
+        }
+
+        var matched = new List<DoctorDiagnostic>(Diagnostics.Count);
+        var matchedRuleIds = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var errorCount = 0;
+        var warningCount = 0;
+        var infoCount = 0;
+        var confirmedTrapCount = 0;
+        var manualCheckCount = 0;
+        var apiDiffHandoffCount = 0;
+
+        foreach (var d in Diagnostics)
+        {
+            if (filterCertainties is not null && !filterCertainties.Contains(d.Certainty))
+            {
+                continue;
+            }
+
+            if (filterRuleIds is not null && !filterRuleIds.Contains(d.RuleId))
+            {
+                continue;
+            }
+
+            matched.Add(d);
+            matchedRuleIds.Add(d.RuleId);
+
+            switch (d.Severity)
+            {
+                case DiagnosticSeverity.Error:
+                    errorCount++;
+                    break;
+                case DiagnosticSeverity.Warning:
+                    warningCount++;
+                    break;
+                default:
+                    infoCount++;
+                    break;
+            }
+
+            switch (d.Certainty)
+            {
+                case DiagnosticCertainty.ConfirmedTrap:
+                    confirmedTrapCount++;
+                    break;
+                case DiagnosticCertainty.ManualCheck:
+                    manualCheckCount++;
+                    break;
+                case DiagnosticCertainty.ApiDiffHandoff:
+                    apiDiffHandoffCount++;
+                    break;
+            }
+        }
+
+        IReadOnlyList<DoctorDiagnostic> returned;
+        if (limit.HasValue)
+        {
+            returned = limit.Value == 0
+                ? []
+                : matched
+                    .OrderBy(static d => GetCertaintySlicePriority(d.Certainty))
+                    .ThenByDescending(static d => d.Severity)
+                    .Take(limit.Value)
+                    .ToArray();
+        }
+        else
+        {
+            returned = matched;
+        }
+
+        var totalDiagnostics = matched.Count;
+        var omittedDiagnostics = totalDiagnostics - returned.Count;
+
+        return new DoctorReport(
+            command: Command,
+            scannedAssemblies: ScannedAssemblies,
+            capabilities: Capabilities,
+            patchResolution: PatchResolution,
+            diagnostics: returned,
+            schemaVersion: SchemaVersion,
+            toolVersion: ToolVersion,
+            totalDiagnostics: totalDiagnostics,
+            omittedDiagnostics: omittedDiagnostics,
+            errorCount: errorCount,
+            warningCount: warningCount,
+            infoCount: infoCount,
+            confirmedTrapCount: confirmedTrapCount,
+            manualCheckCount: manualCheckCount,
+            apiDiffHandoffCount: apiDiffHandoffCount,
+            matchedRuleIds: matchedRuleIds);
+    }
+
+    internal static string ResolveCurrentToolVersion(
+        string? informationalVersion,
+        Version? fallbackAssemblyVersion)
+    {
+        if (!string.IsNullOrWhiteSpace(informationalVersion))
+        {
+            var trimmed = informationalVersion.Trim();
+            var plusIndex = trimmed.IndexOf('+', StringComparison.Ordinal);
+            var semVer = plusIndex >= 0 ? trimmed[..plusIndex].Trim() : trimmed;
+            if (!string.IsNullOrWhiteSpace(semVer))
+            {
+                return semVer;
+            }
+        }
+
+        return fallbackAssemblyVersion is not null
+            ? string.Create(
+                CultureInfo.InvariantCulture,
+                $"{fallbackAssemblyVersion.Major}.{fallbackAssemblyVersion.Minor}.{Math.Max(0, fallbackAssemblyVersion.Build)}")
+            : "0.0.0";
+    }
+
+    private static int GetCertaintySlicePriority(DiagnosticCertainty certainty) =>
+        certainty switch
+        {
+            DiagnosticCertainty.ConfirmedTrap => 0,
+            DiagnosticCertainty.ApiDiffHandoff => 1,
+            _ => 2,
         };
 }

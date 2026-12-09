@@ -1,0 +1,502 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v[0-9]+.[0-9]+.[0-9]*'
+
+permissions: {}
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  DOTNET_NOLOGO: '1'
+  DOTNET_CLI_TELEMETRY_OPTOUT: '1'
+  DOTNET_SKIP_FIRST_TIME_EXPERIENCE: '1'
+  SPT_DOCTOR_SKIP_LOCAL_CORPUS: '1'
+
+jobs:
+  validate-and-test:
+    name: Validate Tag & Test (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: true
+      matrix:
+        os:
+          - ubuntu-24.04
+          - windows-latest
+
+    steps:
+      - name: Checkout tag
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+
+      - name: Validate release tag against Directory.Build.props and CHANGELOG.md
+        shell: pwsh
+        env:
+          TAG_NAME: ${{ github.ref_name }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if ($env:TAG_NAME -notmatch '^v(?<ver>\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?)$') {
+            throw "Tag '$($env:TAG_NAME)' must follow 'v<Major>.<Minor>.<Patch>[-prerelease]'."
+          }
+          $version = $Matches['ver']
+
+          [xml]$props = Get-Content -Path 'Directory.Build.props'
+          $propsVersion = [string]$props.Project.PropertyGroup.Version
+          if ($propsVersion.Trim() -ne $version) {
+            throw "Directory.Build.props <Version> ('$($propsVersion.Trim())') does not match git tag '$($env:TAG_NAME)' ('$version')."
+          }
+
+          if (-not (Test-Path -LiteralPath 'CHANGELOG.md')) {
+            throw "CHANGELOG.md is required before cutting a release tag."
+          }
+
+          $changelog = Get-Content -LiteralPath 'CHANGELOG.md' -Raw
+          $escapedVer = [regex]::Escape($version)
+          if ($changelog -notmatch "(?m)^## \[$escapedVer\](?:\s|$)") {
+            throw "CHANGELOG.md does not contain a '## [$version]' release heading."
+          }
+
+          Write-Host "Validated tag '$($env:TAG_NAME)' -> version '$version' against Directory.Build.props and CHANGELOG.md."
+
+      - name: Setup .NET 10 SDK
+        uses: actions/setup-dotnet@26b0ec14cb23fa6904739307f278c14f94c95bf1 # v5.4.0
+        with:
+          dotnet-version: '10.0.x'
+
+      - name: Restore, build, and test solution
+        run: |
+          dotnet restore spt-il2cpp-doctor.sln
+          dotnet build spt-il2cpp-doctor.sln -c Release --no-restore -warnaserror
+          dotnet test spt-il2cpp-doctor.sln -c Release --no-build --verbosity normal
+
+  build-artifacts:
+    name: Build Single-File win-x64, Pack NuGet & Attest SLSA
+    needs: validate-and-test
+    runs-on: windows-latest
+    timeout-minutes: 25
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
+    outputs:
+      version: ${{ steps.meta.outputs.version }}
+      is_prerelease: ${{ steps.meta.outputs.is_prerelease }}
+
+    steps:
+      - name: Checkout tag
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+
+      - name: Setup .NET 10 SDK
+        uses: actions/setup-dotnet@26b0ec14cb23fa6904739307f278c14f94c95bf1 # v5.4.0
+        with:
+          dotnet-version: '10.0.x'
+
+      - name: Extract version metadata and release notes from CHANGELOG.md
+        id: meta
+        shell: pwsh
+        env:
+          TAG_NAME: ${{ github.ref_name }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if ($env:TAG_NAME -notmatch '^v(?<ver>\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?)$') {
+            throw "Invalid release tag '$($env:TAG_NAME)'."
+          }
+          $version = $Matches['ver']
+          $isPrerelease = if ($version.Contains('-')) { 'true' } else { 'false' }
+
+          $lines = Get-Content -LiteralPath 'CHANGELOG.md'
+          $escapedVer = [regex]::Escape($version)
+          $capturing = $false
+          $sectionLines = [System.Collections.Generic.List[string]]::new()
+
+          foreach ($line in $lines) {
+            if (-not $capturing) {
+              if ($line -match "^## \[$escapedVer\](?:\s|$)") {
+                $capturing = $true
+              }
+              continue
+            }
+            if ($line -match '^## \[') {
+              break
+            }
+            $sectionLines.Add($line)
+          }
+
+          $notesBody = ($sectionLines -join "`n").Trim()
+          if ([string]::IsNullOrWhiteSpace($notesBody)) {
+            throw "CHANGELOG.md section '## [$version]' is empty."
+          }
+
+          New-Item -ItemType Directory -Path 'release-meta' -Force | Out-Null
+          $utf8NoBom = [System.Text.UTF8Encoding]::new($false)
+          [System.IO.File]::WriteAllText((Join-Path (Get-Location) 'release-meta/release-notes.md'), "$notesBody`n", $utf8NoBom)
+
+          "version=$version" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          "is_prerelease=$isPrerelease" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+
+      - name: Publish compressed single-file win-x64 executable and run live Engine B smoke test
+        shell: pwsh
+        env:
+          VERSION: ${{ steps.meta.outputs.version }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $version = $env:VERSION
+          $stageDir = Join-Path $env:RUNNER_TEMP "win-x64-stage-$version"
+          $smokeRoot = Join-Path $env:RUNNER_TEMP "win-x64-smoke-$version"
+          New-Item -ItemType Directory -Path $stageDir, $smokeRoot, 'dist' -Force | Out-Null
+
+          dotnet publish src/SptIl2CppDoctor.Cli/SptIl2CppDoctor.Cli.csproj `
+            -c Release `
+            -r win-x64 `
+            --self-contained true `
+            -p:PublishSingleFile=true `
+            -p:EnableCompressionInSingleFile=true `
+            -p:DebugType=embedded `
+            -p:Version=$version `
+            -o $stageDir
+          if ($LASTEXITCODE -ne 0) { throw "dotnet publish failed with exit code $LASTEXITCODE" }
+
+          $published = @(Get-ChildItem -Path $stageDir -Recurse -File)
+          if ($published.Count -ne 1 -or $published[0].Name -ne 'spt-il2cpp-doctor.exe') {
+            throw "Expected single spt-il2cpp-doctor.exe in staging dir, found: $($published.Name -join ', ')"
+          }
+          $exe = $published[0].FullName
+
+          $verOut = (& $exe --version | Out-String).Trim()
+          if ($LASTEXITCODE -ne 0 -or $verOut -ne $version) {
+            throw "Single-file --version expected '$version', got '$verOut' (exit $LASTEXITCODE)."
+          }
+
+          $helpOut = (& $exe --help | Out-String)
+          if ($LASTEXITCODE -ne 0 -or $helpOut -notmatch [regex]::Escape("spt-il2cpp-doctor v$version")) {
+            throw "Single-file --help failed or lacked version header (exit $LASTEXITCODE)."
+          }
+
+          # Live Engine B in-memory Roslyn smoke test (verifies TryGetRawMetadata BCL fallback under PublishSingleFile + compression)
+          $stubDir = Join-Path $smokeRoot 'stubs'
+          $modDir = Join-Path $smokeRoot 'mod'
+          New-Item -ItemType Directory -Path $stubDir, $modDir -Force | Out-Null
+
+          Set-Content -LiteralPath (Join-Path $stubDir 'BepInEx.Unity.IL2CPP.csproj') -Encoding utf8 -Value @'
+          <Project Sdk="Microsoft.NET.Sdk">
+            <PropertyGroup>
+              <TargetFramework>net10.0</TargetFramework>
+              <AssemblyName>BepInEx.Unity.IL2CPP</AssemblyName>
+            </PropertyGroup>
+          </Project>
+          '@
+
+          Set-Content -LiteralPath (Join-Path $stubDir 'Stubs.cs') -Encoding utf8 -Value @'
+          using System;
+          namespace BepInEx
+          {
+              [AttributeUsage(AttributeTargets.Class)]
+              public sealed class BepInPlugin : Attribute
+              {
+                  public BepInPlugin(string guid, string name, string version) { }
+              }
+          }
+          namespace BepInEx.Unity.IL2CPP
+          {
+              public abstract class BasePlugin { public virtual void Load() { } }
+          }
+          namespace Il2CppInterop.Runtime.InteropTypes
+          {
+              public class Il2CppObjectBase { public Il2CppObjectBase(IntPtr pointer) { } }
+          }
+          '@
+
+          dotnet build (Join-Path $stubDir 'BepInEx.Unity.IL2CPP.csproj') -c Release -o (Join-Path $stubDir 'out') | Out-Null
+          if ($LASTEXITCODE -ne 0) { throw "Failed to build smoke-test IL2CPP stub assembly." }
+          $stubDll = Join-Path $stubDir 'out/BepInEx.Unity.IL2CPP.dll'
+
+          Set-Content -LiteralPath (Join-Path $modDir 'nuget.config') -Encoding utf8 -Value @'
+          <?xml version="1.0" encoding="utf-8"?>
+          <configuration>
+            <packageSources>
+              <clear />
+              <add key="nuget.org" value="https://api.nuget.org/v3/index.json" />
+              <add key="spt" value="https://nuget.sp-tushonka.com/v3/index.json" />
+            </packageSources>
+            <packageSourceMapping>
+              <packageSource key="spt">
+                <package pattern="SPTushonka.*" />
+                <package pattern="EscapeFromTushonka.*" />
+                <package pattern="BepInEx.*" />
+                <package pattern="Il2CppInterop.*" />
+                <package pattern="UnityEngine.*" />
+              </packageSource>
+              <packageSource key="nuget.org">
+                <package pattern="*" />
+              </packageSource>
+            </packageSourceMapping>
+          </configuration>
+          '@
+
+          Set-Content -LiteralPath (Join-Path $modDir 'SmokeMod.csproj') -Encoding utf8 -Value @"
+          <Project Sdk="Microsoft.NET.Sdk">
+            <PropertyGroup>
+              <TargetFramework>net10.0</TargetFramework>
+            </PropertyGroup>
+            <ItemGroup>
+              <Reference Include="BepInEx.Unity.IL2CPP">
+                <HintPath>$stubDll</HintPath>
+              </Reference>
+            </ItemGroup>
+          </Project>
+          "@
+
+          Set-Content -LiteralPath (Join-Path $modDir 'SmokePlugin.cs') -Encoding utf8 -Value @'
+          using System;
+          using BepInEx;
+          using BepInEx.Unity.IL2CPP;
+          using Il2CppInterop.Runtime.InteropTypes;
+
+          namespace SmokeMod;
+
+          [BepInPlugin("com.test.smokemod", "SmokeMod", "1.0.0")]
+          public sealed class SmokePlugin : BasePlugin
+          {
+              private void Update() { }
+          }
+
+          public sealed class BrokenInjectedType : Il2CppObjectBase
+          {
+              public BrokenInjectedType() : base(IntPtr.Zero) { }
+          }
+          '@
+
+          $scanJson = (& $exe scan (Join-Path $modDir 'SmokeMod.csproj') --format json --fail-on none | Out-String)
+          if ($LASTEXITCODE -ne 0) {
+            throw "Single-file Engine B scan failed with exit code $LASTEXITCODE.`n$scanJson"
+          }
+
+          $report = $scanJson | ConvertFrom-Json
+          if ($report.toolVersion -ne $version) {
+            throw "Expected report.toolVersion '$version', got '$($report.toolVersion)'."
+          }
+          $emittedRules = @($report.diagnostics | ForEach-Object { $_.ruleId })
+          foreach ($expectedRule in @('SPTIL002', 'SPTIL010', 'SPTIL017')) {
+            if ($emittedRules -notcontains $expectedRule) {
+              throw "Single-file Engine B scan missed expected rule '$expectedRule'. Got: $($emittedRules -join ', ')"
+            }
+          }
+
+          # Bundle README.md and MIT LICENSE inside win-x64.zip per Forge archive requirements
+          Copy-Item -LiteralPath 'README.md', 'LICENSE' -Destination $stageDir -Force
+          $zipPath = Join-Path (Get-Location) "dist/spt-il2cpp-doctor-$version-win-x64.zip"
+          Compress-Archive -Path (Join-Path $stageDir '*') -DestinationPath $zipPath -CompressionLevel Optimal -Force
+          Write-Host "Created $zipPath ($([math]::Round((Get-Item $zipPath).Length / 1MB, 2)) MB)"
+
+      - name: Pack NuGet packages and generate SHA-256 checksums.txt
+        shell: pwsh
+        env:
+          VERSION: ${{ steps.meta.outputs.version }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $version = $env:VERSION
+
+          dotnet build spt-il2cpp-doctor.sln -c Release -warnaserror -p:Version=$version
+          if ($LASTEXITCODE -ne 0) { throw "dotnet build failed with exit code $LASTEXITCODE" }
+
+          dotnet pack spt-il2cpp-doctor.sln -c Release --no-build -p:Version=$version -o dist
+          if ($LASTEXITCODE -ne 0) { throw "dotnet pack failed with exit code $LASTEXITCODE" }
+
+          $expectedNupkgs = @(
+            "SptIl2CppDoctor.Analyzers.$version.nupkg",
+            "SptIl2CppDoctor.Cli.$version.nupkg"
+          )
+          $actualNupkgs = @(Get-ChildItem -LiteralPath 'dist' -Filter '*.nupkg' | Sort-Object Name | Select-Object -ExpandProperty Name)
+          if (($actualNupkgs -join ',') -ne ($expectedNupkgs -join ',')) {
+            throw "Unexpected packed .nupkg set: got [$($actualNupkgs -join ', ')], expected [$($expectedNupkgs -join ', ')]."
+          }
+
+          $subjectFiles = @(Get-ChildItem -LiteralPath 'dist' -File | Where-Object { $_.Name -ne 'checksums.txt' } | Sort-Object Name)
+          $checksumLines = foreach ($file in $subjectFiles) {
+            $hash = (Get-FileHash -LiteralPath $file.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+            "$hash  $($file.Name)"
+          }
+
+          $utf8NoBom = [System.Text.UTF8Encoding]::new($false)
+          [System.IO.File]::WriteAllText(
+            (Join-Path (Get-Location) 'dist/checksums.txt'),
+            (($checksumLines -join "`n") + "`n"),
+            $utf8NoBom)
+
+          Get-Content -LiteralPath 'dist/checksums.txt'
+
+      - name: Attest SLSA build provenance
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: |
+            dist/*.zip
+            dist/*.nupkg
+            dist/checksums.txt
+
+      - name: Upload release distribution artifact
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-dist
+          path: dist/
+          if-no-files-found: error
+          retention-days: 14
+
+      - name: Upload extracted changelog release notes
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-meta
+          path: release-meta/
+          if-no-files-found: error
+          retention-days: 14
+
+  publish-github-release:
+    name: Create GitHub Release & Attach VirusTotal Links
+    needs: build-artifacts
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: write
+
+    steps:
+      - name: Checkout release script
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            .github/scripts
+
+      - name: Download release distribution artifact
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release-dist
+          path: dist
+
+      - name: Download extracted changelog release notes
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release-meta
+          path: release-meta
+
+      - name: Verify SHA-256 checksums before publishing
+        working-directory: dist
+        run: sha256sum -c checksums.txt
+
+      - name: Create or update GitHub Release
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG_NAME: ${{ github.ref_name }}
+          REPO: ${{ github.repository }}
+          IS_PRERELEASE: ${{ needs.build-artifacts.outputs.is_prerelease }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $assets = @(Get-ChildItem -LiteralPath 'dist' -File | Sort-Object Name | Select-Object -ExpandProperty FullName)
+          if ($assets.Count -ne 4) {
+            throw "Expected 4 release assets (win-x64.zip, 2 .nupkgs, checksums.txt), found $($assets.Count)."
+          }
+
+          & gh release view $env:TAG_NAME --repo $env:REPO *> $null
+          if ($LASTEXITCODE -eq 0) {
+            & gh release upload $env:TAG_NAME @assets --clobber --repo $env:REPO
+            if ($LASTEXITCODE -ne 0) { throw "gh release upload failed with exit code $LASTEXITCODE" }
+          }
+          else {
+            $createArgs = @(
+              'release', 'create', $env:TAG_NAME,
+              '--repo', $env:REPO,
+              '--title', "spt-il2cpp-doctor $($env:TAG_NAME)",
+              '--notes-file', 'release-meta/release-notes.md',
+              '--verify-tag'
+            )
+            if ($env:IS_PRERELEASE -eq 'true') {
+              $createArgs += '--prerelease'
+            }
+            $createArgs += $assets
+
+            & gh @createArgs
+            if ($LASTEXITCODE -ne 0) { throw "gh release create failed with exit code $LASTEXITCODE" }
+          }
+
+      - name: Submit assets to VirusTotal and update release notes
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          VT_API_KEY: ${{ secrets.VT_API_KEY }}
+          TAG_NAME: ${{ github.ref_name }}
+          REPO: ${{ github.repository }}
+        run: |
+          pwsh -NoProfile -File ./.github/scripts/update-vt-notes.ps1 `
+            -Tag $env:TAG_NAME `
+            -ArtifactsDir './dist' `
+            -Repository $env:REPO
+
+  publish-nuget:
+    name: Push Packages to NuGet.org (OIDC)
+    needs:
+      - build-artifacts
+      - publish-github-release
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    # Matches NuGet.org Trusted Publishing policy (Workflow File: release.yml, Environment: nuget)
+    environment: nuget
+    permissions:
+      contents: read
+      id-token: write
+
+    steps:
+      - name: Setup .NET 10 SDK
+        uses: actions/setup-dotnet@26b0ec14cb23fa6904739307f278c14f94c95bf1 # v5.4.0
+        with:
+          dotnet-version: '10.0.x'
+
+      - name: Download release distribution artifact
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release-dist
+          path: dist
+
+      - name: Verify SHA-256 checksums before NuGet push
+        working-directory: dist
+        run: sha256sum -c checksums.txt
+
+      - name: Authenticate to NuGet.org via OIDC
+        id: nuget-login
+        uses: NuGet/login@8d196754b4036150537f80ac539e15c2f1028841 # v1.2.0
+        with:
+          user: ${{ vars.NUGET_USER || 'TerribleTurtle' }}
+
+      - name: Push SptIl2CppDoctor.Cli and SptIl2CppDoctor.Analyzers to NuGet.org
+        shell: pwsh
+        env:
+          NUGET_API_KEY: ${{ steps.nuget-login.outputs.NUGET_API_KEY }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if ([string]::IsNullOrWhiteSpace($env:NUGET_API_KEY)) {
+            throw "NuGet OIDC login did not return a short-lived API key."
+          }
+
+          $nupkgs = @(Get-ChildItem -LiteralPath 'dist' -Filter '*.nupkg' | Sort-Object Name)
+          if ($nupkgs.Count -ne 2) {
+            throw "Expected exactly 2 .nupkg files to push, found $($nupkgs.Count)."
+          }
+
+          foreach ($pkg in $nupkgs) {
+            Write-Host "Pushing $($pkg.Name) to nuget.org..."
+            dotnet nuget push $pkg.FullName `
+              --api-key $env:NUGET_API_KEY `
+              --source 'https://api.nuget.org/v3/index.json' `
+              --skip-duplicate
+            if ($LASTEXITCODE -ne 0) {
+              throw "dotnet nuget push failed for $($pkg.Name) with exit code $LASTEXITCODE."
+            }
+          }

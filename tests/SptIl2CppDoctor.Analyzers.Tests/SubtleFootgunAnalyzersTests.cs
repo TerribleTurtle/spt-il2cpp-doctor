@@ -170,6 +170,53 @@ public sealed class SubtleFootgunAnalyzersTests
             }
         }
 
+        namespace Unity.Collections
+        {
+            public sealed class NativeArray<T> : Il2CppSystem.ValueType where T : struct
+            {
+                private static readonly IntPtr NativeMethodInfoPtr_Stub = new IntPtr(1);
+                public NativeArray(IntPtr ptr) : base(ptr) { }
+                public int Length => 4;
+                public T this[int index]
+                {
+                    get => default;
+                    set { _ = NativeMethodInfoPtr_Stub; }
+                }
+            }
+
+            public sealed class NativeSlice<T> : Il2CppSystem.ValueType where T : struct
+            {
+                private static readonly IntPtr NativeMethodInfoPtr_Stub = new IntPtr(1);
+                public NativeSlice(IntPtr ptr) : base(ptr) { }
+                public T this[int index]
+                {
+                    get => default;
+                    set { _ = NativeMethodInfoPtr_Stub; }
+                }
+            }
+        }
+
+        namespace Il2CppSystem
+        {
+            public sealed class ArraySegment<T> : Il2CppSystem.ValueType
+            {
+                public ArraySegment(IntPtr ptr) : base(ptr) { }
+                public int Offset { get; set; }
+            }
+
+            public sealed class Span<T> : Il2CppSystem.ValueType
+            {
+                public Span(IntPtr ptr) : base(ptr) { }
+                public T this[int index] { get => default!; set { } }
+            }
+
+            public sealed class Memory<T> : Il2CppSystem.ValueType
+            {
+                public Memory(IntPtr ptr) : base(ptr) { }
+                public int Length { get; set; }
+            }
+        }
+
         namespace EFT.Dialogs
         {
             public class DialogAction : Il2CppSystem.Object
@@ -353,6 +400,11 @@ public sealed class SubtleFootgunAnalyzersTests
             public sealed class ManagedHolder
             {
                 public MongoID CurrentId { get; set; } = MongoID.Generate();
+            }
+
+            public sealed class OuterContainer
+            {
+                public ManagedHolder Holder = new ManagedHolder();
             }
 
             public sealed class BoxAliasingBugs
@@ -564,6 +616,363 @@ public sealed class SubtleFootgunAnalyzersTests
             [new Il2CppValueTypeMutationAnalyzer()]);
 
         Assert.Empty(diagnostics);
+    }
+
+    [Fact]
+    public async Task Sptil015_BL20_SharedBufferHandles_AndStrictStraightLineCopyMutateWriteBack_ProduceZeroDiagnostics()
+    {
+        const string source = """
+            using System.Collections.Generic;
+            using EFT;
+            using Unity.Collections;
+
+            namespace SampleMod;
+
+            public sealed class ManagedHolder
+            {
+                public MongoID CurrentId { get; set; } = MongoID.Generate();
+                public int Version { get; set; }
+            }
+
+            public sealed class SainStylePlayerData
+            {
+                private MongoID _cachedSlot = MongoID.Generate();
+                public NativeArray<BlittableVector> RaycastCommands { get; set; } = null!;
+                public NativeArray<BlittableVector> RaycastHits { get; set; } = null!;
+
+                // 1. Exact SAIN PlayerData.ScheduleRaycasts pattern + shared buffer handles without writeback
+                public void ScheduleRaycastsAndMutateBufferHandles(
+                    NativeSlice<BlittableVector> slice,
+                    Il2CppSystem.ArraySegment<int> segment,
+                    Il2CppSystem.Span<int> span,
+                    Il2CppSystem.Memory<int> memory)
+                {
+                    var commands = RaycastCommands;
+                    var hits = RaycastHits;
+                    for (var i = 0; i < commands.Length; i++)
+                    {
+                        commands[i] = new BlittableVector { X = i, Y = 1f };
+                        hits[i] = default;
+                    }
+                    RaycastCommands = commands;
+                    RaycastHits = hits;
+
+                    var sliceCopy = slice;
+                    sliceCopy[0] = default;
+
+                    var segCopy = segment;
+                    segCopy.Offset = 2;
+
+                    var spanCopy = span;
+                    spanCopy[0] = 9;
+
+                    var memCopy = memory;
+                    memCopy.Length = 4;
+                }
+
+                // 2. Straight-line CS1612 copy-mutate-writeback on managed property, indexer, array slot, and unaliased field
+                public void StraightLineCopyMutateWriteBack(ManagedHolder holder, List<MongoID> list, MongoID[] arr, int idx)
+                {
+                    var propCopy = holder.CurrentId;
+                    propCopy._counter = 10;
+                    propCopy._timeStamp = (uint)holder.Version;
+                    holder.CurrentId = propCopy;
+
+                    var secondPropCopy = holder.CurrentId;
+                    secondPropCopy._counter = 11;
+                    holder.CurrentId = secondPropCopy;
+
+                    var listCopy = list[idx];
+                    listCopy._counter += 1;
+                    _ = list.Count;
+                    list[idx] = listCopy;
+
+                    var arrCopy = arr[0];
+                    arrCopy._stringID = "updated";
+                    arr[0] = arrCopy;
+
+                    var fieldCopy = _cachedSlot;
+                    fieldCopy._counter = 77;
+                    _cachedSlot = fieldCopy;
+                }
+
+                // 3. Straight-line copy-mutate-writeback inside a loop body
+                public void StraightLineInsideLoop(ManagedHolder holder)
+                {
+                    for (var k = 0; k < 3; k++)
+                    {
+                        var id = holder.CurrentId;
+                        id._counter = (ulong)k;
+                        holder.CurrentId = id;
+                    }
+                }
+            }
+            """;
+
+        var compilation = AnalyzerTestHarness.CreateModCompilation(
+            source,
+            includeBepInExIl2Cpp: true,
+            extraReferences: [SyntheticWave4DInteropReference.Value]);
+
+        var diagnostics = await AnalyzerTestHarness.RunAnalyzersAsync(
+            compilation,
+            [new Il2CppValueTypeMutationAnalyzer()]);
+
+        Assert.Empty(diagnostics);
+    }
+
+    [Fact]
+    public async Task Sptil015_BL20_Guardrails_InterveningRead_EarlyExit_IndexShift_ReceiverEscape_PostWriteBackMutation_AndValueParam_StillWarn()
+    {
+        const string source = """
+            using System;
+            using System.Collections.Generic;
+            using EFT;
+
+            namespace SampleMod;
+
+            public sealed class ManagedHolder
+            {
+                public MongoID CurrentId { get; set; } = MongoID.Generate();
+            }
+
+            public sealed class OuterContainer
+            {
+                public ManagedHolder Holder = new ManagedHolder();
+            }
+
+            public static class UnsafeWriteBackPatterns
+            {
+                // 1. Intervening read of the source property before write-back observes mutated shared box early
+                public static ulong InterveningReadBeforeWriteBack(ManagedHolder holder)
+                {
+                    var x = holder.CurrentId;
+                    x._counter = 10;
+                    var seenBeforeWriteBack = holder.CurrentId._counter;
+                    holder.CurrentId = x;
+                    return seenBeforeWriteBack;
+                }
+
+                // 2. Conditional early return after mutation before write-back leaves source mutated on early-exit path
+                public static void EarlyReturnBeforeWriteBack(ManagedHolder holder, bool abort)
+                {
+                    var x = holder.CurrentId;
+                    x._counter = 20;
+                    if (abort)
+                    {
+                        return;
+                    }
+
+                    holder.CurrentId = x;
+                }
+
+                // 3. Conditional throw after mutation before write-back
+                public static void EarlyThrowBeforeWriteBack(ManagedHolder holder, bool bad)
+                {
+                    var x = holder.CurrentId;
+                    x._counter = 30;
+                    if (bad)
+                    {
+                        throw new InvalidOperationException("aborted");
+                    }
+
+                    holder.CurrentId = x;
+                }
+
+                // 4. Outer loop break after mutation before write-back
+                public static void OuterLoopBreakBeforeWriteBack(ManagedHolder holder, bool stop)
+                {
+                    for (var i = 0; i < 2; i++)
+                    {
+                        var x = holder.CurrentId;
+                        x._counter = 40;
+                        if (stop)
+                        {
+                            break;
+                        }
+
+                        holder.CurrentId = x;
+                    }
+                }
+
+                // 5. Index local modified between read and write-back writes to a different slot!
+                public static void MutatedIndexBetweenReadAndWriteBack(List<MongoID> list, int i)
+                {
+                    var x = list[i];
+                    x._counter = 50;
+                    i++;
+                    list[i] = x;
+                }
+
+                // 6. Receiver escapes to external method call before write-back (may read half-mutated holder.CurrentId)
+                public static void ReceiverEscapesToMethodBeforeWriteBack(ManagedHolder holder)
+                {
+                    var x = holder.CurrentId;
+                    x._counter = 60;
+                    Observe(holder);
+                    holder.CurrentId = x;
+                }
+
+                // 7. Post-writeback mutation of local copy still mutates holder.CurrentId in IL2CPP (unlike Mono struct)
+                public static void PostWriteBackMutationStillWarns(ManagedHolder holder)
+                {
+                    var x = holder.CurrentId;
+                    x._counter = 70;
+                    holder.CurrentId = x;
+                    x._counter = 71;
+                }
+
+                // 8. By-value parameter write-back still mutates caller's heap box in IL2CPP (unlike Mono by-value struct param)
+                public static void ByValueParameterWriteBackStillWarns(MongoID incoming)
+                {
+                    var x = incoming;
+                    x._counter = 80;
+                    incoming = x;
+                }
+
+                // 9. Ref parameter copy-mutate-writeback still mutates caller's shared native heap box in-place without .Clone()
+                public static void RefParameterWriteBackStillWarns(ref MongoID incoming)
+                {
+                    var x = incoming;
+                    x._counter = 90;
+                    incoming = x;
+                }
+
+                // 10. Pre-existing live alias of field corrupted by subsequent copy-mutate-writeback on that field
+                private static MongoID _sharedField = MongoID.Generate();
+                public static MongoID PreAliasedFieldBeforeWriteBackStillWarns()
+                {
+                    var saved = _sharedField;
+                    var x = _sharedField;
+                    x._counter = 100;
+                    _sharedField = x;
+                    return saved;
+                }
+
+                // 11. Pre-existing live alias of property corrupted by subsequent copy-mutate-writeback on that property
+                public static MongoID PreAliasedPropertyBeforeWriteBackStillWarns(ManagedHolder holder)
+                {
+                    var saved = holder.CurrentId;
+                    var x = holder.CurrentId;
+                    x._counter = 110;
+                    holder.CurrentId = x;
+                    return saved;
+                }
+
+                // 12. Residual local from first write-back read after second write-back observes mutated shared box
+                public static ulong SequentialWriteBackReadingFirstResidualLocalStillWarns(ManagedHolder holder)
+                {
+                    var first = holder.CurrentId;
+                    first._counter = 1;
+                    holder.CurrentId = first;
+
+                    var second = holder.CurrentId;
+                    second._counter = 2;
+                    holder.CurrentId = second;
+
+                    return first._counter;
+                }
+
+                // 13. Outer local assigned via write-back inside a child 'if' block and read after a subsequent outer write-back
+                public static ulong CrossBlockResidualAliasReadAfterSecondWriteBackStillWarns(ManagedHolder holder, bool initFirst)
+                {
+                    MongoID first = default!;
+                    if (initFirst)
+                    {
+                        first = holder.CurrentId;
+                        first._counter = 1;
+                        holder.CurrentId = first;
+                    }
+
+                    var crossBlockSecond = holder.CurrentId;
+                    crossBlockSecond._counter = 2;
+                    holder.CurrentId = crossBlockSecond;
+                    return first._counter;
+                }
+
+                // 14. Outer loop-carried residual alias read at top of loop before being reassigned in a child block
+                public static ulong LoopCarriedOuterResidualAliasReadOnNextIterationStillWarns(ManagedHolder holder, bool flag)
+                {
+                    MongoID prev = default!;
+                    ulong observed = 0;
+                    for (var k = 0; k < 2; k++)
+                    {
+                        if (k == 1)
+                        {
+                            observed = prev._counter;
+                        }
+
+                        var loopCarriedCur = holder.CurrentId;
+                        loopCarriedCur._counter = (ulong)(k + 1);
+                        holder.CurrentId = loopCarriedCur;
+
+                        if (flag)
+                        {
+                            prev = holder.CurrentId;
+                            prev._counter += 10;
+                            holder.CurrentId = prev;
+                        }
+                    }
+
+                    return observed;
+                }
+
+                // 15. Residual alias declared directly in a for-loop initializer carries across iterations
+                public static ulong ForInitializerResidualAliasCarriesAcrossIterationsStillWarns(ManagedHolder holder)
+                {
+                    var k = 0;
+                    ulong seen = 0;
+                    for (MongoID forInitPrev = default!; k < 2; k++)
+                    {
+                        if (k == 1)
+                        {
+                            seen = forInitPrev._counter;
+                        }
+
+                        if (k == 0)
+                        {
+                            forInitPrev = holder.CurrentId;
+                            forInitPrev._counter = 10;
+                            holder.CurrentId = forInitPrev;
+                        }
+
+                        var forInitCur = holder.CurrentId;
+                        forInitCur._counter = 999;
+                        holder.CurrentId = forInitCur;
+                    }
+
+                    return seen;
+                }
+
+                // 16. Chained field receiver escaping to external method before write-back may observe half-mutated property
+                public static void ChainedFieldReceiverEscapeBeforeWriteBackStillWarns(OuterContainer outer)
+                {
+                    var chainedFieldCopy = outer.Holder.CurrentId;
+                    chainedFieldCopy._counter = 60;
+                    Observe(outer.Holder);
+                    outer.Holder.CurrentId = chainedFieldCopy;
+                }
+
+                private static void Observe(ManagedHolder h) { _ = h.CurrentId; }
+            }
+            """;
+
+        var compilation = AnalyzerTestHarness.CreateModCompilation(
+            source,
+            includeBepInExIl2Cpp: true,
+            extraReferences: [SyntheticWave4DInteropReference.Value]);
+
+        var diagnostics = await AnalyzerTestHarness.RunAnalyzersAsync(
+            compilation,
+            [new Il2CppValueTypeMutationAnalyzer()]);
+
+        Assert.All(diagnostics, static d => Assert.Equal("SPTIL015", d.Id));
+        Assert.Contains(diagnostics, static d => d.GetMessage(CultureInfo.InvariantCulture).Contains("'crossBlockSecond'", StringComparison.Ordinal));
+        Assert.Contains(diagnostics, static d => d.GetMessage(CultureInfo.InvariantCulture).Contains("'loopCarriedCur'", StringComparison.Ordinal));
+        Assert.Contains(diagnostics, static d => d.GetMessage(CultureInfo.InvariantCulture).Contains("'forInitCur'", StringComparison.Ordinal));
+        Assert.Contains(diagnostics, static d => d.GetMessage(CultureInfo.InvariantCulture).Contains("'chainedFieldCopy'", StringComparison.Ordinal));
+        Assert.True(diagnostics.Length >= 16, $"Expected >= 16 diagnostics, got {diagnostics.Length}.");
+        Assert.All(diagnostics, static d => Assert.Equal("SPTIL015", d.Id));
     }
 
     [Fact]

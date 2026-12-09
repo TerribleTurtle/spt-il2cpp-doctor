@@ -1,0 +1,219 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://raw.githubusercontent.com/TerribleTurtle/spt-il2cpp-doctor/main/schemas/symbol-mapping.v1.schema.json",
+  "title": "spt-il2cpp-doctor Symbol Mapping Report (v1)",
+  "description": "Read-only SPT 4.1 -> 5.0 numbered-method neighbor-anchoring report emitted by spt-il2cpp-doctor map-symbols (--format json).",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schemaVersion",
+    "toolVersion",
+    "command",
+    "query",
+    "summary",
+    "entries"
+  ],
+  "properties": {
+    "schemaVersion": {
+      "type": "integer",
+      "const": 1,
+      "description": "Integer report contract version."
+    },
+    "toolVersion": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Semantic version of spt-il2cpp-doctor that produced this report."
+    },
+    "command": {
+      "type": "string",
+      "const": "map-symbols"
+    },
+    "query": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Input symbol query or compiled 4.1 .dll path."
+    },
+    "summary": {
+      "$ref": "#/$defs/symbolSummary"
+    },
+    "entries": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/symbolMappingEntry"
+      }
+    }
+  },
+  "$defs": {
+    "symbolSummary": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "totalEntries",
+        "highCount",
+        "mediumCount",
+        "ambiguousCount",
+        "unmatchedCount"
+      ],
+      "properties": {
+        "totalEntries": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "highCount": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "mediumCount": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "ambiguousCount": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "unmatchedCount": {
+          "type": "integer",
+          "minimum": 0
+        }
+      }
+    },
+    "symbolMappingEntry": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "querySymbol",
+        "sourceType",
+        "sourceMethod",
+        "sourceSignature",
+        "leftNeighborAnchor",
+        "rightNeighborAnchor",
+        "sharedAnchorCount",
+        "confidence",
+        "bestMatch",
+        "candidates",
+        "notes"
+      ],
+      "properties": {
+        "querySymbol": {
+          "type": "string",
+          "minLength": 1
+        },
+        "sourceType": {
+          "type": "string"
+        },
+        "sourceMethod": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "sourceSignature": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "leftNeighborAnchor": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "rightNeighborAnchor": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "sharedAnchorCount": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "confidence": {
+          "type": "string",
+          "enum": [
+            "High",
+            "Medium",
+            "Ambiguous",
+            "Unmatched"
+          ]
+        },
+        "bestMatch": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/symbolCandidateMatch"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "candidates": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/symbolCandidateMatch"
+          }
+        },
+        "notes": {
+          "type": "string"
+        }
+      }
+    },
+    "symbolCandidateMatch": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "targetAssembly",
+        "targetType",
+        "targetMethod",
+        "signature",
+        "score",
+        "isPdmLocalFunction",
+        "obfuscatedNativeName",
+        "isInlined",
+        "callerCount"
+      ],
+      "properties": {
+        "targetAssembly": {
+          "type": "string",
+          "minLength": 1
+        },
+        "targetType": {
+          "type": "string",
+          "minLength": 1
+        },
+        "targetMethod": {
+          "type": "string",
+          "minLength": 1
+        },
+        "signature": {
+          "type": "string",
+          "minLength": 1
+        },
+        "score": {
+          "type": "number",
+          "minimum": 0
+        },
+        "isPdmLocalFunction": {
+          "type": "boolean"
+        },
+        "obfuscatedNativeName": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "isInlined": {
+          "type": "boolean"
+        },
+        "callerCount": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 0
+        }
+      }
+    }
+  }
+}

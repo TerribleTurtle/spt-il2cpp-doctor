@@ -1,0 +1,104 @@
+name: CI
+
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+    branches:
+      - main
+
+permissions: {}
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  DOTNET_NOLOGO: '1'
+  DOTNET_CLI_TELEMETRY_OPTOUT: '1'
+  DOTNET_SKIP_FIRST_TIME_EXPERIENCE: '1'
+  SPT_DOCTOR_SKIP_LOCAL_CORPUS: '1'
+
+jobs:
+  build-test-pack:
+    name: Build, Test & Pack (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        os:
+          - ubuntu-24.04
+          - windows-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+
+      - name: Setup .NET 10 SDK
+        uses: actions/setup-dotnet@26b0ec14cb23fa6904739307f278c14f94c95bf1 # v5.4.0
+        with:
+          dotnet-version: '10.0.x'
+
+      - name: Restore solution
+        run: dotnet restore spt-il2cpp-doctor.sln
+
+      - name: Build solution (warnings as errors)
+        run: dotnet build spt-il2cpp-doctor.sln -c Release --no-restore -warnaserror
+
+      - name: Run offline unit test suites
+        run: dotnet test spt-il2cpp-doctor.sln -c Release --no-build --verbosity normal
+
+      - name: Pack NuGet packages and verify package boundaries
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $packDir = Join-Path $env:RUNNER_TEMP 'ci-nupkgs'
+          New-Item -ItemType Directory -Path $packDir -Force | Out-Null
+
+          dotnet pack spt-il2cpp-doctor.sln -c Release --no-build -o $packDir
+          if ($LASTEXITCODE -ne 0) { throw "dotnet pack failed with exit code $LASTEXITCODE" }
+
+          $pkgs = @(Get-ChildItem -Path $packDir -Filter '*.nupkg' | Sort-Object Name)
+          Write-Host "Packed ($($pkgs.Count)): $($pkgs.Name -join ', ')"
+          if ($pkgs.Count -ne 2) {
+            throw "Expected exactly 2 NuGet packages (Cli + Analyzers), found $($pkgs.Count)."
+          }
+          if ($pkgs.Name -match 'Runtime') {
+            throw "SptIl2CppDoctor.Runtime must never be packed into public NuGet artifacts."
+          }
+
+      - name: Verify single-file win-x64 publish and IL3000 gate
+        if: matrix.os == 'windows-latest'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $pubDir = Join-Path $env:RUNNER_TEMP 'ci-singlefile-win-x64'
+          New-Item -ItemType Directory -Path $pubDir -Force | Out-Null
+
+          dotnet publish src/SptIl2CppDoctor.Cli/SptIl2CppDoctor.Cli.csproj `
+            -c Release `
+            -r win-x64 `
+            --self-contained true `
+            -p:PublishSingleFile=true `
+            -p:EnableCompressionInSingleFile=true `
+            -p:DebugType=embedded `
+            -o $pubDir
+          if ($LASTEXITCODE -ne 0) { throw "Single-file win-x64 publish failed with exit code $LASTEXITCODE" }
+
+          $files = @(Get-ChildItem -Path $pubDir -Recurse -File)
+          if ($files.Count -ne 1 -or $files[0].Name -ne 'spt-il2cpp-doctor.exe') {
+            throw "Expected single spt-il2cpp-doctor.exe output, found: $($files.Name -join ', ')"
+          }
+
+          [xml]$props = Get-Content -Path 'Directory.Build.props'
+          $expectedVersion = $props.Project.PropertyGroup.Version.Trim()
+          $actualVersion = (& $files[0].FullName --version | Out-String).Trim()
+          if ($LASTEXITCODE -ne 0 -or $actualVersion -ne $expectedVersion) {
+            throw "Version mismatch: expected '$expectedVersion', got '$actualVersion' (exit $LASTEXITCODE)."
+          }

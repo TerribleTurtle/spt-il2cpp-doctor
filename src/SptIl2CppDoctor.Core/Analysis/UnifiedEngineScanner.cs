@@ -1,5 +1,9 @@
+using System.Collections.Concurrent;
 using System.Collections.Immutable;
 using System.Globalization;
+using System.Reflection;
+using System.Reflection.Metadata;
+using System.Reflection.PortableExecutable;
 using System.Text;
 using System.Text.Json;
 using System.Xml;
@@ -22,6 +26,98 @@ public static class UnifiedEngineScanner
         LoadCoreFrameworkReferences,
         LazyThreadSafetyMode.ExecutionAndPublication);
 
+    private static readonly ConcurrentBag<(Assembly Assembly, AssemblyMetadata Metadata)> PinnedRawMetadataOwners = [];
+
+    private static readonly string[] SingleFileFallbackFrameworkAssemblyNames =
+    [
+        "System.Private.CoreLib",
+        "System.Runtime",
+        "netstandard",
+        "mscorlib",
+        "System",
+        "System.Core",
+        "Microsoft.CSharp",
+        "Microsoft.Win32.Primitives",
+        "Microsoft.Win32.Registry",
+        "System.Buffers",
+        "System.Collections",
+        "System.Collections.Concurrent",
+        "System.Collections.Immutable",
+        "System.Collections.NonGeneric",
+        "System.Collections.Specialized",
+        "System.ComponentModel",
+        "System.ComponentModel.Annotations",
+        "System.ComponentModel.Primitives",
+        "System.ComponentModel.TypeConverter",
+        "System.Console",
+        "System.Diagnostics.Debug",
+        "System.Diagnostics.Process",
+        "System.Diagnostics.StackTrace",
+        "System.Diagnostics.Tools",
+        "System.Diagnostics.Tracing",
+        "System.Drawing.Primitives",
+        "System.Globalization",
+        "System.IO",
+        "System.IO.Compression",
+        "System.IO.Compression.ZipFile",
+        "System.IO.FileSystem",
+        "System.IO.MemoryMappedFiles",
+        "System.Linq",
+        "System.Linq.Expressions",
+        "System.Linq.Queryable",
+        "System.Memory",
+        "System.Net.Http",
+        "System.Net.Http.Json",
+        "System.Net.Primitives",
+        "System.Net.Sockets",
+        "System.Net.WebSockets",
+        "System.Numerics.Vectors",
+        "System.ObjectModel",
+        "System.Private.Uri",
+        "System.Private.Xml",
+        "System.Private.Xml.Linq",
+        "System.Reflection",
+        "System.Reflection.Emit",
+        "System.Reflection.Emit.ILGeneration",
+        "System.Reflection.Emit.Lightweight",
+        "System.Reflection.Extensions",
+        "System.Reflection.Metadata",
+        "System.Reflection.Primitives",
+        "System.Resources.ResourceManager",
+        "System.Runtime.CompilerServices.Unsafe",
+        "System.Runtime.Extensions",
+        "System.Runtime.Handles",
+        "System.Runtime.InteropServices",
+        "System.Runtime.Intrinsics",
+        "System.Runtime.Loader",
+        "System.Runtime.Numerics",
+        "System.Runtime.Serialization.Formatters",
+        "System.Runtime.Serialization.Json",
+        "System.Runtime.Serialization.Primitives",
+        "System.Security.Claims",
+        "System.Security.Cryptography",
+        "System.Security.Principal",
+        "System.Text.Encoding",
+        "System.Text.Encoding.Extensions",
+        "System.Text.Encodings.Web",
+        "System.Text.Json",
+        "System.Text.RegularExpressions",
+        "System.Threading",
+        "System.Threading.Channels",
+        "System.Threading.Tasks",
+        "System.Threading.Tasks.Extensions",
+        "System.Threading.Tasks.Parallel",
+        "System.Threading.Thread",
+        "System.Threading.ThreadPool",
+        "System.Threading.Timer",
+        "System.ValueTuple",
+        "System.Xml",
+        "System.Xml.Linq",
+        "System.Xml.ReaderWriter",
+        "System.Xml.XDocument",
+        "System.Xml.XmlDocument",
+    ];
+
     public static DoctorReport Scan(string targetPath, string? spt5Dir = null)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(targetPath);
@@ -35,7 +131,7 @@ public static class UnifiedEngineScanner
         // 2. Project/solution manifest or directory containing manifests
         if (ProjectHealthAnalyzer.TryDiscoverProjects(targetPath, out var projects, out var workspaceBoundaryDir, out var projectError))
         {
-            var projectReport = ProjectHealthAnalyzer.Analyze(targetPath, spt5Dir);
+            var projectReport = ProjectHealthAnalyzer.AnalyzeDiscoveredProjects(projects, workspaceBoundaryDir, spt5Dir);
             var combinedScanned = new List<string>(projectReport.ScannedAssemblies);
             var combinedDiagnostics = new List<DoctorDiagnostic>(projectReport.Diagnostics);
 
@@ -45,7 +141,7 @@ public static class UnifiedEngineScanner
 
             foreach (var proj in projects)
             {
-                if (proj.IsDedicatedServerMod)
+                if (proj.IsDedicatedServerMod || proj.IsTestOrBenchmarkProject || proj.SuppressesBuildOutput)
                 {
                     continue;
                 }
@@ -69,12 +165,13 @@ public static class UnifiedEngineScanner
                         Message: $"No compiled output assembly '{proj.AssemblyName}.dll' was found on disk for '{proj.ProjectName}'; ran manifest and in-memory C# source checks only.",
                         RecommendedFix: $"Run 'dotnet build' on '{Path.GetFileName(proj.CsprojPath)}' (or pass the compiled .dll path) to include binary RVA, .pdata, and API diff checks.",
                         AssemblyName: proj.ProjectName,
-                        AssemblyPath: proj.CsprojPath,
+                        AssemblyPath: null,
                         SourceType: null,
                         SourceMember: null,
                         TargetAssembly: null,
                         TargetType: null,
-                        TargetMember: null));
+                        TargetMember: null,
+                        FilePath: proj.CsprojPath));
                 }
             }
 
@@ -107,7 +204,7 @@ public static class UnifiedEngineScanner
             // Engine B: In-memory Roslyn semantic analysis (SPTIL001-SPTIL017) for SPT 5.0 net10.0 client projects
             foreach (var proj in projects)
             {
-                if (proj.IsDedicatedServerMod)
+                if (proj.IsDedicatedServerMod || proj.IsTestOrBenchmarkProject || proj.SuppressesBuildOutput)
                 {
                     continue;
                 }
@@ -117,7 +214,8 @@ public static class UnifiedEngineScanner
                     workspaceBoundaryDir,
                     spt5Dir,
                     builtDllByCsproj,
-                    engineAPatchFindings);
+                    engineAPatchFindings,
+                    combinedDiagnostics);
                 AppendUniqueDiagnostics(combinedDiagnostics, roslynDiagnostics);
             }
 
@@ -132,20 +230,38 @@ public static class UnifiedEngineScanner
         // 3. Directory containing only compiled .dll assemblies (e.g. BepInEx/plugins/mymod)
         if (Directory.Exists(targetPath))
         {
-            var dlls = Directory.EnumerateFiles(targetPath, "*.dll", SearchOption.TopDirectoryOnly)
+            var allDlls = Directory.EnumerateFiles(targetPath, "*.dll", SearchOption.TopDirectoryOnly)
                 .Select(Path.GetFullPath)
                 .OrderBy(static p => p, StringComparer.OrdinalIgnoreCase)
                 .ToArray();
 
-            if (dlls.Length > 0)
+            if (allDlls.Length > 0)
             {
-                return ScanCompiledAssembliesOnly(dlls, spt5Dir);
+                var managedDlls = allDlls
+                    .Where(HasEcma335Metadata)
+                    .ToArray();
+
+                if (managedDlls.Length == 0)
+                {
+                    throw new IOException(
+                        $"Directory '{targetPath}' contains {allDlls.Length} native/non-ECMA-335 .dll file(s) and zero managed .NET assemblies to scan.");
+                }
+
+                return ScanCompiledAssembliesOnly(managedDlls, spt5Dir);
             }
 
             throw new IOException($"Directory '{targetPath}' contains zero .sln, .slnx, .csproj, or .dll files to scan.");
         }
 
         throw new IOException(projectError ?? $"Target path '{targetPath}' could not be resolved as a .sln, .slnx, .csproj, .dll, or directory.");
+    }
+
+    public static bool HasEcma335Metadata(string dllPath)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(dllPath);
+        using var fs = new FileStream(dllPath, FileMode.Open, FileAccess.Read, FileShare.Read);
+        using var peReader = new PEReader(fs);
+        return peReader.HasMetadata;
     }
 
     private static DoctorReport ScanCompiledAssembliesOnly(IReadOnlyList<string> dllPaths, string? spt5Dir)
@@ -172,7 +288,8 @@ public static class UnifiedEngineScanner
         string workspaceBoundaryDir,
         string? spt5Dir,
         IReadOnlyDictionary<string, string> builtDllByCsproj,
-        HashSet<(string AssemblyName, string RuleId, string SourceType)> engineAPatchFindings)
+        HashSet<(string AssemblyName, string RuleId, string SourceType)> engineAPatchFindings,
+        List<DoctorDiagnostic> existingDiagnostics)
     {
         List<(string Path, XDocument Doc)> xmlChain;
         try
@@ -185,12 +302,13 @@ public static class UnifiedEngineScanner
         }
 
         var msbuildProps = ProjectHealthAnalyzer.CollectSimpleMsBuildProperties(xmlChain);
+        var customItems = ProjectHealthAnalyzer.CollectSimpleMsBuildItems(xmlChain, msbuildProps);
         var tfms = new List<string>();
         var packageIds = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         var assemblyRefNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         var hintPaths = new List<string>();
         var projectRefPaths = new List<string>();
-        var extraCompileFiles = new List<string>();
+        var compileDirectives = new List<(string? RawInclude, string? RawExclude, string? RawRemove, string XmlDirectory)>();
         var preprocessorSymbols = new HashSet<string>(StringComparer.Ordinal) { "TRACE", "RELEASE" };
         var enableDefaultCompileItems = true;
 
@@ -199,6 +317,11 @@ public static class UnifiedEngineScanner
             var xmlDir = Path.GetDirectoryName(xmlPath)!;
             foreach (var el in doc.Descendants())
             {
+                if (ProjectHealthAnalyzer.IsInsideMsBuildTarget(el))
+                {
+                    continue;
+                }
+
                 var local = el.Name.LocalName;
                 if (local.Equals("TargetFramework", StringComparison.OrdinalIgnoreCase) ||
                     local.Equals("TargetFrameworks", StringComparison.OrdinalIgnoreCase))
@@ -245,9 +368,9 @@ public static class UnifiedEngineScanner
                 else if (local.Equals("Reference", StringComparison.OrdinalIgnoreCase))
                 {
                     var inc = ProjectHealthAnalyzer.GetAttributeOrdinalIgnoreCase(el, "Include");
-                    if (!string.IsNullOrWhiteSpace(inc))
+                    foreach (var expandedAsm in ProjectHealthAnalyzer.ExpandReferenceIncludeNames(inc, customItems, msbuildProps))
                     {
-                        assemblyRefNames.Add(MethodAddressDb.NormalizeShortAssemblyName(inc.Trim()));
+                        assemblyRefNames.Add(expandedAsm);
                     }
 
                     var hintEl = el.Elements().FirstOrDefault(static c => c.Name.LocalName.Equals("HintPath", StringComparison.OrdinalIgnoreCase));
@@ -272,13 +395,11 @@ public static class UnifiedEngineScanner
                 else if (local.Equals("Compile", StringComparison.OrdinalIgnoreCase))
                 {
                     var inc = ProjectHealthAnalyzer.GetAttributeOrdinalIgnoreCase(el, "Include");
-                    if (!string.IsNullOrWhiteSpace(inc) && !inc.Contains('*', StringComparison.Ordinal))
+                    var exc = ProjectHealthAnalyzer.GetAttributeOrdinalIgnoreCase(el, "Exclude");
+                    var rem = ProjectHealthAnalyzer.GetAttributeOrdinalIgnoreCase(el, "Remove");
+                    if (!string.IsNullOrWhiteSpace(inc) || !string.IsNullOrWhiteSpace(rem))
                     {
-                        var resolvedCompile = TryResolveManifestPath(inc, xmlDir, project.ProjectDirectory, workspaceBoundaryDir, msbuildProps);
-                        if (resolvedCompile is not null && File.Exists(resolvedCompile))
-                        {
-                            extraCompileFiles.Add(resolvedCompile);
-                        }
+                        compileDirectives.Add((inc, exc, rem, xmlDir));
                     }
                 }
             }
@@ -298,26 +419,23 @@ public static class UnifiedEngineScanner
                 id.Equals("UnityEngine.Modules.IL2CPP", StringComparison.OrdinalIgnoreCase)) ||
             assemblyRefNames.Any(static name =>
                 name.Equals("BepInEx.Unity.IL2CPP", StringComparison.OrdinalIgnoreCase) ||
-                name.StartsWith("Il2CppInterop.", StringComparison.OrdinalIgnoreCase));
+                name.StartsWith("Il2CppInterop.", StringComparison.OrdinalIgnoreCase) ||
+                (name.StartsWith("SPTushonka.", StringComparison.OrdinalIgnoreCase) &&
+                 !ProjectHealthAnalyzer.IsServerPackageOrReference(name))) ||
+            projectRefPaths.Any(static p =>
+                ProjectHealthAnalyzer.IsIl2CppStubProjectReferenceName(Path.GetFileNameWithoutExtension(p)));
 
         if (!declaresIl2CppClientReferences)
         {
             return [];
         }
 
-        var sourceFiles = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        if (enableDefaultCompileItems && Directory.Exists(project.ProjectDirectory))
-        {
-            foreach (var csFile in ProjectHealthAnalyzer.EnumerateNonBuildFiles(project.ProjectDirectory, "*.cs"))
-            {
-                sourceFiles.Add(Path.GetFullPath(csFile));
-            }
-        }
-
-        foreach (var extra in extraCompileFiles)
-        {
-            sourceFiles.Add(Path.GetFullPath(extra));
-        }
+        var sourceFiles = ProjectHealthAnalyzer.CollectProjectCSharpFiles(
+            project.ProjectDirectory,
+            enableDefaultCompileItems,
+            compileDirectives,
+            workspaceBoundaryDir,
+            msbuildProps);
 
         if (sourceFiles.Count == 0)
         {
@@ -380,36 +498,127 @@ public static class UnifiedEngineScanner
         var results = new List<DoctorDiagnostic>(orderedRaw.Length);
         foreach (var diag in orderedRaw)
         {
+            var (filePath, line, column, endLine) = ExtractRoslynProvenance(diag.Location, project.CsprojPath);
             var (sourceType, sourceMember) = ResolveSourceSymbolContext(compilation, semanticModels, diag.Location);
             if (IsSharedPatchRuleId(diag.Id) &&
                 sourceType is not null &&
                 engineAPatchFindings.Contains((project.AssemblyName, diag.Id, sourceType)))
             {
+                TryEnrichEngineADiagnosticProvenance(
+                    existingDiagnostics,
+                    project.AssemblyName,
+                    diag.Id,
+                    sourceType,
+                    sourceMember,
+                    filePath,
+                    line,
+                    column,
+                    endLine);
                 continue;
             }
 
             var severity = MapSeverity(diag.Severity);
             var descriptor = RuleCatalog.GetOrCreate(diag.Id, severity, DiagnosticCertainty.ConfirmedTrap);
-            var locationPath = diag.Location.IsInSource && !string.IsNullOrWhiteSpace(diag.Location.SourceTree?.FilePath)
-                ? diag.Location.SourceTree!.FilePath
-                : project.CsprojPath;
+            var recommendedFix = string.IsNullOrWhiteSpace(descriptor.DefaultRecommendedFix)
+                ? null
+                : descriptor.DefaultRecommendedFix;
 
             results.Add(new DoctorDiagnostic(
                 RuleId: diag.Id,
                 Severity: severity,
                 Certainty: descriptor.DefaultCertainty,
                 Message: diag.GetMessage(CultureInfo.InvariantCulture),
-                RecommendedFix: null,
+                RecommendedFix: recommendedFix,
                 AssemblyName: project.AssemblyName,
-                AssemblyPath: locationPath,
+                AssemblyPath: null,
                 SourceType: sourceType,
                 SourceMember: sourceMember,
                 TargetAssembly: null,
                 TargetType: null,
-                TargetMember: null));
+                TargetMember: null,
+                FilePath: filePath,
+                Line: line,
+                Column: column,
+                EndLine: endLine,
+                Category: descriptor.Category));
         }
 
         return results;
+    }
+
+    private static (string FilePath, int? Line, int? Column, int? EndLine) ExtractRoslynProvenance(
+        Location location,
+        string fallbackCsprojPath)
+    {
+        if (!location.IsInSource)
+        {
+            return (fallbackCsprojPath, null, null, null);
+        }
+
+        var lineSpan = location.GetLineSpan();
+        var filePath = !string.IsNullOrWhiteSpace(lineSpan.Path)
+            ? lineSpan.Path
+            : !string.IsNullOrWhiteSpace(location.SourceTree?.FilePath)
+                ? location.SourceTree!.FilePath
+                : fallbackCsprojPath;
+
+        var startLine = lineSpan.StartLinePosition.Line + 1;
+        var startColumn = lineSpan.StartLinePosition.Character + 1;
+        var endLine = Math.Max(startLine, lineSpan.EndLinePosition.Line + 1);
+        return (filePath, startLine, startColumn, endLine);
+    }
+
+    private static void TryEnrichEngineADiagnosticProvenance(
+        List<DoctorDiagnostic> existingDiagnostics,
+        string assemblyName,
+        string ruleId,
+        string sourceType,
+        string? sourceMember,
+        string filePath,
+        int? line,
+        int? column,
+        int? endLine)
+    {
+        var fallbackIndex = -1;
+        for (var i = 0; i < existingDiagnostics.Count; i++)
+        {
+            var d = existingDiagnostics[i];
+            if (d.FilePath is not null ||
+                !string.Equals(d.AssemblyName, assemblyName, StringComparison.OrdinalIgnoreCase) ||
+                !string.Equals(d.RuleId, ruleId, StringComparison.Ordinal) ||
+                !string.Equals(d.SourceType, sourceType, StringComparison.Ordinal))
+            {
+                continue;
+            }
+
+            if (sourceMember is not null && string.Equals(d.SourceMember, sourceMember, StringComparison.Ordinal))
+            {
+                existingDiagnostics[i] = d with
+                {
+                    FilePath = filePath,
+                    Line = line,
+                    Column = column,
+                    EndLine = endLine,
+                };
+                return;
+            }
+
+            if (fallbackIndex < 0)
+            {
+                fallbackIndex = i;
+            }
+        }
+
+        if (fallbackIndex >= 0)
+        {
+            existingDiagnostics[fallbackIndex] = existingDiagnostics[fallbackIndex] with
+            {
+                FilePath = filePath,
+                Line = line,
+                Column = column,
+                EndLine = endLine,
+            };
+        }
     }
 
     private static ImmutableArray<DiagnosticAnalyzer> CreateEngineBAnalyzers() =>
@@ -453,11 +662,24 @@ public static class UnifiedEngineScanner
 
             var fileName = Path.GetFileName(dllPath);
             if (fileName.Equals("dobby.dll", StringComparison.OrdinalIgnoreCase) ||
-                !seenFileNames.Add(fileName))
+                seenFileNames.Contains(fileName))
             {
                 return;
             }
 
+            try
+            {
+                if (!HasEcma335Metadata(dllPath))
+                {
+                    return;
+                }
+            }
+            catch (Exception ex) when (ex is IOException or BadImageFormatException or UnauthorizedAccessException)
+            {
+                return;
+            }
+
+            seenFileNames.Add(fileName);
             references.Add(MetadataReference.CreateFromFile(dllPath));
         }
 
@@ -474,9 +696,7 @@ public static class UnifiedEngineScanner
                 continue;
             }
 
-            var refProjDir = Path.GetDirectoryName(projRefCsproj)!;
-            var refName = Path.GetFileNameWithoutExtension(projRefCsproj);
-            var fallbackRef = new ProjectHealthAnalyzer.DiscoveredProject(projRefCsproj, refName, refName, refProjDir, false);
+            var fallbackRef = ProjectHealthAnalyzer.BuildDiscoveredProject(projRefCsproj, workspaceBoundaryDir);
             if (TryFindCompiledProjectDll(fallbackRef, workspaceBoundaryDir) is { } discoveredRefDll)
             {
                 TryAddDll(discoveredRefDll);
@@ -607,16 +827,22 @@ public static class UnifiedEngineScanner
         }
     }
 
-    private static List<MetadataReference> LoadCoreFrameworkReferences()
+    private static List<MetadataReference> LoadCoreFrameworkReferences() =>
+        LoadCoreFrameworkReferences(AppContext.GetData("TRUSTED_PLATFORM_ASSEMBLIES") as string);
+
+    internal static List<MetadataReference> LoadCoreFrameworkReferences(string? trustedPlatformAssemblies)
     {
-        var trusted = (AppContext.GetData("TRUSTED_PLATFORM_ASSEMBLIES") as string) ?? string.Empty;
-        var coreLibLocation = typeof(object).Assembly.Location;
-        var coreLibDir = string.IsNullOrWhiteSpace(coreLibLocation) ? null : Path.GetDirectoryName(coreLibLocation);
+        var trusted = trustedPlatformAssemblies ?? string.Empty;
+        var trustedEntries = trusted.Split(Path.PathSeparator, StringSplitOptions.RemoveEmptyEntries);
+        var coreLibPath = trustedEntries.FirstOrDefault(static p =>
+            Path.GetFileName(p).Equals("System.Private.CoreLib.dll", StringComparison.OrdinalIgnoreCase) &&
+            File.Exists(p));
+        var coreLibDir = coreLibPath is not null ? Path.GetDirectoryName(coreLibPath) : null;
 
         var references = new List<MetadataReference>();
         var seenFileNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
 
-        foreach (var path in trusted.Split(Path.PathSeparator, StringSplitOptions.RemoveEmptyEntries))
+        foreach (var path in trustedEntries)
         {
             if (!File.Exists(path))
             {
@@ -626,10 +852,7 @@ public static class UnifiedEngineScanner
             var fileName = Path.GetFileName(path);
             var inSharedFramework = coreLibDir is not null
                 ? string.Equals(Path.GetDirectoryName(path), coreLibDir, StringComparison.OrdinalIgnoreCase)
-                : fileName.StartsWith("System.", StringComparison.OrdinalIgnoreCase) ||
-                  fileName.Equals("mscorlib.dll", StringComparison.OrdinalIgnoreCase) ||
-                  fileName.Equals("netstandard.dll", StringComparison.OrdinalIgnoreCase) ||
-                  fileName.Equals("Microsoft.CSharp.dll", StringComparison.OrdinalIgnoreCase);
+                : IsCoreFrameworkAssemblyFileName(fileName);
 
             if (inSharedFramework && seenFileNames.Add(fileName))
             {
@@ -637,7 +860,141 @@ public static class UnifiedEngineScanner
             }
         }
 
+        // PublishSingleFile=true bundles BCL assemblies into the host executable (zero disk BCL .dlls in TRUSTED_PLATFORM_ASSEMBLIES).
+        // Fall back to in-memory raw ECMA-335 metadata pointers via AssemblyExtensions.TryGetRawMetadata.
+        if (!seenFileNames.Contains("System.Private.CoreLib.dll") ||
+            !seenFileNames.Contains("System.Runtime.dll") ||
+            !seenFileNames.Contains("netstandard.dll"))
+        {
+            AppendRawMetadataCoreFrameworkReferences(trusted, references, seenFileNames);
+        }
+
         return references;
+    }
+
+    private static bool IsCoreFrameworkAssemblyFileName(string fileName) =>
+        fileName.StartsWith("System.", StringComparison.OrdinalIgnoreCase) ||
+        fileName.Equals("mscorlib.dll", StringComparison.OrdinalIgnoreCase) ||
+        fileName.Equals("netstandard.dll", StringComparison.OrdinalIgnoreCase) ||
+        fileName.Equals("Microsoft.CSharp.dll", StringComparison.OrdinalIgnoreCase) ||
+        fileName.Equals("Microsoft.Win32.Primitives.dll", StringComparison.OrdinalIgnoreCase) ||
+        fileName.Equals("Microsoft.Win32.Registry.dll", StringComparison.OrdinalIgnoreCase);
+
+    private static void AppendRawMetadataCoreFrameworkReferences(
+        string trustedPlatformAssemblies,
+        List<MetadataReference> references,
+        HashSet<string> seenFileNames)
+    {
+        var candidateSimpleNames = new HashSet<string>(
+            SingleFileFallbackFrameworkAssemblyNames,
+            StringComparer.OrdinalIgnoreCase);
+
+        foreach (var rawEntry in trustedPlatformAssemblies.Split(Path.PathSeparator, StringSplitOptions.RemoveEmptyEntries))
+        {
+            var fileName = Path.GetFileName(rawEntry);
+            if (!string.IsNullOrWhiteSpace(fileName) && IsCoreFrameworkAssemblyFileName(fileName))
+            {
+                var simpleName = Path.GetFileNameWithoutExtension(fileName);
+                if (!string.IsNullOrWhiteSpace(simpleName))
+                {
+                    candidateSimpleNames.Add(simpleName);
+                }
+            }
+        }
+
+        foreach (var simpleName in candidateSimpleNames.OrderBy(static n => n, StringComparer.OrdinalIgnoreCase))
+        {
+            var virtualFileName = $"{simpleName}.dll";
+            if (seenFileNames.Contains(virtualFileName))
+            {
+                continue;
+            }
+
+            Assembly? loaded;
+            try
+            {
+                loaded = Assembly.Load(new AssemblyName(simpleName));
+            }
+            catch (Exception ex) when (ex is FileNotFoundException or FileLoadException or BadImageFormatException)
+            {
+                continue;
+            }
+
+            if (TryCreateRawMetadataReference(loaded, virtualFileName) is { } peRef &&
+                seenFileNames.Add(virtualFileName))
+            {
+                references.Add(peRef);
+            }
+        }
+
+        var loadedDomainAssemblies = AppDomain.CurrentDomain.GetAssemblies()
+            .Where(static a => !a.IsDynamic)
+            .Select(static a => (Assembly: a, SimpleName: a.GetName().Name))
+            .Where(static pair => !string.IsNullOrWhiteSpace(pair.SimpleName))
+            .OrderBy(static pair => pair.SimpleName, StringComparer.OrdinalIgnoreCase);
+
+        foreach (var (assembly, simpleName) in loadedDomainAssemblies)
+        {
+            var virtualFileName = $"{simpleName!}.dll";
+            if (!IsCoreFrameworkAssemblyFileName(virtualFileName) || seenFileNames.Contains(virtualFileName))
+            {
+                continue;
+            }
+
+            if (TryCreateRawMetadataReference(assembly, virtualFileName) is { } peRef &&
+                seenFileNames.Add(virtualFileName))
+            {
+                references.Add(peRef);
+            }
+        }
+    }
+
+    private static unsafe PortableExecutableReference? TryCreateRawMetadataReference(
+        Assembly assembly,
+        string virtualFileName)
+    {
+        if (assembly.IsDynamic)
+        {
+            return null;
+        }
+
+        byte* blob;
+        int length;
+        try
+        {
+            if (!assembly.TryGetRawMetadata(out blob, out length) || blob is null || length <= 0)
+            {
+                return null;
+            }
+        }
+        catch (NotSupportedException)
+        {
+            return null;
+        }
+
+        ModuleMetadata? moduleMetadata = null;
+        AssemblyMetadata? assemblyMetadata = null;
+        try
+        {
+            moduleMetadata = ModuleMetadata.CreateFromMetadata((IntPtr)blob, length);
+            assemblyMetadata = AssemblyMetadata.Create(moduleMetadata);
+            var reference = assemblyMetadata.GetReference(filePath: virtualFileName, display: virtualFileName);
+            PinnedRawMetadataOwners.Add((assembly, assemblyMetadata));
+            return reference;
+        }
+        catch
+        {
+            if (assemblyMetadata is not null)
+            {
+                assemblyMetadata.Dispose();
+            }
+            else
+            {
+                moduleMetadata?.Dispose();
+            }
+
+            throw;
+        }
     }
 
     private static string? TryResolveManifestPath(

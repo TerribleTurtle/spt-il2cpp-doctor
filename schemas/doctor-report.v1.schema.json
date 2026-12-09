@@ -1,0 +1,307 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://raw.githubusercontent.com/TerribleTurtle/spt-il2cpp-doctor/main/schemas/doctor-report.v1.schema.json",
+  "title": "spt-il2cpp-doctor Analysis Report (v1)",
+  "description": "Read-only diagnostic report emitted by spt-il2cpp-doctor scan, check-project, check-patches, and diff-api (--format json).",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schemaVersion",
+    "toolVersion",
+    "command",
+    "scannedAssemblies",
+    "capabilities",
+    "summary",
+    "diagnostics"
+  ],
+  "properties": {
+    "schemaVersion": {
+      "type": "integer",
+      "const": 1,
+      "description": "Integer report contract version."
+    },
+    "toolVersion": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Semantic version of spt-il2cpp-doctor that produced this report."
+    },
+    "command": {
+      "type": "string",
+      "enum": [
+        "check-project",
+        "check-patches",
+        "diff-api",
+        "scan"
+      ],
+      "description": "CLI command that generated this report."
+    },
+    "scannedAssemblies": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "minLength": 1
+      },
+      "description": "Discovered project manifests and compiled .dll assemblies included in the scan."
+    },
+    "capabilities": {
+      "$ref": "#/$defs/scanCapabilities"
+    },
+    "patchResolution": {
+      "$ref": "#/$defs/patchResolutionSummary"
+    },
+    "summary": {
+      "$ref": "#/$defs/reportSummary"
+    },
+    "diagnostics": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/doctorDiagnostic"
+      },
+      "description": "Diagnostics returned in this response (sliced when --limit is applied)."
+    }
+  },
+  "$defs": {
+    "scanCapabilities": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "interopAssembliesLoaded",
+        "referenceStubsOnly",
+        "methodAddressDbLoaded",
+        "pdataLoaded"
+      ],
+      "properties": {
+        "interopAssembliesLoaded": {
+          "type": "boolean"
+        },
+        "referenceStubsOnly": {
+          "type": "boolean"
+        },
+        "methodAddressDbLoaded": {
+          "type": "boolean"
+        },
+        "pdataLoaded": {
+          "type": "boolean"
+        }
+      }
+    },
+    "patchResolutionSummary": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "totalPatches",
+        "resolvedPatches",
+        "unresolvedDynamicPatches",
+        "missingTargetPatches",
+        "matchedMethodAddressDbPatches",
+        "resolutionRate"
+      ],
+      "properties": {
+        "totalPatches": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "resolvedPatches": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "unresolvedDynamicPatches": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "missingTargetPatches": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "matchedMethodAddressDbPatches": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "resolutionRate": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 1
+        }
+      }
+    },
+    "reportSummary": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "totalDiagnostics",
+        "returnedDiagnostics",
+        "omittedDiagnostics",
+        "errorCount",
+        "warningCount",
+        "infoCount",
+        "confirmedTrapCount",
+        "manualCheckCount",
+        "apiDiffHandoffCount"
+      ],
+      "properties": {
+        "totalDiagnostics": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "returnedDiagnostics": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "omittedDiagnostics": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "errorCount": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "warningCount": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "infoCount": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "confirmedTrapCount": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "manualCheckCount": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "apiDiffHandoffCount": {
+          "type": "integer",
+          "minimum": 0
+        }
+      }
+    },
+    "doctorDiagnostic": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "ruleId",
+        "category",
+        "severity",
+        "certainty",
+        "message",
+        "recommendedFix",
+        "assemblyName",
+        "assemblyPath",
+        "filePath",
+        "line",
+        "column",
+        "endLine",
+        "sourceType",
+        "sourceMember",
+        "targetAssembly",
+        "targetType",
+        "targetMember"
+      ],
+      "properties": {
+        "ruleId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "category": {
+          "type": "string",
+          "minLength": 1
+        },
+        "severity": {
+          "type": "string",
+          "enum": [
+            "Info",
+            "Warning",
+            "Error"
+          ]
+        },
+        "certainty": {
+          "type": "string",
+          "enum": [
+            "ConfirmedTrap",
+            "ManualCheck",
+            "ApiDiffHandoff"
+          ]
+        },
+        "message": {
+          "type": "string",
+          "minLength": 1
+        },
+        "recommendedFix": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "assemblyName": {
+          "type": "string",
+          "minLength": 1
+        },
+        "assemblyPath": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "filePath": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "line": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 1
+        },
+        "column": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 1
+        },
+        "endLine": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 1
+        },
+        "sourceType": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "sourceMember": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "targetAssembly": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "targetType": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "targetMember": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      }
+    }
+  }
+}

@@ -46,7 +46,11 @@ public static partial class ProjectHealthAnalyzer
         string ProjectName,
         string AssemblyName,
         string ProjectDirectory,
-        bool IsDedicatedServerMod);
+        bool IsDedicatedServerMod,
+        bool IsTestOrBenchmarkProject = false,
+        bool IsNet10ClientProject = false,
+        bool IsLegacy41Manifest = false,
+        bool SuppressesBuildOutput = false);
 
     public static DoctorReport Analyze(string targetPath, string? spt5Dir = null)
     {
@@ -57,6 +61,14 @@ public static partial class ProjectHealthAnalyzer
             throw new IOException(error ?? $"Unable to resolve project manifest(s) from '{targetPath}'.");
         }
 
+        return AnalyzeDiscoveredProjects(projects, workspaceBoundaryDir, spt5Dir);
+    }
+
+    internal static DoctorReport AnalyzeDiscoveredProjects(
+        IReadOnlyList<DiscoveredProject> projects,
+        string workspaceBoundaryDir,
+        string? spt5Dir)
+    {
         var expectedSptVersion = ResolveExpectedSptMajorMinor(spt5Dir);
         var capabilities = ResolveCapabilities(spt5Dir);
         var diagnostics = new List<DoctorDiagnostic>();
@@ -123,6 +135,10 @@ public static partial class ProjectHealthAnalyzer
         {
             var fullDir = Path.GetFullPath(targetPath);
             workspaceBoundaryDir = FindWorkspaceBoundary(fullDir);
+            var boundary = workspaceBoundaryDir;
+
+            var combined = new List<DiscoveredProject>();
+            var seenPaths = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
 
             var slnFiles = Directory.EnumerateFiles(fullDir, "*.*", SearchOption.TopDirectoryOnly)
                 .Where(static f => f.EndsWith(".slnx", StringComparison.OrdinalIgnoreCase) ||
@@ -130,44 +146,51 @@ public static partial class ProjectHealthAnalyzer
                 .OrderBy(static f => f, StringComparer.OrdinalIgnoreCase)
                 .ToArray();
 
-            if (slnFiles.Length > 0)
+            foreach (var sln in slnFiles)
             {
-                var combined = new List<DiscoveredProject>();
-                var seenPaths = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-                foreach (var sln in slnFiles)
+                if (TryReadSolutionProjects(sln, boundary, out var slnProjs, out _))
                 {
-                    if (TryReadSolutionProjects(sln, workspaceBoundaryDir, out var slnProjs, out _))
+                    foreach (var sp in slnProjs)
                     {
-                        foreach (var sp in slnProjs)
+                        if (seenPaths.Add(sp.CsprojPath))
                         {
-                            if (seenPaths.Add(sp.CsprojPath))
-                            {
-                                combined.Add(sp);
-                            }
+                            combined.Add(sp);
                         }
                     }
                 }
+            }
 
-                if (combined.Count > 0)
+            foreach (var csproj in EnumerateNonBuildFiles(fullDir, "*.csproj")
+                         .OrderBy(static f => f, StringComparer.OrdinalIgnoreCase))
+            {
+                var fullCsproj = Path.GetFullPath(csproj);
+                if (!seenPaths.Add(fullCsproj))
                 {
-                    projects = combined;
-                    return true;
+                    continue;
+                }
+
+                var discoveredProj = BuildDiscoveredProject(fullCsproj, boundary, discoveryRootDir: fullDir);
+                if (!discoveredProj.IsTestOrBenchmarkProject)
+                {
+                    combined.Add(discoveredProj);
                 }
             }
 
-            var boundary = workspaceBoundaryDir;
-            var csprojs = EnumerateNonBuildFiles(fullDir, "*.csproj")
-                .OrderBy(static f => f, StringComparer.OrdinalIgnoreCase)
-                .Select(f => BuildDiscoveredProject(f, boundary))
-                .ToArray();
-
-            if (csprojs.Length == 0)
+            if (combined.Count == 0)
             {
                 error = $"Directory '{targetPath}' contains zero .sln, .slnx, or .csproj manifests.";
                 return false;
             }
 
-            projects = csprojs;
+            // Auto-prefer SPT 5.0 (net10.0 client) projects only when coexisting with sibling 4.1 manifests
+            // (preserving standalone net6.0 ports and pure 4.1 repositories).
+            if (combined.Any(static p => p.IsNet10ClientProject) &&
+                combined.Any(static p => p.IsLegacy41Manifest))
+            {
+                combined = combined.Where(static p => p.IsNet10ClientProject).ToList();
+            }
+
+            projects = combined;
             return true;
         }
 
@@ -217,7 +240,11 @@ public static partial class ProjectHealthAnalyzer
                 var absProj = Path.GetFullPath(Path.Combine(slnDir, normalizedRel));
                 if (File.Exists(absProj) && seen.Add(absProj))
                 {
-                    discovered.Add(BuildDiscoveredProject(absProj, workspaceBoundaryDir));
+                    var proj = BuildDiscoveredProject(absProj, workspaceBoundaryDir, discoveryRootDir: slnDir);
+                    if (!proj.IsTestOrBenchmarkProject)
+                    {
+                        discovered.Add(proj);
+                    }
                 }
             }
         }
@@ -232,7 +259,11 @@ public static partial class ProjectHealthAnalyzer
                 var absProj = Path.GetFullPath(Path.Combine(slnDir, relPath));
                 if (File.Exists(absProj) && seen.Add(absProj))
                 {
-                    discovered.Add(BuildDiscoveredProject(absProj, workspaceBoundaryDir));
+                    var proj = BuildDiscoveredProject(absProj, workspaceBoundaryDir, discoveryRootDir: slnDir);
+                    if (!proj.IsTestOrBenchmarkProject)
+                    {
+                        discovered.Add(proj);
+                    }
                 }
             }
         }
@@ -249,20 +280,34 @@ public static partial class ProjectHealthAnalyzer
         return true;
     }
 
-    private static DiscoveredProject BuildDiscoveredProject(string csprojPath, string workspaceBoundaryDir)
+    internal static DiscoveredProject BuildDiscoveredProject(
+        string csprojPath,
+        string workspaceBoundaryDir,
+        string? discoveryRootDir = null)
     {
         var fullPath = Path.GetFullPath(csprojPath);
         var projDir = Path.GetDirectoryName(fullPath)!;
         var projName = Path.GetFileNameWithoutExtension(fullPath);
         var asmName = projName;
         var isDedicatedServer = false;
+        var allowTestSkip = discoveryRootDir is not null;
+        var isTestOrBenchmark = allowTestSkip && IsTestOrBenchmarkPath(projName, projDir, discoveryRootDir!);
+        var isNet10Client = false;
+        var isLegacy41Manifest = false;
+        var suppressesBuildOutput = false;
 
         try
         {
             var xmlChain = LoadProjectXmlChain(fullPath, workspaceBoundaryDir);
+            var msbuildProps = CollectSimpleMsBuildProperties(xmlChain);
+            var customItems = CollectSimpleMsBuildItems(xmlChain, msbuildProps);
+            var centralPackageVersions = LoadCentralPackageVersions(projDir, workspaceBoundaryDir, msbuildProps);
+
             var isWebSdk = false;
             var hasServerRef = false;
             var hasClientRef = false;
+            var hasLegacy41Refs = false;
+            var tfms = new List<string>();
 
             foreach (var (_, doc) in xmlChain)
             {
@@ -277,17 +322,52 @@ public static partial class ProjectHealthAnalyzer
 
                 foreach (var el in doc.Descendants())
                 {
+                    if (IsInsideMsBuildTarget(el))
+                    {
+                        continue;
+                    }
+
                     var local = el.Name.LocalName;
                     if (local.Equals("AssemblyName", StringComparison.OrdinalIgnoreCase))
                     {
-                        var val = el.Value.Trim();
+                        var val = ExpandSimpleProperties(el.Value.Trim(), msbuildProps);
                         if (!string.IsNullOrWhiteSpace(val) && !val.Contains("$(", StringComparison.Ordinal))
                         {
                             asmName = val;
                         }
                     }
-                    else if (local.Equals("PackageReference", StringComparison.OrdinalIgnoreCase) ||
-                             local.Equals("Reference", StringComparison.OrdinalIgnoreCase))
+                    else if (local.Equals("IsTestProject", StringComparison.OrdinalIgnoreCase))
+                    {
+                        if (allowTestSkip)
+                        {
+                            var val = ExpandSimpleProperties(el.Value.Trim(), msbuildProps);
+                            if (string.Equals(val, "true", StringComparison.OrdinalIgnoreCase))
+                            {
+                                isTestOrBenchmark = true;
+                            }
+                        }
+                    }
+                    else if (local.Equals("IncludeBuildOutput", StringComparison.OrdinalIgnoreCase))
+                    {
+                        var val = ExpandSimpleProperties(el.Value.Trim(), msbuildProps);
+                        if (string.Equals(val, "false", StringComparison.OrdinalIgnoreCase))
+                        {
+                            suppressesBuildOutput = true;
+                        }
+                    }
+                    else if (local.Equals("TargetFramework", StringComparison.OrdinalIgnoreCase) ||
+                             local.Equals("TargetFrameworks", StringComparison.OrdinalIgnoreCase))
+                    {
+                        var expandedTfm = ExpandSimpleProperties(el.Value, msbuildProps);
+                        foreach (var piece in expandedTfm.Split(';', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+                        {
+                            if (!piece.Contains("$(", StringComparison.Ordinal))
+                            {
+                                tfms.Add(piece);
+                            }
+                        }
+                    }
+                    else if (local.Equals("PackageReference", StringComparison.OrdinalIgnoreCase))
                     {
                         var id = (GetAttributeOrdinalIgnoreCase(el, "Include") ?? GetAttributeOrdinalIgnoreCase(el, "Update"))?.Trim();
                         if (string.IsNullOrEmpty(id))
@@ -295,33 +375,119 @@ public static partial class ProjectHealthAnalyzer
                             continue;
                         }
 
-                        if (id.StartsWith("SPTushonka.Server", StringComparison.OrdinalIgnoreCase) ||
-                            id.StartsWith("SPTarkov.Server", StringComparison.OrdinalIgnoreCase) ||
-                            id.Equals("SPTushonka.DI", StringComparison.OrdinalIgnoreCase))
+                        var ver = GetAttributeOrdinalIgnoreCase(el, "Version")
+                                  ?? el.Elements().FirstOrDefault(static c => c.Name.LocalName.Equals("Version", StringComparison.OrdinalIgnoreCase))?.Value;
+                        if (!string.IsNullOrWhiteSpace(ver))
+                        {
+                            ver = ExpandSimpleProperties(ver, msbuildProps);
+                        }
+                        if (string.IsNullOrWhiteSpace(ver))
+                        {
+                            centralPackageVersions.TryGetValue(id, out ver);
+                        }
+
+                        if (allowTestSkip && IsTestOrBenchmarkPackageOrReference(id))
+                        {
+                            isTestOrBenchmark = true;
+                        }
+
+                        if (IsServerPackageOrReference(id))
                         {
                             hasServerRef = true;
                         }
 
-                        if (id.StartsWith("BepInEx", StringComparison.OrdinalIgnoreCase) ||
-                            id.StartsWith("EscapeFromTushonka", StringComparison.OrdinalIgnoreCase) ||
-                            id.StartsWith("UnityEngine", StringComparison.OrdinalIgnoreCase) ||
-                            id.StartsWith("Il2CppInterop", StringComparison.OrdinalIgnoreCase) ||
-                            id.StartsWith("Assembly-CSharp", StringComparison.OrdinalIgnoreCase))
+                        if (IsDefiniteClientPackageReference(id))
                         {
                             hasClientRef = true;
+                        }
+
+                        if (IsLegacyPackageReference(id, ver?.Trim(), out _))
+                        {
+                            hasLegacy41Refs = true;
+                        }
+                    }
+                    else if (local.Equals("Reference", StringComparison.OrdinalIgnoreCase))
+                    {
+                        var rawInc = GetAttributeOrdinalIgnoreCase(el, "Include") ?? GetAttributeOrdinalIgnoreCase(el, "Update");
+                        var hint = el.Elements()
+                            .FirstOrDefault(static c => c.Name.LocalName.Equals("HintPath", StringComparison.OrdinalIgnoreCase))
+                            ?.Value.Trim();
+
+                        if (!string.IsNullOrWhiteSpace(hint) &&
+                            (hint.Contains(@"EscapeFromTarkov_Data\Managed", StringComparison.OrdinalIgnoreCase) ||
+                             hint.Contains("EscapeFromTarkov_Data/Managed", StringComparison.OrdinalIgnoreCase)))
+                        {
+                            hasLegacy41Refs = true;
+                        }
+
+                        foreach (var refName in ExpandReferenceIncludeNames(rawInc, customItems, msbuildProps))
+                        {
+                            if (allowTestSkip && IsTestOrBenchmarkPackageOrReference(refName))
+                            {
+                                isTestOrBenchmark = true;
+                            }
+
+                            if (IsServerPackageOrReference(refName))
+                            {
+                                hasServerRef = true;
+                            }
+
+                            if (IsDefiniteClientAssemblyReference(refName))
+                            {
+                                hasClientRef = true;
+                            }
+
+                            if (IsLegacyAssemblyReference(refName, out _))
+                            {
+                                hasLegacy41Refs = true;
+                            }
+                        }
+                    }
+                    else if (local.Equals("ProjectReference", StringComparison.OrdinalIgnoreCase))
+                    {
+                        var inc = GetAttributeOrdinalIgnoreCase(el, "Include");
+                        if (!string.IsNullOrWhiteSpace(inc))
+                        {
+                            var refFile = Path.GetFileNameWithoutExtension(inc.Trim().Replace('\\', '/'));
+                            if (IsIl2CppStubProjectReferenceName(refFile))
+                            {
+                                hasClientRef = true;
+                            }
                         }
                     }
                 }
             }
 
             isDedicatedServer = (isWebSdk || hasServerRef) && !hasClientRef;
+            var targetsNet10 = tfms.Any(IsNet10TargetFramework);
+            var hasLegacyPreNet6Tfm = tfms.Any(IsLegacyPreNet6TargetFramework);
+
+            isNet10Client = !isDedicatedServer &&
+                            !isTestOrBenchmark &&
+                            !suppressesBuildOutput &&
+                            targetsNet10 &&
+                            hasClientRef &&
+                            !hasLegacy41Refs;
+
+            isLegacy41Manifest = !isDedicatedServer &&
+                                 !isTestOrBenchmark &&
+                                 (hasLegacyPreNet6Tfm || hasLegacy41Refs);
         }
         catch (Exception ex) when (ex is IOException or XmlException)
         {
             // Deferred to AnalyzeSingleProject where malformed XML throws cleanly via CliRunner
         }
 
-        return new DiscoveredProject(fullPath, projName, asmName, projDir, isDedicatedServer);
+        return new DiscoveredProject(
+            fullPath,
+            projName,
+            asmName,
+            projDir,
+            isDedicatedServer,
+            isTestOrBenchmark,
+            isNet10Client,
+            isLegacy41Manifest,
+            suppressesBuildOutput);
     }
 
     private static void AnalyzeSingleProject(
@@ -332,7 +498,7 @@ public static partial class ProjectHealthAnalyzer
         HashSet<string> auditedNuGetIssues,
         List<DoctorDiagnostic> diagnostics)
     {
-        if (project.IsDedicatedServerMod)
+        if (project.IsDedicatedServerMod || project.IsTestOrBenchmarkProject)
         {
             return;
         }
@@ -348,18 +514,32 @@ public static partial class ProjectHealthAnalyzer
         }
 
         var msbuildProps = CollectSimpleMsBuildProperties(xmlChain);
+        var customItems = CollectSimpleMsBuildItems(xmlChain, msbuildProps);
         var centralPackageVersions = LoadCentralPackageVersions(project.ProjectDirectory, workspaceBoundaryDir, msbuildProps);
 
-        var tfms = new List<(string Tfm, string FilePath)>();
-        var packageRefs = new List<(string Id, string? Version, string FilePath)>();
-        var assemblyRefs = new List<(string Name, string? HintPath, string FilePath)>();
-        var extraCompileFiles = new List<string>();
+        var tfms = new List<(string Tfm, string FilePath, int? Line, int? Column)>();
+        var packageRefs = new List<(string Id, string? Version, string FilePath, int? Line, int? Column)>();
+        var assemblyRefs = new List<(string Name, string? HintPath, string FilePath, int? Line, int? Column, int? HintLine, int? HintColumn)>();
+        var compileDirectives = new List<(string? RawInclude, string? RawExclude, string? RawRemove, string XmlDirectory)>();
+        var enableDefaultCompileItems = true;
+        XDocument? csprojDoc = null;
 
         foreach (var (xmlPath, doc) in xmlChain)
         {
+            if (string.Equals(xmlPath, project.CsprojPath, StringComparison.OrdinalIgnoreCase))
+            {
+                csprojDoc = doc;
+            }
+
             var xmlDir = Path.GetDirectoryName(xmlPath)!;
             foreach (var el in doc.Descendants())
             {
+                if (IsInsideMsBuildTarget(el))
+                {
+                    continue;
+                }
+
+                var (elLine, elCol) = GetXmlLocation(el);
                 var local = el.Name.LocalName;
                 if (local.Equals("TargetFramework", StringComparison.OrdinalIgnoreCase) ||
                     local.Equals("TargetFrameworks", StringComparison.OrdinalIgnoreCase))
@@ -369,8 +549,16 @@ public static partial class ProjectHealthAnalyzer
                     {
                         if (!piece.Contains("$(", StringComparison.Ordinal))
                         {
-                            tfms.Add((piece, xmlPath));
+                            tfms.Add((piece, xmlPath, elLine, elCol));
                         }
+                    }
+                }
+                else if (local.Equals("EnableDefaultCompileItems", StringComparison.OrdinalIgnoreCase))
+                {
+                    var val = ExpandSimpleProperties(el.Value.Trim(), msbuildProps);
+                    if (bool.TryParse(val, out var parsedDefault))
+                    {
+                        enableDefaultCompileItems = parsedDefault;
                     }
                 }
                 else if (local.Equals("PackageReference", StringComparison.OrdinalIgnoreCase))
@@ -388,35 +576,38 @@ public static partial class ProjectHealthAnalyzer
                         {
                             centralPackageVersions.TryGetValue(id.Trim(), out ver);
                         }
-                        packageRefs.Add((id.Trim(), ver?.Trim(), xmlPath));
+                        packageRefs.Add((id.Trim(), ver?.Trim(), xmlPath, elLine, elCol));
                     }
                 }
                 else if (local.Equals("Reference", StringComparison.OrdinalIgnoreCase))
                 {
                     var inc = GetAttributeOrdinalIgnoreCase(el, "Include");
-                    if (!string.IsNullOrWhiteSpace(inc))
+                    var hintEl = el.Elements()
+                        .FirstOrDefault(static c => c.Name.LocalName.Equals("HintPath", StringComparison.OrdinalIgnoreCase));
+                    var hint = hintEl?.Value.Trim();
+                    var (hintLine, hintCol) = GetXmlLocation(hintEl);
+                    foreach (var shortAsm in ExpandReferenceIncludeNames(inc, customItems, msbuildProps))
                     {
-                        var shortAsm = MethodAddressDb.NormalizeShortAssemblyName(inc.Trim());
-                        var hint = el.Elements()
-                            .FirstOrDefault(static c => c.Name.LocalName.Equals("HintPath", StringComparison.OrdinalIgnoreCase))
-                            ?.Value.Trim();
-                        assemblyRefs.Add((shortAsm, hint, xmlPath));
+                        assemblyRefs.Add((shortAsm, hint, xmlPath, elLine, elCol, hintLine, hintCol));
                     }
                 }
                 else if (local.Equals("Compile", StringComparison.OrdinalIgnoreCase))
                 {
                     var inc = GetAttributeOrdinalIgnoreCase(el, "Include");
-                    if (!string.IsNullOrWhiteSpace(inc) && !inc.Contains('*', StringComparison.Ordinal) && !inc.Contains("$(", StringComparison.Ordinal))
+                    var exc = GetAttributeOrdinalIgnoreCase(el, "Exclude");
+                    var rem = GetAttributeOrdinalIgnoreCase(el, "Remove");
+                    if (!string.IsNullOrWhiteSpace(inc) || !string.IsNullOrWhiteSpace(rem))
                     {
-                        var candidate = Path.GetFullPath(Path.Combine(xmlDir, inc.Replace('\\', Path.DirectorySeparatorChar).Replace('/', Path.DirectorySeparatorChar)));
-                        if (File.Exists(candidate))
-                        {
-                            extraCompileFiles.Add(candidate);
-                        }
+                        compileDirectives.Add((inc, exc, rem, xmlDir));
                     }
                 }
             }
         }
+
+        var firstPropGroup = csprojDoc?.Descendants()
+            .FirstOrDefault(static e => e.Name.LocalName.Equals("PropertyGroup", StringComparison.OrdinalIgnoreCase) && !IsInsideMsBuildTarget(e));
+        var (csprojFallbackLine, csprojFallbackCol) = GetXmlLocation(firstPropGroup ?? csprojDoc?.Root);
+        var (csprojRootLine, csprojRootCol) = GetXmlLocation(csprojDoc?.Root);
 
         // 1. TargetFramework check (net10.0 required for SPT 5.0 CoreCLR 10)
         var hasInvalidTfm = false;
@@ -430,12 +621,15 @@ public static partial class ProjectHealthAnalyzer
                 Message: $"Project '{project.ProjectName}' does not declare <TargetFramework>net10.0</TargetFramework>.",
                 RecommendedFix: "Set <TargetFramework>net10.0</TargetFramework> in your .csproj or imported Build.props.",
                 AssemblyName: project.ProjectName,
-                AssemblyPath: project.CsprojPath,
+                AssemblyPath: null,
                 SourceType: "PropertyGroup",
                 SourceMember: "TargetFramework",
                 TargetAssembly: null,
                 TargetType: null,
-                TargetMember: null));
+                TargetMember: null,
+                FilePath: project.CsprojPath,
+                Line: csprojFallbackLine,
+                Column: csprojFallbackCol));
         }
         else
         {
@@ -453,19 +647,22 @@ public static partial class ProjectHealthAnalyzer
                     Message: $"Project '{project.ProjectName}' targets '{listed}'; SPT 5.0 runs on CoreCLR 10 and requires 'net10.0'.",
                     RecommendedFix: "Replace legacy netstandard2.1/net472 TargetFramework with <TargetFramework>net10.0</TargetFramework>.",
                     AssemblyName: project.ProjectName,
-                    AssemblyPath: badTfms[0].FilePath,
+                    AssemblyPath: null,
                     SourceType: "PropertyGroup",
                     SourceMember: "TargetFramework",
                     TargetAssembly: null,
                     TargetType: null,
-                    TargetMember: null));
+                    TargetMember: null,
+                    FilePath: badTfms[0].FilePath,
+                    Line: badTfms[0].Line,
+                    Column: badTfms[0].Column));
             }
         }
 
         // 2. Server package trap, Legacy package/assembly refs, and SPTushonka.PrePatch Major.Minor dependency gate
         var reportedLegacyItems = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
 
-        foreach (var (pkgId, pkgVersion, pkgXmlPath) in packageRefs)
+        foreach (var (pkgId, pkgVersion, pkgXmlPath, pkgLine, pkgCol) in packageRefs)
         {
             if (pkgId.Equals("SPTushonka.Reflection", StringComparison.OrdinalIgnoreCase))
             {
@@ -476,12 +673,15 @@ public static partial class ProjectHealthAnalyzer
                     Message: $"Client project '{project.ProjectName}' references NuGet package 'SPTushonka.Reflection', which packs server-only 'SPTarkov.Reflection.dll' from nuget.org.",
                     RecommendedFix: "Replace <PackageReference Include=\"SPTushonka.Reflection\"> with <PackageReference Include=\"SPTushonka.Modules\" Version=\"5.0.0-pre.*\" /> mapped to nuget.sp-tushonka.com.",
                     AssemblyName: project.ProjectName,
-                    AssemblyPath: pkgXmlPath,
+                    AssemblyPath: null,
                     SourceType: "PackageReference",
                     SourceMember: pkgId,
                     TargetAssembly: "SPTushonka.Modules",
                     TargetType: null,
-                    TargetMember: null));
+                    TargetMember: null,
+                    FilePath: pkgXmlPath,
+                    Line: pkgLine,
+                    Column: pkgCol));
                 continue;
             }
 
@@ -494,12 +694,15 @@ public static partial class ProjectHealthAnalyzer
                     Message: $"Client project '{project.ProjectName}' references server-only package '{pkgId}'.",
                     RecommendedFix: "Remove server-only SPTarkov.* package references from client plugin projects; use 'SPTushonka.Modules' instead.",
                     AssemblyName: project.ProjectName,
-                    AssemblyPath: pkgXmlPath,
+                    AssemblyPath: null,
                     SourceType: "PackageReference",
                     SourceMember: pkgId,
                     TargetAssembly: "SPTushonka.Modules",
                     TargetType: null,
-                    TargetMember: null));
+                    TargetMember: null,
+                    FilePath: pkgXmlPath,
+                    Line: pkgLine,
+                    Column: pkgCol));
                 continue;
             }
 
@@ -512,22 +715,25 @@ public static partial class ProjectHealthAnalyzer
                     Message: $"Project '{project.ProjectName}' references legacy SPT 4.1 / Mono package '{pkgId}'{(string.IsNullOrEmpty(pkgVersion) ? string.Empty : $" ({pkgVersion})")}.",
                     RecommendedFix: legacyPkgFix,
                     AssemblyName: project.ProjectName,
-                    AssemblyPath: pkgXmlPath,
+                    AssemblyPath: null,
                     SourceType: "PackageReference",
                     SourceMember: pkgId,
                     TargetAssembly: pkgId,
                     TargetType: null,
-                    TargetMember: null));
+                    TargetMember: null,
+                    FilePath: pkgXmlPath,
+                    Line: pkgLine,
+                    Column: pkgCol));
                 continue;
             }
 
             if (pkgId.StartsWith("SPTushonka.", StringComparison.OrdinalIgnoreCase))
             {
-                CheckPrePatchMajorMinorGate(project, pkgId, pkgVersion, pkgXmlPath, expectedSptVersion, diagnostics);
+                CheckPrePatchMajorMinorGate(project, pkgId, pkgVersion, pkgXmlPath, pkgLine, pkgCol, expectedSptVersion, diagnostics);
             }
         }
 
-        foreach (var (refName, hintPath, refXmlPath) in assemblyRefs)
+        foreach (var (refName, hintPath, refXmlPath, refLine, refCol, hintLine, hintCol) in assemblyRefs)
         {
             if (refName.StartsWith("SPTarkov.", StringComparison.OrdinalIgnoreCase) && reportedLegacyItems.Add($"ref:{refName}"))
             {
@@ -538,12 +744,15 @@ public static partial class ProjectHealthAnalyzer
                     Message: $"Client project '{project.ProjectName}' references server-only assembly '{refName}'.",
                     RecommendedFix: "Reference client 'SPTushonka.Modules' instead of server 'SPTarkov.*' assemblies.",
                     AssemblyName: project.ProjectName,
-                    AssemblyPath: refXmlPath,
+                    AssemblyPath: null,
                     SourceType: "Reference",
                     SourceMember: refName,
                     TargetAssembly: refName,
                     TargetType: null,
-                    TargetMember: null));
+                    TargetMember: null,
+                    FilePath: refXmlPath,
+                    Line: refLine,
+                    Column: refCol));
                 continue;
             }
 
@@ -556,12 +765,15 @@ public static partial class ProjectHealthAnalyzer
                     Message: $"Project '{project.ProjectName}' references legacy SPT 4.1 / Mono assembly '{refName}'.",
                     RecommendedFix: legacyAsmFix,
                     AssemblyName: project.ProjectName,
-                    AssemblyPath: refXmlPath,
+                    AssemblyPath: null,
                     SourceType: "Reference",
                     SourceMember: refName,
                     TargetAssembly: refName,
                     TargetType: null,
-                    TargetMember: null));
+                    TargetMember: null,
+                    FilePath: refXmlPath,
+                    Line: refLine,
+                    Column: refCol));
             }
 
             if (!string.IsNullOrWhiteSpace(hintPath) &&
@@ -576,12 +788,15 @@ public static partial class ProjectHealthAnalyzer
                     Message: $"Reference '{refName}' points to Mono 'EscapeFromTarkov_Data/Managed' ('{hintPath}'), which does not exist in SPT 5.0 IL2CPP.",
                     RecommendedFix: "Reference 'EscapeFromTushonka.GameLibs' from nuget.sp-tushonka.com or 'BepInEx/interop' assemblies.",
                     AssemblyName: project.ProjectName,
-                    AssemblyPath: refXmlPath,
+                    AssemblyPath: null,
                     SourceType: "Reference",
                     SourceMember: refName,
                     TargetAssembly: refName,
                     TargetType: null,
-                    TargetMember: null));
+                    TargetMember: null,
+                    FilePath: refXmlPath,
+                    Line: hintLine ?? refLine,
+                    Column: hintLine.HasValue ? hintCol : refCol));
             }
         }
 
@@ -594,21 +809,31 @@ public static partial class ProjectHealthAnalyzer
             hasInvalidTfm,
             reportedLegacyItems.Count > 0,
             isSelfBuildingSptushonkaModules,
+            csprojRootLine,
+            csprojRootCol,
             auditedNuGetIssues,
             diagnostics);
 
-        // 4. Scan XML values & C# string literals (ignoring comments!) for com.spt.* GUIDs and SPT_Data paths
-        ScanProjectXmlAndSourceLiterals(project, xmlChain, extraCompileFiles, diagnostics);
+        // 4. Scan XML values & C# string literals (ignoring comments and child-.csproj folders!) for com.spt.* GUIDs and SPT_Data paths
+        var csFiles = CollectProjectCSharpFiles(
+            project.ProjectDirectory,
+            enableDefaultCompileItems,
+            compileDirectives,
+            workspaceBoundaryDir,
+            msbuildProps);
+        ScanProjectXmlAndSourceLiterals(project, xmlChain, csFiles, diagnostics);
     }
 
     private static void AuditNuGetConfiguration(
         DiscoveredProject project,
         string workspaceBoundaryDir,
-        List<(string Id, string? Version, string FilePath)> packageRefs,
-        List<(string Name, string? HintPath, string FilePath)> assemblyRefs,
+        List<(string Id, string? Version, string FilePath, int? Line, int? Column)> packageRefs,
+        List<(string Name, string? HintPath, string FilePath, int? Line, int? Column, int? HintLine, int? HintColumn)> assemblyRefs,
         bool hasInvalidTfm,
         bool hasLegacyRefs,
         bool isSelfBuildingSptushonkaModules,
+        int? csprojRootLine,
+        int? csprojRootCol,
         HashSet<string> auditedNuGetIssues,
         List<DoctorDiagnostic> diagnostics)
     {
@@ -645,12 +870,15 @@ public static partial class ProjectHealthAnalyzer
                     Message: $"No nuget.config found for '{project.ProjectName}'; SPT 5.0 packages require 'https://{SptFeedHost}/v3/index.json' with <packageSourceMapping> to prevent nuget.bepinex.dev shadowing.",
                     RecommendedFix: "Add a nuget.config mapping BepInEx.*, Il2CppInterop.*, UnityEngine.Modules.IL2CPP, EscapeFromTushonka.*, and SPTushonka.Modules (or SPTushonka.*) to nuget.sp-tushonka.com.",
                     AssemblyName: project.ProjectName,
-                    AssemblyPath: project.CsprojPath,
+                    AssemblyPath: null,
                     SourceType: "nuget.config",
                     SourceMember: "packageSourceMapping",
                     TargetAssembly: null,
                     TargetType: null,
-                    TargetMember: null));
+                    TargetMember: null,
+                    FilePath: project.CsprojPath,
+                    Line: csprojRootLine,
+                    Column: csprojRootCol));
             }
             return;
         }
@@ -673,12 +901,15 @@ public static partial class ProjectHealthAnalyzer
                     Message: $"nuget.config '{leafConfigPath}' does not have an active <packageSources> feed pointing to '{SptFeedHost}'.",
                     RecommendedFix: $"Add <add key=\"SP-Tushonka\" value=\"https://{SptFeedHost}/v3/index.json\" /> and map SPT 5.0 package prefixes in <packageSourceMapping>.",
                     AssemblyName: project.ProjectName,
-                    AssemblyPath: leafConfigPath,
+                    AssemblyPath: null,
                     SourceType: "nuget.config",
                     SourceMember: "packageSources",
                     TargetAssembly: null,
                     TargetType: null,
-                    TargetMember: null));
+                    TargetMember: null,
+                    FilePath: leafConfigPath,
+                    Line: merged.LeafPackageSourcesLine ?? merged.LeafRootLine,
+                    Column: merged.LeafPackageSourcesLine.HasValue ? merged.LeafPackageSourcesColumn : merged.LeafRootColumn));
             }
             return;
         }
@@ -694,12 +925,15 @@ public static partial class ProjectHealthAnalyzer
                     Message: $"nuget.config '{leafConfigPath}' omits <packageSourceMapping>; higher bleeding-edge BepInEx/Il2CppInterop builds from nuget.bepinex.dev can shadow SPT 5.0 packages.",
                     RecommendedFix: "Add <packageSourceMapping> routing BepInEx.*, Il2CppInterop.*, UnityEngine.Modules.IL2CPP, EscapeFromTushonka.*, and SPTushonka.Modules (or SPTushonka.*) exclusively to SP-Tushonka.",
                     AssemblyName: project.ProjectName,
-                    AssemblyPath: leafConfigPath,
+                    AssemblyPath: null,
                     SourceType: "nuget.config",
                     SourceMember: "packageSourceMapping",
                     TargetAssembly: null,
                     TargetType: null,
-                    TargetMember: null));
+                    TargetMember: null,
+                    FilePath: leafConfigPath,
+                    Line: merged.LeafRootLine,
+                    Column: merged.LeafRootColumn));
             }
             return;
         }
@@ -720,7 +954,7 @@ public static partial class ProjectHealthAnalyzer
             probeIds.Add("SPTushonka.Modules");
         }
 
-        foreach (var (pkgId, _, _) in packageRefs)
+        foreach (var (pkgId, _, _, _, _) in packageRefs)
         {
             if (!pkgId.Equals("SPTushonka.Reflection", StringComparison.OrdinalIgnoreCase) &&
                 (pkgId.StartsWith("SPTushonka.", StringComparison.OrdinalIgnoreCase) ||
@@ -753,12 +987,15 @@ public static partial class ProjectHealthAnalyzer
                 Message: $"nuget.config '<packageSourceMapping>' does not route [{string.Join(", ", unmappedOrShadowed)}] exclusively to '{SptFeedHost}' (unmapped or shadowed by another source pattern).",
                 RecommendedFix: "Map BepInEx.* (or BepInEx.Unity.IL2CPP), Il2CppInterop.*, UnityEngine.Modules.IL2CPP, EscapeFromTushonka.*, and SPTushonka.Modules (or SPTushonka.*) exclusively to your nuget.sp-tushonka.com source.",
                 AssemblyName: project.ProjectName,
-                AssemblyPath: leafConfigPath,
+                AssemblyPath: null,
                 SourceType: "nuget.config",
                 SourceMember: "packageSourceMapping",
                 TargetAssembly: null,
                 TargetType: null,
-                TargetMember: null));
+                TargetMember: null,
+                FilePath: leafConfigPath,
+                Line: merged.LeafPackageSourceMappingLine ?? merged.LeafRootLine,
+                Column: merged.LeafPackageSourceMappingLine.HasValue ? merged.LeafPackageSourceMappingColumn : merged.LeafRootColumn));
         }
     }
 
@@ -767,6 +1004,8 @@ public static partial class ProjectHealthAnalyzer
         string packageId,
         string? versionExpr,
         string xmlPath,
+        int? xmlLine,
+        int? xmlCol,
         (int Major, int Minor) expectedSptVersion,
         List<DoctorDiagnostic> diagnostics)
     {
@@ -779,12 +1018,15 @@ public static partial class ProjectHealthAnalyzer
                 Message: $"PackageReference '{packageId}' omits a Version pinned to SPT {expectedSptVersion.Major}.{expectedSptVersion.Minor}; SPTushonka.PrePatch aborts game startup on Major.Minor mismatch.",
                 RecommendedFix: $"Pin Version=\"{expectedSptVersion.Major}.{expectedSptVersion.Minor}.0-pre.*\" (or \"{expectedSptVersion.Major}.{expectedSptVersion.Minor}.*\").",
                 AssemblyName: project.ProjectName,
-                AssemblyPath: xmlPath,
+                AssemblyPath: null,
                 SourceType: "PackageReference",
                 SourceMember: packageId,
                 TargetAssembly: packageId,
                 TargetType: null,
-                TargetMember: null));
+                TargetMember: null,
+                FilePath: xmlPath,
+                Line: xmlLine,
+                Column: xmlCol));
             return;
         }
 
@@ -797,12 +1039,15 @@ public static partial class ProjectHealthAnalyzer
                 Message: $"PackageReference '{packageId}' Version '{versionExpr}' {failureReason}; SPTushonka.PrePatch calls Environment.Exit(1) when Major.Minor != {expectedSptVersion.Major}.{expectedSptVersion.Minor}.",
                 RecommendedFix: $"Constrain '{packageId}' to SPT {expectedSptVersion.Major}.{expectedSptVersion.Minor} (e.g., Version=\"{expectedSptVersion.Major}.{expectedSptVersion.Minor}.0-pre.*\" or \"[{expectedSptVersion.Major}.{expectedSptVersion.Minor}.0, {expectedSptVersion.Major}.{expectedSptVersion.Minor + 1}.0)\").",
                 AssemblyName: project.ProjectName,
-                AssemblyPath: xmlPath,
+                AssemblyPath: null,
                 SourceType: "PackageReference",
                 SourceMember: packageId,
                 TargetAssembly: packageId,
                 TargetType: null,
-                TargetMember: null));
+                TargetMember: null,
+                FilePath: xmlPath,
+                Line: xmlLine,
+                Column: xmlCol));
         }
     }
 
@@ -931,7 +1176,7 @@ public static partial class ProjectHealthAnalyzer
     private static void ScanProjectXmlAndSourceLiterals(
         DiscoveredProject project,
         List<(string Path, XDocument Doc)> xmlChain,
-        List<string> extraCompileFiles,
+        IReadOnlyList<string> csFiles,
         List<DoctorDiagnostic> diagnostics)
     {
         var reportedGuids = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
@@ -944,36 +1189,59 @@ public static partial class ProjectHealthAnalyzer
             {
                 foreach (var attr in el.Attributes())
                 {
-                    InspectLiteralText(project.ProjectName, xmlPath, el.Name.LocalName, attr.Value, reportedGuids, reportedPaths, diagnostics);
+                    var (attrLine, attrCol) = GetXmlLocation(attr);
+                    InspectLiteralText(
+                        project.ProjectName,
+                        xmlPath,
+                        sourceType: el.Name.LocalName,
+                        contextLabel: el.Name.LocalName,
+                        attr.Value,
+                        baseLine: attrLine,
+                        baseColumn: attrCol,
+                        charPositions: null,
+                        reportedGuids,
+                        reportedPaths,
+                        diagnostics);
                 }
 
                 if (!el.HasElements)
                 {
-                    InspectLiteralText(project.ProjectName, xmlPath, el.Name.LocalName, el.Value, reportedGuids, reportedPaths, diagnostics);
+                    var firstTextNode = el.Nodes().OfType<XText>().FirstOrDefault();
+                    var (textLine, textCol) = GetXmlLocation((XObject?)firstTextNode ?? el);
+                    InspectLiteralText(
+                        project.ProjectName,
+                        xmlPath,
+                        sourceType: el.Name.LocalName,
+                        contextLabel: el.Name.LocalName,
+                        el.Value,
+                        baseLine: textLine,
+                        baseColumn: textCol,
+                        charPositions: null,
+                        reportedGuids,
+                        reportedPaths,
+                        diagnostics);
                 }
             }
         }
 
-        // 2. Scan C# string literals across project .cs files (skipping // and /* */ comments)
-        var csFiles = EnumerateNonBuildFiles(project.ProjectDirectory, "*.cs")
-            .Concat(extraCompileFiles.Where(static f => f.EndsWith(".cs", StringComparison.OrdinalIgnoreCase)))
-            .Distinct(StringComparer.OrdinalIgnoreCase)
-            .OrderBy(static f => f, StringComparer.OrdinalIgnoreCase);
-
+        // 2. Scan C# string literals across project .cs files (skipping // and /* */ comments and child-.csproj folders)
         foreach (var csFile in csFiles)
         {
             var source = File.ReadAllText(csFile);
-            foreach (var (literal, lineNumber) in ExtractCSharpStringLiterals(source))
+            foreach (var (literal, startLine, startColumn, positions) in ExtractCSharpStringLiterals(source))
             {
                 InspectLiteralText(
                     project.ProjectName,
                     csFile,
-                    Path.GetFileName(csFile),
+                    sourceType: null,
+                    contextLabel: Path.GetFileName(csFile),
                     literal,
+                    baseLine: startLine,
+                    baseColumn: startColumn,
+                    charPositions: positions,
                     reportedGuids,
                     reportedPaths,
-                    diagnostics,
-                    $"line {lineNumber}");
+                    diagnostics);
             }
         }
     }
@@ -981,12 +1249,15 @@ public static partial class ProjectHealthAnalyzer
     private static void InspectLiteralText(
         string projectName,
         string filePath,
-        string sourceContext,
+        string? sourceType,
+        string contextLabel,
         string text,
+        int? baseLine,
+        int? baseColumn,
+        IReadOnlyList<(int Line, int Column)>? charPositions,
         HashSet<string> reportedGuids,
         HashSet<string> reportedPaths,
-        List<DoctorDiagnostic> diagnostics,
-        string? lineLabel = null)
+        List<DoctorDiagnostic> diagnostics)
     {
         if (string.IsNullOrWhiteSpace(text))
         {
@@ -996,70 +1267,156 @@ public static partial class ProjectHealthAnalyzer
         foreach (Match gm in LegacyGuidRegex().Matches(text))
         {
             var guid = gm.Groups[1].Value;
+            var (matchLine, matchCol) = ResolveMatchProvenance(text, gm.Groups[1].Index, baseLine, baseColumn, charPositions);
             if (reportedGuids.Add($"{filePath}|{guid}"))
             {
+                var locationNote = matchLine.HasValue ? $"line {matchLine.Value}" : contextLabel;
                 var replacement = Regex.Replace(guid, @"^com\.(?:spt|aki)\.", "com.sptushonka.", RegexOptions.IgnoreCase);
                 diagnostics.Add(new DoctorDiagnostic(
                     RuleId: RuleIds.LegacySptGuid,
                     Severity: DiagnosticSeverity.Warning,
                     Certainty: DiagnosticCertainty.ConfirmedTrap,
-                    Message: $"Legacy plugin GUID literal '{guid}' found in '{Path.GetFileName(filePath)}' ({lineLabel ?? sourceContext}); SPT 5.0 modules use 'com.sptushonka.*' GUIDs.",
+                    Message: $"Legacy plugin GUID literal '{guid}' found in '{Path.GetFileName(filePath)}' ({locationNote}); SPT 5.0 modules use 'com.sptushonka.*' GUIDs.",
                     RecommendedFix: $"Update '{guid}' to '{replacement}' (and use SemVer range '>=' on versioned [BepInDependency] attributes).",
                     AssemblyName: projectName,
-                    AssemblyPath: filePath,
-                    SourceType: sourceContext,
-                    SourceMember: lineLabel,
+                    AssemblyPath: null,
+                    SourceType: sourceType,
+                    SourceMember: null,
                     TargetAssembly: null,
                     TargetType: null,
-                    TargetMember: guid));
+                    TargetMember: guid,
+                    FilePath: filePath,
+                    Line: matchLine,
+                    Column: matchCol));
             }
         }
 
         foreach (Match pm in LegacyDataPathRegex().Matches(text))
         {
             var legacyFolder = pm.Groups[1].Value;
-            if (reportedPaths.Add($"{filePath}|{lineLabel ?? sourceContext}|{legacyFolder}"))
+            var (matchLine, matchCol) = ResolveMatchProvenance(text, pm.Groups[1].Index, baseLine, baseColumn, charPositions);
+            var lineKey = matchLine.HasValue ? $"line:{matchLine.Value}" : contextLabel;
+            if (reportedPaths.Add($"{filePath}|{lineKey}|{legacyFolder}"))
             {
+                var locationNote = matchLine.HasValue ? $"line {matchLine.Value}" : contextLabel;
                 diagnostics.Add(new DoctorDiagnostic(
                     RuleId: RuleIds.LegacySptDataPath,
                     Severity: DiagnosticSeverity.Warning,
                     Certainty: DiagnosticCertainty.ConfirmedTrap,
-                    Message: $"Legacy runtime path literal '{legacyFolder}' found in '{Path.GetFileName(filePath)}' ({lineLabel ?? sourceContext}); SPT 5.0 renamed 'SPT_Data' to 'SPT_Runtime'.",
+                    Message: $"Legacy runtime path literal '{legacyFolder}' found in '{Path.GetFileName(filePath)}' ({locationNote}); SPT 5.0 renamed 'SPT_Data' to 'SPT_Runtime'.",
                     RecommendedFix: $"Replace '{legacyFolder}' with 'SPT_Runtime'.",
                     AssemblyName: projectName,
-                    AssemblyPath: filePath,
-                    SourceType: sourceContext,
-                    SourceMember: lineLabel,
+                    AssemblyPath: null,
+                    SourceType: sourceType,
+                    SourceMember: null,
                     TargetAssembly: null,
                     TargetType: null,
-                    TargetMember: legacyFolder));
+                    TargetMember: legacyFolder,
+                    FilePath: filePath,
+                    Line: matchLine,
+                    Column: matchCol));
             }
         }
     }
 
+    private static (int? Line, int? Column) ResolveMatchProvenance(
+        string text,
+        int matchIndex,
+        int? baseLine,
+        int? baseColumn,
+        IReadOnlyList<(int Line, int Column)>? charPositions)
+    {
+        if (charPositions is not null && matchIndex >= 0 && matchIndex < charPositions.Count)
+        {
+            var pos = charPositions[matchIndex];
+            return (pos.Line, pos.Column);
+        }
+
+        if (!baseLine.HasValue)
+        {
+            return (null, null);
+        }
+
+        var newlines = 0;
+        var lastNewlineIdx = -1;
+        var limit = Math.Min(matchIndex, text.Length);
+        for (var k = 0; k < limit; k++)
+        {
+            if (text[k] == '\n')
+            {
+                newlines++;
+                lastNewlineIdx = k;
+            }
+        }
+
+        var line = baseLine.Value + newlines;
+        int? col = newlines > 0
+            ? matchIndex - lastNewlineIdx
+            : baseColumn;
+        return (line, col);
+    }
+
     private sealed class InterpolatedFrame
     {
-        public InterpolatedFrame(bool isVerbatim, int quoteCount, int dollarCount, int startLine)
+        private readonly StringBuilder _buffer = new();
+        private readonly List<(int Line, int Column)> _positions = [];
+
+        public InterpolatedFrame(bool isVerbatim, int quoteCount, int dollarCount, int startLine, int startColumn)
         {
             IsVerbatim = isVerbatim;
             QuoteCount = quoteCount;
             DollarCount = dollarCount;
             StartLine = startLine;
+            StartColumn = startColumn;
         }
 
         public bool IsVerbatim { get; }
         public int QuoteCount { get; }
         public int DollarCount { get; }
         public int StartLine { get; }
+        public int StartColumn { get; }
         public int BraceDepth { get; set; } = 1;
-        public StringBuilder Buffer { get; } = new();
+        public IReadOnlyList<(int Line, int Column)> Positions => _positions;
+
+        public void Append(char ch, int line, int column)
+        {
+            _buffer.Append(ch);
+            _positions.Add((line, column));
+        }
+
+        public string BuildText() => _buffer.ToString();
     }
 
-    private static IEnumerable<(string Value, int Line)> ExtractCSharpStringLiterals(string source)
+    private static void AdvanceChar(string source, ref int i, ref int line, ref int col)
+    {
+        var ch = source[i];
+        i++;
+        if (ch == '\n')
+        {
+            line++;
+            col = 1;
+        }
+        else if (ch != '\r')
+        {
+            col++;
+        }
+    }
+
+    private static void AdvanceChars(string source, ref int i, int count, ref int line, ref int col)
+    {
+        var end = Math.Min(source.Length, i + count);
+        while (i < end)
+        {
+            AdvanceChar(source, ref i, ref line, ref col);
+        }
+    }
+
+    private static IEnumerable<(string Value, int StartLine, int StartColumn, IReadOnlyList<(int Line, int Column)> Positions)> ExtractCSharpStringLiterals(string source)
     {
         var i = 0;
         var n = source.Length;
         var line = 1;
+        var col = 1;
         var interpStack = new Stack<InterpolatedFrame>();
 
         while (i < n)
@@ -1068,10 +1425,10 @@ public static partial class ProjectHealthAnalyzer
             if (interpStack.Count > 0 && interpStack.Peek().BraceDepth == 0)
             {
                 var frame = interpStack.Peek();
-                if (ContinueScanningStringSegment(source, ref i, ref line, frame))
+                if (ContinueScanningStringSegment(source, ref i, ref line, ref col, frame))
                 {
                     interpStack.Pop();
-                    yield return (frame.Buffer.ToString(), frame.StartLine);
+                    yield return (frame.BuildText(), frame.StartLine, frame.StartColumn, frame.Positions);
                 }
                 continue;
             }
@@ -1079,8 +1436,7 @@ public static partial class ProjectHealthAnalyzer
             var ch = source[i];
             if (ch == '\n')
             {
-                line++;
-                i++;
+                AdvanceChar(source, ref i, ref line, ref col);
                 continue;
             }
 
@@ -1089,13 +1445,13 @@ public static partial class ProjectHealthAnalyzer
                 if (ch == '{')
                 {
                     interpStack.Peek().BraceDepth++;
-                    i++;
+                    AdvanceChar(source, ref i, ref line, ref col);
                     continue;
                 }
                 if (ch == '}')
                 {
                     interpStack.Peek().BraceDepth--;
-                    i++;
+                    AdvanceChar(source, ref i, ref line, ref col);
                     continue;
                 }
             }
@@ -1103,10 +1459,10 @@ public static partial class ProjectHealthAnalyzer
             // Single-line comment //
             if (ch == '/' && i + 1 < n && source[i + 1] == '/')
             {
-                i += 2;
+                AdvanceChars(source, ref i, 2, ref line, ref col);
                 while (i < n && source[i] != '\n')
                 {
-                    i++;
+                    AdvanceChar(source, ref i, ref line, ref col);
                 }
                 continue;
             }
@@ -1114,35 +1470,31 @@ public static partial class ProjectHealthAnalyzer
             // Multi-line comment /* ... */
             if (ch == '/' && i + 1 < n && source[i + 1] == '*')
             {
-                i += 2;
+                AdvanceChars(source, ref i, 2, ref line, ref col);
                 while (i < n && !(source[i] == '*' && i + 1 < n && source[i + 1] == '/'))
                 {
-                    if (source[i] == '\n')
-                    {
-                        line++;
-                    }
-                    i++;
+                    AdvanceChar(source, ref i, ref line, ref col);
                 }
-                i = Math.Min(n, i + 2);
+                AdvanceChars(source, ref i, 2, ref line, ref col);
                 continue;
             }
 
             // Character literal 'x'
             if (ch == '\'')
             {
-                i++;
+                AdvanceChar(source, ref i, ref line, ref col);
                 while (i < n && source[i] != '\'' && source[i] != '\n')
                 {
                     if (source[i] == '\\' && i + 1 < n)
                     {
-                        i += 2;
+                        AdvanceChars(source, ref i, 2, ref line, ref col);
                         continue;
                     }
-                    i++;
+                    AdvanceChar(source, ref i, ref line, ref col);
                 }
                 if (i < n && source[i] == '\'')
                 {
-                    i++;
+                    AdvanceChar(source, ref i, ref line, ref col);
                 }
                 continue;
             }
@@ -1169,19 +1521,20 @@ public static partial class ProjectHealthAnalyzer
                 if (p < n && source[p] == '"')
                 {
                     var startLine = line;
+                    var startCol = col;
 
                     // C# verbatim strings (@"...", $@"...", @$"...") always open with a single '"' ("" inside is an escaped quote; @ never prefixes raw """ strings)
                     if (isVerbatim)
                     {
-                        i = p + 1;
-                        var verbFrame = new InterpolatedFrame(isVerbatim: true, quoteCount: 1, dollarCount, startLine)
+                        AdvanceChars(source, ref i, (p + 1) - i, ref line, ref col);
+                        var verbFrame = new InterpolatedFrame(isVerbatim: true, quoteCount: 1, dollarCount, startLine, startCol)
                         {
                             BraceDepth = 0,
                         };
 
-                        if (ContinueScanningStringSegment(source, ref i, ref line, verbFrame))
+                        if (ContinueScanningStringSegment(source, ref i, ref line, ref col, verbFrame))
                         {
-                            yield return (verbFrame.Buffer.ToString(), verbFrame.StartLine);
+                            yield return (verbFrame.BuildText(), verbFrame.StartLine, verbFrame.StartColumn, verbFrame.Positions);
                         }
                         else
                         {
@@ -1198,21 +1551,21 @@ public static partial class ProjectHealthAnalyzer
 
                     if (quoteCount == 2)
                     {
-                        i = p + 2;
-                        yield return (string.Empty, startLine);
+                        AdvanceChars(source, ref i, (p + 2) - i, ref line, ref col);
+                        yield return (string.Empty, startLine, startCol, Array.Empty<(int Line, int Column)>());
                         continue;
                     }
 
                     var effectiveQuotes = quoteCount >= 3 ? quoteCount : 1;
-                    i = p + effectiveQuotes;
-                    var frame = new InterpolatedFrame(isVerbatim: false, effectiveQuotes, dollarCount, startLine)
+                    AdvanceChars(source, ref i, (p + effectiveQuotes) - i, ref line, ref col);
+                    var frame = new InterpolatedFrame(isVerbatim: false, effectiveQuotes, dollarCount, startLine, startCol)
                     {
                         BraceDepth = 0,
                     };
 
-                    if (ContinueScanningStringSegment(source, ref i, ref line, frame))
+                    if (ContinueScanningStringSegment(source, ref i, ref line, ref col, frame))
                     {
-                        yield return (frame.Buffer.ToString(), frame.StartLine);
+                        yield return (frame.BuildText(), frame.StartLine, frame.StartColumn, frame.Positions);
                     }
                     else
                     {
@@ -1222,7 +1575,7 @@ public static partial class ProjectHealthAnalyzer
                 }
             }
 
-            i++;
+            AdvanceChar(source, ref i, ref line, ref col);
         }
     }
 
@@ -1230,6 +1583,7 @@ public static partial class ProjectHealthAnalyzer
         string source,
         ref int i,
         ref int line,
+        ref int col,
         InterpolatedFrame frame)
     {
         var n = source.Length;
@@ -1250,27 +1604,30 @@ public static partial class ProjectHealthAnalyzer
                 {
                     if (braceRun == 2)
                     {
-                        frame.Buffer.Append('{');
-                        i += 2;
+                        frame.Append('{', line, col);
+                        AdvanceChars(source, ref i, 2, ref line, ref col);
                         continue;
                     }
 
-                    frame.Buffer.Append(' ');
+                    frame.Append(' ', line, col);
                     frame.BraceDepth = 1;
-                    i++;
+                    AdvanceChar(source, ref i, ref line, ref col);
                     return false;
                 }
 
                 if (braceRun >= frame.DollarCount && braceRun < 2 * frame.DollarCount)
                 {
-                    frame.Buffer.Append(' ');
+                    frame.Append(' ', line, col);
                     frame.BraceDepth = 1;
-                    i += frame.DollarCount;
+                    AdvanceChars(source, ref i, frame.DollarCount, ref line, ref col);
                     return false;
                 }
 
-                frame.Buffer.Append('{', braceRun);
-                i += braceRun;
+                for (var k = 0; k < braceRun; k++)
+                {
+                    frame.Append('{', line, col);
+                    AdvanceChar(source, ref i, ref line, ref col);
+                }
                 continue;
             }
 
@@ -1285,20 +1642,19 @@ public static partial class ProjectHealthAnalyzer
                     }
                     if (closeRun >= frame.QuoteCount)
                     {
-                        i += closeRun;
+                        AdvanceChars(source, ref i, closeRun, ref line, ref col);
                         return true;
                     }
-                    frame.Buffer.Append('"', closeRun);
-                    i += closeRun;
+                    for (var k = 0; k < closeRun; k++)
+                    {
+                        frame.Append('"', line, col);
+                        AdvanceChar(source, ref i, ref line, ref col);
+                    }
                     continue;
                 }
 
-                if (ch == '\n')
-                {
-                    line++;
-                }
-                frame.Buffer.Append(ch);
-                i++;
+                frame.Append(ch, line, col);
+                AdvanceChar(source, ref i, ref line, ref col);
                 continue;
             }
 
@@ -1308,27 +1664,23 @@ public static partial class ProjectHealthAnalyzer
                 {
                     if (i + 1 < n && source[i + 1] == '"')
                     {
-                        frame.Buffer.Append('"');
-                        i += 2;
+                        frame.Append('"', line, col);
+                        AdvanceChars(source, ref i, 2, ref line, ref col);
                         continue;
                     }
-                    i++;
+                    AdvanceChar(source, ref i, ref line, ref col);
                     return true;
                 }
 
-                if (ch == '\n')
-                {
-                    line++;
-                }
-                frame.Buffer.Append(ch);
-                i++;
+                frame.Append(ch, line, col);
+                AdvanceChar(source, ref i, ref line, ref col);
                 continue;
             }
 
             // Regular single-line string
             if (ch == '"')
             {
-                i++;
+                AdvanceChar(source, ref i, ref line, ref col);
                 return true;
             }
 
@@ -1339,13 +1691,13 @@ public static partial class ProjectHealthAnalyzer
 
             if (ch == '\\' && i + 1 < n)
             {
-                frame.Buffer.Append(source[i + 1]);
-                i += 2;
+                frame.Append(source[i + 1], line, col);
+                AdvanceChars(source, ref i, 2, ref line, ref col);
                 continue;
             }
 
-            frame.Buffer.Append(ch);
-            i++;
+            frame.Append(ch, line, col);
+            AdvanceChar(source, ref i, ref line, ref col);
         }
 
         return true;
@@ -1356,6 +1708,12 @@ public static partial class ProjectHealthAnalyzer
         public Dictionary<string, string> Sources { get; } = new(StringComparer.OrdinalIgnoreCase);
         public HashSet<string> DisabledSources { get; } = new(StringComparer.OrdinalIgnoreCase);
         public Dictionary<string, List<string>> SourceMappings { get; } = new(StringComparer.OrdinalIgnoreCase);
+        public int? LeafRootLine { get; set; }
+        public int? LeafRootColumn { get; set; }
+        public int? LeafPackageSourcesLine { get; set; }
+        public int? LeafPackageSourcesColumn { get; set; }
+        public int? LeafPackageSourceMappingLine { get; set; }
+        public int? LeafPackageSourceMappingColumn { get; set; }
 
         public string[] ActiveSptFeedKeys =>
             Sources
@@ -1462,8 +1820,10 @@ public static partial class ProjectHealthAnalyzer
     {
         var merged = new MergedNuGetConfig();
 
+        var leafPath = outerToInnerPaths[^1];
         foreach (var path in outerToInnerPaths)
         {
+            var isLeaf = string.Equals(path, leafPath, StringComparison.OrdinalIgnoreCase);
             XDocument doc;
             try
             {
@@ -1479,11 +1839,20 @@ public static partial class ProjectHealthAnalyzer
                 continue;
             }
 
+            if (isLeaf)
+            {
+                (merged.LeafRootLine, merged.LeafRootColumn) = GetXmlLocation(doc.Root);
+            }
+
             foreach (var section in doc.Root.Elements())
             {
                 var sectionName = section.Name.LocalName;
                 if (sectionName.Equals("packageSources", StringComparison.OrdinalIgnoreCase))
                 {
+                    if (isLeaf)
+                    {
+                        (merged.LeafPackageSourcesLine, merged.LeafPackageSourcesColumn) = GetXmlLocation(section);
+                    }
                     foreach (var child in section.Elements())
                     {
                         var cname = child.Name.LocalName;
@@ -1548,6 +1917,10 @@ public static partial class ProjectHealthAnalyzer
                 }
                 else if (sectionName.Equals("packageSourceMapping", StringComparison.OrdinalIgnoreCase))
                 {
+                    if (isLeaf)
+                    {
+                        (merged.LeafPackageSourceMappingLine, merged.LeafPackageSourceMappingColumn) = GetXmlLocation(section);
+                    }
                     foreach (var child in section.Elements())
                     {
                         var cname = child.Name.LocalName;
@@ -1616,7 +1989,9 @@ public static partial class ProjectHealthAnalyzer
         var props = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         foreach (var (_, doc) in xmlChain)
         {
-            foreach (var pg in doc.Descendants().Where(static e => e.Name.LocalName.Equals("PropertyGroup", StringComparison.OrdinalIgnoreCase)))
+            foreach (var pg in doc.Descendants().Where(static e =>
+                         e.Name.LocalName.Equals("PropertyGroup", StringComparison.OrdinalIgnoreCase) &&
+                         !IsInsideMsBuildTarget(e)))
             {
                 foreach (var prop in pg.Elements())
                 {
@@ -1633,6 +2008,120 @@ public static partial class ProjectHealthAnalyzer
         }
         return props;
     }
+
+    internal static Dictionary<string, List<string>> CollectSimpleMsBuildItems(
+        List<(string Path, XDocument Doc)> xmlChain,
+        Dictionary<string, string> msbuildProps)
+    {
+        var items = new Dictionary<string, List<string>>(StringComparer.OrdinalIgnoreCase);
+        foreach (var (_, doc) in xmlChain)
+        {
+            foreach (var ig in doc.Descendants().Where(static e =>
+                         e.Name.LocalName.Equals("ItemGroup", StringComparison.OrdinalIgnoreCase) &&
+                         !IsInsideMsBuildTarget(e)))
+            {
+                foreach (var el in ig.Elements())
+                {
+                    var itemType = el.Name.LocalName;
+                    if (itemType.Equals("Compile", StringComparison.OrdinalIgnoreCase) ||
+                        itemType.Equals("None", StringComparison.OrdinalIgnoreCase) ||
+                        itemType.Equals("Content", StringComparison.OrdinalIgnoreCase) ||
+                        itemType.Equals("EmbeddedResource", StringComparison.OrdinalIgnoreCase) ||
+                        itemType.Equals("PackageReference", StringComparison.OrdinalIgnoreCase) ||
+                        itemType.Equals("Reference", StringComparison.OrdinalIgnoreCase) ||
+                        itemType.Equals("ProjectReference", StringComparison.OrdinalIgnoreCase) ||
+                        itemType.Equals("AssemblyAttribute", StringComparison.OrdinalIgnoreCase))
+                    {
+                        continue;
+                    }
+
+                    var rawInc = GetAttributeOrdinalIgnoreCase(el, "Include");
+                    if (string.IsNullOrWhiteSpace(rawInc))
+                    {
+                        continue;
+                    }
+
+                    var expanded = ExpandSimpleProperties(rawInc, msbuildProps);
+                    if (!items.TryGetValue(itemType, out var list))
+                    {
+                        list = [];
+                        items[itemType] = list;
+                    }
+
+                    foreach (var piece in expanded.Split(';', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+                    {
+                        if (!piece.Contains("$(", StringComparison.Ordinal) &&
+                            !piece.Contains("@(", StringComparison.Ordinal))
+                        {
+                            list.Add(piece);
+                        }
+                    }
+                }
+            }
+        }
+
+        return items;
+    }
+
+    internal static IEnumerable<string> ExpandReferenceIncludeNames(
+        string? rawInclude,
+        Dictionary<string, List<string>> customItems,
+        Dictionary<string, string> msbuildProps)
+    {
+        if (string.IsNullOrWhiteSpace(rawInclude))
+        {
+            yield break;
+        }
+
+        var expanded = ExpandSimpleProperties(rawInclude, msbuildProps);
+        foreach (var token in expanded.Split(';', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+        {
+            if (token.StartsWith("@(", StringComparison.Ordinal) &&
+                token.EndsWith(')') &&
+                token.Length > 3)
+            {
+                var itemName = token[2..^1].Trim();
+                if (customItems.TryGetValue(itemName, out var itemValues))
+                {
+                    foreach (var itemVal in itemValues)
+                    {
+                        var norm = MethodAddressDb.NormalizeShortAssemblyName(itemVal);
+                        if (!string.IsNullOrWhiteSpace(norm))
+                        {
+                            yield return norm;
+                        }
+                    }
+                }
+                continue;
+            }
+
+            if (!token.Contains("$(", StringComparison.Ordinal) &&
+                !token.Contains("@(", StringComparison.Ordinal))
+            {
+                var norm = MethodAddressDb.NormalizeShortAssemblyName(token);
+                if (!string.IsNullOrWhiteSpace(norm))
+                {
+                    yield return norm;
+                }
+            }
+        }
+    }
+
+    internal static bool IsInsideMsBuildTarget(XElement element)
+    {
+        for (var p = element.Parent; p is not null; p = p.Parent)
+        {
+            if (p.Name.LocalName.Equals("Target", StringComparison.OrdinalIgnoreCase))
+            {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    internal static bool IsIl2CppStubProjectReferenceName(string refProjectName) =>
+        refProjectName.Equals("BepInEx.Unity.IL2CPP", StringComparison.OrdinalIgnoreCase) ||
+        refProjectName.StartsWith("BepInExUnityIl2Cpp", StringComparison.OrdinalIgnoreCase);
 
     internal static string ExpandSimpleProperties(string rawValue, Dictionary<string, string> properties)
     {
@@ -1868,7 +2357,185 @@ public static partial class ProjectHealthAnalyzer
         }
     }
 
-    internal static IEnumerable<string> EnumerateNonBuildFiles(string rootDir, string searchPattern)
+    internal static IReadOnlyList<string> CollectProjectCSharpFiles(
+        string projectDirectory,
+        bool enableDefaultCompileItems,
+        IEnumerable<(string? RawInclude, string? RawExclude, string? RawRemove, string XmlDirectory)> compileDirectives,
+        string workspaceBoundaryDir,
+        Dictionary<string, string> msbuildProps)
+    {
+        var files = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+        if (enableDefaultCompileItems && Directory.Exists(projectDirectory))
+        {
+            foreach (var csFile in EnumerateNonBuildFiles(projectDirectory, "*.cs", excludeNestedProjectDirectories: true))
+            {
+                files.Add(Path.GetFullPath(csFile));
+            }
+        }
+
+        foreach (var (rawInclude, rawExclude, rawRemove, xmlDir) in compileDirectives)
+        {
+            if (!string.IsNullOrWhiteSpace(rawInclude))
+            {
+                var added = ResolveCompilePatternFiles(rawInclude, xmlDir, projectDirectory, workspaceBoundaryDir, msbuildProps);
+                if (!string.IsNullOrWhiteSpace(rawExclude))
+                {
+                    var excluded = new HashSet<string>(
+                        ResolveCompilePatternFiles(rawExclude, xmlDir, projectDirectory, workspaceBoundaryDir, msbuildProps),
+                        StringComparer.OrdinalIgnoreCase);
+                    added = added.Where(f => !excluded.Contains(f));
+                }
+
+                foreach (var f in added)
+                {
+                    files.Add(f);
+                }
+            }
+
+            if (!string.IsNullOrWhiteSpace(rawRemove))
+            {
+                foreach (var removed in ResolveCompilePatternFiles(rawRemove, xmlDir, projectDirectory, workspaceBoundaryDir, msbuildProps))
+                {
+                    files.Remove(removed);
+                }
+            }
+        }
+
+        return files
+            .OrderBy(static f => f, StringComparer.OrdinalIgnoreCase)
+            .ToArray();
+    }
+
+    private static IEnumerable<string> ResolveCompilePatternFiles(
+        string rawPatterns,
+        string xmlDir,
+        string projectDirectory,
+        string workspaceBoundaryDir,
+        Dictionary<string, string> msbuildProps)
+    {
+        foreach (var rawPiece in rawPatterns.Split(';', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+        {
+            var expanded = ExpandSimpleProperties(rawPiece, msbuildProps)
+                .Replace("$(MSBuildThisFileDirectory)", xmlDir + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase)
+                .Replace("$(MSBuildProjectDirectory)", projectDirectory + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase)
+                .Replace("$(ProjectDir)", projectDirectory + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase)
+                .Replace("$(SolutionDir)", workspaceBoundaryDir + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase);
+
+            if (string.IsNullOrWhiteSpace(expanded) ||
+                expanded.Contains("$(", StringComparison.Ordinal) ||
+                expanded.Contains("@(", StringComparison.Ordinal))
+            {
+                continue;
+            }
+
+            var normalized = expanded
+                .Replace('\\', Path.DirectorySeparatorChar)
+                .Replace('/', Path.DirectorySeparatorChar);
+
+            var firstWildIdx = normalized.IndexOfAny(['*', '?']);
+            if (firstWildIdx < 0)
+            {
+                var candidate = Path.GetFullPath(Path.Combine(xmlDir, normalized));
+                if (candidate.EndsWith(".cs", StringComparison.OrdinalIgnoreCase) && File.Exists(candidate))
+                {
+                    yield return candidate;
+                }
+                continue;
+            }
+
+            var lastSepBeforeWild = normalized.LastIndexOf(Path.DirectorySeparatorChar, firstWildIdx);
+            string baseDir;
+            if (lastSepBeforeWild < 0)
+            {
+                baseDir = Path.GetFullPath(xmlDir);
+            }
+            else
+            {
+                var prefixSlice = lastSepBeforeWild == 2 && normalized[1] == ':'
+                    ? normalized[..3]
+                    : normalized[..lastSepBeforeWild];
+                baseDir = Path.GetFullPath(Path.Combine(xmlDir, prefixSlice));
+            }
+
+            if (!Directory.Exists(baseDir))
+            {
+                continue;
+            }
+
+            var relPattern = (lastSepBeforeWild < 0 ? normalized : normalized[(lastSepBeforeWild + 1)..])
+                .Replace(Path.DirectorySeparatorChar, '/');
+            var patSegs = relPattern.Split('/', StringSplitOptions.RemoveEmptyEntries);
+            if (patSegs.Length == 0)
+            {
+                continue;
+            }
+
+            if (patSegs.Length == 1 && patSegs[0] != "**")
+            {
+                foreach (var f in Directory.EnumerateFiles(baseDir, patSegs[0], SearchOption.TopDirectoryOnly))
+                {
+                    if (f.EndsWith(".cs", StringComparison.OrdinalIgnoreCase))
+                    {
+                        yield return Path.GetFullPath(f);
+                    }
+                }
+                continue;
+            }
+
+            foreach (var cs in EnumerateNonBuildFiles(baseDir, "*.cs", excludeNestedProjectDirectories: true))
+            {
+                var fullCs = Path.GetFullPath(cs);
+                var relCs = Path.GetRelativePath(baseDir, fullCs)
+                    .Replace(Path.DirectorySeparatorChar, '/')
+                    .Replace(Path.AltDirectorySeparatorChar, '/');
+                var pathSegs = relCs.Split('/', StringSplitOptions.RemoveEmptyEntries);
+                if (MatchesGlobSegments(pathSegs, patSegs))
+                {
+                    yield return fullCs;
+                }
+            }
+        }
+    }
+
+    private static bool MatchesGlobSegments(string[] pathSegs, string[] patSegs)
+    {
+        var pLen = pathSegs.Length;
+        var gLen = patSegs.Length;
+        var dp = new bool[pLen + 1, gLen + 1];
+        dp[pLen, gLen] = true;
+
+        for (var gi = gLen - 1; gi >= 0; gi--)
+        {
+            if (patSegs[gi] == "**")
+            {
+                dp[pLen, gi] = dp[pLen, gi + 1];
+            }
+        }
+
+        for (var pi = pLen - 1; pi >= 0; pi--)
+        {
+            for (var gi = gLen - 1; gi >= 0; gi--)
+            {
+                var pat = patSegs[gi];
+                if (pat == "**")
+                {
+                    dp[pi, gi] = dp[pi, gi + 1] || dp[pi + 1, gi];
+                }
+                else if (System.IO.Enumeration.FileSystemName.MatchesSimpleExpression(pat, pathSegs[pi], ignoreCase: true))
+                {
+                    dp[pi, gi] = dp[pi + 1, gi + 1];
+                }
+            }
+        }
+
+        return dp[0, 0];
+    }
+
+    internal static IEnumerable<string> EnumerateNonBuildFiles(
+        string rootDir,
+        string searchPattern,
+        bool excludeNestedProjectDirectories = false)
     {
         var stack = new Stack<string>();
         stack.Push(Path.GetFullPath(rootDir));
@@ -1891,6 +2558,13 @@ public static partial class ProjectHealthAnalyzer
                 {
                     continue;
                 }
+
+                if (excludeNestedProjectDirectories &&
+                    Directory.EnumerateFiles(sub, "*.csproj", SearchOption.TopDirectoryOnly).Any())
+                {
+                    continue;
+                }
+
                 stack.Push(sub);
             }
         }
@@ -1899,6 +2573,75 @@ public static partial class ProjectHealthAnalyzer
     internal static bool IsNet10TargetFramework(string tfm) =>
         tfm.Equals("net10.0", StringComparison.OrdinalIgnoreCase) ||
         tfm.StartsWith("net10.0-", StringComparison.OrdinalIgnoreCase);
+
+    private static bool IsLegacyPreNet6TargetFramework(string tfm) =>
+        tfm.StartsWith("netstandard", StringComparison.OrdinalIgnoreCase) ||
+        tfm.StartsWith("net4", StringComparison.OrdinalIgnoreCase) ||
+        tfm.StartsWith("net35", StringComparison.OrdinalIgnoreCase);
+
+    private static bool IsTestOrBenchmarkPath(string projectName, string projectDir, string discoveryRootDir)
+    {
+        if (IsTestOrBenchmarkIdentifier(projectName))
+        {
+            return true;
+        }
+
+        var relDir = Path.GetRelativePath(discoveryRootDir, projectDir);
+        if (!relDir.StartsWith("..", StringComparison.Ordinal) && relDir != ".")
+        {
+            foreach (var seg in relDir.Split([Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar], StringSplitOptions.RemoveEmptyEntries))
+            {
+                if (seg.Equals("test", StringComparison.OrdinalIgnoreCase) ||
+                    seg.Equals("tests", StringComparison.OrdinalIgnoreCase) ||
+                    seg.Equals("benchmark", StringComparison.OrdinalIgnoreCase) ||
+                    seg.Equals("benchmarks", StringComparison.OrdinalIgnoreCase) ||
+                    IsTestOrBenchmarkIdentifier(seg))
+                {
+                    return true;
+                }
+            }
+        }
+
+        return false;
+    }
+
+    private static bool IsTestOrBenchmarkIdentifier(string name) =>
+        name.Equals("Test", StringComparison.OrdinalIgnoreCase) ||
+        name.Equals("Tests", StringComparison.OrdinalIgnoreCase) ||
+        name.Equals("Benchmark", StringComparison.OrdinalIgnoreCase) ||
+        name.Equals("Benchmarks", StringComparison.OrdinalIgnoreCase) ||
+        name.EndsWith(".Test", StringComparison.OrdinalIgnoreCase) ||
+        name.EndsWith(".Tests", StringComparison.OrdinalIgnoreCase) ||
+        name.EndsWith(".UnitTests", StringComparison.OrdinalIgnoreCase) ||
+        name.EndsWith(".IntegrationTests", StringComparison.OrdinalIgnoreCase) ||
+        name.EndsWith(".Benchmark", StringComparison.OrdinalIgnoreCase) ||
+        name.EndsWith(".Benchmarks", StringComparison.OrdinalIgnoreCase);
+
+    private static bool IsTestOrBenchmarkPackageOrReference(string id) =>
+        id.Equals("Microsoft.NET.Test.Sdk", StringComparison.OrdinalIgnoreCase) ||
+        id.StartsWith("xunit", StringComparison.OrdinalIgnoreCase) ||
+        id.StartsWith("nunit", StringComparison.OrdinalIgnoreCase) ||
+        id.StartsWith("MSTest.", StringComparison.OrdinalIgnoreCase) ||
+        id.StartsWith("BenchmarkDotNet", StringComparison.OrdinalIgnoreCase);
+
+    internal static bool IsServerPackageOrReference(string id) =>
+        id.StartsWith("SPTushonka.Server", StringComparison.OrdinalIgnoreCase) ||
+        id.StartsWith("SPTarkov.Server", StringComparison.OrdinalIgnoreCase) ||
+        id.Equals("SPTushonka.DI", StringComparison.OrdinalIgnoreCase) ||
+        id.Equals("SPTarkov.DI", StringComparison.OrdinalIgnoreCase);
+
+    private static bool IsDefiniteClientPackageReference(string id) =>
+        id.StartsWith("BepInEx", StringComparison.OrdinalIgnoreCase) ||
+        id.StartsWith("EscapeFromTushonka", StringComparison.OrdinalIgnoreCase) ||
+        id.StartsWith("UnityEngine", StringComparison.OrdinalIgnoreCase) ||
+        id.StartsWith("Il2CppInterop", StringComparison.OrdinalIgnoreCase) ||
+        id.StartsWith("Assembly-CSharp", StringComparison.OrdinalIgnoreCase) ||
+        id.Equals("SPTushonka.Modules", StringComparison.OrdinalIgnoreCase);
+
+    private static bool IsDefiniteClientAssemblyReference(string shortAsmName) =>
+        IsDefiniteClientPackageReference(shortAsmName) ||
+        (shortAsmName.StartsWith("SPTushonka.", StringComparison.OrdinalIgnoreCase) &&
+         !IsServerPackageOrReference(shortAsmName));
 
     private static bool IsLegacyPackageReference(string pkgId, string? version, out string fix)
     {
@@ -2007,7 +2750,18 @@ public static partial class ProjectHealthAnalyzer
         };
         using var fs = new FileStream(filePath, FileMode.Open, FileAccess.Read, FileShare.Read);
         using var reader = XmlReader.Create(fs, settings);
-        return XDocument.Load(reader, LoadOptions.PreserveWhitespace);
+        return XDocument.Load(reader, LoadOptions.PreserveWhitespace | LoadOptions.SetLineInfo);
+    }
+
+    private static (int? Line, int? Column) GetXmlLocation(XObject? node)
+    {
+        if (node is IXmlLineInfo info && info.HasLineInfo() && info.LineNumber >= 1)
+        {
+            var col = info.LinePosition >= 1 ? info.LinePosition : (int?)null;
+            return (info.LineNumber, col);
+        }
+
+        return (null, null);
     }
 
     internal static string? GetAttributeOrdinalIgnoreCase(XElement element, string attributeName) =>

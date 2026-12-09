@@ -3,12 +3,13 @@
     <OutputType>Exe</OutputType>
     <RootNamespace>SptIl2CppDoctor.Cli</RootNamespace>
     <AssemblyName>SptIl2CppDoctor.Cli</AssemblyName>
+    <AssemblyName Condition="'$(PublishSingleFile)' == 'true'">spt-il2cpp-doctor</AssemblyName>
     <PackageId>SptIl2CppDoctor.Cli</PackageId>
-    <PackAsTool>true</PackAsTool>
+    <PackAsTool Condition="'$(PublishSingleFile)' != 'true'">true</PackAsTool>
     <ToolCommandName>spt-il2cpp-doctor</ToolCommandName>
     <PackageReadmeFile>README.md</PackageReadmeFile>
-    <PackageTags>spt;il2cpp;bepinex;cli;dotnet-tool;tarkov</PackageTags>
-    <Description>Read-only CLI porting doctor for SPT 4.1 to 5.0 Unity 6 IL2CPP client mods.</Description>
+    <PackageTags>spt;sptushonka;escapefromtushonka;il2cpp;bepinex;bepinxdx;harmony;modulepatch;classinjector;unity6;cli;dotnet-tool;static-analysis;sarif;tarkov</PackageTags>
+    <Description>Read-only .NET 10 CLI porting doctor for SPT 4.1 to 5.0 (SPTushonka / EscapeFromTushonka) Unity 6 IL2CPP client mods: detects silent Harmony/ModulePatch inlining and shared-RVA traps, ClassInjector and Il2CppInterop boundary bugs, binary API diffs, and numbered-method symbol anchors in text, Markdown, JSON, and SARIF 2.1.0.</Description>
   </PropertyGroup>
 
   <ItemGroup>

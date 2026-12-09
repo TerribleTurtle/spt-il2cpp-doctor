@@ -806,13 +806,20 @@ public sealed class HarmonyPatchSafetyAnalyzer : DiagnosticAnalyzer
     {
         if (type is ITypeParameterSymbol tp)
         {
-            if (tp.TypeParameterKind == TypeParameterKind.Type &&
-                constructedDeclaringType.IsGenericType &&
-                !constructedDeclaringType.IsUnboundGenericType &&
-                tp.Ordinal >= 0 &&
-                tp.Ordinal < constructedDeclaringType.TypeArguments.Length)
+            if (tp.TypeParameterKind == TypeParameterKind.Type)
             {
-                return constructedDeclaringType.TypeArguments[tp.Ordinal];
+                for (var cur = constructedDeclaringType; cur is not null; cur = cur.ContainingType)
+                {
+                    if (!cur.IsUnboundGenericType &&
+                        tp.DeclaringType is not null &&
+                        string.Equals(cur.Name, tp.DeclaringType.Name, StringComparison.Ordinal) &&
+                        cur.Arity == tp.DeclaringType.Arity &&
+                        tp.Ordinal >= 0 &&
+                        tp.Ordinal < cur.TypeArguments.Length)
+                    {
+                        return cur.TypeArguments[tp.Ordinal];
+                    }
+                }
             }
 
             if (tp.TypeParameterKind == TypeParameterKind.Method &&
@@ -842,25 +849,70 @@ public sealed class HarmonyPatchSafetyAnalyzer : DiagnosticAnalyzer
                 : compilation.CreatePointerTypeSymbol(pointed);
         }
 
-        var ensured = EnsureInCompilation(compilation, type);
-        if (ensured is INamedTypeSymbol { IsGenericType: true, IsUnboundGenericType: false } named &&
-            !SymbolEqualityComparer.Default.Equals(named, named.OriginalDefinition))
+        if (type is INamedTypeSymbol named)
         {
-            var changed = false;
+            if (named.ContainingType is not null)
+            {
+                var substContaining = SubstitutePrivateProbeTypeParameters(compilation, named.ContainingType, constructedDeclaringType, genericMethodArgs);
+                if (EnsureInCompilation(compilation, substContaining) is not INamedTypeSymbol reboundContaining)
+                {
+                    return EnsureInCompilation(compilation, type);
+                }
+
+                var nestedCandidates = reboundContaining.GetTypeMembers(named.Name, named.Arity);
+                if (nestedCandidates.IsDefaultOrEmpty)
+                {
+                    return type;
+                }
+
+                var nestedDef = nestedCandidates[0];
+                if (named.Arity == 0 || named.IsUnboundGenericType)
+                {
+                    return nestedDef;
+                }
+
+                var nestedArgs = new ITypeSymbol[named.TypeArguments.Length];
+                for (var i = 0; i < nestedArgs.Length; i++)
+                {
+                    nestedArgs[i] = EnsureInCompilation(
+                        compilation,
+                        SubstitutePrivateProbeTypeParameters(compilation, named.TypeArguments[i], constructedDeclaringType, genericMethodArgs));
+                    if (IsForeignTypeParameter(compilation, nestedArgs[i]))
+                    {
+                        return nestedDef;
+                    }
+                }
+
+                return nestedDef.Construct(nestedArgs);
+            }
+
+            if (!named.IsGenericType || named.IsUnboundGenericType || named.Arity == 0)
+            {
+                return EnsureInCompilation(compilation, named);
+            }
+
+            var reboundOrig = EnsureInCompilation(compilation, named.OriginalDefinition) as INamedTypeSymbol;
+            if (reboundOrig is null || reboundOrig.Arity != named.TypeArguments.Length)
+            {
+                return EnsureInCompilation(compilation, named);
+            }
+
             var args = new ITypeSymbol[named.TypeArguments.Length];
             for (var i = 0; i < args.Length; i++)
             {
-                args[i] = SubstitutePrivateProbeTypeParameters(compilation, named.TypeArguments[i], constructedDeclaringType, genericMethodArgs);
-                if (!SymbolEqualityComparer.Default.Equals(args[i], named.TypeArguments[i]))
+                args[i] = EnsureInCompilation(
+                    compilation,
+                    SubstitutePrivateProbeTypeParameters(compilation, named.TypeArguments[i], constructedDeclaringType, genericMethodArgs));
+                if (IsForeignTypeParameter(compilation, args[i]))
                 {
-                    changed = true;
+                    return reboundOrig;
                 }
             }
 
-            return changed ? named.OriginalDefinition.Construct(args) : named;
+            return reboundOrig.Construct(args);
         }
 
-        return ensured;
+        return EnsureInCompilation(compilation, type);
     }
 
     private static bool IsClrAssignableFrom(Compilation compilation, ITypeSymbol toType, ITypeSymbol fromType)
@@ -896,9 +948,43 @@ public sealed class HarmonyPatchSafetyAnalyzer : DiagnosticAnalyzer
 
         if (type is not INamedTypeSymbol named ||
             named.ContainingAssembly is null ||
-            SymbolEqualityComparer.Default.Equals(named.ContainingAssembly, compilation.Assembly))
+            IsTypeFullyInCompilation(compilation, named))
         {
             return type;
+        }
+
+        if (named.ContainingType is not null)
+        {
+            if (EnsureInCompilation(compilation, named.ContainingType) is not INamedTypeSymbol reboundContaining)
+            {
+                return type;
+            }
+
+            var nestedCandidates = reboundContaining.GetTypeMembers(named.Name, named.Arity);
+            if (nestedCandidates.IsDefaultOrEmpty)
+            {
+                return type;
+            }
+
+            var nestedDef = nestedCandidates[0];
+            if (named.Arity == 0 ||
+                named.IsUnboundGenericType ||
+                SymbolEqualityComparer.Default.Equals(named, named.OriginalDefinition))
+            {
+                return nestedDef;
+            }
+
+            var nestedArgs = new ITypeSymbol[named.TypeArguments.Length];
+            for (var i = 0; i < nestedArgs.Length; i++)
+            {
+                nestedArgs[i] = EnsureInCompilation(compilation, named.TypeArguments[i]);
+                if (IsForeignTypeParameter(compilation, nestedArgs[i]))
+                {
+                    return nestedDef;
+                }
+            }
+
+            return nestedDef.Construct(nestedArgs);
         }
 
         // If symbol came from the private-metadata probe compilation, re-bind its OriginalDefinition in main compilation
@@ -923,7 +1009,11 @@ public sealed class HarmonyPatchSafetyAnalyzer : DiagnosticAnalyzer
             return type;
         }
 
-        if (!named.IsGenericType || named.IsUnboundGenericType || SymbolEqualityComparer.Default.Equals(named, named.OriginalDefinition))
+        if (!named.IsGenericType ||
+            named.IsUnboundGenericType ||
+            named.Arity == 0 ||
+            reboundDef.Arity != named.TypeArguments.Length ||
+            SymbolEqualityComparer.Default.Equals(named, named.OriginalDefinition))
         {
             return reboundDef;
         }
@@ -932,9 +1022,67 @@ public sealed class HarmonyPatchSafetyAnalyzer : DiagnosticAnalyzer
         for (var i = 0; i < mappedArgs.Length; i++)
         {
             mappedArgs[i] = EnsureInCompilation(compilation, named.TypeArguments[i]);
+            if (IsForeignTypeParameter(compilation, mappedArgs[i]))
+            {
+                return reboundDef;
+            }
         }
 
         return reboundDef.Construct(mappedArgs);
+    }
+
+    private static bool IsAssemblyInCompilation(Compilation compilation, IAssemblySymbol assembly) =>
+        SymbolEqualityComparer.Default.Equals(assembly, compilation.Assembly) ||
+        compilation.GetMetadataReference(assembly) is not null;
+
+    private static bool IsForeignTypeParameter(Compilation compilation, ITypeSymbol arg) =>
+        arg is ITypeParameterSymbol { ContainingAssembly: { } tpAsm } &&
+        !IsAssemblyInCompilation(compilation, tpAsm);
+
+    private static bool IsTypeFullyInCompilation(Compilation compilation, ITypeSymbol type)
+    {
+        if (type is IArrayTypeSymbol arr)
+        {
+            return IsTypeFullyInCompilation(compilation, arr.ElementType);
+        }
+
+        if (type is IPointerTypeSymbol ptr)
+        {
+            return IsTypeFullyInCompilation(compilation, ptr.PointedAtType);
+        }
+
+        if (type is ITypeParameterSymbol tp)
+        {
+            return tp.ContainingAssembly is null || IsAssemblyInCompilation(compilation, tp.ContainingAssembly);
+        }
+
+        if (type is not INamedTypeSymbol named)
+        {
+            return true;
+        }
+
+        if (named.ContainingAssembly is null || !IsAssemblyInCompilation(compilation, named.ContainingAssembly))
+        {
+            return false;
+        }
+
+        if (named.ContainingType is not null && !IsTypeFullyInCompilation(compilation, named.ContainingType))
+        {
+            return false;
+        }
+
+        if (named.Arity > 0 && !named.IsUnboundGenericType)
+        {
+            foreach (var arg in named.TypeArguments)
+            {
+                if (!IsTypeFullyInCompilation(compilation, arg))
+                {
+                    return false;
+                }
+            }
+        }
+
+        return true;
     }
 
     private static bool ContainsErrorType(ITypeSymbol type)

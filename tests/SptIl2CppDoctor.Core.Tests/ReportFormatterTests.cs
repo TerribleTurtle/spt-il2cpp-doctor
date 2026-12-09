@@ -8,7 +8,7 @@ namespace SptIl2CppDoctor.Core.Tests;
 public sealed class ReportFormatterTests
 {
     [Fact]
-    public void Format_PreservesThreeTierCertainty_AndEmitsValidSarifV210()
+    public void Format_PreservesThreeTierCertainty_IntegerSchemaV1_AndEmitsValidSarifV210()
     {
         var diagnostics = new[]
         {
@@ -19,12 +19,16 @@ public sealed class ReportFormatterTests
                 Message: "EFT.AbstractGame.get_InRaid() is inlined into 5 callers.",
                 RecommendedFix: "Patch the callers listed in [InlinedInto.Callers].",
                 AssemblyName: "SampleMod",
-                AssemblyPath: @"C:\mods\SampleMod.dll",
+                AssemblyPath: @"C:\mods\SampleMod\bin\SampleMod.dll",
                 SourceType: "SampleMod.InRaidPatch",
                 SourceMember: "GetTargetMethod",
                 TargetAssembly: "Assembly-CSharp",
                 TargetType: "EFT.AbstractGame",
-                TargetMember: "get_InRaid"),
+                TargetMember: "get_InRaid",
+                FilePath: @"C:\mods\SampleMod\Patches\InRaidPatch.cs",
+                Line: 24,
+                Column: 16,
+                EndLine: 26),
             new DoctorDiagnostic(
                 RuleId: RuleIds.UnresolvedDynamicTarget,
                 Severity: DiagnosticSeverity.Info,
@@ -32,7 +36,7 @@ public sealed class ReportFormatterTests
                 Message: "GetTargetMethod uses dynamic LINQ reflection.",
                 RecommendedFix: "Verify target registration in BepInEx/LogOutput.log.",
                 AssemblyName: "SampleMod",
-                AssemblyPath: @"C:\mods\SampleMod.dll",
+                AssemblyPath: @"C:\mods\SampleMod\bin\SampleMod.dll",
                 SourceType: "SampleMod.DynamicPatch",
                 SourceMember: "GetTargetMethod",
                 TargetAssembly: null,
@@ -45,7 +49,7 @@ public sealed class ReportFormatterTests
                 Message: "Type EFT.EPlayerSide moved from Assembly-CSharp to PlayerEnums.",
                 RecommendedFix: "Reference PlayerEnums.dll (via EscapeFromTushonka.GameLibs 1.3.5.1+).",
                 AssemblyName: "SampleMod",
-                AssemblyPath: @"C:\mods\SampleMod.dll",
+                AssemblyPath: @"C:\mods\SampleMod\bin\SampleMod.dll",
                 SourceType: null,
                 SourceMember: null,
                 TargetAssembly: "PlayerEnums",
@@ -54,8 +58,8 @@ public sealed class ReportFormatterTests
         };
 
         var report = new DoctorReport(
-            Command: "check-patches",
-            ScannedAssemblies: [@"C:\mods\SampleMod.dll"],
+            Command: "scan",
+            ScannedAssemblies: [@"C:\mods\SampleMod\SampleMod.csproj", @"C:\mods\SampleMod\bin\SampleMod.dll"],
             Capabilities: new ScanCapabilities(
                 InteropAssembliesLoaded: true,
                 ReferenceStubsOnly: false,
@@ -69,42 +73,89 @@ public sealed class ReportFormatterTests
                 MatchedMethodAddressDbPatches: 1),
             Diagnostics: diagnostics);
 
-        // 1. Text format includes all 3 certainty labels
-        var text = Render(report, ReportFormat.Text);
+        // 1. Text format includes all 3 certainty labels in ConfirmedTrap -> ApiDiffHandoff -> ManualCheck order, clickable path:line:col, and Status:/Next:
+        var text = Render(report, ReportFormat.Text, baseDirectory: @"C:\mods");
         Assert.Contains("[Warning][ConfirmedTrap] SPTIL008", text, StringComparison.Ordinal);
-        Assert.Contains("[Info][ManualCheck] UNRESOLVED_DYNAMIC_TARGET", text, StringComparison.Ordinal);
         Assert.Contains("[Warning][ApiDiffHandoff] MOVED_ASSEMBLY", text, StringComparison.Ordinal);
+        Assert.Contains("[Info][ManualCheck] UNRESOLVED_DYNAMIC_TARGET", text, StringComparison.Ordinal);
+        Assert.DoesNotContain("\u001b[", text, StringComparison.Ordinal);
 
-        // 2. JSON format includes summary counts and per-diagnostic certainty strings
+        var trapIdx = text.IndexOf("[Warning][ConfirmedTrap] SPTIL008", StringComparison.Ordinal);
+        var diffIdx = text.IndexOf("[Warning][ApiDiffHandoff] MOVED_ASSEMBLY", StringComparison.Ordinal);
+        var manualIdx = text.IndexOf("[Info][ManualCheck] UNRESOLVED_DYNAMIC_TARGET", StringComparison.Ordinal);
+        Assert.True(trapIdx < diffIdx && diffIdx < manualIdx, "Text output must order ConfirmedTrap -> ApiDiffHandoff -> ManualCheck.");
+        Assert.Contains("SampleMod/Patches/InRaidPatch.cs:24:16", text, StringComparison.Ordinal);
+        Assert.Contains("Status:", text, StringComparison.Ordinal);
+        Assert.Contains("Next:", text, StringComparison.Ordinal);
+
+        // 2. Markdown format preserves certainty ordering, clickable path:line:col, zero ANSI escapes, and Status:/Next:
+        var markdown = Render(report, ReportFormat.Markdown, baseDirectory: @"C:\mods");
+        Assert.DoesNotContain("\u001b[", markdown, StringComparison.Ordinal);
+        var mdTrapIdx = markdown.IndexOf("SPTIL008", StringComparison.Ordinal);
+        var mdDiffIdx = markdown.IndexOf("MOVED_ASSEMBLY", StringComparison.Ordinal);
+        var mdManualIdx = markdown.IndexOf("UNRESOLVED_DYNAMIC_TARGET", StringComparison.Ordinal);
+        Assert.True(mdTrapIdx < mdDiffIdx && mdDiffIdx < mdManualIdx, "Markdown output must order ConfirmedTrap -> ApiDiffHandoff -> ManualCheck.");
+        Assert.Contains("SampleMod/Patches/InRaidPatch.cs:24:16", markdown, StringComparison.Ordinal);
+        Assert.Contains("Status:", markdown, StringComparison.Ordinal);
+        Assert.Contains("Next:", markdown, StringComparison.Ordinal);
+
+        // 3. JSON format emits integer schemaVersion: 1, returned/omitted summary counts, and separated assemblyPath/filePath + 1-based line/column/endLine + category
         var json = Render(report, ReportFormat.Json);
         using var jsonDoc = JsonDocument.Parse(json);
         var jsonRoot = jsonDoc.RootElement;
-        Assert.Equal("1.0", jsonRoot.GetProperty("schemaVersion").GetString());
+        var schemaProp = jsonRoot.GetProperty("schemaVersion");
+        Assert.Equal(JsonValueKind.Number, schemaProp.ValueKind);
+        Assert.Equal(1, schemaProp.GetInt32());
+
         var summary = jsonRoot.GetProperty("summary");
         Assert.Equal(3, summary.GetProperty("totalDiagnostics").GetInt32());
+        Assert.Equal(3, summary.GetProperty("returnedDiagnostics").GetInt32());
+        Assert.Equal(0, summary.GetProperty("omittedDiagnostics").GetInt32());
         Assert.Equal(1, summary.GetProperty("confirmedTrapCount").GetInt32());
         Assert.Equal(1, summary.GetProperty("manualCheckCount").GetInt32());
         Assert.Equal(1, summary.GetProperty("apiDiffHandoffCount").GetInt32());
+
         var firstDiag = jsonRoot.GetProperty("diagnostics")[0];
         Assert.Equal("ConfirmedTrap", firstDiag.GetProperty("certainty").GetString());
+        Assert.Equal("Patching", firstDiag.GetProperty("category").GetString());
+        Assert.Equal(@"C:\mods\SampleMod\bin\SampleMod.dll", firstDiag.GetProperty("assemblyPath").GetString());
+        Assert.Equal(@"C:\mods\SampleMod\Patches\InRaidPatch.cs", firstDiag.GetProperty("filePath").GetString());
+        Assert.Equal(24, firstDiag.GetProperty("line").GetInt32());
+        Assert.Equal(16, firstDiag.GetProperty("column").GetInt32());
+        Assert.Equal(26, firstDiag.GetProperty("endLine").GetInt32());
 
-        // 3. SARIF v2.1.0 strict schema checks
-        var sarif = Render(report, ReportFormat.Sarif);
+        var thirdDiag = jsonRoot.GetProperty("diagnostics")[2];
+        Assert.Equal(JsonValueKind.Null, thirdDiag.GetProperty("filePath").ValueKind);
+        Assert.Equal(JsonValueKind.Null, thirdDiag.GetProperty("line").ValueKind);
+
+        // 4. SARIF v2.1.0 strict schema checks (%SRCROOT%, physicalLocation.region, rules[].helpUri, partialFingerprints)
+        var sarif = Render(report, ReportFormat.Sarif, baseDirectory: @"C:\mods");
         using var sarifDoc = JsonDocument.Parse(sarif);
         var sarifRoot = sarifDoc.RootElement;
         Assert.Equal("2.1.0", sarifRoot.GetProperty("version").GetString());
         Assert.Equal("https://json.schemastore.org/sarif-2.1.0.json", sarifRoot.GetProperty("$schema").GetString());
 
         var run = sarifRoot.GetProperty("runs")[0];
+        var srcRootUri = run.GetProperty("originalUriBaseIds").GetProperty("%SRCROOT%").GetProperty("uri").GetString()!;
+        Assert.StartsWith("file:///", srcRootUri, StringComparison.Ordinal);
+        Assert.EndsWith("/", srcRootUri, StringComparison.Ordinal);
+
         var driver = run.GetProperty("tool").GetProperty("driver");
         Assert.Equal("spt-il2cpp-doctor", driver.GetProperty("name").GetString());
         var rules = driver.GetProperty("rules");
         Assert.Equal(3, rules.GetArrayLength());
 
+        foreach (var rule in rules.EnumerateArray())
+        {
+            var id = rule.GetProperty("id").GetString()!;
+            var helpUri = rule.GetProperty("helpUri").GetString()!;
+            Assert.Equal($"https://github.com/TerribleTurtle/spt-il2cpp-doctor/blob/main/docs/RULES.md#{id.ToLowerInvariant()}", helpUri);
+            Assert.False(string.IsNullOrWhiteSpace(rule.GetProperty("help").GetProperty("markdown").GetString()));
+        }
+
         var results = run.GetProperty("results");
         Assert.Equal(3, results.GetArrayLength());
 
-        // Verify Info maps to SARIF "note" (never invalid "info"), ruleIndex aligns with rules[], and URI uses forward slashes
         var validLevels = new HashSet<string>(StringComparer.Ordinal) { "none", "note", "warning", "error" };
         for (var i = 0; i < results.GetArrayLength(); i++)
         {
@@ -116,25 +167,661 @@ public sealed class ReportFormatterTests
             var ruleIndex = result.GetProperty("ruleIndex").GetInt32();
             Assert.Equal(ruleId, rules[ruleIndex].GetProperty("id").GetString());
 
-            var uri = result.GetProperty("locations")[0]
+            var artifactLoc = result.GetProperty("locations")[0]
                 .GetProperty("physicalLocation")
-                .GetProperty("artifactLocation")
-                .GetProperty("uri")
-                .GetString()!;
+                .GetProperty("artifactLocation");
+            var uri = artifactLoc.GetProperty("uri").GetString()!;
             Assert.DoesNotContain("\\", uri, StringComparison.Ordinal);
+            Assert.Equal("%SRCROOT%", artifactLoc.GetProperty("uriBaseId").GetString());
+
+            var fp = result.GetProperty("partialFingerprints").GetProperty("primaryLocationLineHash").GetString();
+            Assert.False(string.IsNullOrWhiteSpace(fp));
 
             var certainty = result.GetProperty("properties").GetProperty("certainty").GetString();
             Assert.False(string.IsNullOrWhiteSpace(certainty));
         }
 
+        var firstPhysical = results[0].GetProperty("locations")[0].GetProperty("physicalLocation");
+        Assert.Equal("SampleMod/Patches/InRaidPatch.cs", firstPhysical.GetProperty("artifactLocation").GetProperty("uri").GetString());
+        var firstRegion = firstPhysical.GetProperty("region");
+        Assert.Equal(24, firstRegion.GetProperty("startLine").GetInt32());
+        Assert.Equal(16, firstRegion.GetProperty("startColumn").GetInt32());
+        Assert.Equal(26, firstRegion.GetProperty("endLine").GetInt32());
+
+        // Binary-only diagnostic without Line must omit physicalLocation.region entirely
+        var binaryPhysical = results[2].GetProperty("locations")[0].GetProperty("physicalLocation");
+        Assert.Equal("SampleMod/bin/SampleMod.dll", binaryPhysical.GetProperty("artifactLocation").GetProperty("uri").GetString());
+        Assert.False(binaryPhysical.TryGetProperty("region", out _));
+
         Assert.Equal("note", results[1].GetProperty("level").GetString());
         Assert.Equal("ManualCheck", results[1].GetProperty("properties").GetProperty("certainty").GetString());
     }
 
-    private static string Render(DoctorReport report, ReportFormat format)
+    [Fact]
+    public void TextAndMarkdown_TruncateApiDiffHandoffAt20RowsWithPerRuleOmittedSummary_AndHonorFullOverride()
+    {
+        var diagnostics = new List<DoctorDiagnostic>
+        {
+            new(
+                RuleId: RuleIds.Sptil001BaseUnityPluginOnIl2Cpp,
+                Severity: DiagnosticSeverity.Error,
+                Certainty: DiagnosticCertainty.ConfirmedTrap,
+                Message: "Plugin inherits BaseUnityPlugin.",
+                RecommendedFix: "Inherit BasePlugin.",
+                AssemblyName: "Mod",
+                AssemblyPath: null,
+                SourceType: "Mod.Plugin",
+                SourceMember: null,
+                TargetAssembly: null,
+                TargetType: null,
+                TargetMember: null,
+                FilePath: @"C:\repo\Mod\Plugin.cs",
+                Line: 10,
+                Column: 14),
+        };
+
+        for (var i = 1; i <= 20; i++)
+        {
+            diagnostics.Add(new DoctorDiagnostic(
+                RuleId: RuleIds.MissingType,
+                Severity: DiagnosticSeverity.Error,
+                Certainty: DiagnosticCertainty.ApiDiffHandoff,
+                Message: $"Removed type VisibleType{i:D2}.",
+                RecommendedFix: "Migrate type.",
+                AssemblyName: "Mod",
+                AssemblyPath: @"C:\repo\Mod\Mod.dll",
+                SourceType: null,
+                SourceMember: null,
+                TargetAssembly: "Assembly-CSharp",
+                TargetType: $"EFT.VisibleType{i:D2}",
+                TargetMember: null));
+        }
+
+        // 5 omitted ApiDiffHandoff rows: 3 MISSING_MEMBER + 2 MOVED_ASSEMBLY
+        for (var i = 1; i <= 3; i++)
+        {
+            diagnostics.Add(new DoctorDiagnostic(
+                RuleId: RuleIds.MissingMember,
+                Severity: DiagnosticSeverity.Error,
+                Certainty: DiagnosticCertainty.ApiDiffHandoff,
+                Message: $"Removed member HiddenMember{i}.",
+                RecommendedFix: "Update member.",
+                AssemblyName: "Mod",
+                AssemblyPath: @"C:\repo\Mod\Mod.dll",
+                SourceType: null,
+                SourceMember: null,
+                TargetAssembly: "Assembly-CSharp",
+                TargetType: "EFT.Player",
+                TargetMember: $"HiddenMember{i}"));
+        }
+
+        for (var i = 1; i <= 2; i++)
+        {
+            diagnostics.Add(new DoctorDiagnostic(
+                RuleId: RuleIds.MovedAssembly,
+                Severity: DiagnosticSeverity.Warning,
+                Certainty: DiagnosticCertainty.ApiDiffHandoff,
+                Message: $"Moved type HiddenMoved{i}.",
+                RecommendedFix: "Reference split assembly.",
+                AssemblyName: "Mod",
+                AssemblyPath: @"C:\repo\Mod\Mod.dll",
+                SourceType: null,
+                SourceMember: null,
+                TargetAssembly: "PlayerEnums",
+                TargetType: $"EFT.HiddenMoved{i}",
+                TargetMember: null));
+        }
+
+        var report = new DoctorReport(
+            Command: "scan",
+            ScannedAssemblies: [@"C:\repo\Mod\Mod.dll"],
+            Capabilities: new ScanCapabilities(true, false, false, false),
+            PatchResolution: null,
+            Diagnostics: diagnostics);
+
+        foreach (var fmt in new[] { ReportFormat.Text, ReportFormat.Markdown })
+        {
+            var capped = Render(report, fmt, full: false, baseDirectory: @"C:\repo");
+            Assert.Contains("VisibleType01", capped, StringComparison.Ordinal);
+            Assert.Contains("VisibleType20", capped, StringComparison.Ordinal);
+            Assert.DoesNotContain("HiddenMember1", capped, StringComparison.Ordinal);
+            Assert.DoesNotContain("HiddenMoved1", capped, StringComparison.Ordinal);
+            Assert.Contains("5 more", capped, StringComparison.Ordinal);
+            Assert.Contains("MISSING_MEMBER=3, MOVED_ASSEMBLY=2", capped, StringComparison.Ordinal);
+
+            var uncapped = Render(report, fmt, full: true, baseDirectory: @"C:\repo");
+            Assert.Contains("VisibleType20", uncapped, StringComparison.Ordinal);
+            Assert.Contains("HiddenMember3", uncapped, StringComparison.Ordinal);
+            Assert.Contains("HiddenMoved2", uncapped, StringComparison.Ordinal);
+            Assert.DoesNotContain("MISSING_MEMBER=3, MOVED_ASSEMBLY=2", uncapped, StringComparison.Ordinal);
+        }
+    }
+
+    [Fact]
+    public void SarifAndSymbolRenderers_ProduceRootIndependentFingerprints_EscapeSpaces_AndEmitIntegerSymbolSchemaV1()
+    {
+        static DoctorReport BuildAtRoot(string rootDir) =>
+            new(
+                Command: "scan",
+                ScannedAssemblies: [Path.Combine(rootDir, "My Mod", "Sample.csproj")],
+                Capabilities: new ScanCapabilities(true, false, false, false),
+                PatchResolution: null,
+                Diagnostics:
+                [
+                    new DoctorDiagnostic(
+                        RuleId: RuleIds.Sptil014AddDisposableDelegateBinding,
+                        Severity: DiagnosticSeverity.Warning,
+                        Certainty: DiagnosticCertainty.ConfirmedTrap,
+                        Message: "Generic AddDisposable<Action> bound managed delegate.",
+                        RecommendedFix: "Cast callback to Il2CppSystem.Action.",
+                        AssemblyName: "Sample",
+                        AssemblyPath: null,
+                        SourceType: "Sample.UiView",
+                        SourceMember: "Show",
+                        TargetAssembly: null,
+                        TargetType: null,
+                        TargetMember: null,
+                        FilePath: Path.Combine(rootDir, "My Mod", "Ui View.cs"),
+                        Line: 18,
+                        Column: 9,
+                        EndLine: 18),
+                    new DoctorDiagnostic(
+                        RuleId: RuleIds.Sptil014AddDisposableDelegateBinding,
+                        Severity: DiagnosticSeverity.Warning,
+                        Certainty: DiagnosticCertainty.ConfirmedTrap,
+                        Message: "Generic AddDisposable<Action> bound managed delegate.",
+                        RecommendedFix: "Cast callback to Il2CppSystem.Action.",
+                        AssemblyName: "Sample",
+                        AssemblyPath: null,
+                        SourceType: "Sample.UiView",
+                        SourceMember: "Show",
+                        TargetAssembly: null,
+                        TargetType: null,
+                        TargetMember: null,
+                        FilePath: Path.Combine(rootDir, "My Mod", "Ui View.cs"),
+                        Line: 19,
+                        Column: 9,
+                        EndLine: 19),
+                ]);
+
+        var sarifA = Render(BuildAtRoot(@"C:\workspace_alpha"), ReportFormat.Sarif, baseDirectory: @"C:\workspace_alpha");
+        var sarifB = Render(BuildAtRoot(@"C:\workspace_beta"), ReportFormat.Sarif, baseDirectory: @"C:\workspace_beta");
+
+        using var docA = JsonDocument.Parse(sarifA);
+        using var docB = JsonDocument.Parse(sarifB);
+        var resA = docA.RootElement.GetProperty("runs")[0].GetProperty("results");
+        var resB = docB.RootElement.GetProperty("runs")[0].GetProperty("results");
+
+        var uri0 = resA[0].GetProperty("locations")[0].GetProperty("physicalLocation").GetProperty("artifactLocation").GetProperty("uri").GetString()!;
+        Assert.Equal("My%20Mod/Ui%20View.cs", uri0);
+
+        var fpA0 = resA[0].GetProperty("partialFingerprints").GetProperty("primaryLocationLineHash").GetString()!;
+        var fpA1 = resA[1].GetProperty("partialFingerprints").GetProperty("primaryLocationLineHash").GetString()!;
+        var fpB0 = resB[0].GetProperty("partialFingerprints").GetProperty("primaryLocationLineHash").GetString()!;
+
+        Assert.NotEqual(fpA0, fpA1);
+        Assert.Equal(fpA0, fpB0);
+
+        var symbolReport = new SymbolMappingReport(
+            TargetQuery: "EFT.LocalGame.smethod_8",
+            Entries: []);
+        using var symWriter = new StringWriter();
+        ReportFormatter.Format(symbolReport, ReportFormat.Json, symWriter);
+        using var symDoc = JsonDocument.Parse(symWriter.ToString());
+        var symSchema = symDoc.RootElement.GetProperty("schemaVersion");
+        Assert.Equal(JsonValueKind.Number, symSchema.ValueKind);
+        Assert.Equal(1, symSchema.GetInt32());
+    }
+
+    [Fact]
+    public void TextReportRenderer_GatesAnsiStrictlyOnLiveUnredirectedConsoleOutAndNoColor()
     {
         using var sw = new StringWriter();
-        ReportFormatter.Format(report, format, sw);
+
+        // 1. Non-Console.Out writers never receive ANSI codes even when unredirected and NO_COLOR is unset
+        Assert.False(TextReportRenderer.ShouldUseAnsiColor(
+            sw,
+            isLiveConsoleOut: false,
+            isOutputRedirected: false,
+            getEnvironmentVariable: static _ => null));
+
+        // 2. Redirected Console.Out never receives ANSI codes
+        Assert.False(TextReportRenderer.ShouldUseAnsiColor(
+            Console.Out,
+            isLiveConsoleOut: true,
+            isOutputRedirected: true,
+            getEnvironmentVariable: static _ => null));
+
+        // 3. Non-empty NO_COLOR disables ANSI even on live unredirected Console.Out
+        Assert.False(TextReportRenderer.ShouldUseAnsiColor(
+            Console.Out,
+            isLiveConsoleOut: true,
+            isOutputRedirected: false,
+            getEnvironmentVariable: static key => key == "NO_COLOR" ? "1" : null));
+
+        // 4. TERM=dumb disables ANSI
+        Assert.False(TextReportRenderer.ShouldUseAnsiColor(
+            Console.Out,
+            isLiveConsoleOut: true,
+            isOutputRedirected: false,
+            getEnvironmentVariable: static key => key == "TERM" ? "dumb" : null));
+
+        // 5. Empty NO_COLOR ("") on live unredirected Console.Out permits ANSI per no-color.org spec
+        Assert.True(TextReportRenderer.ShouldUseAnsiColor(
+            Console.Out,
+            isLiveConsoleOut: true,
+            isOutputRedirected: false,
+            getEnvironmentVariable: static key => key == "NO_COLOR" ? string.Empty : null));
+
+        var report = new DoctorReport(
+            Command: "check-project",
+            ScannedAssemblies: [@"C:\repo\Mod.csproj"],
+            Capabilities: new ScanCapabilities(false, false, false, false),
+            PatchResolution: null,
+            Diagnostics:
+            [
+                new DoctorDiagnostic(
+                    RuleId: RuleIds.TargetFrameworkMismatch,
+                    Severity: DiagnosticSeverity.Error,
+                    Certainty: DiagnosticCertainty.ConfirmedTrap,
+                    Message: "Project targets netstandard2.1.",
+                    RecommendedFix: "Set <TargetFramework>net10.0</TargetFramework>.",
+                    AssemblyName: "Mod",
+                    AssemblyPath: null,
+                    SourceType: "PropertyGroup",
+                    SourceMember: "TargetFramework",
+                    TargetAssembly: null,
+                    TargetType: null,
+                    TargetMember: null,
+                    FilePath: @"C:\repo\Mod.csproj",
+                    Line: 3,
+                    Column: 6),
+            ]);
+
+        using var ansiWriter = new StringWriter();
+        TextReportRenderer.Render(report, ansiWriter, baseDirectory: @"C:\repo", useAnsi: true);
+        var ansiText = ansiWriter.ToString();
+        Assert.Contains("\u001b[31m", ansiText, StringComparison.Ordinal);
+        Assert.Contains("\u001b[0m", ansiText, StringComparison.Ordinal);
+
+        using var plainWriter = new StringWriter();
+        TextReportRenderer.Render(report, plainWriter, baseDirectory: @"C:\repo", useAnsi: false);
+        Assert.DoesNotContain("\u001b[", plainWriter.ToString(), StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void TextAndMarkdown_EmitPlainEnglishCheckScopeAndPatchResolution_WhileJsonPreservesStructuredFields()
+    {
+        var fullReport = new DoctorReport(
+            Command: "scan",
+            ScannedAssemblies: [@"C:\mods\SampleMod\bin\SampleMod.dll"],
+            Capabilities: new ScanCapabilities(
+                InteropAssembliesLoaded: true,
+                ReferenceStubsOnly: false,
+                MethodAddressDbLoaded: true,
+                PdataLoaded: true),
+            PatchResolution: new PatchResolutionSummary(
+                TotalPatches: 2,
+                ResolvedPatches: 1,
+                UnresolvedDynamicPatches: 1,
+                MissingTargetPatches: 0,
+                MatchedMethodAddressDbPatches: 1),
+            Diagnostics: []);
+
+        foreach (var format in new[] { ReportFormat.Text, ReportFormat.Markdown })
+        {
+            var rendered = Render(fullReport, format, baseDirectory: @"C:\mods");
+            AssertNoRawHeaderTokens(rendered);
+            Assert.Contains("Check scope:", rendered, StringComparison.Ordinal);
+            Assert.Contains("Full SPT 5.0 checks", rendered, StringComparison.Ordinal);
+            Assert.Contains("MethodAddressToToken.db", rendered, StringComparison.Ordinal);
+            Assert.Contains("GameAssembly.dll .pdata", rendered, StringComparison.Ordinal);
+            Assert.Contains("1/2 resolved (50.0%)", rendered, StringComparison.Ordinal);
+            Assert.Contains("1 dynamic, 0 missing, 1 verified in native RVA map", rendered, StringComparison.Ordinal);
+        }
+
+        // JSON must preserve every structured capability and patchResolution field unchanged
+        var json = Render(fullReport, ReportFormat.Json);
+        using var doc = JsonDocument.Parse(json);
+        var caps = doc.RootElement.GetProperty("capabilities");
+        Assert.True(caps.GetProperty("interopAssembliesLoaded").GetBoolean());
+        Assert.False(caps.GetProperty("referenceStubsOnly").GetBoolean());
+        Assert.True(caps.GetProperty("methodAddressDbLoaded").GetBoolean());
+        Assert.True(caps.GetProperty("pdataLoaded").GetBoolean());
+
+        var pr = doc.RootElement.GetProperty("patchResolution");
+        Assert.Equal(2, pr.GetProperty("totalPatches").GetInt32());
+        Assert.Equal(1, pr.GetProperty("resolvedPatches").GetInt32());
+        Assert.Equal(1, pr.GetProperty("unresolvedDynamicPatches").GetInt32());
+        Assert.Equal(0, pr.GetProperty("missingTargetPatches").GetInt32());
+        Assert.Equal(1, pr.GetProperty("matchedMethodAddressDbPatches").GetInt32());
+        Assert.Equal(0.5, pr.GetProperty("resolutionRate").GetDouble());
+    }
+
+    [Fact]
+    public void TextAndMarkdown_DescribeRefStubsPartialAndMissingSpt5DirDegradedStatesClearly()
+    {
+        // 1. NuGet reference stubs only
+        var refStubsReport = new DoctorReport(
+            Command: "scan",
+            ScannedAssemblies: [@"C:\mods\SampleMod\SampleMod.dll"],
+            Capabilities: new ScanCapabilities(
+                InteropAssembliesLoaded: true,
+                ReferenceStubsOnly: true,
+                MethodAddressDbLoaded: false,
+                PdataLoaded: false),
+            PatchResolution: new PatchResolutionSummary(0, 0, 0, 0, 0),
+            Diagnostics: []);
+
+        foreach (var format in new[] { ReportFormat.Text, ReportFormat.Markdown })
+        {
+            var rendered = Render(refStubsReport, format, baseDirectory: @"C:\mods");
+            AssertNoRawHeaderTokens(rendered);
+            Assert.Contains("Partial SPT 5.0 checks", rendered, StringComparison.Ordinal);
+            Assert.Contains("reference stubs only", rendered, StringComparison.Ordinal);
+            Assert.Contains("--spt5-dir", rendered, StringComparison.Ordinal);
+            Assert.Contains("0 Harmony patches found.", rendered, StringComparison.Ordinal);
+        }
+
+        using (var refJson = JsonDocument.Parse(Render(refStubsReport, ReportFormat.Json)))
+        {
+            var caps = refJson.RootElement.GetProperty("capabilities");
+            Assert.True(caps.GetProperty("interopAssembliesLoaded").GetBoolean());
+            Assert.True(caps.GetProperty("referenceStubsOnly").GetBoolean());
+            Assert.False(caps.GetProperty("methodAddressDbLoaded").GetBoolean());
+            Assert.False(caps.GetProperty("pdataLoaded").GetBoolean());
+        }
+
+        // 2. Partial interop: MethodAddressToToken.db loaded, .pdata missing
+        var missingPdataReport = new DoctorReport(
+            Command: "check-patches",
+            ScannedAssemblies: [@"C:\mods\SampleMod\SampleMod.dll"],
+            Capabilities: new ScanCapabilities(true, false, true, false),
+            PatchResolution: null,
+            Diagnostics: []);
+
+        foreach (var format in new[] { ReportFormat.Text, ReportFormat.Markdown })
+        {
+            var rendered = Render(missingPdataReport, format, baseDirectory: @"C:\mods");
+            AssertNoRawHeaderTokens(rendered);
+            Assert.Contains("Partial SPT 5.0 checks", rendered, StringComparison.Ordinal);
+            Assert.Contains("GameAssembly.dll .pdata not loaded", rendered, StringComparison.Ordinal);
+        }
+
+        // 3. Partial interop: .pdata loaded, MethodAddressToToken.db missing
+        var missingDbReport = new DoctorReport(
+            Command: "check-patches",
+            ScannedAssemblies: [@"C:\mods\SampleMod\SampleMod.dll"],
+            Capabilities: new ScanCapabilities(true, false, false, true),
+            PatchResolution: null,
+            Diagnostics: []);
+
+        foreach (var format in new[] { ReportFormat.Text, ReportFormat.Markdown })
+        {
+            var rendered = Render(missingDbReport, format, baseDirectory: @"C:\mods");
+            AssertNoRawHeaderTokens(rendered);
+            Assert.Contains("Partial SPT 5.0 checks", rendered, StringComparison.Ordinal);
+            Assert.Contains("MethodAddressToToken.db not loaded", rendered, StringComparison.Ordinal);
+        }
+
+        // 4. Unbuilt project with interop loaded
+        var unbuiltReport = new DoctorReport(
+            Command: "scan",
+            ScannedAssemblies: [@"C:\mods\SampleMod\SampleMod.csproj"],
+            Capabilities: new ScanCapabilities(true, false, false, false),
+            PatchResolution: null,
+            Diagnostics:
+            [
+                new DoctorDiagnostic(
+                    RuleId: RuleIds.UnbuiltProjectAssembly,
+                    Severity: DiagnosticSeverity.Info,
+                    Certainty: DiagnosticCertainty.ManualCheck,
+                    Message: "No compiled output assembly found.",
+                    RecommendedFix: "Run 'dotnet build'.",
+                    AssemblyName: "SampleMod",
+                    AssemblyPath: null,
+                    SourceType: null,
+                    SourceMember: null,
+                    TargetAssembly: null,
+                    TargetType: null,
+                    TargetMember: null,
+                    FilePath: @"C:\mods\SampleMod\SampleMod.csproj"),
+            ]);
+
+        foreach (var format in new[] { ReportFormat.Text, ReportFormat.Markdown })
+        {
+            var rendered = Render(unbuiltReport, format, baseDirectory: @"C:\mods");
+            AssertNoRawHeaderTokens(rendered);
+            Assert.Contains("Partial SPT 5.0 checks", rendered, StringComparison.Ordinal);
+            Assert.Contains("dotnet build", rendered, StringComparison.Ordinal);
+        }
+
+        // 4a. Sliced unbuilt project (ManualCheck filtered out) must still not blame --spt5-dir
+        var slicedUnbuiltReport = unbuiltReport.Slice(
+            certainties: new HashSet<DiagnosticCertainty> { DiagnosticCertainty.ConfirmedTrap });
+
+        foreach (var format in new[] { ReportFormat.Text, ReportFormat.Markdown })
+        {
+            var rendered = Render(slicedUnbuiltReport, format, baseDirectory: @"C:\mods");
+            AssertNoRawHeaderTokens(rendered);
+            Assert.Contains("no compiled mod .dll scanned", rendered, StringComparison.Ordinal);
+            Assert.DoesNotContain("pass full --spt5-dir", rendered, StringComparison.Ordinal);
+        }
+
+        // 4b. Interop DLLs only without MethodAddressToToken.db or .pdata (built project / interop-only folder)
+        var interopOnlyReport = new DoctorReport(
+            Command: "scan",
+            ScannedAssemblies: [@"C:\mods\SampleMod\SampleMod.dll"],
+            Capabilities: new ScanCapabilities(true, false, false, false),
+            PatchResolution: null,
+            Diagnostics: []);
+
+        foreach (var format in new[] { ReportFormat.Text, ReportFormat.Markdown })
+        {
+            var rendered = Render(interopOnlyReport, format, baseDirectory: @"C:\mods");
+            AssertNoRawHeaderTokens(rendered);
+            Assert.Contains("Partial SPT 5.0 checks", rendered, StringComparison.Ordinal);
+            Assert.Contains("interop DLLs only", rendered, StringComparison.Ordinal);
+            Assert.Contains("--spt5-dir", rendered, StringComparison.Ordinal);
+        }
+
+        // 4c. Mixed solution (built ModA.dll + unbuilt ModB.csproj) against interop-only --spt5-dir must not claim zero compiled DLLs
+        var mixedSolutionReport = new DoctorReport(
+            Command: "scan",
+            ScannedAssemblies: [@"C:\mods\ModA\ModA.csproj", @"C:\mods\ModA\bin\ModA.dll", @"C:\mods\ModB\ModB.csproj"],
+            Capabilities: new ScanCapabilities(true, false, false, false),
+            PatchResolution: new PatchResolutionSummary(1, 1, 0, 0, 0),
+            Diagnostics: unbuiltReport.Diagnostics);
+
+        foreach (var format in new[] { ReportFormat.Text, ReportFormat.Markdown })
+        {
+            var rendered = Render(mixedSolutionReport, format, baseDirectory: @"C:\mods");
+            AssertNoRawHeaderTokens(rendered);
+            Assert.Contains("interop DLLs only", rendered, StringComparison.Ordinal);
+            Assert.Contains("--spt5-dir", rendered, StringComparison.Ordinal);
+            Assert.DoesNotContain("no compiled mod .dll", rendered, StringComparison.Ordinal);
+            Assert.Contains("(native RVA map not loaded)", rendered, StringComparison.Ordinal);
+        }
+
+        // 5. Missing --spt5-dir degraded checks (all capabilities false)
+        var degradedReport = new DoctorReport(
+            Command: "scan",
+            ScannedAssemblies: [@"C:\mods\SampleMod\SampleMod.dll"],
+            Capabilities: new ScanCapabilities(false, false, false, false),
+            PatchResolution: new PatchResolutionSummary(2, 1, 1, 0, 0),
+            Diagnostics: []);
+
+        foreach (var format in new[] { ReportFormat.Text, ReportFormat.Markdown })
+        {
+            var rendered = Render(degradedReport, format, baseDirectory: @"C:\mods");
+            AssertNoRawHeaderTokens(rendered);
+            Assert.Contains("Degraded", rendered, StringComparison.Ordinal);
+            Assert.Contains("--spt5-dir", rendered, StringComparison.Ordinal);
+            Assert.Contains("(native RVA map not loaded)", rendered, StringComparison.Ordinal);
+        }
+
+        using (var degradedAnsiWriter = new StringWriter())
+        {
+            TextReportRenderer.Render(degradedReport, degradedAnsiWriter, baseDirectory: @"C:\mods", useAnsi: true);
+            Assert.Contains("Check scope: \u001b[33mDegraded", degradedAnsiWriter.ToString(), StringComparison.Ordinal);
+        }
+
+        using (var degradedJson = JsonDocument.Parse(Render(degradedReport, ReportFormat.Json)))
+        {
+            var caps = degradedJson.RootElement.GetProperty("capabilities");
+            Assert.False(caps.GetProperty("interopAssembliesLoaded").GetBoolean());
+            Assert.False(caps.GetProperty("referenceStubsOnly").GetBoolean());
+            Assert.False(caps.GetProperty("methodAddressDbLoaded").GetBoolean());
+            Assert.False(caps.GetProperty("pdataLoaded").GetBoolean());
+            Assert.Equal(0, degradedJson.RootElement.GetProperty("patchResolution").GetProperty("matchedMethodAddressDbPatches").GetInt32());
+        }
+
+        // 6. Unlaunched SPT 5.0 directory (GameAssembly.dll present, BepInEx/interop missing)
+        var unlaunchedReport = new DoctorReport(
+            Command: "scan",
+            ScannedAssemblies: [@"C:\mods\SampleMod\SampleMod.dll"],
+            Capabilities: new ScanCapabilities(false, false, false, true),
+            PatchResolution: null,
+            Diagnostics: []);
+
+        foreach (var format in new[] { ReportFormat.Text, ReportFormat.Markdown })
+        {
+            var rendered = Render(unlaunchedReport, format, baseDirectory: @"C:\mods");
+            AssertNoRawHeaderTokens(rendered);
+            Assert.Contains("Degraded", rendered, StringComparison.Ordinal);
+            Assert.Contains("BepInEx/interop", rendered, StringComparison.Ordinal);
+            Assert.Contains("GameAssembly.dll .pdata", rendered, StringComparison.Ordinal);
+        }
+
+        // 7. Command-specific scope: diff-api (full & degraded) and check-project (without --spt5-dir)
+        var diffApiReport = new DoctorReport(
+            Command: "diff-api",
+            ScannedAssemblies: [@"C:\mods\SampleMod\SampleMod.dll"],
+            Capabilities: new ScanCapabilities(true, false, false, false),
+            PatchResolution: null,
+            Diagnostics: []);
+
+        foreach (var format in new[] { ReportFormat.Text, ReportFormat.Markdown })
+        {
+            var rendered = Render(diffApiReport, format, baseDirectory: @"C:\mods");
+            AssertNoRawHeaderTokens(rendered);
+            Assert.Contains("Full SPT 5.0 API diff", rendered, StringComparison.Ordinal);
+        }
+
+        var degradedDiffApiReport = new DoctorReport(
+            Command: "diff-api",
+            ScannedAssemblies: [@"C:\mods\SampleMod\SampleMod.dll"],
+            Capabilities: new ScanCapabilities(false, false, false, false),
+            PatchResolution: null,
+            Diagnostics: []);
+
+        foreach (var format in new[] { ReportFormat.Text, ReportFormat.Markdown })
+        {
+            var rendered = Render(degradedDiffApiReport, format, baseDirectory: @"C:\mods");
+            AssertNoRawHeaderTokens(rendered);
+            Assert.Contains("Degraded", rendered, StringComparison.Ordinal);
+            Assert.Contains("--spt5-dir", rendered, StringComparison.Ordinal);
+        }
+
+        var checkProjectReport = new DoctorReport(
+            Command: "check-project",
+            ScannedAssemblies: [@"C:\mods\SampleMod\SampleMod.csproj"],
+            Capabilities: new ScanCapabilities(false, false, false, false),
+            PatchResolution: null,
+            Diagnostics: []);
+
+        foreach (var format in new[] { ReportFormat.Text, ReportFormat.Markdown })
+        {
+            var rendered = Render(checkProjectReport, format, baseDirectory: @"C:\mods");
+            AssertNoRawHeaderTokens(rendered);
+            Assert.Contains("Project & manifest checks only", rendered, StringComparison.Ordinal);
+            Assert.DoesNotContain("Degraded", rendered, StringComparison.Ordinal);
+        }
+    }
+
+    [Fact]
+    public void SlicedReports_InTextAndMarkdown_ShowOmissionNotice_AndPreserveFullNextGuidance()
+    {
+        var raw = new DoctorReport(
+            Command: "scan",
+            ScannedAssemblies: [@"C:\mods\SampleMod\SampleMod.csproj"],
+            Capabilities: new ScanCapabilities(true, false, false, false),
+            PatchResolution: null,
+            Diagnostics:
+            [
+                new DoctorDiagnostic(
+                    RuleId: RuleIds.UnresolvedDynamicTarget,
+                    Severity: DiagnosticSeverity.Info,
+                    Certainty: DiagnosticCertainty.ManualCheck,
+                    Message: "Dynamic target could not be statically resolved.",
+                    RecommendedFix: "Verify in LogOutput.log.",
+                    AssemblyName: "SampleMod",
+                    AssemblyPath: null,
+                    SourceType: "SampleMod.DynamicPatch",
+                    SourceMember: "GetTargetMethod",
+                    TargetAssembly: null,
+                    TargetType: null,
+                    TargetMember: null,
+                    FilePath: @"C:\mods\SampleMod\DynamicPatch.cs",
+                    Line: 10,
+                    Column: 5),
+                new DoctorDiagnostic(
+                    RuleId: RuleIds.UnbuiltProjectAssembly,
+                    Severity: DiagnosticSeverity.Info,
+                    Certainty: DiagnosticCertainty.ManualCheck,
+                    Message: "No compiled output assembly found.",
+                    RecommendedFix: "Run 'dotnet build'.",
+                    AssemblyName: "SampleMod",
+                    AssemblyPath: null,
+                    SourceType: null,
+                    SourceMember: null,
+                    TargetAssembly: null,
+                    TargetType: null,
+                    TargetMember: null,
+                    FilePath: @"C:\mods\SampleMod\SampleMod.csproj"),
+            ]);
+
+        // 1. Direct Core --limit 0 rendering must never print "No diagnostics reported." and must preserve 'dotnet build' Next: advice
+        var limitZero = raw.Slice(limit: 0);
+        foreach (var format in new[] { ReportFormat.Text, ReportFormat.Markdown })
+        {
+            var rendered = Render(limitZero, format, baseDirectory: @"C:\mods");
+            Assert.DoesNotContain("No diagnostics reported.", rendered, StringComparison.Ordinal);
+            Assert.Contains("--limit 0", rendered, StringComparison.Ordinal);
+            Assert.Contains("dotnet build", rendered, StringComparison.Ordinal);
+        }
+
+        // 2. Direct Core --limit 1 rendering drops UNBUILT_PROJECT_ASSEMBLY from Diagnostics, yet must show omission count and keep 'dotnet build' Next: advice
+        var limitOne = raw.Slice(limit: 1);
+        foreach (var format in new[] { ReportFormat.Text, ReportFormat.Markdown })
+        {
+            var rendered = Render(limitOne, format, baseDirectory: @"C:\mods");
+            Assert.Contains("Showing 1 of 2", rendered, StringComparison.Ordinal);
+            Assert.Contains("omitted 1", rendered, StringComparison.Ordinal);
+            Assert.Contains("dotnet build", rendered, StringComparison.Ordinal);
+        }
+    }
+
+    private static void AssertNoRawHeaderTokens(string rendered)
+    {
+        Assert.DoesNotContain("Capabilities:", rendered, StringComparison.Ordinal);
+        Assert.DoesNotContain("interop=", rendered, StringComparison.Ordinal);
+        Assert.DoesNotContain("refStubsOnly=", rendered, StringComparison.Ordinal);
+        Assert.DoesNotContain("methodDb=", rendered, StringComparison.Ordinal);
+        Assert.DoesNotContain("pdata=", rendered, StringComparison.Ordinal);
+        Assert.DoesNotContain("dbMatched=", rendered, StringComparison.Ordinal);
+        Assert.DoesNotContain("dynamic=", rendered, StringComparison.Ordinal);
+        Assert.DoesNotContain("missing=", rendered, StringComparison.Ordinal);
+    }
+
+    private static string Render(
+        DoctorReport report,
+        ReportFormat format,
+        bool full = false,
+        string? baseDirectory = null)
+    {
+        using var sw = new StringWriter();
+        ReportFormatter.Format(report, format, sw, full, baseDirectory);
         return sw.ToString();
     }
 }

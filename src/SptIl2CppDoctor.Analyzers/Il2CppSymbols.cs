@@ -376,12 +376,37 @@ internal static class Il2CppSymbols
 
         if (IsExactType(original, "Il2CppSystem", "Nullable`1") ||
             IsExactType(original, "Il2CppSystem", "Enum") ||
-            InheritsFrom(namedType, "Il2CppSystem", "Enum"))
+            InheritsFrom(namedType, "Il2CppSystem", "Enum") ||
+            IsSharedBufferHandleWrapper(namedType))
         {
             return false;
         }
 
         return true;
+    }
+
+    public static bool IsSharedBufferHandleWrapper(ITypeSymbol? type)
+    {
+        if (type is not INamedTypeSymbol namedType)
+        {
+            return false;
+        }
+
+        var original = namedType.OriginalDefinition;
+        if (IsExactType(original, "Unity.Collections", "NativeArray`1") ||
+            IsExactType(original, "Unity.Collections", "NativeSlice`1") ||
+            IsExactType(original, "Il2CppSystem", "ArraySegment`1") ||
+            IsExactType(original, "Il2CppSystem", "Span`1") ||
+            IsExactType(original, "Il2CppSystem", "ReadOnlySpan`1") ||
+            IsExactType(original, "Il2CppSystem", "Memory`1") ||
+            IsExactType(original, "Il2CppSystem", "ReadOnlyMemory`1"))
+        {
+            return true;
+        }
+
+        return original.ContainingType is { } containing &&
+               string.Equals(original.MetadataName, "ReadOnly", StringComparison.Ordinal) &&
+               IsExactType(containing.OriginalDefinition, "Unity.Collections", "NativeArray`1");
     }
 
     public static bool IsIl2CppExportedFieldWrapper(ITypeSymbol? type)

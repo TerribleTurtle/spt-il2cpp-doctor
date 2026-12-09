@@ -76,11 +76,11 @@ public sealed class Il2CppValueTypeMutationAnalyzer : DiagnosticAnalyzer
                 return;
 
             case ISimpleAssignmentOperation simpleAssign:
-                HandleAssignment(simpleAssign.Target, simpleAssign.Value, isCompound: false, simpleAssign.Syntax.GetLocation(), context, state, reportedSymbols);
+                HandleAssignment(simpleAssign, simpleAssign.Target, simpleAssign.Value, isCompound: false, simpleAssign.Syntax.GetLocation(), context, state, reportedSymbols);
                 return;
 
             case ICompoundAssignmentOperation compoundAssign:
-                HandleAssignment(compoundAssign.Target, compoundAssign.Value, isCompound: true, compoundAssign.Syntax.GetLocation(), context, state, reportedSymbols);
+                HandleAssignment(assignmentOp: null, compoundAssign.Target, compoundAssign.Value, isCompound: true, compoundAssign.Syntax.GetLocation(), context, state, reportedSymbols);
                 return;
 
             case ICoalesceAssignmentOperation coalesceAssign:
@@ -159,7 +159,15 @@ public sealed class Il2CppValueTypeMutationAnalyzer : DiagnosticAnalyzer
                 return;
             }
 
-            state.SetAliased(local, new AliasInfo(local.Name, sourceLabel, local.Type, peerSymbol, externalShared));
+            var resolvedSourceOp = ResolveEffectiveSourceOperation(initializerValue, state);
+            var aliasInfo = new AliasInfo(local.Name, sourceLabel, local.Type, peerSymbol, externalShared, resolvedSourceOp);
+            if (TryRegisterStraightLineCopyMutateWriteBack(declarator, local, initializerValue, aliasInfo, state))
+            {
+                state.SetFresh(local);
+                return;
+            }
+
+            state.SetAliased(local, aliasInfo);
         }
         else
         {
@@ -168,6 +176,7 @@ public sealed class Il2CppValueTypeMutationAnalyzer : DiagnosticAnalyzer
     }
 
     private static void HandleAssignment(
+        ISimpleAssignmentOperation? assignmentOp,
         IOperation target,
         IOperation value,
         bool isCompound,
@@ -176,6 +185,16 @@ public sealed class Il2CppValueTypeMutationAnalyzer : DiagnosticAnalyzer
         FlowState state,
         HashSet<ISymbol> reportedSymbols)
     {
+        if (!isCompound &&
+            assignmentOp is not null &&
+            state.TryConsumePendingWriteBack(assignmentOp, out var writtenBackLocal, out var postWriteBackAlias))
+        {
+            WalkOperation(value, context, state, reportedSymbols);
+            WalkOperation(target, context, state, reportedSymbols);
+            state.SetAliased(writtenBackLocal, postWriteBackAlias);
+            return;
+        }
+
         WalkOperation(value, context, state, reportedSymbols);
 
         if (!isCompound && TryGetTrackedVariableSlot(target, out var slotSymbol, out var slotName, out var slotType))
@@ -186,10 +205,21 @@ public sealed class Il2CppValueTypeMutationAnalyzer : DiagnosticAnalyzer
             }
 
             state.DetachPeersReferencing(slotSymbol);
+            state.DetachPendingWriteBacksFor(slotSymbol);
 
             if (TryClassifyAliasedSource(value, context.Compilation, state, out var peerSymbol, out var sourceLabel, out var externalShared))
             {
-                state.SetAliased(slotSymbol, new AliasInfo(slotName, sourceLabel, slotType, peerSymbol, externalShared));
+                var resolvedSourceOp = ResolveEffectiveSourceOperation(value, state);
+                var aliasInfo = new AliasInfo(slotName, sourceLabel, slotType, peerSymbol, externalShared, resolvedSourceOp);
+                if (assignmentOp is not null &&
+                    slotSymbol is ILocalSymbol assignedLocal &&
+                    TryRegisterStraightLineCopyMutateWriteBack(assignmentOp, assignedLocal, value, aliasInfo, state))
+                {
+                    state.SetFresh(slotSymbol);
+                    return;
+                }
+
+                state.SetAliased(slotSymbol, aliasInfo);
             }
             else
             {
@@ -864,6 +894,695 @@ public sealed class Il2CppValueTypeMutationAnalyzer : DiagnosticAnalyzer
         };
     }
 
+    private static IOperation ResolveEffectiveSourceOperation(IOperation rawValueOp, FlowState state)
+    {
+        var unwrapped = UnwrapWrapperConversions(rawValueOp);
+        if (unwrapped is ILocalReferenceOperation localRef &&
+            state.TryGetAlias(localRef.Local, out var upstream) &&
+            upstream.SourceOperation is not null)
+        {
+            return upstream.SourceOperation;
+        }
+
+        return unwrapped;
+    }
+
+    private static bool TryRegisterStraightLineCopyMutateWriteBack(
+        IOperation originNode,
+        ILocalSymbol copyLocal,
+        IOperation sourceValueOp,
+        AliasInfo postWriteBackAlias,
+        FlowState state)
+    {
+        if (!TryLocateEnclosingBlockStatement(originNode, out var enclosingBlock, out var originStmtIndex, out var trailingOpsInOriginStmt))
+        {
+            return false;
+        }
+
+        var unwrappedSource = UnwrapWrapperConversions(sourceValueOp);
+        if (!IsSupportedWriteBackStorageSource(
+                unwrappedSource,
+                originNode,
+                copyLocal,
+                state,
+                out var dependencySymbols,
+                out var receiverSymbols,
+                out var usesThisReceiver))
+        {
+            return false;
+        }
+
+        var ownedInnerLabels = new HashSet<ILabelSymbol>(SymbolEqualityComparer.Default);
+        for (var t = 0; t < trailingOpsInOriginStmt.Count; t++)
+        {
+            if (!IsSafeIntermediateOperation(
+                    trailingOpsInOriginStmt[t],
+                    unwrappedSource,
+                    copyLocal,
+                    dependencySymbols,
+                    receiverSymbols,
+                    usesThisReceiver,
+                    ownedInnerLabels))
+            {
+                return false;
+            }
+        }
+
+        var statements = enclosingBlock.Operations;
+        for (var idx = originStmtIndex + 1; idx < statements.Length; idx++)
+        {
+            var stmt = statements[idx];
+            if (stmt is IExpressionStatementOperation { Operation: ISimpleAssignmentOperation candidateAssign } &&
+                UnwrapWrapperConversions(candidateAssign.Value) is ILocalReferenceOperation { Local: var rhsLocal } &&
+                SymbolEqualityComparer.Default.Equals(rhsLocal, copyLocal) &&
+                AreSameStorageTarget(unwrappedSource, UnwrapWrapperConversions(candidateAssign.Target)))
+            {
+                var declaringScope = FindLocalDeclaringScope(originNode, copyLocal);
+                state.RegisterPendingWriteBack(
+                    candidateAssign,
+                    copyLocal,
+                    postWriteBackAlias.AsPostWriteBackResidual(
+                        declaringScope,
+                        originNode.Syntax.SpanStart,
+                        candidateAssign.Syntax.Span.End));
+                return true;
+            }
+
+            if (!IsSafeIntermediateOperation(
+                    stmt,
+                    unwrappedSource,
+                    copyLocal,
+                    dependencySymbols,
+                    receiverSymbols,
+                    usesThisReceiver,
+                    ownedInnerLabels))
+            {
+                return false;
+            }
+        }
+
+        return false;
+    }
+
+    private static bool TryLocateEnclosingBlockStatement(
+        IOperation originNode,
+        out IBlockOperation enclosingBlock,
+        out int originStmtIndex,
+        out List<IOperation> trailingOpsInOriginStmt)
+    {
+        enclosingBlock = null!;
+        originStmtIndex = -1;
+        trailingOpsInOriginStmt = new List<IOperation>();
+
+        IOperation? blockChildStmt = null;
+        if (originNode is IVariableDeclaratorOperation declarator &&
+            declarator.Parent is IVariableDeclarationOperation varDecl &&
+            varDecl.Parent is IVariableDeclarationGroupOperation declGroup &&
+            declGroup.Parent is IBlockOperation declBlock)
+        {
+            enclosingBlock = declBlock;
+            blockChildStmt = declGroup;
+
+            var seenOrigin = false;
+            foreach (var groupDecl in declGroup.Declarations)
+            {
+                foreach (var item in groupDecl.Declarators)
+                {
+                    if (ReferenceEquals(item, declarator))
+                    {
+                        seenOrigin = true;
+                        continue;
+                    }
+
+                    if (seenOrigin)
+                    {
+                        trailingOpsInOriginStmt.Add(item);
+                    }
+                }
+            }
+        }
+        else if (originNode is ISimpleAssignmentOperation assignOp &&
+                 assignOp.Parent is IExpressionStatementOperation exprStmt &&
+                 exprStmt.Parent is IBlockOperation assignBlock)
+        {
+            enclosingBlock = assignBlock;
+            blockChildStmt = exprStmt;
+        }
+
+        if (blockChildStmt is null)
+        {
+            return false;
+        }
+
+        var ops = enclosingBlock.Operations;
+        for (var i = 0; i < ops.Length; i++)
+        {
+            if (ReferenceEquals(ops[i], blockChildStmt))
+            {
+                originStmtIndex = i;
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    private static bool IsSupportedWriteBackStorageSource(
+        IOperation unwrappedSource,
+        IOperation originNode,
+        ILocalSymbol copyLocal,
+        FlowState state,
+        out HashSet<ISymbol> dependencySymbols,
+        out HashSet<ISymbol> receiverSymbols,
+        out bool usesThisReceiver)
+    {
+        dependencySymbols = new HashSet<ISymbol>(SymbolEqualityComparer.Default);
+        receiverSymbols = new HashSet<ISymbol>(SymbolEqualityComparer.Default);
+        usesThisReceiver = false;
+
+        if (state.HasLiveAliasObservingStorage(unwrappedSource, originNode, copyLocal))
+        {
+            return false;
+        }
+
+        switch (unwrappedSource)
+        {
+            case IPropertyReferenceOperation propRef:
+            {
+                if (propRef.Property.GetMethod is null || propRef.Property.SetMethod is null)
+                {
+                    return false;
+                }
+
+                if (!IsPureRepeatableReceiver(propRef.Instance, dependencySymbols, receiverSymbols, out usesThisReceiver))
+                {
+                    return false;
+                }
+
+                foreach (var arg in propRef.Arguments)
+                {
+                    if (!IsPureRepeatableIndexExpression(arg.Value, dependencySymbols))
+                    {
+                        return false;
+                    }
+                }
+
+                return true;
+            }
+
+            case IArrayElementReferenceOperation arrRef:
+            {
+                if (!IsPureRepeatableReceiver(arrRef.ArrayReference, dependencySymbols, receiverSymbols, out usesThisReceiver))
+                {
+                    return false;
+                }
+
+                foreach (var idxOp in arrRef.Indices)
+                {
+                    if (!IsPureRepeatableIndexExpression(idxOp, dependencySymbols))
+                    {
+                        return false;
+                    }
+                }
+
+                return true;
+            }
+
+            case IFieldReferenceOperation fieldRef:
+            {
+                if (fieldRef.Field.IsReadOnly || fieldRef.Field.IsConst)
+                {
+                    return false;
+                }
+
+                return IsPureRepeatableReceiver(fieldRef.Instance, dependencySymbols, receiverSymbols, out usesThisReceiver);
+            }
+
+            default:
+                return false;
+        }
+    }
+
+    private static bool IsPureRepeatableReceiver(
+        IOperation? receiverOp,
+        HashSet<ISymbol> dependencySymbols,
+        HashSet<ISymbol>? receiverSymbols,
+        out bool usesThisReceiver)
+    {
+        usesThisReceiver = false;
+
+        if (receiverOp is null)
+        {
+            return true;
+        }
+
+        var unwrapped = UnwrapNonUserConversions(receiverOp);
+        switch (unwrapped)
+        {
+            case IInstanceReferenceOperation:
+                usesThisReceiver = true;
+                return true;
+
+            case ILocalReferenceOperation localRef:
+                dependencySymbols.Add(localRef.Local);
+                receiverSymbols?.Add(localRef.Local);
+                return true;
+
+            case IParameterReferenceOperation paramRef when paramRef.Parameter.RefKind != RefKind.Out:
+                dependencySymbols.Add(paramRef.Parameter);
+                receiverSymbols?.Add(paramRef.Parameter);
+                return true;
+
+            case IFieldReferenceOperation fieldRef:
+                if (!IsPureRepeatableReceiver(fieldRef.Instance, dependencySymbols, receiverSymbols, out var innerUsesThis))
+                {
+                    return false;
+                }
+
+                dependencySymbols.Add(fieldRef.Field);
+                receiverSymbols?.Add(fieldRef.Field);
+                usesThisReceiver = innerUsesThis;
+                return true;
+
+            default:
+                return false;
+        }
+    }
+
+    private static bool IsPureRepeatableIndexExpression(IOperation? indexOp, HashSet<ISymbol> dependencySymbols)
+    {
+        if (indexOp is null)
+        {
+            return false;
+        }
+
+        var unwrapped = UnwrapNonUserConversions(indexOp);
+        if (unwrapped.ConstantValue.HasValue)
+        {
+            return true;
+        }
+
+        if (unwrapped is IInstanceReferenceOperation)
+        {
+            return false;
+        }
+
+        return IsPureRepeatableReceiver(unwrapped, dependencySymbols, receiverSymbols: null, out _);
+    }
+
+    private static IOperation UnwrapNonUserConversions(IOperation operation)
+    {
+        var current = operation;
+        while (current is IConversionOperation conv && !conv.Conversion.IsUserDefined)
+        {
+            current = conv.Operand;
+        }
+
+        return current;
+    }
+
+    private static bool AreSameStorageTarget(IOperation left, IOperation right)
+    {
+        var a = UnwrapNonUserConversions(UnwrapWrapperConversions(left));
+        var b = UnwrapNonUserConversions(UnwrapWrapperConversions(right));
+
+        switch (a)
+        {
+            case IPropertyReferenceOperation propA when b is IPropertyReferenceOperation propB:
+            {
+                if (!SymbolEqualityComparer.Default.Equals(propA.Property, propB.Property) ||
+                    propA.Arguments.Length != propB.Arguments.Length ||
+                    !AreSamePureExpression(propA.Instance, propB.Instance))
+                {
+                    return false;
+                }
+
+                for (var i = 0; i < propA.Arguments.Length; i++)
+                {
+                    if (!AreSamePureExpression(propA.Arguments[i].Value, propB.Arguments[i].Value))
+                    {
+                        return false;
+                    }
+                }
+
+                return true;
+            }
+
+            case IArrayElementReferenceOperation arrA when b is IArrayElementReferenceOperation arrB:
+            {
+                if (arrA.Indices.Length != arrB.Indices.Length ||
+                    !AreSamePureExpression(arrA.ArrayReference, arrB.ArrayReference))
+                {
+                    return false;
+                }
+
+                for (var i = 0; i < arrA.Indices.Length; i++)
+                {
+                    if (!AreSamePureExpression(arrA.Indices[i], arrB.Indices[i]))
+                    {
+                        return false;
+                    }
+                }
+
+                return true;
+            }
+
+            case IFieldReferenceOperation fieldA when b is IFieldReferenceOperation fieldB:
+                return SymbolEqualityComparer.Default.Equals(fieldA.Field, fieldB.Field) &&
+                       AreSamePureExpression(fieldA.Instance, fieldB.Instance);
+
+            case ILocalReferenceOperation localA when b is ILocalReferenceOperation localB:
+                return SymbolEqualityComparer.Default.Equals(localA.Local, localB.Local);
+
+            case IParameterReferenceOperation paramA when b is IParameterReferenceOperation paramB:
+                return SymbolEqualityComparer.Default.Equals(paramA.Parameter, paramB.Parameter);
+
+            default:
+                return false;
+        }
+    }
+
+    private static bool AreSamePureExpression(IOperation? left, IOperation? right)
+    {
+        if (left is null && right is null)
+        {
+            return true;
+        }
+
+        if (left is null || right is null)
+        {
+            return false;
+        }
+
+        var a = UnwrapNonUserConversions(left);
+        var b = UnwrapNonUserConversions(right);
+
+        if (a.ConstantValue.HasValue && b.ConstantValue.HasValue)
+        {
+            return Equals(a.ConstantValue.Value, b.ConstantValue.Value);
+        }
+
+        return (a, b) switch
+        {
+            (IInstanceReferenceOperation instA, IInstanceReferenceOperation instB) =>
+                instA.ReferenceKind == instB.ReferenceKind,
+            (ILocalReferenceOperation locA, ILocalReferenceOperation locB) =>
+                SymbolEqualityComparer.Default.Equals(locA.Local, locB.Local),
+            (IParameterReferenceOperation parA, IParameterReferenceOperation parB) =>
+                SymbolEqualityComparer.Default.Equals(parA.Parameter, parB.Parameter),
+            (IFieldReferenceOperation fldA, IFieldReferenceOperation fldB) =>
+                SymbolEqualityComparer.Default.Equals(fldA.Field, fldB.Field) &&
+                AreSamePureExpression(fldA.Instance, fldB.Instance),
+            _ => false,
+        };
+    }
+
+    private static bool IsSafeIntermediateOperation(
+        IOperation operation,
+        IOperation unwrappedSource,
+        ILocalSymbol copyLocal,
+        HashSet<ISymbol> dependencySymbols,
+        HashSet<ISymbol> receiverSymbols,
+        bool usesThisReceiver,
+        HashSet<ILabelSymbol> ownedInnerLabels)
+    {
+        if (operation is IAnonymousFunctionOperation or ILocalFunctionOperation)
+        {
+            return !ClosureTouchesProtectedState(operation, unwrappedSource, copyLocal, dependencySymbols, usesThisReceiver);
+        }
+
+        if (operation is IReturnOperation or IThrowOperation)
+        {
+            return false;
+        }
+
+        if (operation is IBranchOperation branchOp)
+        {
+            if (branchOp.Target is null || !ownedInnerLabels.Contains(branchOp.Target))
+            {
+                return false;
+            }
+        }
+
+        if (operation is ILabeledOperation labeledOp && !ownedInnerLabels.Contains(labeledOp.Label))
+        {
+            return false;
+        }
+
+        if (ConflictsWithSourceStorage(operation, unwrappedSource))
+        {
+            return false;
+        }
+
+        if (ModifiesProtectedSymbol(operation, copyLocal, dependencySymbols))
+        {
+            return false;
+        }
+
+        if (EscapesReceiverBeforeWriteBack(operation, receiverSymbols, usesThisReceiver))
+        {
+            return false;
+        }
+
+        if (operation is ILocalReferenceOperation localRef &&
+            SymbolEqualityComparer.Default.Equals(localRef.Local, copyLocal) &&
+            !IsNonEscapingMemberAccessOnCopy(operation))
+        {
+            return false;
+        }
+
+        List<ILabelSymbol>? addedLabels = null;
+        if (operation is ILoopOperation loopOp)
+        {
+            if (loopOp is IForEachLoopOperation { LoopControlVariable: IVariableDeclaratorOperation { Symbol: var feSym } } &&
+                (SymbolEqualityComparer.Default.Equals(feSym, copyLocal) || dependencySymbols.Contains(feSym)))
+            {
+                return false;
+            }
+
+            if (loopOp.ExitLabel is not null && ownedInnerLabels.Add(loopOp.ExitLabel))
+            {
+                addedLabels ??= new List<ILabelSymbol>(2);
+                addedLabels.Add(loopOp.ExitLabel);
+            }
+
+            if (loopOp.ContinueLabel is not null && ownedInnerLabels.Add(loopOp.ContinueLabel))
+            {
+                addedLabels ??= new List<ILabelSymbol>(2);
+                addedLabels.Add(loopOp.ContinueLabel);
+            }
+        }
+        else if (operation is ISwitchOperation switchOp &&
+                 switchOp.ExitLabel is not null &&
+                 ownedInnerLabels.Add(switchOp.ExitLabel))
+        {
+            addedLabels = new List<ILabelSymbol>(1) { switchOp.ExitLabel };
+        }
+
+        try
+        {
+            foreach (var child in operation.ChildOperations)
+            {
+                if (!IsSafeIntermediateOperation(
+                        child,
+                        unwrappedSource,
+                        copyLocal,
+                        dependencySymbols,
+                        receiverSymbols,
+                        usesThisReceiver,
+                        ownedInnerLabels))
+                {
+                    return false;
+                }
+            }
+
+            return true;
+        }
+        finally
+        {
+            if (addedLabels is not null)
+            {
+                for (var i = 0; i < addedLabels.Count; i++)
+                {
+                    ownedInnerLabels.Remove(addedLabels[i]);
+                }
+            }
+        }
+    }
+
+    private static bool ClosureTouchesProtectedState(
+        IOperation closureOp,
+        IOperation unwrappedSource,
+        ILocalSymbol copyLocal,
+        HashSet<ISymbol> dependencySymbols,
+        bool usesThisReceiver)
+    {
+        foreach (var child in closureOp.ChildOperations)
+        {
+            if (usesThisReceiver && child is IInstanceReferenceOperation)
+            {
+                return true;
+            }
+
+            if (ConflictsWithSourceStorage(child, unwrappedSource))
+            {
+                return true;
+            }
+
+            if (TryExtractDirectSymbol(child, out var sym) &&
+                (SymbolEqualityComparer.Default.Equals(sym, copyLocal) || dependencySymbols.Contains(sym)))
+            {
+                return true;
+            }
+
+            if (ClosureTouchesProtectedState(child, unwrappedSource, copyLocal, dependencySymbols, usesThisReceiver))
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    private static bool ConflictsWithSourceStorage(IOperation candidate, IOperation unwrappedSource)
+    {
+        if (AreSameStorageTarget(unwrappedSource, candidate))
+        {
+            return true;
+        }
+
+        switch (unwrappedSource)
+        {
+            case IPropertyReferenceOperation srcProp when candidate is IPropertyReferenceOperation candProp:
+                return SymbolEqualityComparer.Default.Equals(srcProp.Property, candProp.Property);
+
+            case IFieldReferenceOperation srcField when candidate is IFieldReferenceOperation candField:
+                return SymbolEqualityComparer.Default.Equals(srcField.Field, candField.Field);
+
+            case IArrayElementReferenceOperation srcArr when candidate is IArrayElementReferenceOperation candArr:
+                return AreSamePureExpression(srcArr.ArrayReference, candArr.ArrayReference);
+
+            default:
+                return false;
+        }
+    }
+
+    private static bool ModifiesProtectedSymbol(
+        IOperation operation,
+        ILocalSymbol copyLocal,
+        HashSet<ISymbol> dependencySymbols)
+    {
+        ISymbol? modified = null;
+        switch (operation)
+        {
+            case ISimpleAssignmentOperation simple when TryExtractDirectSymbol(simple.Target, out var s):
+                modified = s;
+                break;
+            case ICompoundAssignmentOperation comp when TryExtractDirectSymbol(comp.Target, out var s):
+                modified = s;
+                break;
+            case ICoalesceAssignmentOperation coal when TryExtractDirectSymbol(coal.Target, out var s):
+                modified = s;
+                break;
+            case IIncrementOrDecrementOperation inc when TryExtractDirectSymbol(inc.Target, out var s):
+                modified = s;
+                break;
+            case IArgumentOperation arg when arg.Parameter?.RefKind is RefKind.Ref or RefKind.Out &&
+                                             TryExtractDirectSymbol(arg.Value, out var s):
+                modified = s;
+                break;
+        }
+
+        return modified is not null &&
+               (SymbolEqualityComparer.Default.Equals(modified, copyLocal) || dependencySymbols.Contains(modified));
+    }
+
+    private static bool EscapesReceiverBeforeWriteBack(
+        IOperation operation,
+        HashSet<ISymbol> receiverSymbols,
+        bool usesThisReceiver)
+    {
+        if (operation is not IInvocationOperation inv)
+        {
+            return false;
+        }
+
+        if (usesThisReceiver)
+        {
+            if (inv.Instance is IInstanceReferenceOperation &&
+                inv.TargetMethod.MethodKind != MethodKind.PropertyGet)
+            {
+                return true;
+            }
+
+            foreach (var arg in inv.Arguments)
+            {
+                if (UnwrapNonUserConversions(arg.Value) is IInstanceReferenceOperation)
+                {
+                    return true;
+                }
+            }
+        }
+
+        if (receiverSymbols.Count > 0)
+        {
+            if (inv.Instance is not null &&
+                inv.TargetMethod.MethodKind != MethodKind.PropertyGet &&
+                TryExtractDirectSymbol(inv.Instance, out var instSym) &&
+                receiverSymbols.Contains(instSym))
+            {
+                return true;
+            }
+
+            foreach (var arg in inv.Arguments)
+            {
+                if (TryExtractDirectSymbol(arg.Value, out var argSym) &&
+                    receiverSymbols.Contains(argSym))
+                {
+                    return true;
+                }
+            }
+        }
+
+        return false;
+    }
+
+    private static bool IsNonEscapingMemberAccessOnCopy(IOperation localRefOperation)
+    {
+        var child = localRefOperation;
+        var parent = child.Parent;
+        while (parent is IConversionOperation)
+        {
+            child = parent;
+            parent = parent.Parent;
+        }
+
+        return (parent is IPropertyReferenceOperation propParent && ReferenceEquals(propParent.Instance, child)) ||
+               (parent is IFieldReferenceOperation fieldParent && ReferenceEquals(fieldParent.Instance, child)) ||
+               (parent is IInvocationOperation { TargetMethod.MethodKind: MethodKind.PropertyGet or MethodKind.PropertySet } invParent &&
+                ReferenceEquals(invParent.Instance, child));
+    }
+
+    private static bool TryExtractDirectSymbol(IOperation operation, out ISymbol symbol)
+    {
+        var unwrapped = UnwrapNonUserConversions(UnwrapWrapperConversions(operation));
+        switch (unwrapped)
+        {
+            case ILocalReferenceOperation localRef:
+                symbol = localRef.Local;
+                return true;
+            case IParameterReferenceOperation paramRef:
+                symbol = paramRef.Parameter;
+                return true;
+            case IFieldReferenceOperation fieldRef:
+                symbol = fieldRef.Field;
+                return true;
+            default:
+                symbol = null!;
+                return false;
+        }
+    }
+
     private static bool EndsWithDefiniteJump(IOperation? operation)
     {
         return operation switch
@@ -910,6 +1629,177 @@ public sealed class Il2CppValueTypeMutationAnalyzer : DiagnosticAnalyzer
         return false;
     }
 
+    private static IOperation FindLocalDeclaringScope(IOperation contextOperation, ILocalSymbol targetLocal)
+    {
+        var root = contextOperation;
+        while (root.Parent is not null)
+        {
+            root = root.Parent;
+        }
+
+        return TryFindDeclaratorScope(root, targetLocal, out var scope) ? scope : root;
+    }
+
+    private static bool TryFindDeclaratorScope(
+        IOperation current,
+        ILocalSymbol targetLocal,
+        out IOperation declaringScope)
+    {
+        var matchesDeclarator =
+            (current is IVariableDeclaratorOperation varDecl &&
+             SymbolEqualityComparer.Default.Equals(varDecl.Symbol, targetLocal)) ||
+            (current is IDeclarationPatternOperation patDecl &&
+             SymbolEqualityComparer.Default.Equals(patDecl.DeclaredSymbol, targetLocal));
+
+        if (matchesDeclarator)
+        {
+            for (var anc = current.Parent; anc is not null; anc = anc.Parent)
+            {
+                if (anc is IBlockOperation or ISwitchCaseOperation)
+                {
+                    declaringScope = anc;
+                    return true;
+                }
+            }
+        }
+
+        foreach (var child in current.ChildOperations)
+        {
+            if (TryFindDeclaratorScope(child, targetLocal, out declaringScope))
+            {
+                return true;
+            }
+        }
+
+        declaringScope = null!;
+        return false;
+    }
+
+    private static bool IsOperationAncestorOf(IOperation ancestor, IOperation descendant)
+    {
+        for (var cur = descendant.Parent; cur is not null; cur = cur.Parent)
+        {
+            if (ReferenceEquals(cur, ancestor))
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    private static ILoopOperation? FindOutermostEnclosingLoopWithinScope(IOperation declaringScope, IOperation descendant)
+    {
+        ILoopOperation? outermost = null;
+        for (var cur = descendant.Parent; cur is not null && !ReferenceEquals(cur, declaringScope); cur = cur.Parent)
+        {
+            if (cur is ILoopOperation loopOp)
+            {
+                outermost = loopOp;
+            }
+        }
+
+        return outermost;
+    }
+
+    private static bool IsLocalReadReference(ILocalReferenceOperation localRef)
+    {
+        if (localRef.Parent is ISimpleAssignmentOperation simpleAssign &&
+            ReferenceEquals(simpleAssign.Target, localRef))
+        {
+            return false;
+        }
+
+        return true;
+    }
+
+    private static bool IsLocalReferencedInSubtreeAfter(
+        IOperation subtree,
+        int minSpanStart,
+        ILocalSymbol targetLocal)
+    {
+        var stoppedByRedeclaration = false;
+        return ScanSubtreeForReadAfter(subtree, minSpanStart, targetLocal, ref stoppedByRedeclaration);
+    }
+
+    private static bool ScanSubtreeForReadAfter(
+        IOperation subtree,
+        int minSpanStart,
+        ILocalSymbol targetLocal,
+        ref bool stoppedByRedeclaration)
+    {
+        if (stoppedByRedeclaration || subtree.Syntax.Span.End < minSpanStart)
+        {
+            return false;
+        }
+
+        if (subtree.Syntax.SpanStart >= minSpanStart)
+        {
+            if (subtree is IVariableDeclaratorOperation redecl &&
+                SymbolEqualityComparer.Default.Equals(redecl.Symbol, targetLocal))
+            {
+                if (redecl.Initializer is not null &&
+                    ScanSubtreeForReadAfter(redecl.Initializer, minSpanStart, targetLocal, ref stoppedByRedeclaration))
+                {
+                    return true;
+                }
+
+                stoppedByRedeclaration = true;
+                return false;
+            }
+
+            if (subtree is ILocalReferenceOperation localRef &&
+                SymbolEqualityComparer.Default.Equals(localRef.Local, targetLocal) &&
+                IsLocalReadReference(localRef))
+            {
+                return true;
+            }
+        }
+
+        foreach (var child in subtree.ChildOperations)
+        {
+            if (ScanSubtreeForReadAfter(child, minSpanStart, targetLocal, ref stoppedByRedeclaration))
+            {
+                return true;
+            }
+
+            if (stoppedByRedeclaration)
+            {
+                return false;
+            }
+        }
+
+        return false;
+    }
+
+    private static bool IsLocalReadOutsideSpan(
+        IOperation subtree,
+        int excludedSpanStart,
+        int excludedSpanEnd,
+        ILocalSymbol targetLocal)
+    {
+        if (subtree is ILocalReferenceOperation localRef &&
+            SymbolEqualityComparer.Default.Equals(localRef.Local, targetLocal) &&
+            IsLocalReadReference(localRef))
+        {
+            var pos = localRef.Syntax.SpanStart;
+            if (pos < excludedSpanStart || pos >= excludedSpanEnd)
+            {
+                return true;
+            }
+        }
+
+        foreach (var child in subtree.ChildOperations)
+        {
+            if (IsLocalReadOutsideSpan(child, excludedSpanStart, excludedSpanEnd, targetLocal))
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
     private sealed class AliasInfo
     {
         public AliasInfo(
@@ -917,13 +1807,23 @@ public sealed class Il2CppValueTypeMutationAnalyzer : DiagnosticAnalyzer
             string sourceLabel,
             ITypeSymbol wrapperType,
             ISymbol? peerSymbol,
-            bool externalOrSharedOrigin)
+            bool externalOrSharedOrigin,
+            IOperation? sourceOperation = null,
+            bool isPostWriteBackResidual = false,
+            IOperation? declaringScope = null,
+            int residualCycleStart = -1,
+            int residualCycleEnd = -1)
         {
             CopyName = copyName;
             SourceLabel = sourceLabel;
             WrapperType = wrapperType;
             PeerSymbol = peerSymbol;
             ExternalOrSharedOrigin = externalOrSharedOrigin;
+            SourceOperation = sourceOperation;
+            IsPostWriteBackResidual = isPostWriteBackResidual;
+            DeclaringScope = declaringScope;
+            ResidualCycleStart = residualCycleStart;
+            ResidualCycleEnd = residualCycleEnd;
         }
 
         public string CopyName { get; }
@@ -931,9 +1831,37 @@ public sealed class Il2CppValueTypeMutationAnalyzer : DiagnosticAnalyzer
         public ITypeSymbol WrapperType { get; }
         public ISymbol? PeerSymbol { get; }
         public bool ExternalOrSharedOrigin { get; }
+        public IOperation? SourceOperation { get; }
+        public bool IsPostWriteBackResidual { get; }
+        public IOperation? DeclaringScope { get; }
+        public int ResidualCycleStart { get; }
+        public int ResidualCycleEnd { get; }
 
         public AliasInfo WithoutPeer() =>
-            new(CopyName, SourceLabel, WrapperType, peerSymbol: null, ExternalOrSharedOrigin);
+            new(
+                CopyName,
+                SourceLabel,
+                WrapperType,
+                peerSymbol: null,
+                ExternalOrSharedOrigin,
+                SourceOperation,
+                IsPostWriteBackResidual,
+                DeclaringScope,
+                ResidualCycleStart,
+                ResidualCycleEnd);
+
+        public AliasInfo AsPostWriteBackResidual(IOperation declaringScope, int cycleStart, int cycleEnd) =>
+            new(
+                CopyName,
+                SourceLabel,
+                WrapperType,
+                PeerSymbol,
+                ExternalOrSharedOrigin,
+                SourceOperation,
+                isPostWriteBackResidual: true,
+                declaringScope: declaringScope,
+                residualCycleStart: cycleStart,
+                residualCycleEnd: cycleEnd);
     }
 
     private sealed class FlowState
@@ -941,6 +1869,48 @@ public sealed class Il2CppValueTypeMutationAnalyzer : DiagnosticAnalyzer
         private readonly Dictionary<ISymbol, AliasInfo> _aliases = new(SymbolEqualityComparer.Default);
         private readonly HashSet<ISymbol> _ownedFresh = new(SymbolEqualityComparer.Default);
         private readonly HashSet<ISymbol> _lazyBuffers = new(SymbolEqualityComparer.Default);
+        private readonly Dictionary<IOperation, PendingWriteBackEntry> _pendingWriteBacks = new();
+
+        public void RegisterPendingWriteBack(IOperation assignmentOp, ISymbol copySlot, AliasInfo postWriteBackAlias)
+        {
+            _pendingWriteBacks[assignmentOp] = new PendingWriteBackEntry(copySlot, postWriteBackAlias);
+        }
+
+        public bool TryConsumePendingWriteBack(IOperation assignmentOp, out ISymbol copySlot, out AliasInfo postWriteBackAlias)
+        {
+            if (_pendingWriteBacks.TryGetValue(assignmentOp, out var entry))
+            {
+                _pendingWriteBacks.Remove(assignmentOp);
+                copySlot = entry.CopySlot;
+                postWriteBackAlias = entry.PostWriteBackAlias;
+                return true;
+            }
+
+            copySlot = null!;
+            postWriteBackAlias = null!;
+            return false;
+        }
+
+        public void DetachPendingWriteBacksFor(ISymbol slot)
+        {
+            List<IOperation>? toRemove = null;
+            foreach (var kvp in _pendingWriteBacks)
+            {
+                if (SymbolEqualityComparer.Default.Equals(kvp.Value.CopySlot, slot))
+                {
+                    toRemove ??= new List<IOperation>();
+                    toRemove.Add(kvp.Key);
+                }
+            }
+
+            if (toRemove is not null)
+            {
+                for (var i = 0; i < toRemove.Count; i++)
+                {
+                    _pendingWriteBacks.Remove(toRemove[i]);
+                }
+            }
+        }
 
         public void MarkLazyAllocatedBuffer(ISymbol slot)
         {
@@ -1027,6 +1997,71 @@ public sealed class Il2CppValueTypeMutationAnalyzer : DiagnosticAnalyzer
         public bool TryGetAlias(ISymbol slot, out AliasInfo info) =>
             _aliases.TryGetValue(slot, out info!);
 
+        public bool HasLiveAliasObservingStorage(
+            IOperation unwrappedSource,
+            IOperation originNode,
+            ILocalSymbol copyLocal)
+        {
+            if (unwrappedSource is IFieldReferenceOperation fieldRef &&
+                IsThisOrStaticFieldReference(fieldRef) &&
+                _aliases.ContainsKey(fieldRef.Field))
+            {
+                return true;
+            }
+
+            var originEnd = originNode.Syntax.Span.End;
+            foreach (var kvp in _aliases)
+            {
+                var aliasSlot = kvp.Key;
+                if (SymbolEqualityComparer.Default.Equals(aliasSlot, copyLocal))
+                {
+                    continue;
+                }
+
+                var aliasInfo = kvp.Value;
+                var observesSameStorage =
+                    (unwrappedSource is IFieldReferenceOperation fRef &&
+                     IsThisOrStaticFieldReference(fRef) &&
+                     aliasInfo.PeerSymbol is not null &&
+                     SymbolEqualityComparer.Default.Equals(aliasInfo.PeerSymbol, fRef.Field)) ||
+                    (aliasInfo.SourceOperation is not null &&
+                     ConflictsWithSourceStorage(aliasInfo.SourceOperation, unwrappedSource));
+
+                if (!observesSameStorage)
+                {
+                    continue;
+                }
+
+                if (!aliasInfo.IsPostWriteBackResidual)
+                {
+                    return true;
+                }
+
+                if (aliasSlot is not ILocalSymbol residualLocal || aliasInfo.DeclaringScope is null)
+                {
+                    return true;
+                }
+
+                if (!IsOperationAncestorOf(aliasInfo.DeclaringScope, originNode))
+                {
+                    continue;
+                }
+
+                if (IsLocalReferencedInSubtreeAfter(aliasInfo.DeclaringScope, originEnd, residualLocal))
+                {
+                    return true;
+                }
+
+                if (FindOutermostEnclosingLoopWithinScope(aliasInfo.DeclaringScope, originNode) is { } outerLoop &&
+                    IsLocalReadOutsideSpan(outerLoop, aliasInfo.ResidualCycleStart, aliasInfo.ResidualCycleEnd, residualLocal))
+                {
+                    return true;
+                }
+            }
+
+            return false;
+        }
+
         public bool TryFindPeerReferencing(ISymbol mutatedPeer, out ISymbol copySymbol, out AliasInfo info)
         {
             foreach (var kvp in _aliases)
@@ -1063,6 +2098,11 @@ public sealed class Il2CppValueTypeMutationAnalyzer : DiagnosticAnalyzer
                 copy._lazyBuffers.Add(sym);
             }
 
+            foreach (var kvp in _pendingWriteBacks)
+            {
+                copy._pendingWriteBacks[kvp.Key] = kvp.Value;
+            }
+
             return copy;
         }
 
@@ -1075,6 +2115,14 @@ public sealed class Il2CppValueTypeMutationAnalyzer : DiagnosticAnalyzer
                     _aliases[kvp.Key] = kvp.Value;
                 }
                 _ownedFresh.Remove(kvp.Key);
+            }
+
+            foreach (var kvp in other._pendingWriteBacks)
+            {
+                if (!_pendingWriteBacks.ContainsKey(kvp.Key))
+                {
+                    _pendingWriteBacks[kvp.Key] = kvp.Value;
+                }
             }
 
             _ownedFresh.IntersectWith(other._ownedFresh);
@@ -1104,6 +2152,24 @@ public sealed class Il2CppValueTypeMutationAnalyzer : DiagnosticAnalyzer
             {
                 _lazyBuffers.Add(sym);
             }
+
+            _pendingWriteBacks.Clear();
+            foreach (var kvp in other._pendingWriteBacks)
+            {
+                _pendingWriteBacks[kvp.Key] = kvp.Value;
+            }
         }
+    }
+
+    private readonly struct PendingWriteBackEntry
+    {
+        public PendingWriteBackEntry(ISymbol copySlot, AliasInfo postWriteBackAlias)
+        {
+            CopySlot = copySlot;
+            PostWriteBackAlias = postWriteBackAlias;
+        }
+
+        public ISymbol CopySlot { get; }
+        public AliasInfo PostWriteBackAlias { get; }
     }
 }

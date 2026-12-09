@@ -1,0 +1,135 @@
+{
+  "schemaVersion": 1,
+  "capturedAtUtc": "2026-12-09T18:16:37Z",
+  "description": "Pinned SPT 5.0 upstream versions, repository HEADs, and Il2CppInterop rule-surface hashes for tools/refresh-upstream.ps1.",
+  "nuget": {
+    "serviceIndexUrl": "https://nuget.sp-tushonka.com/v3/index.json",
+    "packages": [
+      {
+        "id": "SPTushonka.Modules",
+        "versionFilterRegex": "^5\\.",
+        "latestVersion": "5.0.0-pre.202612011746",
+        "localRelativePath": "BepInEx/plugins/sptushonka/SPTushonka.Common.dll",
+        "localCompareMode": "gitCommit",
+        "linkedGitHubRepo": "SP-Tushonka/modules",
+        "impact": "Local SPT 5.0 install & Tier-1 modules"
+      },
+      {
+        "id": "EscapeFromTushonka.GameLibs",
+        "versionFilterRegex": "^1\\.",
+        "latestVersion": "1.3.5.1-48982.2",
+        "localRelativePath": "EscapeFromTarkov.exe",
+        "localCompareMode": "eftBuildPrefix",
+        "linkedGitHubRepo": null,
+        "impact": "Local SPT 5.0 install & EFT API baseline"
+      },
+      {
+        "id": "Il2CppInterop.Runtime",
+        "versionFilterRegex": "^1\\.",
+        "latestVersion": "1.6.18",
+        "localRelativePath": "BepInEx/core/Il2CppInterop.Runtime.dll",
+        "localCompareMode": "nugetAndGitCommit",
+        "linkedGitHubRepo": "SP-Tushonka/Il2CppInterop",
+        "impact": "Doctor rules & local SPT 5.0 install"
+      },
+      {
+        "id": "BepInEx.Unity.IL2CPP",
+        "versionFilterRegex": "^6\\.",
+        "latestVersion": "6.0.0-be.75",
+        "localRelativePath": "BepInEx/core/BepInEx.Unity.IL2CPP.dll",
+        "localCompareMode": "nugetAndGitCommit",
+        "linkedGitHubRepo": "SP-Tushonka/BepInXDX",
+        "impact": "Local SPT 5.0 install & plugin host checks"
+      },
+      {
+        "id": "UnityEngine.Modules.IL2CPP",
+        "versionFilterRegex": "^6000\\.",
+        "latestVersion": "6000.5.48982.2",
+        "localRelativePath": null,
+        "localCompareMode": "none",
+        "linkedGitHubRepo": null,
+        "impact": "Unity 6 runtime & API baseline"
+      }
+    ]
+  },
+  "github": {
+    "repos": [
+      {
+        "repo": "SP-Tushonka/Il2CppInterop",
+        "branch": "master",
+        "headSha": "b5e60938b5265cf7fcfd6ecba9db20f80e9fcb3d",
+        "commitDateUtc": "2026-12-09T17:24:32Z",
+        "commitSubject": "Bump the version to 1.6.18",
+        "impact": "Doctor rules & local SPT 5.0 install"
+      },
+      {
+        "repo": "SP-Tushonka/modules",
+        "branch": "5.0x-dev",
+        "headSha": "90f21f0089fecd99ca0b04ba6870eba91e98f7d5",
+        "commitDateUtc": "2026-12-09T09:02:41Z",
+        "commitSubject": "Reference BepInEx and game libraries from NuGet",
+        "corpusEntryId": "spt-modules-50",
+        "impact": "Tier-1 zero-FP corpus & local SPT 5.0 install"
+      },
+      {
+        "repo": "SP-Tushonka/BepInXDX",
+        "branch": "master",
+        "headSha": "cc81c07377edfb5faaff3a2ca2147cffee157f5a",
+        "commitDateUtc": "2026-12-09T17:29:52Z",
+        "commitSubject": "Ship .NET 10.0.16",
+        "impact": "Local SPT 5.0 install & plugin host checks"
+      }
+    ]
+  },
+  "il2cppInteropSurfaces": {
+    "repo": "SP-Tushonka/Il2CppInterop",
+    "branch": "master",
+    "sptAdditionsPath": "Documentation/SPT-Additions.md",
+    "sptAdditionsBlobSha": "c4e164829c5c912360887332b8936c4c000dbf07",
+    "passesDirectoryPrefix": "Il2CppInterop.Generator/Passes/",
+    "passesCount": 40,
+    "passesAggregateSha256": "d4dfbc451cf5d9a2f76c9d845c6b210cfc5abfa5ce52431235e19890744690cd",
+    "passes": {
+      "Pass05CreateRenameGroups.cs": "e48edbc3dd39da736ea85b631d2a9befdaa562e3",
+      "Pass10CreateTypedefs.cs": "84e8ecfa02c9aa2f65d680c4a9d114c41b6fe85c",
+      "Pass11ComputeTypeSpecifics.cs": "b50cd2e89c2f3311e86eb84c79719be12afb4e89",
+      "Pass12FillTypedefs.cs": "de6a28a7d76d8b2ea90b896aad7ddae68d531467",
+      "Pass13FillGenericConstraints.cs": "541dc089acbca7aec88c8a580b9f51f392c5c1da",
+      "Pass15GenerateMemberContexts.cs": "49fcb6ff7a550004b4b7dc1d28c78a42eda462a5",
+      "Pass16ScanMethodRefs.cs": "578ebe3bd6a4dd7cc8233ff1fca022ca42025adf",
+      "Pass18FinalizeMethodContexts.cs": "319ba1d145bc491606362a27fbc551fcffdbb37e",
+      "Pass19CopyMethodParameters.cs": "6fe8eb1c6f206b602a4246d848493444e38baef7",
+      "Pass20GenerateStaticConstructors.cs": "e517a01d8f8d9ac7bbd0f530ee11ff3be7b4fd85",
+      "Pass21GenerateValueTypeFields.cs": "c17c9ab99111be5536dffbeb385f9bbfad83a98d",
+      "Pass22GenerateEnums.cs": "7e5539fe7bc1b67fa107732729c66858408f94bc",
+      "Pass23GeneratePointerConstructors.cs": "c1e2a82d7fc3f1e86fbbc91609f290e4132cee94",
+      "Pass24GenerateInterfaceProxies.cs": "0636b1e8f163264f96cd6985a961b4b68f2c0f10",
+      "Pass25GenerateNonBlittableValueTypeDefaultCtors.cs": "ebf42b77306997aa39a9294f341b6b7dc7e09754",
+      "Pass30GenerateGenericMethodStoreConstructors.cs": "f0247d4321fb75ea9596b641ba31cbdac599af40",
+      "Pass40GenerateFieldAccessors.cs": "b100ebc0cc0d9e2617abe38b36f3471958d7b7b6",
+      "Pass50GenerateMethods.cs": "1424fb0e894b36ccd4fd1b3e68c1e05bdd3c081a",
+      "Pass60AddImplicitConversions.cs": "79edf5c3ed044ceb352c95447f659116f4e9ea14",
+      "Pass61ImplementAwaiters.cs": "95477baa862e001f2d371bb6c50cfbc8f0522652",
+      "Pass70GenerateProperties.cs": "e80e7911b2a785b174885d6c38f6f9cf595ca0dd",
+      "Pass79UnstripTypes.cs": "b0e8b1f6ea79289eeb4a4d3d1669ebd1896f0dd2",
+      "Pass80UnstripFields.cs": "0eaec4ec82909c9896a3afdcf99d5f9d61a6a189",
+      "Pass80UnstripMethods.cs": "ae769299d1a98d12b75fd775b9719e4a10ea7311",
+      "Pass81FillUnstrippedMethodBodies.cs": "9038331c48faee79b01e31c75af03b5621a7f92f",
+      "Pass89GenerateForwarders.cs": "70b77aeeaceeb3d797bab29dceff426e9d5db9fe",
+      "Pass89GenerateMethodXrefCache.cs": "4ee5a9ab96c673209ccf57862adb7397ace7341b",
+      "Pass90WriteToDisk.cs": "8bb6ea15780df3633aef95e44eda30ce461dc744",
+      "Pass91GenerateMethodPointerMap.cs": "7d50159178c14ccff65505802bce978372f163aa",
+      "SPT/PassSptArgumentExtensions.cs": "9a445ec6ba1c868030d984731c547dec7410c6f1",
+      "SPT/PassSptBoxingConversions.cs": "8c811c9a3560f00a6652fd4abead1b78a83b69f4",
+      "SPT/PassSptBridgeSystemInterfaces.cs": "e6b1be4fcc16d22f0bcb349d9d78c2f5103f05a0",
+      "SPT/PassSptEvents.cs": "0d399619fe2c978696e4705c0969920c2f8492ef",
+      "SPT/PassSptGenericArgumentRegistration.cs": "a0c4d629f6e6cdbb745583c54f3535dcbe78ab6e",
+      "SPT/PassSptInlineMarks.cs": "b2b64e7deacc3ff7c363735b0b03aaf36ef0a02a",
+      "SPT/PassSptIntConstructors.cs": "7ca59ac0245b4b751f8d1ce91553ef3d8f782d70",
+      "SPT/PassSptMirrorAttributes.cs": "9d308760fa235ae3dfdbb0a175b3f36bc9c23dd3",
+      "SPT/PassSptNullableHelpers.cs": "22936195aa5f3f139bc0f1f299f48822cb603998",
+      "SPT/PassSptUnsealClasses.cs": "ec647d011a7acf02dd1418f0887397c5d290bcb2",
+      "SPT/PassSptValueTypeHelpers.cs": "bc390bb7aba7e20f0b01975e5b57526c1fb6a35e"
+    }
+  }
+}

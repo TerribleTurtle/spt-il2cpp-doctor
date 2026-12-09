@@ -4,6 +4,8 @@ namespace SptIl2CppDoctor.Analyzers;
 
 internal static class DiagnosticDescriptors
 {
+    private const string RulesDocBaseUri = "https://github.com/TerribleTurtle/spt-il2cpp-doctor/blob/main/docs/RULES.md";
+
     public static readonly DiagnosticDescriptor Sptil001BaseUnityPluginOnIl2Cpp = new(
         id: "SPTIL001",
         title: "Mono BaseUnityPlugin cannot load under BepInEx 6 IL2CPP",
@@ -11,7 +13,8 @@ internal static class DiagnosticDescriptors
         category: "Lifecycle",
         defaultSeverity: DiagnosticSeverity.Error,
         isEnabledByDefault: true,
-        description: "BepInEx 6 IL2CPP plugins inherit BepInEx.Unity.IL2CPP.BasePlugin (not Mono BaseUnityPlugin) and execute initialization in override void Load().");
+        description: "BepInEx 6 IL2CPP plugins inherit BepInEx.Unity.IL2CPP.BasePlugin (not Mono BaseUnityPlugin) and execute initialization in override void Load().",
+        helpLinkUri: RulesDocBaseUri + "#sptil001");
 
     public static readonly DiagnosticDescriptor Sptil002StrandedUnityMessageOnBasePlugin = new(
         id: "SPTIL002",
@@ -20,7 +23,8 @@ internal static class DiagnosticDescriptors
         category: "Lifecycle",
         defaultSeverity: DiagnosticSeverity.Error,
         isEnabledByDefault: true,
-        description: "BepInEx.Unity.IL2CPP.BasePlugin inherits System.Object rather than UnityEngine.MonoBehaviour, so Unity never invokes Awake, Start, Update, or other MonoBehaviour callbacks declared on it.");
+        description: "BepInEx.Unity.IL2CPP.BasePlugin inherits System.Object rather than UnityEngine.MonoBehaviour, so Unity never invokes Awake, Start, Update, or other MonoBehaviour callbacks declared on it.",
+        helpLinkUri: RulesDocBaseUri + "#sptil002");
 
     public static readonly DiagnosticDescriptor Sptil003BepInDependencyRangeOrLegacyGuid = new(
         id: "SPTIL003",
@@ -29,7 +33,8 @@ internal static class DiagnosticDescriptors
         category: "Manifest",
         defaultSeverity: DiagnosticSeverity.Warning,
         isEnabledByDefault: true,
-        description: "BepInEx 6 parses [BepInDependency(guid, version)] as a SemVer range where bare versions match only that exact release (unlike BepInEx 5 minimum >= matching), and SPT 5.0 modules use com.sptushonka.* GUIDs.");
+        description: "BepInEx 6 parses [BepInDependency(guid, version)] as a SemVer range where bare versions match only that exact release (unlike BepInEx 5 minimum >= matching), and SPT 5.0 modules use com.sptushonka.* GUIDs.",
+        helpLinkUri: RulesDocBaseUri + "#sptil003");
 
     public static readonly DiagnosticDescriptor Sptil004RemovedOrUnsupportedPatchKind = new(
         id: "SPTIL004",
@@ -38,7 +43,8 @@ internal static class DiagnosticDescriptors
         category: "Patching",
         defaultSeverity: DiagnosticSeverity.Error,
         isEnabledByDefault: true,
-        description: "SPT 5.0 removed [PatchTranspiler], [PatchILManipulator], and [PatchReverse], and Harmony IL transpilers/reverse patches fail against IL2CPP native wrapper methods that lack original CIL bodies; rewrite with [PatchPrefix], [PatchPostfix], or [PatchFinalizer].");
+        description: "SPT 5.0 removed [PatchTranspiler], [PatchILManipulator], and [PatchReverse], and Harmony IL transpilers/reverse patches fail against IL2CPP native wrapper methods that lack original CIL bodies; rewrite with [PatchPrefix], [PatchPostfix], or [PatchFinalizer].",
+        helpLinkUri: RulesDocBaseUri + "#sptil004");
 
     public static readonly DiagnosticDescriptor Sptil005TripleUnderscoreFieldInjection = new(
         id: "SPTIL005",
@@ -47,7 +53,8 @@ internal static class DiagnosticDescriptors
         category: "Patching",
         defaultSeverity: DiagnosticSeverity.Error,
         isEnabledByDefault: true,
-        description: "Il2CppInterop generates native fields as C# properties backed by NativeFieldInfoPtr_* offsets rather than CLR instance fields, so Harmony ___fieldName parameter injection fails at patch time.");
+        description: "Il2CppInterop generates native fields as C# properties backed by NativeFieldInfoPtr_* offsets rather than CLR instance fields, so Harmony ___fieldName parameter injection fails at patch time.",
+        helpLinkUri: RulesDocBaseUri + "#sptil005");
 
     public static readonly DiagnosticDescriptor Sptil006PatchSignatureMismatch = new(
         id: "SPTIL006",
@@ -56,7 +63,8 @@ internal static class DiagnosticDescriptors
         category: "Patching",
         defaultSeverity: DiagnosticSeverity.Error,
         isEnabledByDefault: true,
-        description: "IL2CPP detours pass raw Il2CppSystem.* or interop wrapper pointers directly to patch handlers; declaring non-assignable managed System.* types corrupts reads or throws invalid-cast failures (PatchSignatureCheck parity).");
+        description: "IL2CPP detours pass raw Il2CppSystem.* or interop wrapper pointers directly to patch handlers; declaring non-assignable managed System.* types corrupts reads or throws invalid-cast failures (PatchSignatureCheck parity).",
+        helpLinkUri: RulesDocBaseUri + "#sptil006");
 
     public static readonly DiagnosticDescriptor Sptil007SyntheticOrFieldAccessorTarget = new(
         id: "SPTIL007",
@@ -65,7 +73,8 @@ internal static class DiagnosticDescriptors
         category: "Patching",
         defaultSeverity: DiagnosticSeverity.Error,
         isEnabledByDefault: true,
-        description: "Generated NativeFieldInfoPtr_*/NativeFieldOffset_* field accessors have no native method body to detour, and synthetic [OverloadResolutionPriority(-1)] managed-argument overloads are bypassed by native C++ game calls.");
+        description: "Generated NativeFieldInfoPtr_*/NativeFieldOffset_* field accessors have no native method body to detour, and synthetic [OverloadResolutionPriority(-1)] managed-argument overloads are bypassed by native C++ game calls.",
+        helpLinkUri: RulesDocBaseUri + "#sptil007");
 
     public static readonly DiagnosticDescriptor Sptil008InlinedTarget = new(
         id: "SPTIL008",
@@ -74,7 +83,8 @@ internal static class DiagnosticDescriptors
         category: "Patching",
         defaultSeverity: DiagnosticSeverity.Warning,
         isEnabledByDefault: true,
-        description: "Methods marked [InlinedInto] with inlined native copies (Count > 0) or zero direct native callers (DirectCalls == 0) skip native detours at inlined call sites; patch the EFT/game callers or non-global ForwardsTo target instead (avoid hooking global UnityEngine.*/System.* methods).");
+        description: "Methods marked [InlinedInto] with inlined native copies (Count > 0) or zero direct native callers (DirectCalls == 0) skip native detours at inlined call sites; patch the EFT/game callers or non-global ForwardsTo target instead (avoid hooking global UnityEngine.*/System.* methods).",
+        helpLinkUri: RulesDocBaseUri + "#sptil008");
 
     public static readonly DiagnosticDescriptor Sptil009GenericSharedBody = new(
         id: "SPTIL009",
@@ -83,7 +93,8 @@ internal static class DiagnosticDescriptors
         category: "Patching",
         defaultSeverity: DiagnosticSeverity.Warning,
         isEnabledByDefault: true,
-        description: "IL2CPP shares a single native function body across all reference-type instantiations of generic methods and generic classes, so a native detour intercepts unrelated instantiations with mismatched type arguments.");
+        description: "IL2CPP shares a single native function body across all reference-type instantiations of generic methods and generic classes, so a native detour intercepts unrelated instantiations with mismatched type arguments.",
+        helpLinkUri: RulesDocBaseUri + "#sptil009");
 
     public static readonly DiagnosticDescriptor Sptil010MissingIntPtrConstructor = new(
         id: "SPTIL010",
@@ -92,7 +103,8 @@ internal static class DiagnosticDescriptors
         category: "ClassInjection",
         defaultSeverity: DiagnosticSeverity.Error,
         isEnabledByDefault: true,
-        description: "Non-abstract managed subclasses of Il2CppObjectBase require a public single-parameter (IntPtr) constructor forwarding the pointer to base(ptr) so ClassInjector trampolines and Il2CppObjectPool can materialize managed wrappers.");
+        description: "Non-abstract managed subclasses of Il2CppObjectBase require a public single-parameter (IntPtr) constructor forwarding the pointer to base(ptr) so ClassInjector trampolines and Il2CppObjectPool can materialize managed wrappers.",
+        helpLinkUri: RulesDocBaseUri + "#sptil010");
 
     public static readonly DiagnosticDescriptor Sptil011MissingInvokeBaseConstructor = new(
         id: "SPTIL011",
@@ -101,7 +113,8 @@ internal static class DiagnosticDescriptors
         category: "ClassInjection",
         defaultSeverity: DiagnosticSeverity.Warning,
         isEnabledByDefault: true,
-        description: "ClassInjector.DerivedConstructorPointer<T>() allocates raw IL2CPP object memory without running any native base constructor; call ClassInjector.InvokeBaseConstructor(this, ...) after ClassInjector.DerivedConstructorBody(this) when the native base declares constructors.");
+        description: "ClassInjector.DerivedConstructorPointer<T>() allocates raw IL2CPP object memory without running any native base constructor; call ClassInjector.InvokeBaseConstructor(this, ...) after ClassInjector.DerivedConstructorBody(this) when the native base declares constructors.",
+        helpLinkUri: RulesDocBaseUri + "#sptil011");
 
     public static readonly DiagnosticDescriptor Sptil012UnsupportedIl2CppExportSignature = new(
         id: "SPTIL012",
@@ -110,7 +123,8 @@ internal static class DiagnosticDescriptors
         category: "ClassInjection",
         defaultSeverity: DiagnosticSeverity.Error,
         isEnabledByDefault: true,
-        description: "ClassInjector cannot generate native trampolines for generic methods, by-ref return methods/properties, closed generic managed Il2CppObjectBase parameters, or IL2CPP slot/explicit-interface/Unity callback members taking non-IL2CPP types (Task, Span<T>, managed delegates/collections/arrays, or non-IL2CPP structs); rewrite with IL2CPP interop types or mark managed-only members with [HideFromIl2Cpp].");
+        description: "ClassInjector cannot generate native trampolines for generic methods, by-ref return methods/properties, closed generic managed Il2CppObjectBase parameters, or IL2CPP slot/explicit-interface/Unity callback members taking non-IL2CPP types (Task, Span<T>, managed delegates/collections/arrays, or non-IL2CPP structs); rewrite with IL2CPP interop types or mark managed-only members with [HideFromIl2Cpp].",
+        helpLinkUri: RulesDocBaseUri + "#sptil012");
 
     public static readonly DiagnosticDescriptor Sptil013InvalidIl2CppCastOrPattern = new(
         id: "SPTIL013",
@@ -119,7 +133,8 @@ internal static class DiagnosticDescriptors
         category: "TypeBoundary",
         defaultSeverity: DiagnosticSeverity.Error,
         isEnabledByDefault: true,
-        description: "Il2CppObjectPool only materializes most-derived wrappers for non-generic object-backed classes, C# pattern matching ignores PassSptBoxingConversions op_Explicit on boxed value types, and PassSptUnsealClasses suppresses CS8121 on unimplemented interfaces; use .TryCast<T>() / .Cast<T>() or .Unbox<T>().");
+        description: "Il2CppObjectPool only materializes most-derived wrappers for non-generic object-backed classes, C# pattern matching ignores PassSptBoxingConversions op_Explicit on boxed value types, and PassSptUnsealClasses suppresses CS8121 on unimplemented interfaces; use .TryCast<T>() / .Cast<T>() or .Unbox<T>().",
+        helpLinkUri: RulesDocBaseUri + "#sptil013");
 
     public static readonly DiagnosticDescriptor Sptil014AddDisposableDelegateBinding = new(
         id: "SPTIL014",
@@ -128,7 +143,8 @@ internal static class DiagnosticDescriptors
         category: "RuntimeFootgun",
         defaultSeverity: DiagnosticSeverity.Warning,
         isEnabledByDefault: true,
-        description: "Generated IL2CPP AddDisposable<T>(T) overloads lack generic constraints and outrank synthetic [OverloadResolutionPriority(-1)] overloads in C# 13, causing managed delegates and natural-type lambdas (System.Action) to bind T instead of AddDisposable(Il2CppSystem.Action); cast or convert the delegate to Il2CppSystem.Action.");
+        description: "Generated IL2CPP AddDisposable<T>(T) overloads lack generic constraints and outrank synthetic [OverloadResolutionPriority(-1)] overloads in C# 13, causing managed delegates and natural-type lambdas (System.Action) to bind T instead of AddDisposable(Il2CppSystem.Action); cast or convert the delegate to Il2CppSystem.Action.",
+        helpLinkUri: RulesDocBaseUri + "#sptil014");
 
     public static readonly DiagnosticDescriptor Sptil015UnclonedValueTypeMutation = new(
         id: "SPTIL015",
@@ -137,7 +153,8 @@ internal static class DiagnosticDescriptors
         category: "RuntimeFootgun",
         defaultSeverity: DiagnosticSeverity.Warning,
         isEnabledByDefault: true,
-        description: "Non-blittable IL2CPP structs are emitted as C# classes (Il2CppSystem.ValueType subclasses) wrapping a native heap box, so reference assignment shares the box; call .Clone() before mutating a copied wrapper.");
+        description: "Non-blittable IL2CPP structs are emitted as C# classes (Il2CppSystem.ValueType subclasses) wrapping a native heap box, so reference assignment shares the box; call .Clone() before mutating a copied wrapper.",
+        helpLinkUri: RulesDocBaseUri + "#sptil015");
 
     public static readonly DiagnosticDescriptor Sptil016NativeJsonPlainField = new(
         id: "SPTIL016",
@@ -146,7 +163,8 @@ internal static class DiagnosticDescriptors
         category: "Serialization",
         defaultSeverity: DiagnosticSeverity.Warning,
         isEnabledByDefault: true,
-        description: "EFT's native IL2CPP Newtonsoft.Json serializer only sees fields exported into the native Il2CppClass table; declare payload members on injected EFT command, quest condition, item template, hideout requirement, or dialog model subclasses using Il2CppStringField, Il2CppValueField<T>, or Il2CppReferenceField<T>.");
+        description: "EFT's native IL2CPP Newtonsoft.Json serializer only sees fields exported into the native Il2CppClass table; declare payload members on injected EFT command, quest condition, item template, hideout requirement, or dialog model subclasses using Il2CppStringField, Il2CppValueField<T>, or Il2CppReferenceField<T>.",
+        helpLinkUri: RulesDocBaseUri + "#sptil016");
 
     public static readonly DiagnosticDescriptor Sptil017NonPointerBaseConstructor = new(
         id: "SPTIL017",
@@ -155,7 +173,8 @@ internal static class DiagnosticDescriptors
         category: "ClassInjection",
         defaultSeverity: DiagnosticSeverity.Error,
         isEnabledByDefault: true,
-        description: "Calling a generated non-IntPtr IL2CPP base constructor directly allocates BaseType.NativeClassPtr via il2cpp_object_new without InjectedClassData GCHandle storage or managed virtual overrides; non-abstract managed Il2CppObjectBase constructors must chain to ClassInjector.DerivedConstructorPointer<T>() (directly or via : this(...)) or wrap an incoming IntPtr.");
+        description: "Calling a generated non-IntPtr IL2CPP base constructor directly allocates BaseType.NativeClassPtr via il2cpp_object_new without InjectedClassData GCHandle storage or managed virtual overrides; non-abstract managed Il2CppObjectBase constructors must chain to ClassInjector.DerivedConstructorPointer<T>() (directly or via : this(...)) or wrap an incoming IntPtr.",
+        helpLinkUri: RulesDocBaseUri + "#sptil017");
 
     public static readonly SuppressionDescriptor Sptsup01SuppressBepInEx002OnBasePlugin = new(
         id: "SPTSUP01",

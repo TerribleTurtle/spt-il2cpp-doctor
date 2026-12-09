@@ -1,3 +1,5 @@
+using System.Text;
+using System.Text.Json;
 using SptIl2CppDoctor.Core.Analysis;
 using SptIl2CppDoctor.Core.Formatting;
 using SptIl2CppDoctor.Core.Models;
@@ -6,344 +8,1132 @@ namespace SptIl2CppDoctor.Cli;
 
 public static class CliRunner
 {
-    public static int Run(string[] args, TextWriter stdout, TextWriter stderr)
+    private static readonly UTF8Encoding Utf8NoBom = new(encoderShouldEmitUTF8Identifier: false);
+
+    private static readonly HashSet<string> ProtectedOutputExtensions = new(StringComparer.OrdinalIgnoreCase)
+    {
+        ".cs",
+        ".csproj",
+        ".sln",
+        ".slnx",
+        ".props",
+        ".targets",
+        ".dll",
+        ".exe",
+        ".pdb",
+        ".db",
+        ".bundle",
+        ".assets",
+    };
+
+    private static readonly HashSet<string> ProtectedOutputFileNames = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "nuget.config",
+        "global.json",
+        "packages.lock.json",
+        "directory.build.props",
+        "directory.build.targets",
+        "directory.packages.props",
+    };
+
+    public static int Run(string[] args, TextWriter stdout, TextWriter stderr) =>
+        Run(args, stdout, stderr, getEnvironmentVariable: null, workingDirectory: null);
+
+    public static int Run(
+        string[] args,
+        TextWriter stdout,
+        TextWriter stderr,
+        Func<string, string?>? getEnvironmentVariable,
+        string? workingDirectory = null)
     {
         ArgumentNullException.ThrowIfNull(args);
         ArgumentNullException.ThrowIfNull(stdout);
         ArgumentNullException.ThrowIfNull(stderr);
 
-        if (args.Length == 0 || args[0] is "-h" or "--help" or "help")
+        var baseDir = string.IsNullOrWhiteSpace(workingDirectory)
+            ? Directory.GetCurrentDirectory()
+            : Path.GetFullPath(workingDirectory);
+
+        var readEnv = CliOptionsParser.BuildHermeticEnvironmentReader(getEnvironmentVariable);
+        var envProtectedDirs = CollectEnvironmentProtectedDirectories(readEnv, baseDir);
+
+        ParsedCliCommand parsed;
+        try
         {
-            WriteUsage(stdout);
-            return 0;
+            parsed = CliOptionsParser.Parse(args, getEnvironmentVariable);
         }
-
-        if (args[0] is "-v" or "--version" or "version")
+        catch (CliUsageException ex)
         {
-            stdout.WriteLine(DoctorReport.CurrentToolVersion);
-            return 0;
-        }
-
-        var command = args[0];
-        if (command is not ("check-patches" or "diff-api" or "check-project" or "map-symbols" or "scan"))
-        {
-            stderr.WriteLine(
-                $"Unknown command '{command}'. Expected 'check-project', 'check-patches', 'diff-api', 'map-symbols', or 'scan'.");
-            return 2;
-        }
-
-        if (!TryParseCommandOptions(
-                args.AsSpan(1),
-                out var targetArg,
-                out var spt4Dir,
-                out var spt5Dir,
-                out var format,
-                out var failOn,
-                out var explicitFailOn,
-                out var showHelp,
-                out var parseError))
-        {
-            stderr.WriteLine(parseError);
-            return 2;
-        }
-
-        if (showHelp)
-        {
-            WriteUsage(stdout);
-            return 0;
-        }
-
-        if (string.IsNullOrWhiteSpace(targetArg))
-        {
-            stderr.WriteLine($"Missing required target argument for '{command}'.");
-            return 2;
-        }
-
-        if (command == "diff-api" && string.IsNullOrWhiteSpace(spt5Dir))
-        {
-            stderr.WriteLine("Command 'diff-api' requires '--spt5-dir <dir>'.");
-            return 2;
-        }
-
-        if (command == "map-symbols")
-        {
-            if (string.IsNullOrWhiteSpace(spt4Dir) || string.IsNullOrWhiteSpace(spt5Dir))
-            {
-                stderr.WriteLine("Command 'map-symbols' requires both '--spt4-dir <dir>' and '--spt5-dir <dir>'.");
-                return 2;
-            }
-
-            if (format == ReportFormat.Sarif)
-            {
-                stderr.WriteLine("Command 'map-symbols' supports '--format text' or '--format json'.");
-                return 2;
-            }
-
-            if (explicitFailOn)
-            {
-                stderr.WriteLine("Option '--fail-on' is not supported for 'map-symbols'.");
-                return 2;
-            }
-        }
-        else if (!string.IsNullOrWhiteSpace(spt4Dir))
-        {
-            stderr.WriteLine($"Option '--spt4-dir' is not supported for '{command}'.");
-            return 2;
-        }
-
-        if (!string.IsNullOrWhiteSpace(spt4Dir) && !Directory.Exists(spt4Dir))
-        {
-            stderr.WriteLine($"Specified --spt4-dir does not exist: '{spt4Dir}'.");
-            return 2;
-        }
-
-        if (!string.IsNullOrWhiteSpace(spt5Dir) && !Directory.Exists(spt5Dir))
-        {
-            stderr.WriteLine($"Specified --spt5-dir does not exist: '{spt5Dir}'.");
+            stderr.WriteLine(ex.Message);
             return 2;
         }
 
         try
         {
-            switch (command)
+            switch (parsed)
             {
-                case "check-patches":
-                case "diff-api":
-                {
-                    if (!TryResolveTargetDlls(targetArg, out var dllPaths, out var targetError))
-                    {
-                        stderr.WriteLine(targetError);
-                        return 2;
-                    }
-
-                    var report = command == "check-patches"
-                        ? PatchSafetyAnalyzer.Analyze(dllPaths, spt5Dir)
-                        : BinaryApiDiffer.Analyze(dllPaths, spt5Dir!);
-
-                    ReportFormatter.Format(report, format, stdout);
-                    return report.BreachesThreshold(failOn) ? 1 : 0;
-                }
-
-                case "check-project":
-                {
-                    var report = ProjectHealthAnalyzer.Analyze(targetArg, spt5Dir);
-                    ReportFormatter.Format(report, format, stdout);
-                    return report.BreachesThreshold(failOn) ? 1 : 0;
-                }
-
-                case "map-symbols":
-                {
-                    var symReport = SymbolAnchorMapper.Map(targetArg, spt4Dir!, spt5Dir!);
-                    ReportFormatter.Format(symReport, format, stdout);
+                case HelpCliCommand helpCmd:
+                    WriteUsage(stdout, helpCmd.Topic);
                     return 0;
-                }
 
-                case "scan":
+                case VersionCliCommand:
+                    stdout.WriteLine(DoctorReport.CurrentToolVersion);
+                    return 0;
+
+                case ExplainCliCommand explainCmd:
+                    return ExecuteExplain(explainCmd, baseDir, envProtectedDirs, stdout);
+
+                case MapSymbolsCliCommand mapCmd:
+                    return ExecuteMapSymbols(mapCmd, baseDir, envProtectedDirs, stdout, stderr);
+
+                case AnalyzeCliCommand analyzeCmd:
+                    return ExecuteAnalyze(analyzeCmd, baseDir, envProtectedDirs, stdout, stderr);
+
                 default:
-                {
-                    var scanReport = UnifiedEngineScanner.Scan(targetArg, spt5Dir);
-                    ReportFormatter.Format(scanReport, format, stdout);
-                    return scanReport.BreachesThreshold(failOn) ? 1 : 0;
-                }
+                    stderr.WriteLine("Unsupported CLI command state.");
+                    return 2;
             }
         }
-        catch (Exception ex) when (ex is IOException or InvalidDataException or BadImageFormatException or UnauthorizedAccessException)
+        catch (CliUsageException ex)
+        {
+            stderr.WriteLine(ex.Message);
+            return 2;
+        }
+        catch (Exception ex) when (ex is IOException or InvalidDataException or BadImageFormatException or UnauthorizedAccessException or NotSupportedException or PathTooLongException ||
+                                   (ex is ArgumentException && ex is not ArgumentNullException))
         {
             stderr.WriteLine($"Analysis failed: {ex.Message}");
             return 2;
         }
     }
 
+    private static int ExecuteExplain(
+        ExplainCliCommand cmd,
+        string baseDir,
+        IReadOnlyList<(string Path, string Label)> envProtectedDirs,
+        TextWriter stdout)
+    {
+        IReadOnlyList<RuleDescriptor> selectedRules = cmd.RuleId is not null && RuleCatalog.TryGet(cmd.RuleId, out var single)
+            ? [single]
+            : RuleCatalog.All;
+
+        if (cmd.OutputPath is not null)
+        {
+            var trimmedOut = cmd.OutputPath.Trim();
+            EnsureOutputDoesNotOverlapInput(
+                rawOutputPath: trimmedOut,
+                optionLabel: "--out",
+                baseDir: baseDir,
+                targetArg: null,
+                isMapSymbolsTarget: false,
+                spt5Dir: null,
+                spt4Dir: null,
+                extraProtectedDirs: envProtectedDirs);
+
+            var outFull = ResolvePath(trimmedOut, baseDir);
+            using var buffer = new StringWriter();
+            RenderExplainOutput(selectedRules, cmd.RuleId is not null, cmd.Format, buffer);
+            WriteTextFileUtf8NoBom(outFull, buffer.ToString());
+            stdout.WriteLine(
+                $"Wrote {GetFormatDisplayName(cmd.Format)} rule reference ({selectedRules.Count} rule(s)) to {outFull}");
+            return 0;
+        }
+
+        RenderExplainOutput(selectedRules, cmd.RuleId is not null, cmd.Format, stdout);
+        return 0;
+    }
+
+    private static int ExecuteMapSymbols(
+        MapSymbolsCliCommand cmd,
+        string baseDir,
+        IReadOnlyList<(string Path, string Label)> envProtectedDirs,
+        TextWriter stdout,
+        TextWriter stderr)
+    {
+        var spt4Full = ResolvePath(cmd.Spt4Dir, baseDir);
+        var spt5Full = ResolvePath(cmd.Spt5Dir, baseDir);
+
+        if (cmd.OutputPath is not null)
+        {
+            EnsureOutputDoesNotOverlapInput(
+                rawOutputPath: cmd.OutputPath,
+                optionLabel: "--out",
+                baseDir: baseDir,
+                targetArg: cmd.Target,
+                isMapSymbolsTarget: true,
+                spt5Dir: spt5Full,
+                spt4Dir: spt4Full,
+                extraProtectedDirs: envProtectedDirs);
+        }
+
+        if (!Directory.Exists(spt4Full))
+        {
+            stderr.WriteLine($"Specified --spt4-dir does not exist: '{cmd.Spt4Dir}'.");
+            return 2;
+        }
+
+        if (!Directory.Exists(spt5Full))
+        {
+            stderr.WriteLine($"Specified --spt5-dir does not exist: '{cmd.Spt5Dir}'.");
+            return 2;
+        }
+
+        var candidateTargetPath = ResolvePath(cmd.Target, baseDir);
+        var effectiveQuery = File.Exists(candidateTargetPath) &&
+                             candidateTargetPath.EndsWith(".dll", StringComparison.OrdinalIgnoreCase)
+            ? candidateTargetPath
+            : cmd.Target;
+
+        var symReport = SymbolAnchorMapper.Map(effectiveQuery, spt4Full, spt5Full);
+
+        if (cmd.OutputPath is not null)
+        {
+            var outFull = ResolvePath(cmd.OutputPath.Trim(), baseDir);
+            using var buffer = new StringWriter();
+            ReportFormatter.Format(symReport, cmd.Format, buffer);
+            WriteTextFileUtf8NoBom(outFull, buffer.ToString());
+            stdout.WriteLine(
+                $"Wrote {GetFormatDisplayName(cmd.Format)} symbol-mapping report ({symReport.TotalEntries} symbol(s)) to {outFull}");
+            return 0;
+        }
+
+        ReportFormatter.Format(symReport, cmd.Format, stdout);
+        return 0;
+    }
+
+    private static int ExecuteAnalyze(
+        AnalyzeCliCommand cmd,
+        string baseDir,
+        IReadOnlyList<(string Path, string Label)> envProtectedDirs,
+        TextWriter stdout,
+        TextWriter stderr)
+    {
+        var targetFull = ResolvePath(cmd.Target, baseDir);
+        var spt5Full = cmd.Spt5Dir is not null ? ResolvePath(cmd.Spt5Dir, baseDir) : null;
+
+        if (cmd.OutputPath is not null && cmd.SarifPath is not null)
+        {
+            EnsureDistinctOutputPaths(cmd.OutputPath, cmd.SarifPath, baseDir);
+        }
+
+        if (cmd.OutputPath is not null)
+        {
+            EnsureOutputDoesNotOverlapInput(
+                rawOutputPath: cmd.OutputPath,
+                optionLabel: "--out",
+                baseDir: baseDir,
+                targetArg: targetFull,
+                isMapSymbolsTarget: false,
+                spt5Dir: spt5Full,
+                spt4Dir: null,
+                extraProtectedDirs: envProtectedDirs);
+        }
+
+        if (cmd.SarifPath is not null)
+        {
+            EnsureOutputDoesNotOverlapInput(
+                rawOutputPath: cmd.SarifPath,
+                optionLabel: "--sarif",
+                baseDir: baseDir,
+                targetArg: targetFull,
+                isMapSymbolsTarget: false,
+                spt5Dir: spt5Full,
+                spt4Dir: null,
+                extraProtectedDirs: envProtectedDirs);
+        }
+
+        if (spt5Full is not null && !Directory.Exists(spt5Full))
+        {
+            stderr.WriteLine($"Specified --spt5-dir does not exist: '{cmd.Spt5Dir}'.");
+            return 2;
+        }
+
+        DoctorReport rawReport;
+        switch (cmd.CommandName)
+        {
+            case "check-patches":
+            case "diff-api":
+            {
+                if (!TryResolveTargetDlls(targetFull, cmd.Target, out var dllPaths, out var targetError))
+                {
+                    stderr.WriteLine(targetError);
+                    return 2;
+                }
+
+                rawReport = cmd.CommandName == "check-patches"
+                    ? PatchSafetyAnalyzer.Analyze(dllPaths, spt5Full)
+                    : BinaryApiDiffer.Analyze(dllPaths, spt5Full!);
+                break;
+            }
+
+            case "check-project":
+                rawReport = ProjectHealthAnalyzer.Analyze(targetFull, spt5Full);
+                break;
+
+            case "scan":
+            default:
+                rawReport = UnifiedEngineScanner.Scan(targetFull, spt5Full);
+                break;
+        }
+
+        var report = rawReport.Slice(cmd.Certainties, cmd.RuleIds, cmd.Limit);
+
+        string? writtenSarifPath = null;
+        if (cmd.SarifPath is not null)
+        {
+            writtenSarifPath = ResolvePath(cmd.SarifPath.Trim(), baseDir);
+            WriteReportFileUtf8NoBom(report, ReportFormat.Sarif, cmd.Full, writtenSarifPath);
+        }
+
+        if (cmd.OutputPath is not null)
+        {
+            var writtenOutPath = ResolvePath(cmd.OutputPath.Trim(), baseDir);
+            WriteReportFileUtf8NoBom(report, cmd.Format, cmd.Full, writtenOutPath);
+
+            stdout.WriteLine(
+                $"Wrote {GetFormatDisplayName(cmd.Format)} report ({report.ReturnedDiagnostics}/{report.TotalDiagnostics} diagnostic(s)) to {writtenOutPath}");
+            if (writtenSarifPath is not null)
+            {
+                stdout.WriteLine(
+                    $"Wrote SARIF 2.1.0 report ({report.ReturnedDiagnostics}/{report.TotalDiagnostics} diagnostic(s)) to {writtenSarifPath}");
+            }
+
+            var (status, next) = report.GetStatusAndNextSummary();
+            stdout.WriteLine($"Status: {status}");
+            stdout.WriteLine($"Next: {next}");
+        }
+        else
+        {
+            FormatDoctorReport(report, cmd.Format, cmd.Full, stdout);
+        }
+
+        return report.BreachesThreshold(cmd.FailOn) ? 1 : 0;
+    }
+
+    internal static void EnsureDistinctOutputPaths(string rawOutputPath, string rawSarifPath, string baseDir)
+    {
+        var cmp = GetPlatformPathComparison();
+        var trimmedOut = rawOutputPath.Trim();
+        var trimmedSarif = rawSarifPath.Trim();
+        var fullOut = TrimNonRootTrailingSeparator(ResolvePath(trimmedOut, baseDir));
+        var fullSarif = TrimNonRootTrailingSeparator(ResolvePath(trimmedSarif, baseDir));
+        var canonOut = TrimNonRootTrailingSeparator(ResolveCanonicalPath(trimmedOut, baseDir));
+        var canonSarif = TrimNonRootTrailingSeparator(ResolveCanonicalPath(trimmedSarif, baseDir));
+
+        if (string.Equals(fullOut, fullSarif, cmp) || string.Equals(canonOut, canonSarif, cmp))
+        {
+            throw new CliUsageException(
+                $"Options '--out' ('{rawOutputPath}') and '--sarif' ('{rawSarifPath}') must point to distinct report files.");
+        }
+    }
+
+    private static List<(string Path, string Label)> CollectEnvironmentProtectedDirectories(
+        Func<string, string?> readEnv,
+        string baseDir)
+    {
+        var list = new List<(string Path, string Label)>(2);
+        foreach (var (envName, label) in new[] { ("SPT5_DIR", "$env:SPT5_DIR"), ("SPT4_DIR", "$env:SPT4_DIR") })
+        {
+            var val = readEnv(envName);
+            if (string.IsNullOrWhiteSpace(val))
+            {
+                continue;
+            }
+
+            try
+            {
+                list.Add((ResolvePath(val, baseDir), label));
+            }
+            catch (Exception ex) when (ex is ArgumentException or NotSupportedException or PathTooLongException)
+            {
+                // Invalid unconsumed env path cannot match a valid output path.
+            }
+        }
+
+        return list;
+    }
+
+    internal static void EnsureOutputDoesNotOverlapInput(
+        string rawOutputPath,
+        string optionLabel,
+        string baseDir,
+        string? targetArg,
+        bool isMapSymbolsTarget,
+        string? spt5Dir,
+        string? spt4Dir,
+        IReadOnlyList<(string Path, string Label)>? extraProtectedDirs = null)
+    {
+        if (string.IsNullOrWhiteSpace(rawOutputPath))
+        {
+            throw new CliUsageException($"Option '{optionLabel}' requires a non-empty file path.");
+        }
+
+        var trimmed = rawOutputPath.Trim();
+        if (HasAlternateDataStreamColon(trimmed))
+        {
+            throw new CliUsageException(
+                $"Refusing to write '{optionLabel}' to Alternate Data Stream or invalid colon path '{rawOutputPath}'.");
+        }
+
+        if (EndsWithDirectorySeparatorOrDotSegment(trimmed))
+        {
+            throw new CliUsageException(
+                $"Output path '{rawOutputPath}' for '{optionLabel}' must name a file, not a directory.");
+        }
+
+        string fullOutputPath;
+        string canonicalOutputPath;
+        try
+        {
+            fullOutputPath = ResolvePath(trimmed, baseDir);
+            canonicalOutputPath = ResolveCanonicalPath(trimmed, baseDir);
+        }
+        catch (Exception ex) when (ex is ArgumentException or NotSupportedException or PathTooLongException)
+        {
+            throw new CliUsageException($"Invalid output path '{rawOutputPath}' for '{optionLabel}': {ex.Message}");
+        }
+
+        var leafFileName = Path.GetFileName(fullOutputPath);
+        var canonLeafFileName = Path.GetFileName(canonicalOutputPath);
+        if (string.IsNullOrWhiteSpace(leafFileName) ||
+            string.IsNullOrWhiteSpace(canonLeafFileName) ||
+            Directory.Exists(fullOutputPath) ||
+            Directory.Exists(canonicalOutputPath))
+        {
+            throw new CliUsageException(
+                $"Output path '{rawOutputPath}' for '{optionLabel}' resolves to a directory; specify a report file path.");
+        }
+
+        if (IsProtectedModOrGameArtifactPath(fullOutputPath) ||
+            IsProtectedModOrGameArtifactPath(canonicalOutputPath))
+        {
+            throw new CliUsageException(
+                $"Refusing to write '{optionLabel}' to protected source, manifest, or binary path '{rawOutputPath}'.");
+        }
+
+        if (!string.IsNullOrWhiteSpace(spt5Dir))
+        {
+            EnsureNotInsideProtectedDirectory(rawOutputPath, optionLabel, fullOutputPath, canonicalOutputPath, spt5Dir, baseDir, "--spt5-dir");
+        }
+
+        if (!string.IsNullOrWhiteSpace(spt4Dir))
+        {
+            EnsureNotInsideProtectedDirectory(rawOutputPath, optionLabel, fullOutputPath, canonicalOutputPath, spt4Dir, baseDir, "--spt4-dir");
+        }
+
+        if (extraProtectedDirs is not null)
+        {
+            foreach (var (extraPath, extraLabel) in extraProtectedDirs)
+            {
+                if (!string.IsNullOrWhiteSpace(extraPath))
+                {
+                    EnsureNotInsideProtectedDirectory(rawOutputPath, optionLabel, fullOutputPath, canonicalOutputPath, extraPath, baseDir, extraLabel);
+                }
+            }
+        }
+
+        if (!string.IsNullOrWhiteSpace(targetArg))
+        {
+            ValidateAgainstTargetBoundary(
+                rawOutputPath,
+                optionLabel,
+                fullOutputPath,
+                canonicalOutputPath,
+                targetArg,
+                isMapSymbolsTarget,
+                baseDir);
+        }
+    }
+
+    private static void ValidateAgainstTargetBoundary(
+        string rawOutputPath,
+        string optionLabel,
+        string fullOutputPath,
+        string canonicalOutputPath,
+        string targetArg,
+        bool isMapSymbolsTarget,
+        string baseDir)
+    {
+        string fullTarget;
+        string canonicalTarget;
+        try
+        {
+            fullTarget = ResolvePath(targetArg, baseDir);
+            canonicalTarget = ResolveCanonicalPath(targetArg, baseDir);
+        }
+        catch (Exception ex) when (ex is ArgumentException or NotSupportedException or PathTooLongException)
+        {
+            if (isMapSymbolsTarget)
+            {
+                return;
+            }
+
+            throw new CliUsageException($"Invalid target path '{targetArg}': {ex.Message}");
+        }
+
+        if (isMapSymbolsTarget &&
+            !File.Exists(fullTarget) &&
+            !Directory.Exists(fullTarget) &&
+            !targetArg.EndsWith(".dll", StringComparison.OrdinalIgnoreCase))
+        {
+            return;
+        }
+
+        var cmp = GetPlatformPathComparison();
+        var normOutFull = TrimNonRootTrailingSeparator(fullOutputPath);
+        var normOutCanon = TrimNonRootTrailingSeparator(canonicalOutputPath);
+        var normTargetFull = TrimNonRootTrailingSeparator(fullTarget);
+        var normTargetCanon = TrimNonRootTrailingSeparator(canonicalTarget);
+
+        if (string.Equals(normOutFull, normTargetFull, cmp) ||
+            string.Equals(normOutCanon, normTargetCanon, cmp))
+        {
+            throw new CliUsageException(
+                $"Refusing to overwrite input target '{targetArg}' via '{optionLabel}' ('{rawOutputPath}').");
+        }
+
+        if (File.Exists(fullTarget) || File.Exists(canonicalTarget))
+        {
+            if (IsProjectOrSolutionManifestPath(fullTarget) || IsProjectOrSolutionManifestPath(canonicalTarget))
+            {
+                var manifestDir = Path.GetDirectoryName(fullTarget);
+                if (!string.IsNullOrWhiteSpace(manifestDir))
+                {
+                    EnsureNotInsideProtectedDirectory(
+                        rawOutputPath,
+                        optionLabel,
+                        fullOutputPath,
+                        canonicalOutputPath,
+                        manifestDir,
+                        baseDir,
+                        "scanned project directory");
+                }
+
+                var canonicalManifestDir = Path.GetDirectoryName(canonicalTarget);
+                if (!string.IsNullOrWhiteSpace(canonicalManifestDir) &&
+                    !string.Equals(canonicalManifestDir, manifestDir, cmp))
+                {
+                    EnsureNotInsideProtectedDirectory(
+                        rawOutputPath,
+                        optionLabel,
+                        fullOutputPath,
+                        canonicalOutputPath,
+                        canonicalManifestDir,
+                        baseDir,
+                        "scanned project directory");
+                }
+            }
+
+            return;
+        }
+
+        // Directory target (or non-existent directory-like target path): forbid writing anywhere inside target tree.
+        EnsureNotInsideProtectedDirectory(
+            rawOutputPath,
+            optionLabel,
+            fullOutputPath,
+            canonicalOutputPath,
+            fullTarget,
+            baseDir,
+            "input target directory");
+    }
+
+    private static void EnsureNotInsideProtectedDirectory(
+        string rawOutputPath,
+        string optionLabel,
+        string fullOutputPath,
+        string canonicalOutputPath,
+        string protectedDirRaw,
+        string baseDir,
+        string boundaryDescription)
+    {
+        var fullProtected = ResolvePath(protectedDirRaw, baseDir);
+        var canonicalProtected = ResolveCanonicalPath(protectedDirRaw, baseDir);
+
+        if (IsSameOrChildPath(fullOutputPath, fullProtected) ||
+            IsSameOrChildPath(canonicalOutputPath, canonicalProtected) ||
+            IsSameOrChildPath(canonicalOutputPath, fullProtected) ||
+            IsSameOrChildPath(fullOutputPath, canonicalProtected))
+        {
+            throw new CliUsageException(
+                $"Refusing to write '{optionLabel}' ('{rawOutputPath}') inside {boundaryDescription} '{protectedDirRaw}'.");
+        }
+    }
+
+    private static bool IsSameOrChildPath(string candidatePath, string directoryPath)
+    {
+        var cmp = GetPlatformPathComparison();
+        var normCandidate = TrimNonRootTrailingSeparator(candidatePath);
+        var normDir = TrimNonRootTrailingSeparator(directoryPath);
+
+        if (string.Equals(normCandidate, normDir, cmp))
+        {
+            return true;
+        }
+
+        var dirWithSep = Path.EndsInDirectorySeparator(normDir)
+            ? normDir
+            : normDir + Path.DirectorySeparatorChar;
+
+        return normCandidate.StartsWith(dirWithSep, cmp);
+    }
+
+    private static string ResolveCanonicalPath(string rawPath, string baseDir)
+    {
+        var full = ResolvePath(rawPath, baseDir);
+        const int maxReparseHops = 16;
+
+        for (var hop = 0; hop < maxReparseHops; hop++)
+        {
+            var tailSegments = new Stack<string>();
+            var current = full;
+
+            while (!string.IsNullOrEmpty(current) && !PathNodeExistsOrIsReparseLink(current))
+            {
+                var leaf = Path.GetFileName(current);
+                var parent = Path.GetDirectoryName(current);
+                if (string.IsNullOrEmpty(parent) || string.Equals(parent, current, StringComparison.Ordinal))
+                {
+                    break;
+                }
+
+                if (!string.IsNullOrEmpty(leaf))
+                {
+                    tailSegments.Push(leaf);
+                }
+
+                current = parent;
+            }
+
+            if (string.IsNullOrEmpty(current) || !PathNodeExistsOrIsReparseLink(current))
+            {
+                return full;
+            }
+
+            // Walk existing ancestors (including dangling symlinks) from root downward so parent junctions and leaf links are resolved.
+            var existingChain = new Stack<string>();
+            var probe = current;
+            var root = Path.GetPathRoot(probe) ?? string.Empty;
+            while (!string.IsNullOrEmpty(probe) && !string.Equals(probe, root, GetPlatformPathComparison()))
+            {
+                var name = Path.GetFileName(TrimNonRootTrailingSeparator(probe));
+                if (!string.IsNullOrEmpty(name))
+                {
+                    existingChain.Push(name);
+                }
+
+                var parent = Path.GetDirectoryName(TrimNonRootTrailingSeparator(probe));
+                if (string.IsNullOrEmpty(parent) || string.Equals(parent, probe, StringComparison.Ordinal))
+                {
+                    break;
+                }
+
+                probe = parent;
+            }
+
+            var rebuilt = string.IsNullOrEmpty(root) ? current : root;
+            var redirected = false;
+            while (existingChain.Count > 0)
+            {
+                rebuilt = Path.Combine(rebuilt, existingChain.Pop());
+                if (TryResolveReparseNodeTarget(rebuilt, baseDir, out var resolvedTarget))
+                {
+                    rebuilt = resolvedTarget;
+                    redirected = true;
+                }
+            }
+
+            while (tailSegments.Count > 0)
+            {
+                rebuilt = Path.Combine(rebuilt, tailSegments.Pop());
+            }
+
+            var nextFull = Path.GetFullPath(rebuilt);
+            if (!redirected || string.Equals(nextFull, full, GetPlatformPathComparison()))
+            {
+                return nextFull;
+            }
+
+            full = nextFull;
+        }
+
+        throw new CliUsageException($"Symbolic link cycle or excessive reparse depth detected while resolving '{rawPath}'.");
+    }
+
+    private static bool PathNodeExistsOrIsReparseLink(string path) =>
+        File.Exists(path) || Directory.Exists(path) || TryGetRawLinkTarget(path, out _, out _);
+
+    private static bool TryGetRawLinkTarget(string path, out FileSystemInfo? info, out string? rawLinkTarget)
+    {
+        info = null;
+        rawLinkTarget = null;
+        try
+        {
+            var fi = new FileInfo(path);
+            if (fi.LinkTarget is { } fileTarget)
+            {
+                info = fi;
+                rawLinkTarget = fileTarget;
+                return true;
+            }
+
+            var di = new DirectoryInfo(path);
+            if (di.LinkTarget is { } dirTarget)
+            {
+                info = di;
+                rawLinkTarget = dirTarget;
+                return true;
+            }
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException)
+        {
+            // Ignore unreadable metadata and fall back to normal path checks.
+        }
+
+        return false;
+    }
+
+    private static bool TryResolveReparseNodeTarget(string nodePath, string fallbackBaseDir, out string resolvedFullPath)
+    {
+        resolvedFullPath = string.Empty;
+        if (!TryGetRawLinkTarget(nodePath, out var fsi, out var rawTarget) ||
+            fsi is null ||
+            string.IsNullOrWhiteSpace(rawTarget))
+        {
+            return false;
+        }
+
+        try
+        {
+            if (fsi.ResolveLinkTarget(returnFinalTarget: false) is { } singleHopInfo)
+            {
+                resolvedFullPath = Path.GetFullPath(StripWin32DevicePrefix(singleHopInfo.FullName));
+                return true;
+            }
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            // Dangling target or cross-volume link where OS cannot open target handle; resolve rawLinkTarget lexically below.
+        }
+
+        var cleanedRaw = StripWin32DevicePrefix(rawTarget);
+        var linkParentDir = Path.GetDirectoryName(TrimNonRootTrailingSeparator(nodePath)) ?? fallbackBaseDir;
+        resolvedFullPath = Path.IsPathRooted(cleanedRaw)
+            ? Path.GetFullPath(cleanedRaw)
+            : Path.GetFullPath(cleanedRaw, linkParentDir);
+        return true;
+    }
+
+    private static string StripWin32DevicePrefix(string path)
+    {
+        if (path.StartsWith(@"\??\UNC\", StringComparison.OrdinalIgnoreCase) ||
+            path.StartsWith(@"\\?\UNC\", StringComparison.OrdinalIgnoreCase))
+        {
+            return @"\\" + path[8..];
+        }
+
+        if (path.StartsWith(@"\??\", StringComparison.Ordinal) ||
+            path.StartsWith(@"\\?\", StringComparison.Ordinal))
+        {
+            return path[4..];
+        }
+
+        return path;
+    }
+
+    private static string ResolvePath(string rawPath, string baseDir) =>
+        Path.GetFullPath(rawPath, baseDir);
+
+    private static string TrimNonRootTrailingSeparator(string fullPath)
+    {
+        var root = Path.GetPathRoot(fullPath);
+        if (!string.IsNullOrEmpty(root) && string.Equals(fullPath, root, GetPlatformPathComparison()))
+        {
+            return fullPath;
+        }
+
+        return Path.TrimEndingDirectorySeparator(fullPath);
+    }
+
+    private static StringComparison GetPlatformPathComparison() =>
+        OperatingSystem.IsWindows() || OperatingSystem.IsMacOS()
+            ? StringComparison.OrdinalIgnoreCase
+            : StringComparison.Ordinal;
+
+    private static bool HasAlternateDataStreamColon(string trimmedPath)
+    {
+        var firstColon = trimmedPath.IndexOf(':', StringComparison.Ordinal);
+        if (firstColon < 0)
+        {
+            return false;
+        }
+
+        if (firstColon != 1 || !char.IsAsciiLetter(trimmedPath[0]))
+        {
+            return true;
+        }
+
+        return trimmedPath.IndexOf(':', 2) >= 0;
+    }
+
+    private static bool EndsWithDirectorySeparatorOrDotSegment(string trimmedPath)
+    {
+        if (trimmedPath.EndsWith('/') || trimmedPath.EndsWith('\\'))
+        {
+            return true;
+        }
+
+        if (trimmedPath is "." or "..")
+        {
+            return true;
+        }
+
+        return trimmedPath.EndsWith("/.", StringComparison.Ordinal) ||
+               trimmedPath.EndsWith("\\.", StringComparison.Ordinal) ||
+               trimmedPath.EndsWith("/..", StringComparison.Ordinal) ||
+               trimmedPath.EndsWith("\\..", StringComparison.Ordinal);
+    }
+
+    private static bool IsProtectedModOrGameArtifactPath(string filePath)
+    {
+        var fileName = Path.GetFileName(filePath);
+        if (ProtectedOutputFileNames.Contains(fileName))
+        {
+            return true;
+        }
+
+        var ext = Path.GetExtension(fileName);
+        return !string.IsNullOrEmpty(ext) && ProtectedOutputExtensions.Contains(ext);
+    }
+
+    private static bool IsProjectOrSolutionManifestPath(string filePath)
+    {
+        var ext = Path.GetExtension(filePath);
+        return ext.Equals(".csproj", StringComparison.OrdinalIgnoreCase) ||
+               ext.Equals(".sln", StringComparison.OrdinalIgnoreCase) ||
+               ext.Equals(".slnx", StringComparison.OrdinalIgnoreCase);
+    }
+
+    private static void WriteReportFileUtf8NoBom(
+        DoctorReport report,
+        ReportFormat format,
+        bool full,
+        string fullOutputPath)
+    {
+        using var buffer = new StringWriter();
+        FormatDoctorReport(report, format, full, buffer);
+        WriteTextFileUtf8NoBom(fullOutputPath, buffer.ToString());
+    }
+
+    private static void FormatDoctorReport(
+        DoctorReport report,
+        ReportFormat format,
+        bool full,
+        TextWriter destination)
+    {
+        ReportFormatter.Format(report, format, destination, full: full);
+    }
+
+    private static void WriteTextFileUtf8NoBom(string fullOutputPath, string content)
+    {
+        var parentDir = Path.GetDirectoryName(fullOutputPath);
+        if (!string.IsNullOrWhiteSpace(parentDir))
+        {
+            Directory.CreateDirectory(parentDir);
+        }
+
+        File.WriteAllText(fullOutputPath, content, Utf8NoBom);
+    }
+
+    private static string GetFormatDisplayName(ReportFormat format) =>
+        format switch
+        {
+            ReportFormat.Markdown => "Markdown",
+            ReportFormat.Json => "JSON",
+            ReportFormat.Sarif => "SARIF 2.1.0",
+            _ => "Text",
+        };
+
     private static bool TryResolveTargetDlls(
-        string targetPath,
+        string resolvedTargetPath,
+        string displayTargetPath,
         out IReadOnlyList<string> dllPaths,
         out string? error)
     {
-        if (File.Exists(targetPath))
+        if (File.Exists(resolvedTargetPath))
         {
-            if (!targetPath.EndsWith(".dll", StringComparison.OrdinalIgnoreCase))
+            if (!resolvedTargetPath.EndsWith(".dll", StringComparison.OrdinalIgnoreCase))
             {
                 dllPaths = [];
-                error = $"Target file '{targetPath}' is not a .dll assembly.";
+                error = $"Target file '{displayTargetPath}' is not a .dll assembly.";
                 return false;
             }
 
-            dllPaths = [Path.GetFullPath(targetPath)];
+            dllPaths = [resolvedTargetPath];
             error = null;
             return true;
         }
 
-        if (Directory.Exists(targetPath))
+        if (Directory.Exists(resolvedTargetPath))
         {
-            var found = Directory.EnumerateFiles(targetPath, "*.dll", SearchOption.TopDirectoryOnly)
+            var allFound = Directory.EnumerateFiles(resolvedTargetPath, "*.dll", SearchOption.TopDirectoryOnly)
                 .Select(Path.GetFullPath)
                 .OrderBy(static p => p, StringComparer.OrdinalIgnoreCase)
                 .ToArray();
 
-            if (found.Length == 0)
+            if (allFound.Length == 0)
             {
                 dllPaths = [];
-                error = $"Directory '{targetPath}' contains zero .dll files.";
+                error = $"Directory '{displayTargetPath}' contains zero .dll files.";
                 return false;
             }
 
-            dllPaths = found;
+            var managedFound = allFound
+                .Where(UnifiedEngineScanner.HasEcma335Metadata)
+                .ToArray();
+
+            if (managedFound.Length == 0)
+            {
+                dllPaths = [];
+                error = $"Directory '{displayTargetPath}' contains {allFound.Length} native/non-ECMA-335 .dll file(s) and zero managed .NET assemblies.";
+                return false;
+            }
+
+            dllPaths = managedFound;
             error = null;
             return true;
         }
 
         dllPaths = [];
-        error = $"Target path does not exist: '{targetPath}'.";
+        error = $"Target path does not exist: '{displayTargetPath}'.";
         return false;
     }
 
-    private static bool TryParseCommandOptions(
-        ReadOnlySpan<string> args,
-        out string? targetArg,
-        out string? spt4Dir,
-        out string? spt5Dir,
-        out ReportFormat format,
-        out FailOnThreshold failOn,
-        out bool explicitFailOn,
-        out bool showHelp,
-        out string? error)
+    private static void RenderExplainOutput(
+        IReadOnlyList<RuleDescriptor> rules,
+        bool isSingleRuleQuery,
+        ReportFormat format,
+        TextWriter writer)
     {
-        targetArg = null;
-        spt4Dir = null;
-        spt5Dir = null;
-        format = ReportFormat.Text;
-        failOn = FailOnThreshold.Error;
-        explicitFailOn = false;
-        showHelp = false;
-        error = null;
-
-        var i = 0;
-        while (i < args.Length)
+        if (format == ReportFormat.Json)
         {
-            var token = args[i];
-            if (token is "-h" or "--help")
+            using var buffer = new MemoryStream();
+            using (var json = new Utf8JsonWriter(buffer, new JsonWriterOptions { Indented = true }))
             {
-                showHelp = true;
-                return true;
+                json.WriteStartObject();
+                json.WriteNumber("schemaVersion", SchemaConstants.CurrentSchemaVersion);
+                json.WriteString("toolVersion", DoctorReport.CurrentToolVersion);
+                json.WriteString("command", "explain");
+                json.WriteNumber("totalRules", rules.Count);
+                json.WriteStartArray("rules");
+
+                foreach (var r in rules)
+                {
+                    json.WriteStartObject();
+                    json.WriteString("id", r.Id);
+                    json.WriteString("category", r.Category);
+                    json.WriteString("severity", r.DefaultSeverity.ToString());
+                    json.WriteString("certainty", r.DefaultCertainty.ToString());
+                    json.WriteString("shortDescription", r.ShortDescription);
+                    json.WriteString("recommendedFix", r.DefaultRecommendedFix);
+                    json.WriteString("helpUri", r.HelpUri);
+                    json.WriteString("beforeSnippet", r.BeforeSnippet);
+                    json.WriteString("afterSnippet", r.AfterSnippet);
+                    json.WriteEndObject();
+                }
+
+                json.WriteEndArray();
+                json.WriteEndObject();
             }
 
-            if (token == "--spt4-dir")
-            {
-                if (i + 1 >= args.Length)
-                {
-                    error = "Missing directory argument after '--spt4-dir'.";
-                    return false;
-                }
-                spt4Dir = args[++i];
-                i++;
-                continue;
-            }
-
-            if (token == "--spt5-dir")
-            {
-                if (i + 1 >= args.Length)
-                {
-                    error = "Missing directory argument after '--spt5-dir'.";
-                    return false;
-                }
-                spt5Dir = args[++i];
-                i++;
-                continue;
-            }
-
-            if (token == "--format")
-            {
-                if (i + 1 >= args.Length)
-                {
-                    error = "Missing value after '--format' (expected text|json|sarif).";
-                    return false;
-                }
-
-                var rawFmt = args[++i];
-                if (rawFmt.Equals("text", StringComparison.OrdinalIgnoreCase))
-                {
-                    format = ReportFormat.Text;
-                }
-                else if (rawFmt.Equals("json", StringComparison.OrdinalIgnoreCase))
-                {
-                    format = ReportFormat.Json;
-                }
-                else if (rawFmt.Equals("sarif", StringComparison.OrdinalIgnoreCase))
-                {
-                    format = ReportFormat.Sarif;
-                }
-                else
-                {
-                    error = $"Unsupported --format '{rawFmt}'. Expected 'text', 'json', or 'sarif'.";
-                    return false;
-                }
-
-                i++;
-                continue;
-            }
-
-            if (token == "--fail-on")
-            {
-                if (i + 1 >= args.Length)
-                {
-                    error = "Missing value after '--fail-on' (expected error|warn|none).";
-                    return false;
-                }
-
-                explicitFailOn = true;
-                var rawFail = args[++i];
-                if (rawFail.Equals("error", StringComparison.OrdinalIgnoreCase))
-                {
-                    failOn = FailOnThreshold.Error;
-                }
-                else if (rawFail.Equals("warn", StringComparison.OrdinalIgnoreCase) ||
-                         rawFail.Equals("warning", StringComparison.OrdinalIgnoreCase))
-                {
-                    failOn = FailOnThreshold.Warn;
-                }
-                else if (rawFail.Equals("none", StringComparison.OrdinalIgnoreCase))
-                {
-                    failOn = FailOnThreshold.None;
-                }
-                else
-                {
-                    error = $"Unsupported --fail-on '{rawFail}'. Expected 'error', 'warn', or 'none'.";
-                    return false;
-                }
-
-                i++;
-                continue;
-            }
-
-            if (token.StartsWith('-'))
-            {
-                error = $"Unknown option '{token}'.";
-                return false;
-            }
-
-            if (targetArg is not null)
-            {
-                error = $"Unexpected extra positional argument '{token}'.";
-                return false;
-            }
-
-            targetArg = token;
-            i++;
+            writer.WriteLine(Encoding.UTF8.GetString(buffer.ToArray()));
+            return;
         }
 
-        return true;
+        if (isSingleRuleQuery && rules.Count == 1)
+        {
+            var r = rules[0];
+            writer.WriteLine($"{r.Id} [{r.DefaultSeverity} | {r.DefaultCertainty} | {r.Category}]");
+            writer.WriteLine($"Summary: {r.ShortDescription}");
+            writer.WriteLine($"Fix:     {r.DefaultRecommendedFix}");
+            if (!string.IsNullOrWhiteSpace(r.HelpUri))
+            {
+                writer.WriteLine($"Docs:    {r.HelpUri}");
+            }
+
+            if (!string.IsNullOrWhiteSpace(r.BeforeSnippet))
+            {
+                writer.WriteLine();
+                writer.WriteLine("Before:");
+                foreach (var line in r.BeforeSnippet.Split('\n'))
+                {
+                    writer.WriteLine($"  {line.TrimEnd('\r')}");
+                }
+            }
+
+            if (!string.IsNullOrWhiteSpace(r.AfterSnippet))
+            {
+                writer.WriteLine();
+                writer.WriteLine("After:");
+                foreach (var line in r.AfterSnippet.Split('\n'))
+                {
+                    writer.WriteLine($"  {line.TrimEnd('\r')}");
+                }
+            }
+
+            return;
+        }
+
+        writer.WriteLine($"spt-il2cpp-doctor v{DoctorReport.CurrentToolVersion} :: explain ({rules.Count} rules)");
+        writer.WriteLine();
+        foreach (var r in rules)
+        {
+            writer.WriteLine($"{r.Id,-27} [{r.DefaultSeverity,-7} | {r.DefaultCertainty,-14} | {r.Category,-14}] {r.ShortDescription}");
+        }
+
+        writer.WriteLine();
+        writer.WriteLine("Run 'spt-il2cpp-doctor explain <RULE_ID>' for detailed fix guidance and Before/After C# examples.");
     }
 
-    private static void WriteUsage(TextWriter writer)
+    private static void WriteUsage(TextWriter writer, string? topic)
     {
         writer.WriteLine($"spt-il2cpp-doctor v{DoctorReport.CurrentToolVersion} (read-only SPT 4.1 -> 5.0 IL2CPP porting doctor)");
         writer.WriteLine();
-        writer.WriteLine("Usage:");
-        writer.WriteLine("  spt-il2cpp-doctor check-project <sln-or-csproj-or-dir> [--spt5-dir <dir>] [--format text|json|sarif] [--fail-on error|warn|none]");
-        writer.WriteLine("  spt-il2cpp-doctor check-patches <dll-or-dir> [--spt5-dir <dir>] [--format text|json|sarif] [--fail-on error|warn|none]");
-        writer.WriteLine("  spt-il2cpp-doctor diff-api <dll-or-dir> --spt5-dir <dir> [--format text|json|sarif] [--fail-on error|warn|none]");
-        writer.WriteLine("  spt-il2cpp-doctor map-symbols <symbol-or-dll> --spt4-dir <dir> --spt5-dir <dir> [--format text|json]");
-        writer.WriteLine("  spt-il2cpp-doctor scan <path> [--spt5-dir <dir>] [--format text|json|sarif] [--fail-on error|warn|none]");
-        writer.WriteLine("  spt-il2cpp-doctor --help | --version");
+
+        switch (topic)
+        {
+            case "scan":
+                writer.WriteLine("Command: scan");
+                writer.WriteLine("  Run unified project/manifest checks, compiled .dll patch/API checks, and in-memory Roslyn IL2CPP analyzers.");
+                writer.WriteLine();
+                writer.WriteLine("Usage:");
+                writer.WriteLine("  spt-il2cpp-doctor scan <sln|slnx|csproj|dll|dir> [options]");
+                WriteAnalyzeOptionsBlock(writer);
+                writer.WriteLine();
+                writer.WriteLine("Examples:");
+                writer.WriteLine("  spt-il2cpp-doctor scan ./MyMod.sln --spt5-dir D:\\SPT5.0");
+                writer.WriteLine("  spt-il2cpp-doctor scan ./MyMod.csproj --certainty ConfirmedTrap --limit 10 --format json");
+                writer.WriteLine("  spt-il2cpp-doctor scan ./MyMod.sln -o ../porting-report.md --sarif ../results.sarif");
+                break;
+
+            case "check-project":
+                writer.WriteLine("Command: check-project");
+                writer.WriteLine("  Audit .sln/.slnx/.csproj TargetFramework (net10.0), nuget.config source mappings, server package traps, and legacy GUID/data paths.");
+                writer.WriteLine();
+                writer.WriteLine("Usage:");
+                writer.WriteLine("  spt-il2cpp-doctor check-project <sln|slnx|csproj|dir> [options]");
+                WriteAnalyzeOptionsBlock(writer);
+                writer.WriteLine();
+                writer.WriteLine("Examples:");
+                writer.WriteLine("  spt-il2cpp-doctor check-project ./MyMod.csproj");
+                writer.WriteLine("  spt-il2cpp-doctor check-project . --spt5-dir D:\\SPT5.0 --format json");
+                break;
+
+            case "check-patches":
+                writer.WriteLine("Command: check-patches");
+                writer.WriteLine("  Inspect compiled mod .dll Harmony & ModulePatch targets for AOT inlining, shared RVAs, synthetic overloads, and signature mismatches.");
+                writer.WriteLine();
+                writer.WriteLine("Usage:");
+                writer.WriteLine("  spt-il2cpp-doctor check-patches <dll|dir> [options]");
+                WriteAnalyzeOptionsBlock(writer);
+                writer.WriteLine();
+                writer.WriteLine("Examples:");
+                writer.WriteLine("  spt-il2cpp-doctor check-patches ./bin/Release/net10.0/MyMod.dll --spt5-dir D:\\SPT5.0");
+                writer.WriteLine("  spt-il2cpp-doctor check-patches ./plugins/MyMod --certainty ConfirmedTrap --format sarif");
+                break;
+
+            case "diff-api":
+                writer.WriteLine("Command: diff-api");
+                writer.WriteLine("  Compare compiled mod .dll type/member references against SPT 5.0 interop and split EscapeFromTushonka assemblies.");
+                writer.WriteLine();
+                writer.WriteLine("Usage:");
+                writer.WriteLine("  spt-il2cpp-doctor diff-api <dll|dir> --spt5-dir <dir> [options]");
+                WriteAnalyzeOptionsBlock(writer, spt5Required: true);
+                writer.WriteLine();
+                writer.WriteLine("Examples:");
+                writer.WriteLine("  spt-il2cpp-doctor diff-api ./MyMod41.dll --spt5-dir D:\\SPT5.0 --full");
+                writer.WriteLine("  spt-il2cpp-doctor diff-api ./MyMod41.dll -o ../api-diff.md");
+                break;
+
+            case "map-symbols":
+                writer.WriteLine("Command: map-symbols");
+                writer.WriteLine("  Map SPT 4.1 numbered methods (method_N / smethod_N / vmethod_N) to SPT 5.0 symbols via neighbor anchoring and signature scoring.");
+                writer.WriteLine();
+                writer.WriteLine("Usage:");
+                writer.WriteLine("  spt-il2cpp-doctor map-symbols <symbol-or-dll> --spt4-dir <dir> --spt5-dir <dir> [--format text|json] [-o <file>]");
+                writer.WriteLine();
+                writer.WriteLine("Options:");
+                writer.WriteLine("  --spt4-dir <dir>         SPT 4.1 root or Managed directory (defaults to $env:SPT4_DIR)");
+                writer.WriteLine("  --spt5-dir <dir>         SPT 5.0 root or BepInEx/interop directory (defaults to $env:SPT5_DIR)");
+                writer.WriteLine("  -f, --format <fmt>       Output format: text or json (inferred from -o .json)");
+                writer.WriteLine("  -o, --out <file>         Write report to file (guarded against input/SPT-dir overlap)");
+                writer.WriteLine("  -h, --help               Show command help");
+                writer.WriteLine();
+                writer.WriteLine("Examples:");
+                writer.WriteLine("  spt-il2cpp-doctor map-symbols EFT.LocalGame.smethod_8 --spt4-dir D:\\SPT --spt5-dir D:\\SPT5.0");
+                writer.WriteLine("  spt-il2cpp-doctor map-symbols ./MyMod41.dll --format json");
+                break;
+
+            case "explain":
+                writer.WriteLine("Command: explain");
+                writer.WriteLine("  List all 32 diagnostic rules or show detailed fix guidance and Before/After C# examples for one rule.");
+                writer.WriteLine();
+                writer.WriteLine("Usage:");
+                writer.WriteLine("  spt-il2cpp-doctor explain [ruleId] [--format text|json] [-o <file>]");
+                writer.WriteLine();
+                writer.WriteLine("Examples:");
+                writer.WriteLine("  spt-il2cpp-doctor explain");
+                writer.WriteLine("  spt-il2cpp-doctor explain SPTIL015");
+                writer.WriteLine("  spt-il2cpp-doctor explain SPTIL008 --format json");
+                break;
+
+            default:
+                writer.WriteLine("Commands:");
+                writer.WriteLine("  scan <path>              Unified manifest, binary patch/API diff, and in-memory Roslyn IL2CPP scan");
+                writer.WriteLine("  check-project <path>     Check .sln/.slnx/.csproj TFM, nuget.config mappings, and manifest traps");
+                writer.WriteLine("  check-patches <dll|dir>  Check Harmony & ModulePatch targets for inlining, shared RVAs, and signatures");
+                writer.WriteLine("  diff-api <dll|dir>       Diff compiled mod references against SPT 5.0 interop & split assemblies");
+                writer.WriteLine("  map-symbols <sym|dll>    Map SPT 4.1 method_N/smethod_N symbols to SPT 5.0 targets");
+                writer.WriteLine("  explain [ruleId]         List all 32 diagnostic rules or explain a specific rule ID");
+                writer.WriteLine();
+                writer.WriteLine("Common Options:");
+                writer.WriteLine("  --spt5-dir <dir>         SPT 5.0 root directory (falls back to $env:SPT5_DIR)");
+                writer.WriteLine("  --spt4-dir <dir>         SPT 4.1 root directory for map-symbols (falls back to $env:SPT4_DIR)");
+                writer.WriteLine("  -f, --format <fmt>       text | markdown | json | sarif (text | json for map-symbols & explain)");
+                writer.WriteLine("  -o, --out <file>         Write report to file (inferred format from .md/.json/.sarif; overlap-guarded)");
+                writer.WriteLine("  --sarif <file>           Also emit SARIF 2.1.0 report in the same analysis pass");
+                writer.WriteLine("  --certainty <tiers>      Filter by ConfirmedTrap, ManualCheck, ApiDiffHandoff (comma-separated)");
+                writer.WriteLine("  --rule <ids>             Filter by rule ID(s) (comma-separated, case-insensitive)");
+                writer.WriteLine("  --limit <N>              Cap returned rows (0 = summary-only; preserves totalDiagnostics & --fail-on)");
+                writer.WriteLine("  --full                   Show all ApiDiffHandoff rows in text/markdown output");
+                writer.WriteLine("  --fail-on <level>        Exit 1 threshold: error (default) | warn | none");
+                writer.WriteLine("  -h, --help               Show overview or 'spt-il2cpp-doctor <command> --help'");
+                writer.WriteLine("  -v, --version            Print tool version");
+                break;
+        }
+
+        writer.WriteLine();
+        writer.WriteLine("Exit codes:");
+        writer.WriteLine("  0  Clean run (or findings below --fail-on threshold)");
+        writer.WriteLine("  1  Diagnostics breached --fail-on threshold (default: error)");
+        writer.WriteLine("  2  Invalid CLI usage, unsafe output path, or unreadable target/SPT directory");
+    }
+
+    private static void WriteAnalyzeOptionsBlock(TextWriter writer, bool spt5Required = false)
+    {
+        writer.WriteLine();
+        writer.WriteLine("Options:");
+        writer.WriteLine(spt5Required
+            ? "  --spt5-dir <dir>         Required SPT 5.0 root directory (defaults to $env:SPT5_DIR)"
+            : "  --spt5-dir <dir>         Optional SPT 5.0 root directory (defaults to $env:SPT5_DIR)");
+        writer.WriteLine("  -f, --format <fmt>       text (default) | markdown | json | sarif (inferred from -o extension)");
+        writer.WriteLine("  -o, --out <file>         Write report to file (UTF-8 no BOM; guarded against input/SPT-dir overlap)");
+        writer.WriteLine("  --sarif <file>           Also write SARIF 2.1.0 sidecar file in the same analysis pass");
+        writer.WriteLine("  --certainty <tiers>      Filter by ConfirmedTrap, ManualCheck, ApiDiffHandoff (repeatable/comma-separated)");
+        writer.WriteLine("  --rule <ids>             Filter by rule ID(s) (repeatable/comma-separated, case-insensitive)");
+        writer.WriteLine("  --limit <N>              Cap returned diagnostics (>= 0; 0 = summary-only, preserving --fail-on truth)");
+        writer.WriteLine("  --full                   Disable 20-row ApiDiffHandoff display cap in text/markdown output");
+        writer.WriteLine("  --fail-on <level>        Exit 1 threshold: error (default) | warn | none");
+        writer.WriteLine("  -h, --help               Show command help");
     }
 }

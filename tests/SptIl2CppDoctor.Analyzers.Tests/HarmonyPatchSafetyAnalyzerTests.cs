@@ -49,12 +49,21 @@ public sealed class HarmonyPatchSafetyAnalyzerTests
 
             public class BaseLocalGame<TPlayerOwner> : Il2CppObjectBase
             {
+                public class NestedRaidToken : Il2CppObjectBase
+                {
+                    public NestedRaidToken(IntPtr ptr) : base(ptr) { }
+                }
+
                 private static readonly IntPtr NativeMethodInfoPtr_SpawnLoot = new IntPtr(10);
                 private static readonly IntPtr NativeMethodInfoPtr_PrivateTick = new IntPtr(11);
+                private static readonly IntPtr NativeMethodInfoPtr_AcceptToken = new IntPtr(14);
+                private static readonly IntPtr NativeMethodInfoPtr_PrivateAcceptToken = new IntPtr(15);
                 public BaseLocalGame(IntPtr ptr) : base(ptr) { }
 
                 public void SpawnLoot() { _ = NativeMethodInfoPtr_SpawnLoot; }
                 private void PrivateTick(TPlayerOwner owner) { _ = NativeMethodInfoPtr_PrivateTick; }
+                public void AcceptToken(NestedRaidToken token) { _ = NativeMethodInfoPtr_AcceptToken; }
+                private void PrivateAcceptToken(NestedRaidToken token, TPlayerOwner owner) { _ = NativeMethodInfoPtr_PrivateAcceptToken; }
             }
 
             public class StructGenericBox<TVal> : Il2CppObjectBase where TVal : struct
@@ -1154,5 +1163,58 @@ public sealed class HarmonyPatchSafetyAnalyzerTests
         Assert.Equal(3, diagnostics.Length);
         Assert.Single(diagnostics, static d => d.Id == "SPTIL006");
         Assert.Equal(2, diagnostics.Count(static d => d.Id == "SPTIL008"));
+    }
+
+    [Fact]
+    public async Task Sptil006_NonGenericNestedTypeInsideConstructedGenericOuterType_RebindsWithoutCrash()
+    {
+        const string source = """
+            using System.Reflection;
+            using EFT;
+            using HarmonyLib;
+            using SPTushonka.Reflection.Patching;
+
+            namespace SampleMod;
+
+            public sealed class PublicNestedInGenericPatch : ModulePatch
+            {
+                protected override MethodBase? GetTargetMethod() =>
+                    AccessTools.Method(typeof(BaseLocalGame<PlayerOwner>), nameof(BaseLocalGame<PlayerOwner>.AcceptToken));
+
+                [PatchPrefix]
+                private static void Prefix(BaseLocalGame<PlayerOwner>.NestedRaidToken token) { }
+            }
+
+            public sealed class PrivateNestedInGenericPatch : ModulePatch
+            {
+                protected override MethodBase? GetTargetMethod() =>
+                    AccessTools.Method(typeof(BaseLocalGame<PlayerOwner>), "PrivateAcceptToken");
+
+                [PatchPrefix]
+                private static void Prefix(BaseLocalGame<PlayerOwner>.NestedRaidToken token, PlayerOwner owner) { }
+            }
+
+            public sealed class MismatchedNestedInGenericPatch : ModulePatch
+            {
+                protected override MethodBase? GetTargetMethod() =>
+                    AccessTools.Method(typeof(BaseLocalGame<PlayerOwner>), "PrivateAcceptToken");
+
+                [PatchPrefix]
+                private static void Prefix(string token, PlayerOwner owner) { }
+            }
+            """;
+
+        var compilation = AnalyzerTestHarness.CreateModCompilation(
+            source,
+            includeBepInExIl2Cpp: true,
+            extraReferences: [FullInteropRef.Value]);
+
+        var diagnostics = await AnalyzerTestHarness.RunAnalyzersAsync(
+            compilation,
+            [new HarmonyPatchSafetyAnalyzer()]);
+
+        var sptil006 = diagnostics.Where(static d => d.Id == "SPTIL006").ToArray();
+        Assert.Single(sptil006);
+        Assert.Contains("MismatchedNestedInGenericPatch", sptil006[0].GetMessage(CultureInfo.InvariantCulture));
     }
 }

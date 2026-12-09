@@ -1,0 +1,557 @@
+using System.Globalization;
+using SptIl2CppDoctor.Core.Models;
+
+namespace SptIl2CppDoctor.Cli;
+
+public sealed class CliUsageException(string message) : Exception(message);
+
+public abstract record ParsedCliCommand;
+
+public sealed record HelpCliCommand(string? Topic) : ParsedCliCommand;
+
+public sealed record VersionCliCommand : ParsedCliCommand;
+
+public sealed record AnalyzeCliCommand(
+    string CommandName,
+    string Target,
+    string? Spt5Dir,
+    ReportFormat Format,
+    FailOnThreshold FailOn,
+    bool Full,
+    string? OutputPath,
+    string? SarifPath,
+    IReadOnlySet<DiagnosticCertainty>? Certainties,
+    IReadOnlySet<string>? RuleIds,
+    int? Limit) : ParsedCliCommand;
+
+public sealed record MapSymbolsCliCommand(
+    string Target,
+    string Spt4Dir,
+    string Spt5Dir,
+    ReportFormat Format,
+    string? OutputPath) : ParsedCliCommand;
+
+public sealed record ExplainCliCommand(
+    string? RuleId,
+    ReportFormat Format,
+    string? OutputPath) : ParsedCliCommand;
+
+public static class CliOptionsParser
+{
+    public static readonly IReadOnlyList<string> KnownCommands =
+    [
+        "scan",
+        "check-project",
+        "check-patches",
+        "diff-api",
+        "map-symbols",
+        "explain",
+    ];
+
+    public static ParsedCliCommand Parse(
+        IReadOnlyList<string> args,
+        Func<string, string?>? getEnvironmentVariable = null)
+    {
+        ArgumentNullException.ThrowIfNull(args);
+
+        var readEnv = BuildHermeticEnvironmentReader(getEnvironmentVariable);
+
+        if (args.Count == 0)
+        {
+            return new HelpCliCommand(null);
+        }
+
+        var first = args[0];
+        if (first is "-h" or "--help" or "help")
+        {
+            if (args.Count == 1)
+            {
+                return new HelpCliCommand(null);
+            }
+
+            if (args.Count == 2)
+            {
+                var topicCandidate = args[1].Trim();
+                if (topicCandidate is "-h" or "--help")
+                {
+                    return new HelpCliCommand(null);
+                }
+
+                if (IsKnownCommand(topicCandidate))
+                {
+                    return new HelpCliCommand(topicCandidate);
+                }
+
+                throw new CliUsageException(
+                    $"Unknown help topic '{args[1]}'. Expected 'scan', 'check-project', 'check-patches', 'diff-api', 'map-symbols', or 'explain'.");
+            }
+
+            throw new CliUsageException($"Unexpected extra argument '{args[2]}' after '{first}'.");
+        }
+
+        if (first is "-v" or "--version" or "version")
+        {
+            if (args.Count > 1)
+            {
+                throw new CliUsageException($"Option '{first}' does not accept extra arguments ('{args[1]}').");
+            }
+
+            return new VersionCliCommand();
+        }
+
+        var command = first;
+        if (!IsKnownCommand(command))
+        {
+            throw new CliUsageException(
+                $"Unknown command '{command}'. Expected 'scan', 'check-project', 'check-patches', 'diff-api', 'map-symbols', or 'explain'.");
+        }
+
+        var isAnalyzeCommand = command is "scan" or "check-project" or "check-patches" or "diff-api";
+
+        string? targetArg = null;
+        string? spt4Dir = null;
+        string? spt5Dir = null;
+        ReportFormat? explicitFormat = null;
+        var failOn = FailOnThreshold.Error;
+        var full = false;
+        string? outputPath = null;
+        string? sarifPath = null;
+        HashSet<DiagnosticCertainty>? certainties = null;
+        HashSet<string>? ruleIds = null;
+        int? limit = null;
+        var afterDoubleDash = false;
+
+        var i = 1;
+        while (i < args.Count)
+        {
+            var token = args[i];
+
+            if (!afterDoubleDash && token == "--")
+            {
+                afterDoubleDash = true;
+                i++;
+                continue;
+            }
+
+            if (!afterDoubleDash && token is "-h" or "--help")
+            {
+                return new HelpCliCommand(command);
+            }
+
+            if (!afterDoubleDash && token.StartsWith('-') && token.Length > 1)
+            {
+                SplitOptionToken(token, out var optName, out var inlineValue);
+
+                switch (optName)
+                {
+                    case "--spt4-dir":
+                    {
+                        if (command != "map-symbols")
+                        {
+                            throw new CliUsageException($"Option '--spt4-dir' is not supported for '{command}'.");
+                        }
+
+                        spt4Dir = ConsumeRequiredOptionValue(args, ref i, optName, inlineValue, "directory");
+                        break;
+                    }
+
+                    case "--spt5-dir":
+                    {
+                        if (command == "explain")
+                        {
+                            throw new CliUsageException("Option '--spt5-dir' is not supported for 'explain'.");
+                        }
+
+                        spt5Dir = ConsumeRequiredOptionValue(args, ref i, optName, inlineValue, "directory");
+                        break;
+                    }
+
+                    case "-f":
+                    case "--format":
+                    {
+                        var rawFmt = ConsumeRequiredOptionValue(args, ref i, optName, inlineValue, "format");
+                        explicitFormat = ParseFormat(command, isAnalyzeCommand, rawFmt);
+                        break;
+                    }
+
+                    case "-o":
+                    case "--out":
+                    {
+                        outputPath = ConsumeRequiredOptionValue(args, ref i, optName, inlineValue, "file path");
+                        break;
+                    }
+
+                    case "--sarif":
+                    {
+                        if (!isAnalyzeCommand)
+                        {
+                            throw new CliUsageException($"Option '--sarif' is not supported for '{command}'.");
+                        }
+
+                        sarifPath = ConsumeRequiredOptionValue(args, ref i, optName, inlineValue, "file path");
+                        break;
+                    }
+
+                    case "--full":
+                    {
+                        if (!isAnalyzeCommand)
+                        {
+                            throw new CliUsageException($"Option '--full' is not supported for '{command}'.");
+                        }
+
+                        if (inlineValue is not null)
+                        {
+                            throw new CliUsageException("Option '--full' does not take a value.");
+                        }
+
+                        full = true;
+                        i++;
+                        break;
+                    }
+
+                    case "--fail-on":
+                    {
+                        if (!isAnalyzeCommand)
+                        {
+                            throw new CliUsageException($"Option '--fail-on' is not supported for '{command}'.");
+                        }
+
+                        var rawFail = ConsumeRequiredOptionValue(args, ref i, optName, inlineValue, "error|warn|none");
+                        failOn = ParseFailOn(rawFail);
+                        break;
+                    }
+
+                    case "--certainty":
+                    {
+                        if (!isAnalyzeCommand)
+                        {
+                            throw new CliUsageException($"Option '--certainty' is not supported for '{command}'.");
+                        }
+
+                        var rawCert = ConsumeRequiredOptionValue(
+                            args,
+                            ref i,
+                            optName,
+                            inlineValue,
+                            "ConfirmedTrap|ManualCheck|ApiDiffHandoff");
+                        certainties ??= [];
+                        ParseCertainties(rawCert, certainties);
+                        break;
+                    }
+
+                    case "--rule":
+                    {
+                        if (!isAnalyzeCommand)
+                        {
+                            throw new CliUsageException($"Option '--rule' is not supported for '{command}'.");
+                        }
+
+                        var rawRule = ConsumeRequiredOptionValue(args, ref i, optName, inlineValue, "RULE_ID");
+                        ruleIds ??= new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                        ParseRuleIds(rawRule, ruleIds);
+                        break;
+                    }
+
+                    case "--limit":
+                    {
+                        if (!isAnalyzeCommand)
+                        {
+                            throw new CliUsageException($"Option '--limit' is not supported for '{command}'.");
+                        }
+
+                        var rawLimit = ConsumeRequiredOptionValue(args, ref i, optName, inlineValue, "non-negative integer");
+                        if (!int.TryParse(rawLimit, NumberStyles.Integer, CultureInfo.InvariantCulture, out var parsedLimit) ||
+                            parsedLimit < 0)
+                        {
+                            throw new CliUsageException(
+                                $"Invalid --limit '{rawLimit}'. Expected a non-negative integer (>= 0).");
+                        }
+
+                        limit = parsedLimit;
+                        break;
+                    }
+
+                    default:
+                        throw new CliUsageException($"Unknown option '{optName}' for '{command}'.");
+                }
+
+                continue;
+            }
+
+            if (targetArg is not null)
+            {
+                throw new CliUsageException($"Unexpected extra positional argument '{token}'.");
+            }
+
+            targetArg = token;
+            i++;
+        }
+
+        var resolvedFormat = explicitFormat ?? InferFormatFromOutputPath(command, isAnalyzeCommand, outputPath);
+
+        if (command == "explain")
+        {
+            string? canonicalRuleId = null;
+            if (!string.IsNullOrWhiteSpace(targetArg))
+            {
+                if (!RuleCatalog.TryGet(targetArg, out var descriptor))
+                {
+                    throw new CliUsageException(
+                        $"Unknown rule ID '{targetArg}'. Run 'spt-il2cpp-doctor explain' to list all {RuleCatalog.All.Count} rules.");
+                }
+
+                canonicalRuleId = descriptor.Id;
+            }
+
+            return new ExplainCliCommand(canonicalRuleId, resolvedFormat, outputPath);
+        }
+
+        if (string.IsNullOrWhiteSpace(targetArg))
+        {
+            throw new CliUsageException($"Missing required target argument for '{command}'.");
+        }
+
+        if (command == "map-symbols")
+        {
+            spt4Dir ??= readEnv("SPT4_DIR");
+            spt5Dir ??= readEnv("SPT5_DIR");
+
+            if (string.IsNullOrWhiteSpace(spt4Dir) || string.IsNullOrWhiteSpace(spt5Dir))
+            {
+                throw new CliUsageException(
+                    "Command 'map-symbols' requires both '--spt4-dir <dir>' (or $env:SPT4_DIR) and '--spt5-dir <dir>' (or $env:SPT5_DIR).");
+            }
+
+            return new MapSymbolsCliCommand(targetArg, spt4Dir, spt5Dir, resolvedFormat, outputPath);
+        }
+
+        // Analyze commands (scan, check-project, check-patches, diff-api): resolve SPT5_DIR only (never SPT4_DIR).
+        spt5Dir ??= readEnv("SPT5_DIR");
+
+        if (command == "diff-api" && string.IsNullOrWhiteSpace(spt5Dir))
+        {
+            throw new CliUsageException("Command 'diff-api' requires '--spt5-dir <dir>' (or $env:SPT5_DIR).");
+        }
+
+        return new AnalyzeCliCommand(
+            CommandName: command,
+            Target: targetArg,
+            Spt5Dir: spt5Dir,
+            Format: resolvedFormat,
+            FailOn: failOn,
+            Full: full,
+            OutputPath: outputPath,
+            SarifPath: sarifPath,
+            Certainties: certainties,
+            RuleIds: ruleIds,
+            Limit: limit);
+    }
+
+    public static bool IsKnownCommand(string? command) =>
+        command is "scan" or "check-project" or "check-patches" or "diff-api" or "map-symbols" or "explain";
+
+    internal static Func<string, string?> BuildHermeticEnvironmentReader(Func<string, string?>? customReader)
+    {
+        var raw = customReader ?? Environment.GetEnvironmentVariable;
+        return key =>
+        {
+            if (string.Equals(raw("SPT_DOCTOR_SKIP_LOCAL_CORPUS"), "1", StringComparison.Ordinal))
+            {
+                return null;
+            }
+
+            var val = raw(key);
+            return string.IsNullOrWhiteSpace(val) ? null : val.Trim();
+        };
+    }
+
+    private static void SplitOptionToken(string token, out string optionName, out string? inlineValue)
+    {
+        var eqIndex = token.IndexOf('=', StringComparison.Ordinal);
+        if (eqIndex > 0)
+        {
+            optionName = token[..eqIndex];
+            inlineValue = token[(eqIndex + 1)..];
+            return;
+        }
+
+        optionName = token;
+        inlineValue = null;
+    }
+
+    private static string ConsumeRequiredOptionValue(
+        IReadOnlyList<string> args,
+        ref int index,
+        string optionName,
+        string? inlineValue,
+        string expectedDescription)
+    {
+        string raw;
+        if (inlineValue is not null)
+        {
+            raw = inlineValue;
+            index++;
+        }
+        else
+        {
+            if (index + 1 >= args.Count)
+            {
+                throw new CliUsageException($"Missing {expectedDescription} value after '{optionName}'.");
+            }
+
+            raw = args[index + 1];
+            index += 2;
+        }
+
+        if (string.IsNullOrWhiteSpace(raw))
+        {
+            throw new CliUsageException($"Option '{optionName}' requires a non-empty {expectedDescription} value.");
+        }
+
+        return raw.Trim();
+    }
+
+    private static ReportFormat ParseFormat(string command, bool isAnalyzeCommand, string rawFormat)
+    {
+        if (rawFormat.Equals("text", StringComparison.OrdinalIgnoreCase))
+        {
+            return ReportFormat.Text;
+        }
+
+        if (rawFormat.Equals("json", StringComparison.OrdinalIgnoreCase))
+        {
+            return ReportFormat.Json;
+        }
+
+        if (isAnalyzeCommand)
+        {
+            if (rawFormat.Equals("markdown", StringComparison.OrdinalIgnoreCase) ||
+                rawFormat.Equals("md", StringComparison.OrdinalIgnoreCase))
+            {
+                return ReportFormat.Markdown;
+            }
+
+            if (rawFormat.Equals("sarif", StringComparison.OrdinalIgnoreCase))
+            {
+                return ReportFormat.Sarif;
+            }
+
+            throw new CliUsageException(
+                $"Unsupported --format '{rawFormat}' for '{command}'. Expected 'text', 'markdown', 'json', or 'sarif'.");
+        }
+
+        throw new CliUsageException(
+            $"Command '{command}' supports '--format text' or '--format json' (got '{rawFormat}').");
+    }
+
+    private static ReportFormat InferFormatFromOutputPath(string command, bool isAnalyzeCommand, string? outputPath)
+    {
+        if (string.IsNullOrWhiteSpace(outputPath))
+        {
+            return ReportFormat.Text;
+        }
+
+        var ext = Path.GetExtension(outputPath.Trim());
+        if (ext.Equals(".json", StringComparison.OrdinalIgnoreCase))
+        {
+            return ReportFormat.Json;
+        }
+
+        if (ext.Equals(".md", StringComparison.OrdinalIgnoreCase) ||
+            ext.Equals(".markdown", StringComparison.OrdinalIgnoreCase))
+        {
+            if (!isAnalyzeCommand)
+            {
+                throw new CliUsageException(
+                    $"Command '{command}' supports only 'text' or 'json' output (cannot infer Markdown from '{outputPath}').");
+            }
+
+            return ReportFormat.Markdown;
+        }
+
+        if (ext.Equals(".sarif", StringComparison.OrdinalIgnoreCase))
+        {
+            if (!isAnalyzeCommand)
+            {
+                throw new CliUsageException(
+                    $"Command '{command}' supports only 'text' or 'json' output (cannot infer SARIF from '{outputPath}').");
+            }
+
+            return ReportFormat.Sarif;
+        }
+
+        return ReportFormat.Text;
+    }
+
+    private static FailOnThreshold ParseFailOn(string rawFail)
+    {
+        if (rawFail.Equals("error", StringComparison.OrdinalIgnoreCase))
+        {
+            return FailOnThreshold.Error;
+        }
+
+        if (rawFail.Equals("warn", StringComparison.OrdinalIgnoreCase) ||
+            rawFail.Equals("warning", StringComparison.OrdinalIgnoreCase))
+        {
+            return FailOnThreshold.Warn;
+        }
+
+        if (rawFail.Equals("none", StringComparison.OrdinalIgnoreCase))
+        {
+            return FailOnThreshold.None;
+        }
+
+        throw new CliUsageException($"Unsupported --fail-on '{rawFail}'. Expected 'error', 'warn', or 'none'.");
+    }
+
+    private static void ParseCertainties(string rawCert, HashSet<DiagnosticCertainty> destination)
+    {
+        var parts = rawCert.Split(',', StringSplitOptions.TrimEntries);
+        if (parts.Length == 0 || parts.Any(string.IsNullOrWhiteSpace))
+        {
+            throw new CliUsageException(
+                $"Invalid --certainty '{rawCert}'. Expected ConfirmedTrap, ManualCheck, or ApiDiffHandoff.");
+        }
+
+        foreach (var part in parts)
+        {
+            if (part.Equals("ConfirmedTrap", StringComparison.OrdinalIgnoreCase))
+            {
+                destination.Add(DiagnosticCertainty.ConfirmedTrap);
+            }
+            else if (part.Equals("ManualCheck", StringComparison.OrdinalIgnoreCase))
+            {
+                destination.Add(DiagnosticCertainty.ManualCheck);
+            }
+            else if (part.Equals("ApiDiffHandoff", StringComparison.OrdinalIgnoreCase))
+            {
+                destination.Add(DiagnosticCertainty.ApiDiffHandoff);
+            }
+            else
+            {
+                throw new CliUsageException(
+                    $"Unsupported --certainty '{part}'. Expected 'ConfirmedTrap', 'ManualCheck', or 'ApiDiffHandoff'.");
+            }
+        }
+    }
+
+    private static void ParseRuleIds(string rawRule, HashSet<string> destination)
+    {
+        var parts = rawRule.Split(',', StringSplitOptions.TrimEntries);
+        if (parts.Length == 0 || parts.Any(string.IsNullOrWhiteSpace))
+        {
+            throw new CliUsageException("Option '--rule' requires one or more comma-separated rule IDs.");
+        }
+
+        foreach (var part in parts)
+        {
+            if (!RuleCatalog.TryGet(part, out var descriptor))
+            {
+                throw new CliUsageException(
+                    $"Unknown rule ID '{part}' in '--rule'. Run 'spt-il2cpp-doctor explain' to list valid rule IDs.");
+            }
+
+            destination.Add(descriptor.Id);
+        }
+    }
+}

@@ -8,7 +8,9 @@
     <AnalysisLevel>latest-recommended</AnalysisLevel>
     <EnforceCodeStyleInBuild>false</EnforceCodeStyleInBuild>
     <Deterministic>true</Deterministic>
-    <Version>0.1.0</Version>
+    <SatelliteResourceLanguages>en</SatelliteResourceLanguages>
+    <AllowUnsafeBlocks Condition="'$(IsRoslynComponent)' != 'true'">true</AllowUnsafeBlocks>
+    <Version>0.1.0-preview</Version>
     <Authors>TerribleTurtle</Authors>
     <PackageLicenseExpression>MIT</PackageLicenseExpression>
     <PackageProjectUrl>https://github.com/TerribleTurtle/spt-il2cpp-doctor</PackageProjectUrl>
