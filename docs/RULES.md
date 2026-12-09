@@ -265,7 +265,7 @@ protected override MethodBase GetTargetMethod() =>
 **Patch targets an AOT-inlined IL2CPP method whose native callers bypass detours**
 - **Category:** `Patching` · **Severity:** `Warning` · **Certainty:** `ConfirmedTrap` · **Engine:** `Engine A + Engine B`
 - **Trigger:** `GetTargetMethod()` or `[HarmonyPatch]` resolves to an IL2CPP method carrying `[InlinedInto]` (`Count > 0` or `DirectCalls == 0`) or a zero-caller leaf method with no `GameAssembly.dll` `.pdata` runtime-function entry.
-- **Why it breaks in SPT 5.0 IL2CPP:** During C++ AOT compilation, MSVC inlined small getters and helpers (such as `AbstractGame.get_InRaid` or `Succeed = true` wrappers) directly into their C++ callers. Hooking the standalone function entry point succeeds without throwing an error, yet inlined native call sites execute their embedded copy and silently bypass your patch in raid. (Global `UnityEngine.*` and `System.*` `ForwardsTo` thunks are automatically filtered out of fix hints so you never hook engine-wide primitives.)
+- **Why it breaks in SPT 5.0 IL2CPP:** During C++ AOT compilation, MSVC inlined small getters and helpers (such as `AbstractGame.get_InRaid` or `Succeed = true` wrappers) directly into their C++ callers. Hooking the standalone function entry point succeeds without throwing an exception, yet inlined native call sites execute their embedded copy and bypass your patch in raid. `SP-Tushonka/Il2CppInterop` (`BepInXDX`) warns about this at runtime when the detour applies; `SPTIL008` reads the same `[InlinedInto]` metadata and `.pdata` table offline so you catch it before launching the game. (Global `UnityEngine.*` and `System.*` `ForwardsTo` thunks are automatically filtered out of fix hints so you never hook engine-wide primitives.)
 
 **Before:**
 ```csharp
@@ -537,7 +537,7 @@ public sealed class CustomHealthController : BotHealthController
 **Target method shares its native COMDAT/folded RVA with other IL2CPP methods**
 - **Category:** `Patching` · **Severity:** `Warning` · **Certainty:** `ConfirmedTrap` · **Engine:** `Engine A (Compiled DLL + MethodAddressToToken.db)`
 - **Trigger:** `PatchSafetyAnalyzer` resolves a static patch target whose native RVA in `MethodAddressToToken.db` (`60,528` folded entries in SPT 5.0) maps to multiple distinct IL2CPP `MethodDef` tokens.
-- **Why it breaks in SPT 5.0 IL2CPP:** MSVC identical-COMDAT folding (`/OPT:ICF`) merges byte-identical native C++ functions (such as `return true;`, `return 0;`, or identical field getters across unrelated classes) onto a single x64 address in `GameAssembly.dll`. Detouring that RVA fires your Prefix/Postfix for **every** folded method sharing that address across EFT.
+- **Why it breaks in SPT 5.0 IL2CPP:** MSVC identical-COMDAT folding (`/OPT:ICF`) merges byte-identical native C++ functions (such as `return true;`, `return 0;`, or identical field getters across unrelated classes) onto a single x64 address in `GameAssembly.dll`. Detouring that RVA intercepts calls to other folded methods sharing that address across EFT. `SP-Tushonka/Il2CppInterop` (`BepInXDX`) logs a runtime warning (`SharedBodyCheck`) and guards argument-checkable targets (`SharedBodyGuard`), while still advising authors to move the patch to a method with its own body. `SHARED_NATIVE_BODY` catches these folded RVAs offline before launch (including unguardable methods).
 
 **Before:**
 ```csharp

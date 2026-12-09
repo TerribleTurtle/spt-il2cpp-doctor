@@ -28,7 +28,7 @@ public sealed class NuGetPackagingTests
         var repoRoot = LocateRepositoryRoot();
         var buildPropsDoc = XDocument.Load(Path.Combine(repoRoot, "Directory.Build.props"));
         var expectedVersion = buildPropsDoc.Descendants().FirstOrDefault(static e => e.Name.LocalName == "Version")?.Value;
-        Assert.Equal("0.1.0-preview", expectedVersion);
+        Assert.Equal("0.1.0-preview.2", expectedVersion);
         var runtimeToolVersion = DoctorReport.CurrentToolVersion;
         Assert.Equal(expectedVersion, runtimeToolVersion);
 
@@ -140,7 +140,7 @@ public sealed class NuGetPackagingTests
 
         var devDep = nuspec.Descendants().FirstOrDefault(static e => e.Name.LocalName == "developmentDependency")?.Value;
         Assert.Equal("true", devDep);
-        AssertExpectedSearchMetadata(nuspec, requiredTags: ["spt", "sptushonka", "escapefromtushonka", "il2cpp", "bepinex", "bepinxdx", "harmony", "modulepatch", "classinjector", "unity6", "roslyn", "analyzer", "static-analysis", "tarkov"]);
+        AssertExpectedSearchMetadata(nuspec, requiredTags: ["spt", "sptushonka", "escapefromtushonka", "il2cpp", "bepinex", "bepinxdx", "harmony", "modulepatch", "classinjector", "unity6", "roslyn", "analyzer", "static-analysis"]);
         AssertZeroNonNuGetOrgDependencies(nuspec);
     }
 
@@ -175,7 +175,7 @@ public sealed class NuGetPackagingTests
 
         var pkgType = nuspec.Descendants().FirstOrDefault(static e => e.Name.LocalName == "packageType")?.Attribute("name")?.Value;
         Assert.Equal("DotnetTool", pkgType);
-        AssertExpectedSearchMetadata(nuspec, requiredTags: ["spt", "sptushonka", "escapefromtushonka", "il2cpp", "bepinex", "bepinxdx", "harmony", "modulepatch", "classinjector", "unity6", "cli", "dotnet-tool", "static-analysis", "tarkov"]);
+        AssertExpectedSearchMetadata(nuspec, requiredTags: ["spt", "sptushonka", "escapefromtushonka", "il2cpp", "bepinex", "bepinxdx", "harmony", "modulepatch", "classinjector", "unity6", "cli", "dotnet-tool", "static-analysis"]);
         AssertZeroNonNuGetOrgDependencies(nuspec);
     }
 

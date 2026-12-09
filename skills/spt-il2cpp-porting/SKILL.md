@@ -1,6 +1,6 @@
 ---
 name: spt-il2cpp-porting
-description: Use when porting, auditing, or fixing Single Player Tarkov client mods from SPT 4.1 Mono to SPT 5.0 .NET 10 IL2CPP with spt-il2cpp-doctor or SptIl2CppDoctor.Analyzers.
+description: Use when porting, auditing, or fixing SPT client mods from SPT 4.1 Mono to SPT 5.0 .NET 10 IL2CPP with spt-il2cpp-doctor or SptIl2CppDoctor.Analyzers.
 ---
 
 <!-- last_verified: 2026-12-09 -->

@@ -10,7 +10,7 @@
     <Deterministic>true</Deterministic>
     <SatelliteResourceLanguages>en</SatelliteResourceLanguages>
     <AllowUnsafeBlocks Condition="'$(IsRoslynComponent)' != 'true'">true</AllowUnsafeBlocks>
-    <Version>0.1.0-preview</Version>
+    <Version>0.1.0-preview.2</Version>
     <Authors>TerribleTurtle</Authors>
     <PackageLicenseExpression>MIT</PackageLicenseExpression>
     <PackageProjectUrl>https://github.com/TerribleTurtle/spt-il2cpp-doctor</PackageProjectUrl>

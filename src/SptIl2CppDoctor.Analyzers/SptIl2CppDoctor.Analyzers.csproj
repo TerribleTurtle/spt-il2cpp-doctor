@@ -11,8 +11,8 @@
     <SuppressDependenciesWhenPacking>true</SuppressDependenciesWhenPacking>
     <NoPackageAnalysis>true</NoPackageAnalysis>
     <PackageReadmeFile>README.md</PackageReadmeFile>
-    <PackageTags>spt;sptushonka;escapefromtushonka;il2cpp;bepinex;bepinxdx;harmony;modulepatch;classinjector;unity6;roslyn;analyzer;static-analysis;tarkov</PackageTags>
-    <Description>Zero-false-positive read-only Roslyn analyzers (SPTIL001-SPTIL017) and diagnostic suppressors (SPTSUP01-SPTSUP02) for SPT 5.0 (SPTushonka / BepInXDX) Unity 6 IL2CPP client mods: catches BasePlugin lifecycle, Harmony/ModulePatch detour, ClassInjector, Il2CppObjectBase cast, ValueType box-aliasing, and native Newtonsoft JSON traps at compile time.</Description>
+    <PackageTags>spt;sptushonka;escapefromtushonka;il2cpp;bepinex;bepinxdx;harmony;modulepatch;classinjector;unity6;roslyn;analyzer;static-analysis</PackageTags>
+    <Description>Read-only Roslyn IDE analyzers (SPTIL001-SPTIL017) and diagnostic suppressors (SPTSUP01-SPTSUP02) for SPT 5.0 (SPTushonka / BepInXDX) Unity 6 IL2CPP client mods: catches BasePlugin lifecycle, ClassInjector, Il2CppObjectBase cast, ValueType box-aliasing, native Newtonsoft JSON, and Harmony/ModulePatch traps at compile time.</Description>
   </PropertyGroup>
 
   <ItemGroup>

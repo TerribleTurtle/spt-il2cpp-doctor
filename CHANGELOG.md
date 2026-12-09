@@ -4,6 +4,17 @@ All notable changes to `spt-il2cpp-doctor` are documented in this file.
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.0-preview.2] - 2026-12-09
+
+### Changed
+- Clarified in `README.md`, `docs/RULES.md`, and NuGet package metadata how `spt-il2cpp-doctor` complements [`SP-Tushonka/BepInXDX`](https://github.com/SP-Tushonka/BepInXDX) and [`SP-Tushonka/Il2CppInterop`](https://github.com/SP-Tushonka/Il2CppInterop) (offline IDE/CLI/CI checks before launch paired with `BepInXDX` runtime diagnostics such as `[InlinedInto]`, `PatchSignatureCheck`, and `SharedBodyGuard`).
+- Removed standalone game-title wording from user-facing docs, skill metadata, and NuGet package tags.
+
+### Fixed
+- Use case-insensitive manifest and source file enumeration on Linux (`7defe54`).
+- Preserve filesystem roots during ancestor and output-boundary path walks (`57bcf09`).
+- Use unquoted multipart boundaries and buffered `Content-Length` for large VirusTotal release uploads (`526db57`).
+
 ## [0.1.0-preview] - 2026-12-09
 
 First public preview of `spt-il2cpp-doctor`, a read-only `.NET 10` CLI (`SptIl2CppDoctor.Cli`) and Roslyn IDE analyzer (`SptIl2CppDoctor.Analyzers`) for migrating SPT 4.1 Mono client mods to SPT 5.0 Unity 6 IL2CPP.
