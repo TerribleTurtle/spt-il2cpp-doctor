@@ -1,0 +1,22 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <RootNamespace>SptIl2CppDoctor.Cli</RootNamespace>
+    <AssemblyName>SptIl2CppDoctor.Cli</AssemblyName>
+    <PackageId>SptIl2CppDoctor.Cli</PackageId>
+    <PackAsTool>true</PackAsTool>
+    <ToolCommandName>spt-il2cpp-doctor</ToolCommandName>
+    <PackageReadmeFile>README.md</PackageReadmeFile>
+    <PackageTags>spt;il2cpp;bepinex;cli;dotnet-tool;tarkov</PackageTags>
+    <Description>Read-only CLI porting doctor for SPT 4.1 to 5.0 Unity 6 IL2CPP client mods.</Description>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\SptIl2CppDoctor.Core\SptIl2CppDoctor.Core.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <None Include="..\..\README.md" Pack="true" PackagePath="\" Visible="false" />
+    <None Include="..\..\LICENSE" Pack="true" PackagePath="\" Visible="false" />
+  </ItemGroup>
+</Project>

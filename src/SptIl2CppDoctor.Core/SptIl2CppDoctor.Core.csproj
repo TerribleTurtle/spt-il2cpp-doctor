@@ -1,0 +1,16 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <RootNamespace>SptIl2CppDoctor.Core</RootNamespace>
+    <AssemblyName>SptIl2CppDoctor.Core</AssemblyName>
+    <IsPackable>false</IsPackable>
+    <Description>Read-only ECMA-335 metadata, IL, and in-memory Roslyn porting engine for SPT 4.1 to 5.0 IL2CPP client mods.</Description>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Microsoft.CodeAnalysis.CSharp" Version="4.12.0" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\SptIl2CppDoctor.Analyzers\SptIl2CppDoctor.Analyzers.csproj" />
+  </ItemGroup>
+</Project>

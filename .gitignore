@@ -1,0 +1,22 @@
+# .NET / Visual Studio / Rider
+bin/
+obj/
+.vs/
+.idea/
+*.user
+*.suo
+*.nupkg
+*.snupkg
+TestResults/
+coverage/
+
+# Throwaway feasibility spikes
+spikes/
+
+# EFT / SPT game binaries & interop databases (never commit)
+Assembly-CSharp.dll
+GameAssembly.dll
+global-metadata.dat
+MethodAddressToToken.db
+MethodXrefScanCache.db
+*.il2cpp.db

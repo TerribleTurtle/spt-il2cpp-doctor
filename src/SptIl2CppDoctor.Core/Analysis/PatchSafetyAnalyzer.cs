@@ -1,0 +1,1588 @@
+using System.Reflection;
+using System.Reflection.Metadata;
+using SptIl2CppDoctor.Core.Metadata;
+using SptIl2CppDoctor.Core.Models;
+
+namespace SptIl2CppDoctor.Core.Analysis;
+
+public static class PatchSafetyAnalyzer
+{
+    private static readonly HashSet<string> UnityEngineMessageNames = new(StringComparer.Ordinal)
+    {
+        "Awake", "Start", "Update", "LateUpdate", "FixedUpdate", "Reset",
+    };
+
+    private static readonly HashSet<string> RemovedSptPatchAttributes = new(StringComparer.Ordinal)
+    {
+        "PatchTranspilerAttribute",
+        "PatchILManipulatorAttribute",
+        "PatchReverseAttribute",
+    };
+
+    private static readonly HashSet<string> HarmonyIlUnsupportedAttributes = new(StringComparer.Ordinal)
+    {
+        "HarmonyTranspiler",
+        "HarmonyTranspilerAttribute",
+        "HarmonyReversePatch",
+        "HarmonyReversePatchAttribute",
+    };
+
+    private static readonly HashSet<string> ActivePatchHandlerAttributes = new(StringComparer.Ordinal)
+    {
+        "PatchPrefixAttribute",
+        "PatchPostfixAttribute",
+        "PatchFinalizerAttribute",
+        "HarmonyPrefix",
+        "HarmonyPrefixAttribute",
+        "HarmonyPostfix",
+        "HarmonyPostfixAttribute",
+        "HarmonyFinalizer",
+        "HarmonyFinalizerAttribute",
+    };
+
+    public static DoctorReport Analyze(IReadOnlyList<string> assemblyPaths, string? spt5Dir)
+    {
+        ArgumentNullException.ThrowIfNull(assemblyPaths);
+
+        var extraDirs = assemblyPaths
+            .Select(Path.GetDirectoryName)
+            .Where(static d => !string.IsNullOrWhiteSpace(d))
+            .Select(static d => d!)
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .ToArray();
+
+        using var universe = InteropUniverse.Open(spt5Dir, extraDirs);
+        var diagnostics = new List<DoctorDiagnostic>();
+
+        if (!universe.Capabilities.InteropAssembliesLoaded)
+        {
+            diagnostics.Add(new DoctorDiagnostic(
+                RuleId: RuleIds.CiDegradedMode,
+                Severity: DiagnosticSeverity.Info,
+                Certainty: DiagnosticCertainty.ManualCheck,
+                Message: "No --spt5-dir interop assemblies were loaded; running self-contained attribute/parameter checks only.",
+                RecommendedFix: "Pass --spt5-dir <SPT5.0 root> locally to enable full target, signature, inline, and shared-RVA checks.",
+                AssemblyName: assemblyPaths.Count > 0 ? Path.GetFileNameWithoutExtension(assemblyPaths[0]) : "spt-il2cpp-doctor",
+                AssemblyPath: assemblyPaths.Count > 0 ? assemblyPaths[0] : string.Empty,
+                SourceType: null,
+                SourceMember: null,
+                TargetAssembly: null,
+                TargetType: null,
+                TargetMember: null));
+        }
+
+        var totalPatches = 0;
+        var resolvedPatches = 0;
+        var dynamicPatches = 0;
+        var missingPatches = 0;
+        var dbMatchedPatches = 0;
+
+        foreach (var dllPath in assemblyPaths)
+        {
+            using var modAsm = InteropAssemblyIndex.Load(dllPath);
+            var modReferencesIl2Cpp = ModReferencesIl2CppRuntime(modAsm);
+            var resolverUniverse = universe.Capabilities.InteropAssembliesLoaded ? universe : null;
+            var discoveredPatches = DiscoverPatchesInAssembly(modAsm, resolverUniverse);
+
+            foreach (var unit in discoveredPatches)
+            {
+                totalPatches++;
+
+                // 1. Self-contained SPTIL004 check on removed SPT patch attributes (fires even without --spt5-dir!)
+                foreach (var handler in unit.Handlers)
+                {
+                    if (handler.HasRemovedSptAttribute)
+                    {
+                        diagnostics.Add(new DoctorDiagnostic(
+                            RuleId: RuleIds.Sptil004RemovedPatchKind,
+                            Severity: DiagnosticSeverity.Error,
+                            Certainty: DiagnosticCertainty.ConfirmedTrap,
+                            Message: $"Patch method '{unit.PatchType.FullName}.{handler.Method.Name}' uses removed [{handler.RemovedOrUnsupportedAttributeName}]; IL transpilers and reverse patches do not exist in SPT 5.0 IL2CPP.",
+                            RecommendedFix: "Rewrite using [PatchPrefix], [PatchPostfix], or [PatchFinalizer].",
+                            AssemblyName: modAsm.ShortAssemblyName,
+                            AssemblyPath: modAsm.FilePath,
+                            SourceType: unit.PatchType.FullName,
+                            SourceMember: handler.Method.Name,
+                            TargetAssembly: null,
+                            TargetType: null,
+                            TargetMember: null));
+                    }
+                }
+
+                // Extract target query
+                var extraction = unit.Extraction;
+                if (extraction.Outcome == TargetExtractionOutcome.UnresolvedDynamic || extraction.Query is null)
+                {
+                    dynamicPatches++;
+                    diagnostics.Add(new DoctorDiagnostic(
+                        RuleId: RuleIds.UnresolvedDynamicTarget,
+                        Severity: DiagnosticSeverity.Info,
+                        Certainty: DiagnosticCertainty.ManualCheck,
+                        Message: $"Patch '{unit.PatchType.FullName}' uses a dynamic target ({extraction.DynamicReason ?? "runtime reflection"}); verify target registration in BepInEx/LogOutput.log.",
+                        RecommendedFix: "Verify patch registration and any [Warning:Il2CppInterop] notices at game startup.",
+                        AssemblyName: modAsm.ShortAssemblyName,
+                        AssemblyPath: modAsm.FilePath,
+                        SourceType: unit.PatchType.FullName,
+                        SourceMember: unit.TargetProviderMemberName,
+                        TargetAssembly: null,
+                        TargetType: null,
+                        TargetMember: null));
+
+                    CheckSelfContainedHandlerTrapsWhenTargetUnresolved(modAsm, unit, modReferencesIl2Cpp, diagnostics);
+                    continue;
+                }
+
+                if (!universe.Capabilities.InteropAssembliesLoaded)
+                {
+                    CheckSelfContainedHandlerTrapsWhenTargetUnresolved(modAsm, unit, modReferencesIl2Cpp, diagnostics);
+                    continue;
+                }
+
+                // Resolve query against InteropUniverse
+                var query = extraction.Query;
+                var resolution = ResolveQueryInUniverse(universe, query);
+
+                if (resolution.Status == QueryResolutionStatus.UnresolvedDynamicPdm)
+                {
+                    dynamicPatches++;
+                    diagnostics.Add(new DoctorDiagnostic(
+                        RuleId: RuleIds.UnresolvedDynamicTarget,
+                        Severity: DiagnosticSeverity.Info,
+                        Certainty: DiagnosticCertainty.ManualCheck,
+                        Message: resolution.FailureReason!,
+                        RecommendedFix: "Verify Il2CppMethods.ByNativeName resolves non-null at startup in BepInEx/LogOutput.log.",
+                        AssemblyName: modAsm.ShortAssemblyName,
+                        AssemblyPath: modAsm.FilePath,
+                        SourceType: unit.PatchType.FullName,
+                        SourceMember: unit.TargetProviderMemberName,
+                        TargetAssembly: resolution.DefiningAssembly?.ShortAssemblyName,
+                        TargetType: query.TargetType.FullName,
+                        TargetMember: query.MemberName));
+                    continue;
+                }
+
+                if (resolution.Status == QueryResolutionStatus.MissingTarget ||
+                    resolution.TargetMethod is null ||
+                    resolution.DefiningAssembly is null)
+                {
+                    missingPatches++;
+                    diagnostics.Add(new DoctorDiagnostic(
+                        RuleId: RuleIds.MissingTarget,
+                        Severity: DiagnosticSeverity.Error,
+                        Certainty: DiagnosticCertainty.ConfirmedTrap,
+                        Message: resolution.FailureReason ?? $"Patch target '{query.TargetType.ToDisplayString()}.{query.MemberName}' could not be found in SPT 5.0 assemblies.",
+                        RecommendedFix: "Update GetTargetMethod() / [HarmonyPatch] to the renamed or relocated SPT 5.0 method signature.",
+                        AssemblyName: modAsm.ShortAssemblyName,
+                        AssemblyPath: modAsm.FilePath,
+                        SourceType: unit.PatchType.FullName,
+                        SourceMember: unit.TargetProviderMemberName,
+                        TargetAssembly: query.TargetType.AssemblyName,
+                        TargetType: query.TargetType.FullName,
+                        TargetMember: query.MemberName));
+                    continue;
+                }
+
+                resolvedPatches++;
+                var targetMethod = resolution.TargetMethod;
+                var targetType = targetMethod.DeclaringType;
+                var definingAsm = resolution.DefiningAssembly;
+                var effectiveTypeArgs = resolution.EffectiveDeclaringTypeArguments
+                                        ?? query.DeclaringTypeArguments
+                                        ?? query.TargetType.GenericArguments;
+
+                var backingKind = definingAsm.GetBackingKind(targetMethod);
+                var isIl2CppTarget =
+                    universe.GetAssemblyTier(definingAsm.ShortAssemblyName) == AssemblyOriginTier.Interop ||
+                    universe.IsIl2CppObjectType(targetType) ||
+                    backingKind is Il2CppBackingKind.NativeMethod
+                        or Il2CppBackingKind.NativeInterfaceMethod
+                        or Il2CppBackingKind.FieldAccessor;
+
+                // MethodAddressToToken.db lookup & SHARED_NATIVE_BODY
+                long targetRva = 0;
+                if (universe.MethodAddressDb is { } db &&
+                    db.TryGetRva(definingAsm.ShortAssemblyName, targetMethod.MetadataToken, out targetRva) &&
+                    targetRva > 0)
+                {
+                    dbMatchedPatches++;
+                    var sharedCount = db.GetSharedCount(targetRva);
+                    if (isIl2CppTarget && sharedCount > 1)
+                    {
+                        var sharerNames = db.GetSharers(targetRva, maxResults: 5)
+                            .Select(universe.FormatSharerDescription);
+                        diagnostics.Add(new DoctorDiagnostic(
+                            RuleId: RuleIds.SharedNativeBody,
+                            Severity: DiagnosticSeverity.Warning,
+                            Certainty: DiagnosticCertainty.ConfirmedTrap,
+                            Message: $"Target '{targetType.FullName}.{targetMethod.Name}' shares native RVA 0x{targetRva:X} with {sharedCount - 1} other method(s) ({string.Join(", ", sharerNames)}); a native detour intercepts all of them with mismatched arguments.",
+                            RecommendedFix: "Patch a caller or callee that owns an unshared native body.",
+                            AssemblyName: modAsm.ShortAssemblyName,
+                            AssemblyPath: modAsm.FilePath,
+                            SourceType: unit.PatchType.FullName,
+                            SourceMember: unit.TargetProviderMemberName,
+                            TargetAssembly: definingAsm.ShortAssemblyName,
+                            TargetType: targetType.FullName,
+                            TargetMember: targetMethod.Name));
+                    }
+                }
+
+                if (!isIl2CppTarget)
+                {
+                    continue;
+                }
+
+                // Handler checks against resolved IL2CPP target: Harmony transpiler (SPTIL004), ___field (SPTIL005), PatchSignatureCheck (SPTIL006)
+                foreach (var handler in unit.Handlers)
+                {
+                    if (!handler.HasRemovedSptAttribute && handler.HasUnsupportedHarmonyIlAttribute)
+                    {
+                        diagnostics.Add(new DoctorDiagnostic(
+                            RuleId: RuleIds.Sptil004RemovedPatchKind,
+                            Severity: DiagnosticSeverity.Error,
+                            Certainty: DiagnosticCertainty.ConfirmedTrap,
+                            Message: $"Patch method '{unit.PatchType.FullName}.{handler.Method.Name}' applies [{handler.RemovedOrUnsupportedAttributeName}] to IL2CPP target '{targetType.FullName}.{targetMethod.Name}', which has no original CIL body.",
+                            RecommendedFix: "Replace IL transpiler/reverse patch with [PatchPrefix], [PatchPostfix], or [PatchFinalizer].",
+                            AssemblyName: modAsm.ShortAssemblyName,
+                            AssemblyPath: modAsm.FilePath,
+                            SourceType: unit.PatchType.FullName,
+                            SourceMember: handler.Method.Name,
+                            TargetAssembly: definingAsm.ShortAssemblyName,
+                            TargetType: targetType.FullName,
+                            TargetMember: targetMethod.Name));
+                    }
+
+                    foreach (var p in handler.Method.Parameters)
+                    {
+                        if (p.Name.Length > 3 && p.Name.StartsWith("___", StringComparison.Ordinal))
+                        {
+                            var fieldName = p.Name[3..];
+                            diagnostics.Add(new DoctorDiagnostic(
+                                RuleId: RuleIds.Sptil005TripleUnderscoreField,
+                                Severity: DiagnosticSeverity.Error,
+                                Certainty: DiagnosticCertainty.ConfirmedTrap,
+                                Message: $"Patch method '{unit.PatchType.FullName}.{handler.Method.Name}' uses Harmony triple-underscore parameter '{p.Name}', which fails on IL2CPP wrapper types where fields are generated as properties.",
+                                RecommendedFix: $"Access '__instance.{fieldName}' property directly instead of '{p.Name}'.",
+                                AssemblyName: modAsm.ShortAssemblyName,
+                                AssemblyPath: modAsm.FilePath,
+                                SourceType: unit.PatchType.FullName,
+                                SourceMember: handler.Method.Name,
+                                TargetAssembly: definingAsm.ShortAssemblyName,
+                                TargetType: targetType.FullName,
+                                TargetMember: targetMethod.Name));
+                            continue;
+                        }
+
+                        if (!handler.IsSignatureCheckedHandler)
+                        {
+                            continue;
+                        }
+
+                        if (!TryResolveExpectedPatchParameterType(query, targetType, targetMethod, effectiveTypeArgs, p.Name, out var expectedSig, out var voidResultError))
+                        {
+                            if (voidResultError)
+                            {
+                                diagnostics.Add(new DoctorDiagnostic(
+                                    RuleId: RuleIds.Sptil006PatchSignatureMismatch,
+                                    Severity: DiagnosticSeverity.Error,
+                                    Certainty: DiagnosticCertainty.ConfirmedTrap,
+                                    Message: $"Patch method '{unit.PatchType.FullName}.{handler.Method.Name}' declares '__result', but target '{targetType.FullName}.{targetMethod.Name}' returns void.",
+                                    RecommendedFix: "Remove '__result' from the patch parameter list.",
+                                    AssemblyName: modAsm.ShortAssemblyName,
+                                    AssemblyPath: modAsm.FilePath,
+                                    SourceType: unit.PatchType.FullName,
+                                    SourceMember: handler.Method.Name,
+                                    TargetAssembly: definingAsm.ShortAssemblyName,
+                                    TargetType: targetType.FullName,
+                                    TargetMember: targetMethod.Name));
+                            }
+                            continue;
+                        }
+
+                        if (!universe.AreTypesAssignableOrCompatibleForPatch(p.Type, expectedSig))
+                        {
+                            diagnostics.Add(new DoctorDiagnostic(
+                                RuleId: RuleIds.Sptil006PatchSignatureMismatch,
+                                Severity: DiagnosticSeverity.Error,
+                                Certainty: DiagnosticCertainty.ConfirmedTrap,
+                                Message: $"Patch '{unit.PatchType.FullName}.{handler.Method.Name}' declares parameter '{p.Name}' as '{p.Type.ToDisplayString()}' where target '{targetType.FullName}.{targetMethod.Name}' expects '{expectedSig.ToDisplayString()}'; IL2CPP passes the raw object pointer and corrupts reads.",
+                                RecommendedFix: $"Change parameter '{p.Name}' to '{expectedSig.UnwrapByRef().ToDisplayString()}'.",
+                                AssemblyName: modAsm.ShortAssemblyName,
+                                AssemblyPath: modAsm.FilePath,
+                                SourceType: unit.PatchType.FullName,
+                                SourceMember: handler.Method.Name,
+                                TargetAssembly: definingAsm.ShortAssemblyName,
+                                TargetType: targetType.FullName,
+                                TargetMember: targetMethod.Name));
+                        }
+                    }
+                }
+
+                // SPTIL007: strictly [OverloadResolutionPriority(-1)] synthetic overloads and NativeFieldInfoPtr_*/NativeFieldOffset_* field accessors
+                if (targetMethod.HasNegativeOverloadPriority)
+                {
+                    diagnostics.Add(new DoctorDiagnostic(
+                        RuleId: RuleIds.Sptil007SyntheticOrFieldAccessorTarget,
+                        Severity: DiagnosticSeverity.Error,
+                        Certainty: DiagnosticCertainty.ConfirmedTrap,
+                        Message: $"Target '{targetType.FullName}.{targetMethod.Name}' is a synthetic [OverloadResolutionPriority(-1)] managed-argument adapter; native C++ calls bypass detours on this wrapper.",
+                        RecommendedFix: "Specify the native IL2CPP parameter types (e.g., Il2CppSystem.*) in GetTargetMethod() to resolve the native-backed overload.",
+                        AssemblyName: modAsm.ShortAssemblyName,
+                        AssemblyPath: modAsm.FilePath,
+                        SourceType: unit.PatchType.FullName,
+                        SourceMember: unit.TargetProviderMemberName,
+                        TargetAssembly: definingAsm.ShortAssemblyName,
+                        TargetType: targetType.FullName,
+                        TargetMember: targetMethod.Name));
+                }
+                else if (backingKind == Il2CppBackingKind.FieldAccessor)
+                {
+                    diagnostics.Add(new DoctorDiagnostic(
+                        RuleId: RuleIds.Sptil007SyntheticOrFieldAccessorTarget,
+                        Severity: DiagnosticSeverity.Error,
+                        Certainty: DiagnosticCertainty.ConfirmedTrap,
+                        Message: $"Target '{targetType.FullName}.{targetMethod.Name}' is a generated IL2CPP field accessor (NativeFieldInfoPtr_*/NativeFieldOffset_*) with no native method body and cannot be patched.",
+                        RecommendedFix: "Patch the method that reads or mutates this field instead of the generated field property accessor.",
+                        AssemblyName: modAsm.ShortAssemblyName,
+                        AssemblyPath: modAsm.FilePath,
+                        SourceType: unit.PatchType.FullName,
+                        SourceMember: unit.TargetProviderMemberName,
+                        TargetAssembly: definingAsm.ShortAssemblyName,
+                        TargetType: targetType.FullName,
+                        TargetMember: targetMethod.Name));
+                }
+
+                // SPTIL008: [InlinedInto] + PdataIndex unmarked leaf-function fallback
+                CheckInlinedTarget(modAsm, unit, universe, definingAsm, targetType, targetMethod, targetRva, diagnostics);
+
+                // SPTIL009: generic method or reference-type generic class body sharing
+                CheckGenericSharedBody(modAsm, unit, universe, definingAsm, query, targetType, targetMethod, effectiveTypeArgs, diagnostics);
+            }
+        }
+
+        var summary = new PatchResolutionSummary(
+            TotalPatches: totalPatches,
+            ResolvedPatches: resolvedPatches,
+            UnresolvedDynamicPatches: dynamicPatches,
+            MissingTargetPatches: missingPatches,
+            MatchedMethodAddressDbPatches: dbMatchedPatches);
+
+        return new DoctorReport(
+            Command: "check-patches",
+            ScannedAssemblies: assemblyPaths,
+            Capabilities: universe.Capabilities,
+            PatchResolution: summary,
+            Diagnostics: diagnostics);
+    }
+
+    private static void CheckInlinedTarget(
+        InteropAssemblyIndex modAsm,
+        DiscoveredPatchUnit unit,
+        InteropUniverse universe,
+        InteropAssemblyIndex definingAsm,
+        IndexedType targetType,
+        IndexedMethod targetMethod,
+        long targetRva,
+        List<DoctorDiagnostic> diagnostics)
+    {
+        if (targetMethod.InlinedInto is { } inlined)
+        {
+            var callers = inlined.Callers
+                .Where(static c => !string.IsNullOrWhiteSpace(c))
+                .Select(static c => c.Trim())
+                .ToList();
+
+            if (inlined.Count > 0)
+            {
+                var more = callers.Count > 0 && inlined.Count > callers.Count
+                    ? $" and {inlined.Count - callers.Count} more"
+                    : string.Empty;
+                var callersList = callers.Count > 0
+                    ? string.Join(", ", callers)
+                    : $"{inlined.Count} native function(s)";
+                var directNote = inlined.DirectCalls > 0
+                    ? $"({inlined.DirectCalls} direct calls still reach it)"
+                    : "(0 direct native calls)";
+
+                var gameCallers = callers.Where(static c => !IsGlobalEngineOrBclMethodTarget(c)).ToList();
+                string recommendedFix;
+                if (callers.Count == 0)
+                {
+                    recommendedFix = "Patch the inlining caller(s) instead.";
+                }
+                else if (gameCallers.Count == callers.Count)
+                {
+                    recommendedFix = $"Patch the inlining caller(s): {callersList}.";
+                }
+                else if (gameCallers.Count > 0)
+                {
+                    recommendedFix = $"Patch the EFT/game inlining caller(s): {string.Join(", ", gameCallers)} (do not hook global engine/BCL callers).";
+                }
+                else
+                {
+                    recommendedFix = "Do not patch global engine/BCL callers directly; patch an EFT/game caller higher in the call chain instead.";
+                }
+
+                diagnostics.Add(new DoctorDiagnostic(
+                    RuleId: RuleIds.Sptil008InlinedTarget,
+                    Severity: DiagnosticSeverity.Warning,
+                    Certainty: DiagnosticCertainty.ConfirmedTrap,
+                    Message: $"Target '{targetType.FullName}.{targetMethod.Name}' is AOT-inlined into {callersList}{more} {directNote}; calls from those functions skip this patch.",
+                    RecommendedFix: recommendedFix,
+                    AssemblyName: modAsm.ShortAssemblyName,
+                    AssemblyPath: modAsm.FilePath,
+                    SourceType: unit.PatchType.FullName,
+                    SourceMember: unit.TargetProviderMemberName,
+                    TargetAssembly: definingAsm.ShortAssemblyName,
+                    TargetType: targetType.FullName,
+                    TargetMember: targetMethod.Name));
+                return;
+            }
+
+            if (inlined.DirectCalls != 0)
+            {
+                return;
+            }
+
+            if (!targetMethod.IsConstructor && IsUnityEngineMessage(targetMethod, universe))
+            {
+                return;
+            }
+
+            var trimmedForwardsTo = inlined.ForwardsTo?.Trim();
+            string stubMsg;
+            string stubFix;
+
+            if (!string.IsNullOrEmpty(trimmedForwardsTo))
+            {
+                if (IsGlobalEngineOrBclMethodTarget(trimmedForwardsTo))
+                {
+                    var fallbackGameCallers = callers.Where(static c => !IsGlobalEngineOrBclMethodTarget(c)).ToList();
+                    stubMsg =
+                        $"Target '{targetType.FullName}.{targetMethod.Name}' is a small stub never called directly by the game; its callers inlined it and forward only to global engine/BCL method '{trimmedForwardsTo}'.";
+                    stubFix = fallbackGameCallers.Count > 0
+                        ? $"Do not patch global engine/BCL method '{trimmedForwardsTo}'; patch EFT/game caller(s) instead: {string.Join(", ", fallbackGameCallers)}."
+                        : $"Do not patch global engine/BCL method '{trimmedForwardsTo}'; patch the EFT/game calling methods instead unless reached via delegate/reflection.";
+                }
+                else
+                {
+                    stubMsg =
+                        $"Target '{targetType.FullName}.{targetMethod.Name}' is a small stub never called directly by the game; its callers inlined it and call '{trimmedForwardsTo}' instead.";
+                    stubFix =
+                        $"Patch '{trimmedForwardsTo}' instead unless reached via delegate/reflection.";
+                }
+            }
+            else
+            {
+                stubMsg =
+                    $"Target '{targetType.FullName}.{targetMethod.Name}' is a small method never called directly by the game; its callers most likely inlined it.";
+                stubFix =
+                    "Patch the calling methods instead unless reached via delegate/reflection.";
+            }
+
+            diagnostics.Add(new DoctorDiagnostic(
+                RuleId: RuleIds.Sptil008InlinedTarget,
+                Severity: DiagnosticSeverity.Warning,
+                Certainty: DiagnosticCertainty.ConfirmedTrap,
+                Message: stubMsg,
+                RecommendedFix: stubFix,
+                AssemblyName: modAsm.ShortAssemblyName,
+                AssemblyPath: modAsm.FilePath,
+                SourceType: unit.PatchType.FullName,
+                SourceMember: unit.TargetProviderMemberName,
+                TargetAssembly: definingAsm.ShortAssemblyName,
+                TargetType: targetType.FullName,
+                TargetMember: targetMethod.Name));
+            return;
+        }
+
+        // Cross-platform PdataIndex leaf-function fallback (mirrors Il2CppDetourMethodPatcher.cs:472-486)
+        if (!targetMethod.IsConstructor &&
+            !targetMethod.IsVirtual &&
+            !targetMethod.IsAbstract &&
+            targetMethod.CallerCount == 0 &&
+            !IsUnityEngineMessage(targetMethod, universe) &&
+            universe.PdataIndex.IsAvailable &&
+            targetRva > 0 &&
+            !universe.PdataIndex.Contains(targetRva))
+        {
+            diagnostics.Add(new DoctorDiagnostic(
+                RuleId: RuleIds.Sptil008InlinedTarget,
+                Severity: DiagnosticSeverity.Warning,
+                Certainty: DiagnosticCertainty.ConfirmedTrap,
+                Message: $"Target '{targetType.FullName}.{targetMethod.Name}' is a leaf function with CallerCount=0 and no GameAssembly.dll .pdata unwind entry (RVA 0x{targetRva:X}), so native callers most likely inlined it.",
+                RecommendedFix: "Patch the calling method instead.",
+                AssemblyName: modAsm.ShortAssemblyName,
+                AssemblyPath: modAsm.FilePath,
+                SourceType: unit.PatchType.FullName,
+                SourceMember: unit.TargetProviderMemberName,
+                TargetAssembly: definingAsm.ShortAssemblyName,
+                TargetType: targetType.FullName,
+                TargetMember: targetMethod.Name));
+        }
+    }
+
+    private static void CheckGenericSharedBody(
+        InteropAssemblyIndex modAsm,
+        DiscoveredPatchUnit unit,
+        InteropUniverse universe,
+        InteropAssemblyIndex definingAsm,
+        PatchTargetQuery query,
+        IndexedType targetType,
+        IndexedMethod targetMethod,
+        IReadOnlyList<TypeSig>? effectiveTypeArgs,
+        List<DoctorDiagnostic> diagnostics)
+    {
+        if (targetMethod.IsGenericMethod)
+        {
+            diagnostics.Add(new DoctorDiagnostic(
+                RuleId: RuleIds.Sptil009GenericSharedBody,
+                Severity: DiagnosticSeverity.Warning,
+                Certainty: DiagnosticCertainty.ConfirmedTrap,
+                Message: $"Target '{targetType.FullName}.{targetMethod.Name}' is a generic method; IL2CPP shares one native body across reference-type instantiations, so detours intercept unrelated calls.",
+                RecommendedFix: "Patch a non-generic caller or non-generic inner helper instead.",
+                AssemblyName: modAsm.ShortAssemblyName,
+                AssemblyPath: modAsm.FilePath,
+                SourceType: unit.PatchType.FullName,
+                SourceMember: unit.TargetProviderMemberName,
+                TargetAssembly: definingAsm.ShortAssemblyName,
+                TargetType: targetType.FullName,
+                TargetMember: targetMethod.Name));
+            return;
+        }
+
+        if (targetType.GenericArity <= 0)
+        {
+            return;
+        }
+
+        bool hasRefTypeArg;
+        if (effectiveTypeArgs is { Count: > 0 } typeArgs && typeArgs.Count == targetType.GenericArity)
+        {
+            hasRefTypeArg = typeArgs.Any(arg => !universe.IsClrValueType(arg));
+        }
+        else
+        {
+            hasRefTypeArg = targetType.GenericParamIsValueTypeConstrained.Any(static isStruct => !isStruct);
+        }
+
+        if (hasRefTypeArg)
+        {
+            diagnostics.Add(new DoctorDiagnostic(
+                RuleId: RuleIds.Sptil009GenericSharedBody,
+                Severity: DiagnosticSeverity.Warning,
+                Certainty: DiagnosticCertainty.ConfirmedTrap,
+                Message: $"Target '{query.TargetType.ToDisplayString()}.{targetMethod.Name}' is declared on a generic IL2CPP class with reference-type generic parameter(s), sharing one native body across all reference-type instantiations.",
+                RecommendedFix: "Patch a non-generic subclass/caller or guard __instance runtime type carefully.",
+                AssemblyName: modAsm.ShortAssemblyName,
+                AssemblyPath: modAsm.FilePath,
+                SourceType: unit.PatchType.FullName,
+                SourceMember: unit.TargetProviderMemberName,
+                TargetAssembly: definingAsm.ShortAssemblyName,
+                TargetType: targetType.FullName,
+                TargetMember: targetMethod.Name));
+        }
+    }
+
+    private static void CheckSelfContainedHandlerTrapsWhenTargetUnresolved(
+        InteropAssemblyIndex modAsm,
+        DiscoveredPatchUnit unit,
+        bool modReferencesIl2Cpp,
+        List<DoctorDiagnostic> diagnostics)
+    {
+        if (!modReferencesIl2Cpp)
+        {
+            return;
+        }
+
+        foreach (var handler in unit.Handlers)
+        {
+            if (!handler.HasRemovedSptAttribute && handler.HasUnsupportedHarmonyIlAttribute)
+            {
+                diagnostics.Add(new DoctorDiagnostic(
+                    RuleId: RuleIds.Sptil004RemovedPatchKind,
+                    Severity: DiagnosticSeverity.Error,
+                    Certainty: DiagnosticCertainty.ConfirmedTrap,
+                    Message: $"Patch method '{unit.PatchType.FullName}.{handler.Method.Name}' uses [{handler.RemovedOrUnsupportedAttributeName}] in an IL2CPP plugin assembly.",
+                    RecommendedFix: "Replace IL transpiler/reverse patch with [PatchPrefix], [PatchPostfix], or [PatchFinalizer].",
+                    AssemblyName: modAsm.ShortAssemblyName,
+                    AssemblyPath: modAsm.FilePath,
+                    SourceType: unit.PatchType.FullName,
+                    SourceMember: handler.Method.Name,
+                    TargetAssembly: null,
+                    TargetType: null,
+                    TargetMember: null));
+            }
+        }
+    }
+
+    private static bool TryResolveExpectedPatchParameterType(
+        PatchTargetQuery query,
+        IndexedType targetType,
+        IndexedMethod targetMethod,
+        IReadOnlyList<TypeSig>? effectiveTypeArgs,
+        string patchParamName,
+        out TypeSig expected,
+        out bool voidResultError)
+    {
+        expected = null!;
+        voidResultError = false;
+        if (string.IsNullOrEmpty(patchParamName))
+        {
+            return false;
+        }
+
+        var typeArgs = effectiveTypeArgs ?? query.TargetType.GenericArguments;
+        var methodArgs = query.GenericMethodArguments;
+
+        if (patchParamName == "__instance")
+        {
+            if (targetMethod.IsStatic)
+            {
+                return false;
+            }
+
+            expected = query.TargetType.Kind == TypeSigKind.GenericInstantiation
+                ? query.TargetType
+                : new TypeSig(TypeSigKind.Named, targetType.Assembly.ShortAssemblyName, targetType.FullName);
+            return true;
+        }
+
+        if (patchParamName == "__result")
+        {
+            if (targetMethod.IsConstructor)
+            {
+                expected = query.TargetType;
+                return true;
+            }
+
+            var ret = targetMethod.ReturnType.Substitute(typeArgs, methodArgs);
+            if (ret.FullName == "System.Void")
+            {
+                voidResultError = true;
+                return false;
+            }
+
+            expected = ret;
+            return true;
+        }
+
+        if (patchParamName.StartsWith("__", StringComparison.Ordinal))
+        {
+            if (!int.TryParse(patchParamName.AsSpan(2), out var posIndex) ||
+                posIndex < 0 ||
+                posIndex >= targetMethod.Parameters.Count)
+            {
+                return false;
+            }
+
+            expected = targetMethod.Parameters[posIndex].Type.Substitute(typeArgs, methodArgs);
+            return true;
+        }
+
+        foreach (var tp in targetMethod.Parameters)
+        {
+            if (string.Equals(tp.Name, patchParamName, StringComparison.Ordinal))
+            {
+                expected = tp.Type.Substitute(typeArgs, methodArgs);
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    internal static bool IsGlobalEngineOrBclMethodTarget(string? methodDescription)
+    {
+        if (string.IsNullOrWhiteSpace(methodDescription))
+        {
+            return false;
+        }
+
+        var normalized = methodDescription.Trim();
+        const string globalPrefix = "global::";
+        if (normalized.StartsWith(globalPrefix, StringComparison.Ordinal))
+        {
+            normalized = normalized[globalPrefix.Length..];
+        }
+
+        return normalized.StartsWith("UnityEngine.", StringComparison.Ordinal) ||
+               normalized.StartsWith("UnityEngineInternal.", StringComparison.Ordinal) ||
+               normalized.StartsWith("Unity.", StringComparison.Ordinal) ||
+               normalized.StartsWith("TMPro.", StringComparison.Ordinal) ||
+               normalized.StartsWith("System.", StringComparison.Ordinal) ||
+               normalized.StartsWith("Il2CppSystem.", StringComparison.Ordinal) ||
+               normalized.StartsWith("Il2CppMono.", StringComparison.Ordinal) ||
+               normalized.StartsWith("Mono.", StringComparison.Ordinal) ||
+               normalized.StartsWith("Microsoft.", StringComparison.Ordinal) ||
+               normalized.StartsWith("Il2CppInterop.", StringComparison.Ordinal);
+    }
+
+    private static bool IsUnityEngineMessage(IndexedMethod method, InteropUniverse universe)
+    {
+        if (!UnityEngineMessageNames.Contains(method.Name) &&
+            !method.Name.StartsWith("On", StringComparison.Ordinal))
+        {
+            return false;
+        }
+
+        return universe.IsUnityEngineMessageHost(method.DeclaringType);
+    }
+
+    private enum QueryResolutionStatus
+    {
+        Resolved = 0,
+        MissingTarget = 1,
+        UnresolvedDynamicPdm = 2,
+    }
+
+    private sealed record QueryResolution(
+        QueryResolutionStatus Status,
+        InteropAssemblyIndex? DefiningAssembly,
+        IndexedMethod? TargetMethod,
+        string? FailureReason,
+        IReadOnlyList<TypeSig>? EffectiveDeclaringTypeArguments = null);
+
+    internal static bool TryResolveStaticQueryInUniverse(
+        InteropUniverse universe,
+        PatchTargetQuery query,
+        out InteropAssemblyIndex? definingAssembly,
+        out IndexedMethod? targetMethod,
+        out IReadOnlyList<TypeSig>? effectiveDeclaringTypeArguments)
+    {
+        var res = ResolveQueryInUniverse(universe, query);
+        if (res.Status == QueryResolutionStatus.Resolved && res.DefiningAssembly is not null && res.TargetMethod is not null)
+        {
+            definingAssembly = res.DefiningAssembly;
+            targetMethod = res.TargetMethod;
+            effectiveDeclaringTypeArguments = res.EffectiveDeclaringTypeArguments;
+            return true;
+        }
+
+        definingAssembly = null;
+        targetMethod = null;
+        effectiveDeclaringTypeArguments = null;
+        return false;
+    }
+
+    private static QueryResolution ResolveQueryInUniverse(InteropUniverse universe, PatchTargetQuery query)
+    {
+        if (query.ExactMetadataToken is { } exactToken && !string.IsNullOrWhiteSpace(query.ExactAssemblyName))
+        {
+            var exactAsm = universe.TryGetAssembly(query.ExactAssemblyName);
+            var exactMethod = exactAsm?.FindMethodByMetadataToken(exactToken);
+            if (exactAsm is not null && exactMethod is not null)
+            {
+                return new QueryResolution(
+                    QueryResolutionStatus.Resolved,
+                    exactAsm,
+                    exactMethod,
+                    null,
+                    query.DeclaringTypeArguments ?? query.TargetType.GenericArguments);
+            }
+        }
+
+        var startType = universe.ResolveType(query.TargetType.AssemblyName, query.TargetType.FullName, out var startAsm);
+        if (startType is null || startAsm is null)
+        {
+            return new QueryResolution(
+                QueryResolutionStatus.MissingTarget,
+                null,
+                null,
+                $"Target type '{query.TargetType.ToDisplayString()}' was not found in SPT 5.0 assemblies.");
+        }
+
+        var curType = startType;
+        var curAsm = startAsm;
+        var curTypeArgs = query.DeclaringTypeArguments ?? query.TargetType.GenericArguments;
+        var depth = 0;
+
+        while (curType is not null && curAsm is not null && depth < 24)
+        {
+            var matched = MatchMemberOnSingleType(curType, query, curTypeArgs, isInheritedBase: depth > 0);
+            if (matched is not null)
+            {
+                return new QueryResolution(QueryResolutionStatus.Resolved, curAsm, matched, null, curTypeArgs);
+            }
+
+            depth++;
+
+            // Constructors, ByNativeName, and BindingFlags.DeclaredOnly stay on the queried type
+            if (query.Kind is TargetMemberKind.Constructor or TargetMemberKind.StaticConstructor or TargetMemberKind.ByNativeName ||
+                (query.ExplicitBindingFlags.HasValue && (query.ExplicitBindingFlags.Value & BindingFlags.DeclaredOnly) != 0))
+            {
+                break;
+            }
+
+            if (curType.BaseType is null)
+            {
+                break;
+            }
+
+            var substitutedBase = curType.BaseType.Substitute(curTypeArgs, null);
+            curTypeArgs = substitutedBase.GenericArguments;
+            curType = universe.ResolveType(substitutedBase.AssemblyName, substitutedBase.FullName, out curAsm);
+        }
+
+        if (query.Kind == TargetMemberKind.ByNativeName &&
+            (startType.HasPdmMethods ||
+             query.MemberName.Contains("g__", StringComparison.Ordinal) ||
+             query.MemberName.Contains('<', StringComparison.Ordinal)))
+        {
+            return new QueryResolution(
+                QueryResolutionStatus.UnresolvedDynamicPdm,
+                startAsm,
+                null,
+                $"Il2CppMethods.ByNativeName('{startType.FullName}', '{query.MemberName}') targets a compiler-generated/PDM local function whose native symbol resides only in global-metadata.dat.");
+        }
+
+        return new QueryResolution(
+            QueryResolutionStatus.MissingTarget,
+            startAsm,
+            null,
+            $"Target member '{query.TargetType.ToDisplayString()}.{query.MemberName}' was not found on '{startType.FullName}'.");
+    }
+
+    private static IndexedMethod? MatchMemberOnSingleType(
+        IndexedType type,
+        PatchTargetQuery query,
+        IReadOnlyList<TypeSig>? effectiveTypeArgs,
+        bool isInheritedBase = false)
+    {
+        switch (query.Kind)
+        {
+            case TargetMemberKind.PropertyGetter:
+            {
+                var prop = type.FindProperty(query.MemberName);
+                if (prop?.Getter is not null)
+                {
+                    return prop.Getter;
+                }
+
+                var fallback = type.FindMethods($"get_{query.MemberName}");
+                return fallback.Count > 0 ? fallback[0] : null;
+            }
+
+            case TargetMemberKind.PropertySetter:
+            {
+                var prop = type.FindProperty(query.MemberName);
+                if (prop?.Setter is not null)
+                {
+                    return prop.Setter;
+                }
+
+                var fallback = type.FindMethods($"set_{query.MemberName}");
+                return fallback.Count > 0 ? fallback[0] : null;
+            }
+
+            case TargetMemberKind.ByNativeName:
+                return type.FindMethodByObfuscatedOrSanitizedName(query.MemberName);
+
+            case TargetMemberKind.Constructor:
+            case TargetMemberKind.StaticConstructor:
+            {
+                var ctorName = query.Kind == TargetMemberKind.StaticConstructor ? ".cctor" : ".ctor";
+                var ctors = type.FindMethods(ctorName);
+                if (query.ExplicitBindingFlags is { } cFlags)
+                {
+                    ctors = ctors.Where(m => MatchesMethodBindingFlags(m, cFlags, isInheritedBase)).ToList();
+                }
+                return SelectOverload(type, ctors, query.ParameterTypes, genericArity: null);
+            }
+
+            default:
+            {
+                var candidates = type.FindMethods(query.MemberName);
+                if (candidates.Count == 0 && !query.MemberName.Contains('.', StringComparison.Ordinal))
+                {
+                    // Fallback if explicit interface implementation method name was queried without prefix
+                    var suffix = $".{query.MemberName}";
+                    candidates = type.AllMethods.Where(m => m.Name.EndsWith(suffix, StringComparison.Ordinal)).ToList();
+                }
+
+                if (query.ExplicitBindingFlags is { } mFlags)
+                {
+                    candidates = candidates.Where(m => MatchesMethodBindingFlags(m, mFlags, isInheritedBase)).ToList();
+                }
+
+                int? expectedGenArity = query.GenericMethodArguments?.Count;
+                return SelectOverload(type, candidates, query.ParameterTypes, expectedGenArity, effectiveTypeArgs);
+            }
+        }
+    }
+
+    internal static bool MatchesMethodBindingFlags(IndexedMethod method, BindingFlags flags, bool isInheritedBase)
+    {
+        if (method.IsStatic)
+        {
+            if ((flags & BindingFlags.Static) == 0)
+            {
+                return false;
+            }
+
+            if (isInheritedBase && (flags & BindingFlags.FlattenHierarchy) == 0)
+            {
+                return false;
+            }
+        }
+        else if ((flags & BindingFlags.Instance) == 0)
+        {
+            return false;
+        }
+
+        var access = method.Attributes & MethodAttributes.MemberAccessMask;
+        if (access == MethodAttributes.Public)
+        {
+            return (flags & BindingFlags.Public) != 0;
+        }
+
+        if (isInheritedBase && access == MethodAttributes.Private)
+        {
+            return false;
+        }
+
+        return (flags & BindingFlags.NonPublic) != 0;
+    }
+
+    private static IndexedMethod? SelectOverload(
+        IndexedType declaringType,
+        IReadOnlyList<IndexedMethod> candidates,
+        IReadOnlyList<TypeSig>? parameterTypes,
+        int? genericArity,
+        IReadOnlyList<TypeSig>? declaringTypeArgs = null)
+    {
+        if (candidates.Count == 0)
+        {
+            return null;
+        }
+
+        IEnumerable<IndexedMethod> filtered = candidates;
+        if (genericArity.HasValue)
+        {
+            filtered = filtered.Where(m => m.GenericArity == genericArity.Value);
+        }
+
+        if (parameterTypes is not null)
+        {
+            var exact = filtered
+                .Where(m => m.Parameters.Count == parameterTypes.Count &&
+                            ParameterListMatches(m.Parameters, parameterTypes, declaringTypeArgs))
+                .ToList();
+            if (exact.Count > 0)
+            {
+                return exact[0];
+            }
+            return null;
+        }
+
+        var list = filtered.ToList();
+        if (list.Count == 0)
+        {
+            return null;
+        }
+
+        if (list.Count == 1)
+        {
+            return list[0];
+        }
+
+        // When no parameter types are specified, prefer non-[OverloadResolutionPriority(-1)] native methods,
+        // and for constructors on IL2CPP wrappers prefer non-(IntPtr) constructor if unambiguous
+        var nonSynthetic = list.Where(static m => !m.HasNegativeOverloadPriority).ToList();
+        if (nonSynthetic.Count == 1)
+        {
+            return nonSynthetic[0];
+        }
+
+        var pool = nonSynthetic.Count > 0 ? nonSynthetic : list;
+        if (pool[0].Name == ".ctor" && pool.Count > 1)
+        {
+            var nonPtr = pool.Where(static c => !(c.Parameters.Count == 1 && c.Parameters[0].Type.FullName == "System.IntPtr")).ToList();
+            if (nonPtr.Count == 1)
+            {
+                return nonPtr[0];
+            }
+        }
+
+        _ = declaringType;
+        return pool[0];
+    }
+
+    private static bool ParameterListMatches(
+        IReadOnlyList<MethodParamInfo> candidateParams,
+        IReadOnlyList<TypeSig> queriedParams,
+        IReadOnlyList<TypeSig>? declaringTypeArgs)
+    {
+        for (var i = 0; i < candidateParams.Count; i++)
+        {
+            var candSig = candidateParams[i].Type.Substitute(declaringTypeArgs, null).UnwrapByRef();
+            var querySig = queriedParams[i].UnwrapByRef();
+
+            if (candSig.Kind is TypeSigKind.TypeParameter or TypeSigKind.MethodParameter)
+            {
+                continue;
+            }
+
+            if (!TypeNamesEquivalent(candSig, querySig))
+            {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
+    private static bool TypeNamesEquivalent(TypeSig a, TypeSig b)
+    {
+        if (string.Equals(a.FullName, b.FullName, StringComparison.Ordinal))
+        {
+            if (a.Kind == TypeSigKind.GenericInstantiation &&
+                b.Kind == TypeSigKind.GenericInstantiation &&
+                a.GenericArguments is not null &&
+                b.GenericArguments is not null &&
+                a.GenericArguments.Count == b.GenericArguments.Count)
+            {
+                for (var i = 0; i < a.GenericArguments.Count; i++)
+                {
+                    if (!TypeNamesEquivalent(a.GenericArguments[i], b.GenericArguments[i]))
+                    {
+                        return false;
+                    }
+                }
+            }
+            return true;
+        }
+
+        // Normalize nested '+' vs '.'
+        return string.Equals(a.FullName.Replace('+', '.'), b.FullName.Replace('+', '.'), StringComparison.Ordinal);
+    }
+
+    private sealed record PatchHandlerInfo(
+        IndexedMethod Method,
+        bool IsSignatureCheckedHandler,
+        bool HasRemovedSptAttribute,
+        bool HasUnsupportedHarmonyIlAttribute,
+        string? RemovedOrUnsupportedAttributeName);
+
+    private sealed record DiscoveredPatchUnit(
+        IndexedType PatchType,
+        string TargetProviderMemberName,
+        TargetExtractionResult Extraction,
+        IReadOnlyList<PatchHandlerInfo> Handlers);
+
+    internal static IEnumerable<PatchTargetQuery> DiscoverStaticPatchQueries(
+        InteropAssemblyIndex modAsm,
+        InteropUniverse? universe = null)
+    {
+        foreach (var unit in DiscoverPatchesInAssembly(modAsm, universe))
+        {
+            if (unit.Extraction.Outcome == TargetExtractionOutcome.StaticQuery && unit.Extraction.Query is { } q)
+            {
+                yield return q;
+            }
+        }
+    }
+
+    private static List<DiscoveredPatchUnit> DiscoverPatchesInAssembly(
+        InteropAssemblyIndex modAsm,
+        InteropUniverse? universe)
+    {
+        var mr = modAsm.MetadataReader;
+        var units = new List<DiscoveredPatchUnit>();
+
+        // Pre-collect local base types inside modAsm so derived ModulePatch helper hierarchies are recognized
+        var modulePatchTypes = new Dictionary<string, TypeDefinitionHandle>(StringComparer.Ordinal);
+        foreach (var tdHandle in mr.TypeDefinitions)
+        {
+            var td = mr.GetTypeDefinition(tdHandle);
+            var fullName = MetadataNameHelper.GetTypeDefinitionFullName(mr, tdHandle);
+            modulePatchTypes[fullName] = tdHandle;
+        }
+
+        foreach (var tdHandle in mr.TypeDefinitions)
+        {
+            var td = mr.GetTypeDefinition(tdHandle);
+            var indexedType = modAsm.GetOrBuildIndexedType(tdHandle);
+            if (indexedType.IsInterface || indexedType.FullName == "<Module>")
+            {
+                continue;
+            }
+
+            // ModulePatch subclasses must be non-abstract instantiable classes (note: C# static classes are Abstract | Sealed)
+            if (!indexedType.IsAbstract && InheritsModulePatch(modAsm, indexedType, modulePatchTypes))
+            {
+                var (providerName, extraction) = FindAndExtractGetTargetMethod(modAsm, indexedType, modulePatchTypes, universe);
+                var handlers = CollectPatchHandlers(modAsm, td, indexedType, isModulePatch: true);
+                units.Add(new DiscoveredPatchUnit(indexedType, providerName, extraction, handlers));
+                continue;
+            }
+
+            // Check [HarmonyPatch] on class or methods (including C# static classes, which have Abstract | Sealed)
+            DiscoverHarmonyAttributePatches(modAsm, td, indexedType, units, universe);
+        }
+
+        return units;
+    }
+
+    private static bool InheritsModulePatch(
+        InteropAssemblyIndex modAsm,
+        IndexedType type,
+        Dictionary<string, TypeDefinitionHandle> localTypes,
+        int depth = 0)
+    {
+        if (depth > 12 || type.BaseType is null)
+        {
+            return false;
+        }
+
+        var baseName = TypeSig.StripBacktick(type.BaseType.FullName);
+        if (baseName is "SPTushonka.Reflection.Patching.ModulePatch"
+            or "SPT.Reflection.Patching.ModulePatch"
+            or "Aki.Reflection.Patching.ModulePatch" ||
+            baseName.EndsWith(".ModulePatch", StringComparison.Ordinal))
+        {
+            return true;
+        }
+
+        if (localTypes.TryGetValue(type.BaseType.FullName, out var baseHandle))
+        {
+            return InheritsModulePatch(modAsm, modAsm.GetOrBuildIndexedType(baseHandle), localTypes, depth + 1);
+        }
+
+        return false;
+    }
+
+    private static (string ProviderName, TargetExtractionResult Result) FindAndExtractGetTargetMethod(
+        InteropAssemblyIndex modAsm,
+        IndexedType type,
+        Dictionary<string, TypeDefinitionHandle> localTypes,
+        InteropUniverse? universe)
+    {
+        var cur = type;
+        var depth = 0;
+        while (cur is not null && depth++ < 12)
+        {
+            var getTarget = cur.FindMethods("GetTargetMethod").FirstOrDefault(static m => m.Parameters.Count == 0);
+            if (getTarget is not null)
+            {
+                return ("GetTargetMethod", IlTargetResolver.ExtractFromMethodBody(modAsm, getTarget.Handle, universe));
+            }
+
+            if (cur.BaseType is not null && localTypes.TryGetValue(cur.BaseType.FullName, out var baseHandle))
+            {
+                cur = modAsm.GetOrBuildIndexedType(baseHandle);
+            }
+            else
+            {
+                break;
+            }
+        }
+
+        return ("GetTargetMethod", new TargetExtractionResult(
+            TargetExtractionOutcome.UnresolvedDynamic,
+            null,
+            "No GetTargetMethod() override found on ModulePatch subclass."));
+    }
+
+    private static List<PatchHandlerInfo> CollectPatchHandlers(
+        InteropAssemblyIndex modAsm,
+        TypeDefinition td,
+        IndexedType indexedType,
+        bool isModulePatch)
+    {
+        var mr = modAsm.MetadataReader;
+        var methodByHandle = indexedType.AllMethods.ToDictionary(static m => m.Handle);
+        var list = new List<PatchHandlerInfo>();
+
+        foreach (var mdHandle in td.GetMethods())
+        {
+            if (!methodByHandle.TryGetValue(mdHandle, out var indexedMethod))
+            {
+                continue;
+            }
+
+            var md = mr.GetMethodDefinition(mdHandle);
+            var isSigChecked = false;
+            var hasRemovedSpt = false;
+            var hasUnsupportedHarmony = false;
+            string? badAttrName = null;
+
+            foreach (var caHandle in md.GetCustomAttributes())
+            {
+                var attrName = GetAttributeTypeShortName(mr, caHandle);
+                if (attrName is null)
+                {
+                    continue;
+                }
+
+                if (RemovedSptPatchAttributes.Contains(attrName))
+                {
+                    hasRemovedSpt = true;
+                    badAttrName ??= TrimAttributeSuffix(attrName);
+                }
+                else if (HarmonyIlUnsupportedAttributes.Contains(attrName))
+                {
+                    hasUnsupportedHarmony = true;
+                    badAttrName ??= TrimAttributeSuffix(attrName);
+                }
+                else if (ActivePatchHandlerAttributes.Contains(attrName))
+                {
+                    isSigChecked = true;
+                }
+            }
+
+            // Harmony convention method names on [HarmonyPatch] classes
+            if (!isModulePatch && !isSigChecked && !hasRemovedSpt && !hasUnsupportedHarmony)
+            {
+                if (indexedMethod.Name is "Prefix" or "Postfix" or "Finalizer")
+                {
+                    isSigChecked = true;
+                }
+                else if (indexedMethod.Name is "Transpiler" or "ReversePatch")
+                {
+                    hasUnsupportedHarmony = true;
+                    badAttrName = $"Harmony{indexedMethod.Name}";
+                }
+            }
+
+            if (isSigChecked || hasRemovedSpt || hasUnsupportedHarmony)
+            {
+                list.Add(new PatchHandlerInfo(
+                    indexedMethod,
+                    isSigChecked,
+                    hasRemovedSpt,
+                    hasUnsupportedHarmony,
+                    badAttrName));
+            }
+        }
+
+        return list;
+    }
+
+    private static void DiscoverHarmonyAttributePatches(
+        InteropAssemblyIndex modAsm,
+        TypeDefinition td,
+        IndexedType indexedType,
+        List<DiscoveredPatchUnit> units,
+        InteropUniverse? universe)
+    {
+        var mr = modAsm.MetadataReader;
+        var classHarmonyAttrs = ExtractHarmonyPatchAttributes(modAsm, td.GetCustomAttributes(), isOnMethod: false);
+
+        // Check for [HarmonyTargetMethod] / static TargetMethod() on a [HarmonyPatch] class
+        MethodDefinitionHandle targetMethodAttrHandle = default;
+        var hasHarmonyMethodAttrs = false;
+        foreach (var mdHandle in td.GetMethods())
+        {
+            var md = mr.GetMethodDefinition(mdHandle);
+            foreach (var caHandle in md.GetCustomAttributes())
+            {
+                var attrName = GetAttributeTypeShortName(mr, caHandle);
+                if (attrName is "HarmonyTargetMethod" or "HarmonyTargetMethodAttribute")
+                {
+                    targetMethodAttrHandle = mdHandle;
+                }
+                else if (attrName is "HarmonyPatch" or "HarmonyPatchAttribute")
+                {
+                    hasHarmonyMethodAttrs = true;
+                }
+            }
+
+            if (classHarmonyAttrs.Count > 0 && targetMethodAttrHandle.IsNil &&
+                mr.StringComparer.Equals(md.Name, "TargetMethod"))
+            {
+                targetMethodAttrHandle = mdHandle;
+            }
+        }
+
+        if (classHarmonyAttrs.Count == 0 && !hasHarmonyMethodAttrs && targetMethodAttrHandle.IsNil)
+        {
+            return;
+        }
+
+        var handlers = CollectPatchHandlers(modAsm, td, indexedType, isModulePatch: false);
+
+        if (!targetMethodAttrHandle.IsNil)
+        {
+            var targetMethodName = mr.GetString(mr.GetMethodDefinition(targetMethodAttrHandle).Name);
+            var extraction = IlTargetResolver.ExtractFromMethodBody(modAsm, targetMethodAttrHandle, universe);
+            units.Add(new DiscoveredPatchUnit(indexedType, targetMethodName, extraction, handlers));
+            return;
+        }
+
+        // If individual methods carry [HarmonyPatch], emit one independent unit per [HarmonyPatch]-decorated method
+        if (hasHarmonyMethodAttrs)
+        {
+            var handlerByMethodHandle = handlers.ToDictionary(static h => h.Method.Handle);
+            foreach (var mdHandle in td.GetMethods())
+            {
+                var md = mr.GetMethodDefinition(mdHandle);
+                var mSpecs = ExtractHarmonyPatchAttributes(modAsm, md.GetCustomAttributes(), isOnMethod: true);
+                if (mSpecs.Count == 0)
+                {
+                    continue;
+                }
+
+                var methodMerged = MergeHarmonySpecs([.. classHarmonyAttrs, .. mSpecs]);
+                IReadOnlyList<PatchHandlerInfo> methodHandlers = handlerByMethodHandle.TryGetValue(mdHandle, out var singleHandler)
+                    ? [singleHandler]
+                    : [];
+                var methodLabel = mr.GetString(md.Name);
+                units.Add(BuildHarmonyPatchUnit(indexedType, methodLabel, methodMerged, methodHandlers));
+            }
+            return;
+        }
+
+        var merged = MergeHarmonySpecs(classHarmonyAttrs);
+        units.Add(BuildHarmonyPatchUnit(indexedType, "[HarmonyPatch]", merged, handlers));
+    }
+
+    private static DiscoveredPatchUnit BuildHarmonyPatchUnit(
+        IndexedType indexedType,
+        string providerLabel,
+        PartialHarmonySpec merged,
+        IReadOnlyList<PatchHandlerInfo> handlers)
+    {
+        if (merged.DeclaringType is not null &&
+            (merged.MemberName is not null || merged.MethodType is 3 or 4))
+        {
+            var kind = merged.MethodType switch
+            {
+                1 => TargetMemberKind.PropertyGetter,
+                2 => TargetMemberKind.PropertySetter,
+                3 => TargetMemberKind.Constructor,
+                4 => TargetMemberKind.StaticConstructor,
+                _ => TargetMemberKind.NormalMethod,
+            };
+            var memberName = kind switch
+            {
+                TargetMemberKind.Constructor => ".ctor",
+                TargetMemberKind.StaticConstructor => ".cctor",
+                _ => merged.MemberName!,
+            };
+            var query = new PatchTargetQuery(merged.DeclaringType, kind, memberName, merged.ParameterTypes);
+            return new DiscoveredPatchUnit(
+                indexedType,
+                providerLabel,
+                new TargetExtractionResult(TargetExtractionOutcome.StaticQuery, query, null),
+                handlers);
+        }
+
+        return new DiscoveredPatchUnit(
+            indexedType,
+            providerLabel,
+            new TargetExtractionResult(TargetExtractionOutcome.UnresolvedDynamic, null, "Dynamic or multi-target [HarmonyPatch] specification."),
+            handlers);
+    }
+
+    private sealed record PartialHarmonySpec(
+        TypeSig? DeclaringType,
+        string? MemberName,
+        int? MethodType,
+        IReadOnlyList<TypeSig>? ParameterTypes);
+
+    private static List<PartialHarmonySpec> ExtractHarmonyPatchAttributes(
+        InteropAssemblyIndex modAsm,
+        CustomAttributeHandleCollection attributes,
+        bool isOnMethod)
+    {
+        var mr = modAsm.MetadataReader;
+        var specs = new List<PartialHarmonySpec>();
+        foreach (var caHandle in attributes)
+        {
+            var attrName = GetAttributeTypeShortName(mr, caHandle);
+            if (attrName is not ("HarmonyPatch" or "HarmonyPatchAttribute"))
+            {
+                continue;
+            }
+
+            if (TryDecodeHarmonyPatchBlob(modAsm, mr.GetCustomAttribute(caHandle), isOnMethod, out var spec))
+            {
+                specs.Add(spec);
+            }
+        }
+
+        return specs;
+    }
+
+    private static PartialHarmonySpec MergeHarmonySpecs(IReadOnlyList<PartialHarmonySpec> specs)
+    {
+        TypeSig? declType = null;
+        string? memberName = null;
+        int? methodType = null;
+        IReadOnlyList<TypeSig>? paramTypes = null;
+
+        foreach (var s in specs)
+        {
+            declType ??= s.DeclaringType;
+            memberName ??= s.MemberName;
+            methodType ??= s.MethodType;
+            paramTypes ??= s.ParameterTypes;
+        }
+
+        return new PartialHarmonySpec(declType, memberName, methodType, paramTypes);
+    }
+
+    private static bool TryDecodeHarmonyPatchBlob(
+        InteropAssemblyIndex modAsm,
+        CustomAttribute ca,
+        bool isOnMethod,
+        out PartialHarmonySpec spec)
+    {
+        spec = null!;
+        var mr = modAsm.MetadataReader;
+        MethodSignature<TypeSig> ctorSig;
+        if (ca.Constructor.Kind == HandleKind.MemberReference)
+        {
+            ctorSig = mr.GetMemberReference((MemberReferenceHandle)ca.Constructor)
+                .DecodeMethodSignature(modAssemblyProvider(modAsm), default);
+        }
+        else if (ca.Constructor.Kind == HandleKind.MethodDefinition)
+        {
+            ctorSig = mr.GetMethodDefinition((MethodDefinitionHandle)ca.Constructor)
+                .DecodeSignature(modAssemblyProvider(modAsm), default);
+        }
+        else
+        {
+            return false;
+        }
+
+        if (ca.Value.IsNil)
+        {
+            return false;
+        }
+
+        var blob = mr.GetBlobReader(ca.Value);
+        if (blob.RemainingBytes < 2 || blob.ReadUInt16() != 0x0001)
+        {
+            return false;
+        }
+
+        TypeSig? declType = null;
+        string? memberName = null;
+        int? methodType = null;
+        IReadOnlyList<TypeSig>? paramTypes = null;
+        var stringArgs = new List<string>();
+
+        try
+        {
+            foreach (var pSig in ctorSig.ParameterTypes)
+            {
+                if (pSig.FullName == "System.Type")
+                {
+                    var raw = blob.ReadSerializedString();
+                    if (!string.IsNullOrWhiteSpace(raw))
+                    {
+                        declType ??= IlTargetResolver.ParseSerializedTypeName(raw);
+                    }
+                }
+                else if (pSig.FullName == "System.String")
+                {
+                    var str = blob.ReadSerializedString();
+                    if (!string.IsNullOrWhiteSpace(str))
+                    {
+                        stringArgs.Add(str);
+                    }
+                }
+                else if (pSig.FullName.EndsWith("MethodType", StringComparison.Ordinal) || pSig.FullName == "System.Int32")
+                {
+                    methodType = blob.ReadInt32();
+                }
+                else if (pSig.Kind == TypeSigKind.Array && pSig.ElementType?.FullName == "System.Type")
+                {
+                    var count = blob.ReadUInt32();
+                    if (count != 0xFFFFFFFFu && count <= 64)
+                    {
+                        var arr = new List<TypeSig>((int)count);
+                        for (var i = 0; i < count; i++)
+                        {
+                            var rawElem = blob.ReadSerializedString();
+                            if (string.IsNullOrWhiteSpace(rawElem))
+                            {
+                                return false;
+                            }
+                            arr.Add(IlTargetResolver.ParseSerializedTypeName(rawElem));
+                        }
+                        paramTypes = arr;
+                    }
+                }
+                else
+                {
+                    // ArgumentType[] or unparsed overload tail
+                    break;
+                }
+            }
+        }
+        catch (BadImageFormatException)
+        {
+            return false;
+        }
+
+        if (declType is null && stringArgs.Count >= 2)
+        {
+            declType = new TypeSig(TypeSigKind.Named, null, stringArgs[0]);
+            memberName = stringArgs[1];
+        }
+        else if (stringArgs.Count >= 1)
+        {
+            if (!isOnMethod && declType is null && ctorSig.ParameterTypes.Length == 1 && stringArgs[0].Contains('.', StringComparison.Ordinal))
+            {
+                declType = IlTargetResolver.ParseSerializedTypeName(stringArgs[0]);
+            }
+            else
+            {
+                memberName = stringArgs[0];
+            }
+        }
+
+        spec = new PartialHarmonySpec(declType, memberName, methodType, paramTypes);
+        return true;
+
+        static EcmaTypeSigProvider modAssemblyProvider(InteropAssemblyIndex asm) => asm.SignatureProvider;
+    }
+
+    private static bool ModReferencesIl2CppRuntime(InteropAssemblyIndex modAsm)
+    {
+        var mr = modAsm.MetadataReader;
+        foreach (var asmRefHandle in mr.AssemblyReferences)
+        {
+            var name = mr.GetString(mr.GetAssemblyReference(asmRefHandle).Name);
+            if (name.StartsWith("Il2Cpp", StringComparison.OrdinalIgnoreCase) ||
+                name.Contains("IL2CPP", StringComparison.OrdinalIgnoreCase) ||
+                name.StartsWith("SPTushonka.", StringComparison.OrdinalIgnoreCase))
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    private static string? GetAttributeTypeShortName(MetadataReader mr, CustomAttributeHandle caHandle)
+    {
+        var ca = mr.GetCustomAttribute(caHandle);
+        if (ca.Constructor.Kind == HandleKind.MemberReference)
+        {
+            var memRef = mr.GetMemberReference((MemberReferenceHandle)ca.Constructor);
+            return memRef.Parent.Kind switch
+            {
+                HandleKind.TypeReference => mr.GetString(mr.GetTypeReference((TypeReferenceHandle)memRef.Parent).Name),
+                HandleKind.TypeDefinition => mr.GetString(mr.GetTypeDefinition((TypeDefinitionHandle)memRef.Parent).Name),
+                _ => null,
+            };
+        }
+
+        if (ca.Constructor.Kind == HandleKind.MethodDefinition)
+        {
+            var md = mr.GetMethodDefinition((MethodDefinitionHandle)ca.Constructor);
+            var decl = md.GetDeclaringType();
+            return decl.IsNil ? null : mr.GetString(mr.GetTypeDefinition(decl).Name);
+        }
+
+        return null;
+    }
+
+    private static string TrimAttributeSuffix(string attrName) =>
+        attrName.EndsWith("Attribute", StringComparison.Ordinal) && attrName.Length > "Attribute".Length
+            ? attrName[..^"Attribute".Length]
+            : attrName;
+}

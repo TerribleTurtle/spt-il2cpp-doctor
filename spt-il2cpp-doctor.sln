@@ -1,0 +1,42 @@
+Microsoft Visual Studio Solution File, Format Version 12.00
+# Visual Studio Version 17
+VisualStudioVersion = 17.0.31903.59
+MinimumVisualStudioVersion = 10.0.40219.1
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "SptIl2CppDoctor.Core", "src\SptIl2CppDoctor.Core\SptIl2CppDoctor.Core.csproj", "{8F3A1B20-4C51-4B62-9D73-1A2B3C4D5E01}"
+EndProject
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "SptIl2CppDoctor.Cli", "src\SptIl2CppDoctor.Cli\SptIl2CppDoctor.Cli.csproj", "{8F3A1B20-4C51-4B62-9D73-1A2B3C4D5E02}"
+EndProject
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "SptIl2CppDoctor.Core.Tests", "tests\SptIl2CppDoctor.Core.Tests\SptIl2CppDoctor.Core.Tests.csproj", "{8F3A1B20-4C51-4B62-9D73-1A2B3C4D5E03}"
+EndProject
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "SptIl2CppDoctor.Analyzers", "src\SptIl2CppDoctor.Analyzers\SptIl2CppDoctor.Analyzers.csproj", "{8F3A1B20-4C51-4B62-9D73-1A2B3C4D5E04}"
+EndProject
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "SptIl2CppDoctor.Analyzers.Tests", "tests\SptIl2CppDoctor.Analyzers.Tests\SptIl2CppDoctor.Analyzers.Tests.csproj", "{8F3A1B20-4C51-4B62-9D73-1A2B3C4D5E05}"
+EndProject
+Global
+	GlobalSection(SolutionConfigurationPlatforms) = preSolution
+		Debug|Any CPU = Debug|Any CPU
+		Release|Any CPU = Release|Any CPU
+	EndGlobalSection
+	GlobalSection(ProjectConfigurationPlatforms) = postSolution
+		{8F3A1B20-4C51-4B62-9D73-1A2B3C4D5E01}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
+		{8F3A1B20-4C51-4B62-9D73-1A2B3C4D5E01}.Debug|Any CPU.Build.0 = Debug|Any CPU
+		{8F3A1B20-4C51-4B62-9D73-1A2B3C4D5E01}.Release|Any CPU.ActiveCfg = Release|Any CPU
+		{8F3A1B20-4C51-4B62-9D73-1A2B3C4D5E01}.Release|Any CPU.Build.0 = Release|Any CPU
+		{8F3A1B20-4C51-4B62-9D73-1A2B3C4D5E02}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
+		{8F3A1B20-4C51-4B62-9D73-1A2B3C4D5E02}.Debug|Any CPU.Build.0 = Debug|Any CPU
+		{8F3A1B20-4C51-4B62-9D73-1A2B3C4D5E02}.Release|Any CPU.ActiveCfg = Release|Any CPU
+		{8F3A1B20-4C51-4B62-9D73-1A2B3C4D5E02}.Release|Any CPU.Build.0 = Release|Any CPU
+		{8F3A1B20-4C51-4B62-9D73-1A2B3C4D5E03}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
+		{8F3A1B20-4C51-4B62-9D73-1A2B3C4D5E03}.Debug|Any CPU.Build.0 = Debug|Any CPU
+		{8F3A1B20-4C51-4B62-9D73-1A2B3C4D5E03}.Release|Any CPU.ActiveCfg = Release|Any CPU
+		{8F3A1B20-4C51-4B62-9D73-1A2B3C4D5E03}.Release|Any CPU.Build.0 = Release|Any CPU
+		{8F3A1B20-4C51-4B62-9D73-1A2B3C4D5E04}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
+		{8F3A1B20-4C51-4B62-9D73-1A2B3C4D5E04}.Debug|Any CPU.Build.0 = Debug|Any CPU
+		{8F3A1B20-4C51-4B62-9D73-1A2B3C4D5E04}.Release|Any CPU.ActiveCfg = Release|Any CPU
+		{8F3A1B20-4C51-4B62-9D73-1A2B3C4D5E04}.Release|Any CPU.Build.0 = Release|Any CPU
+		{8F3A1B20-4C51-4B62-9D73-1A2B3C4D5E05}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
+		{8F3A1B20-4C51-4B62-9D73-1A2B3C4D5E05}.Debug|Any CPU.Build.0 = Debug|Any CPU
+		{8F3A1B20-4C51-4B62-9D73-1A2B3C4D5E05}.Release|Any CPU.ActiveCfg = Release|Any CPU
+		{8F3A1B20-4C51-4B62-9D73-1A2B3C4D5E05}.Release|Any CPU.Build.0 = Release|Any CPU
+	EndGlobalSection
+EndGlobal

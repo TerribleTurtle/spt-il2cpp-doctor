@@ -1,0 +1,368 @@
+using System.Globalization;
+using Microsoft.CodeAnalysis;
+using SptIl2CppDoctor.Analyzers.Tests.TestHelpers;
+using Xunit;
+
+namespace SptIl2CppDoctor.Analyzers.Tests;
+
+public sealed class Il2CppTypeBoundaryAnalyzerTests
+{
+    private const string SyntheticIl2CppTypesSource = """
+        using System;
+        using Il2CppInterop.Runtime.InteropTypes;
+        using Il2CppInterop.Runtime.InteropTypes.Arrays;
+
+        namespace EFT
+        {
+            public enum ECaliber
+            {
+                NineMm = 1,
+                FiveFiveSix = 2,
+            }
+
+            public struct HitVector3
+            {
+                public float X;
+                public float Y;
+                public float Z;
+
+                public static implicit operator Il2CppSystem.Object(HitVector3 v) => new Il2CppSystem.Object(IntPtr.Zero);
+                public static explicit operator HitVector3(Il2CppSystem.Object o) => default;
+            }
+
+            public class MongoID : Il2CppSystem.ValueType
+            {
+                public MongoID(IntPtr ptr) : base(ptr) { }
+            }
+
+            public interface IItemOwner : IIl2CppObjectBase { }
+            public interface IKillable : IIl2CppObjectBase { }
+            public interface IMedEffect : IIl2CppObjectBase { }
+            public interface IFractureEffect : IMedEffect { }
+            public interface IServerDependentOperation : IIl2CppObjectBase { }
+            public interface IUnrelatedRadio : IIl2CppObjectBase { }
+
+            public class Item : Il2CppSystem.Object
+            {
+                public Item(IntPtr ptr) : base(ptr) { }
+            }
+
+            public class Ammo : Item
+            {
+                public Ammo(IntPtr ptr) : base(ptr) { }
+            }
+
+            public class LootItem : Il2CppSystem.Object, IKillable
+            {
+                public LootItem(IntPtr ptr) : base(ptr) { }
+            }
+
+            public class Corpse : LootItem
+            {
+                public Corpse(IntPtr ptr) : base(ptr) { }
+            }
+
+            // Unsealed by PassSptUnsealClasses even though it was sealed in IL2CPP and implements zero interfaces
+            public class UnsealedAudioClip : Il2CppSystem.Object
+            {
+                public UnsealedAudioClip(IntPtr ptr) : base(ptr) { }
+            }
+
+            public abstract class AbstractOperation : Il2CppSystem.Object
+            {
+                protected AbstractOperation(IntPtr ptr) : base(ptr) { }
+            }
+
+            public class MoveOperation : AbstractOperation, IServerDependentOperation
+            {
+                public MoveOperation(IntPtr ptr) : base(ptr) { }
+            }
+
+            public class InventoryController : Il2CppSystem.Object, IItemOwner
+            {
+                public InventoryController(IntPtr ptr) : base(ptr) { }
+            }
+
+            public class GenericContainer<T> : Il2CppSystem.Object
+            {
+                public GenericContainer(IntPtr ptr) : base(ptr) { }
+                public bool IsActive => true;
+            }
+
+            public class NonGenericStashInteractions : GenericContainer<Item>
+            {
+                public NonGenericStashInteractions(IntPtr ptr) : base(ptr) { }
+            }
+
+            public abstract class BaseItemCollection : Il2CppSystem.Object
+            {
+                protected BaseItemCollection(IntPtr ptr) : base(ptr) { }
+            }
+
+            public class ConcreteBridgedItemCollection : BaseItemCollection, Il2CppSystem.Collections.Generic.IEnumerable<Item>
+            {
+                public ConcreteBridgedItemCollection(IntPtr ptr) : base(ptr) { }
+                public System.Collections.Generic.IEnumerator<Item> GetEnumerator() => System.Linq.Enumerable.Empty<Item>().GetEnumerator();
+                System.Collections.IEnumerator System.Collections.IEnumerable.GetEnumerator() => GetEnumerator();
+            }
+        }
+        """;
+
+    private static readonly Lazy<PortableExecutableReference> SyntheticIl2CppTypesReference =
+        new(() => AnalyzerTestHarness.CompileInteropStubReference("Assembly-CSharp", SyntheticIl2CppTypesSource));
+
+    [Fact]
+    public async Task SelfGate_WithoutBepInExIl2CppReference_EmitsZeroDiagnostics()
+    {
+        const string source = """
+            using EFT;
+            using Il2CppInterop.Runtime.InteropTypes.Arrays;
+
+            namespace SampleMod;
+
+            public static class UnportedCasts
+            {
+                public static bool Check(Il2CppSystem.Object obj) =>
+                    obj is Il2CppSystem.Collections.Generic.List<Item> ||
+                    obj is Il2CppStructArray<byte>;
+            }
+            """;
+
+        var compilation = AnalyzerTestHarness.CreateModCompilation(
+            source,
+            includeBepInExIl2Cpp: false,
+            extraReferences: [SyntheticIl2CppTypesReference.Value]);
+
+        var diagnostics = await AnalyzerTestHarness.RunAnalyzersAsync(
+            compilation,
+            [new Il2CppTypeBoundaryAnalyzer()]);
+
+        Assert.Empty(diagnostics);
+    }
+
+    [Fact]
+    public async Task Sptil013_GenericIl2CppInstantiationAndIl2CppArraysInIsAsSwitchAndRecursivePatterns_ReportError()
+    {
+        const string source = """
+            using EFT;
+            using Il2CppInterop.Runtime.InteropTypes;
+            using Il2CppInterop.Runtime.InteropTypes.Arrays;
+
+            namespace SampleMod;
+
+            public static class BrokenGenericAndArrayCasts
+            {
+                public static void Inspect(Il2CppSystem.Object obj, IIl2CppObjectBase iface)
+                {
+                    // 1. 'is' to generic IL2CPP class
+                    if (obj is Il2CppSystem.Collections.Generic.List<Item>) { }
+
+                    // 2. 'as' to generic IL2CPP class
+                    var container = obj as GenericContainer<Item>;
+
+                    // 3. 'switch' statement declaration & type patterns to generic IL2CPP interface and arrays
+                    switch (obj)
+                    {
+                        case Il2CppSystem.Collections.Generic.IEnumerable<Item> seq:
+                            _ = seq;
+                            break;
+                        case Il2CppReferenceArray<Item>:
+                            break;
+                        case Il2CppStringArray strs:
+                            _ = strs;
+                            break;
+                    }
+
+                    // 4. 'as' to Il2CppStructArray<byte> and 'is' to Il2CppArrayBase<int>
+                    var bytes = obj as Il2CppStructArray<byte>;
+                    if (obj is Il2CppArrayBase<int>) { }
+
+                    // 5. Recursive property pattern to generic IL2CPP type + switch expression arm + CLR array from IIl2CppObjectBase
+                    if (iface is GenericContainer<Item> { IsActive: true } active) { _ = active; }
+                    var mapped = iface switch
+                    {
+                        byte[] raw => raw.Length,
+                        _ => 0,
+                    };
+                    _ = container;
+                    _ = bytes;
+                    _ = mapped;
+                }
+            }
+            """;
+
+        var compilation = AnalyzerTestHarness.CreateModCompilation(
+            source,
+            includeBepInExIl2Cpp: true,
+            extraReferences: [SyntheticIl2CppTypesReference.Value]);
+
+        var diagnostics = await AnalyzerTestHarness.RunAnalyzersAsync(
+            compilation,
+            [new Il2CppTypeBoundaryAnalyzer()]);
+
+        var sptil013 = diagnostics.Where(static d => d.Id == "SPTIL013").ToArray();
+        Assert.Equal(9, sptil013.Length);
+        Assert.All(sptil013, static d => Assert.Equal(DiagnosticSeverity.Error, d.Severity));
+        Assert.All(sptil013, static d => Assert.Contains("TryCast", d.GetMessage(CultureInfo.InvariantCulture), StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task Sptil013_BoxedPrimitivesEnumsStructsAndUnimplementedUnsealedInterfaces_ReportError()
+    {
+        const string source = """
+            using System;
+            using System.Collections.Generic;
+            using EFT;
+
+            namespace SampleMod;
+
+            public static class BrokenBoxAndInterfaceCasts
+            {
+                public static void InspectBoxes(Il2CppSystem.Object boxed)
+                {
+                    // 1-5. Direct 'boxed is ...' (half-ported 4.1 code) AND workaround '(object)boxed is ...' for primitive, blittable struct, and enum
+                    if (boxed is int directCount) { _ = directCount; }
+                    if (boxed is HitVector3 directVec) { _ = directVec; }
+                    if ((object)boxed is int count) { _ = count; }
+                    if ((object)boxed is HitVector3 vec) { _ = vec; }
+                    var side = (object)boxed switch
+                    {
+                        ECaliber cal => (int)cal,
+                        _ => 0,
+                    };
+                    _ = side;
+                }
+
+                public static void InspectUnsealedInterfaces(
+                    IKillable killable,
+                    UnsealedAudioClip audioClip,
+                    BaseItemCollection baseCollection,
+                    Il2CppSystem.Collections.Generic.Dictionary<string, Item> il2cppDict)
+                {
+                    // 4. UnsealClasses trap: someInterface is UnrelatedWrapper (compiles under UnsealClasses, silently false at runtime)
+                    if (killable is UnsealedAudioClip clip) { _ = clip; }
+
+                    // 5. Unsealed wrapper -> unimplemented IL2CPP interface
+                    var radio = audioClip as IUnrelatedRadio;
+
+                    // 6. Unsealed wrapper -> unimplemented System.IDisposable
+                    if (audioClip is IDisposable disp) { disp.Dispose(); }
+
+                    // 7. BridgeSystemInterfaces gap: Il2Cpp Dictionary<K,V> is NOT bridged to System.Collections.Generic.IDictionary<K,V>
+                    if (il2cppDict is IDictionary<string, Item> managedDict) { _ = managedDict; }
+
+                    // 8. Subtype implements IEnumerable<Item>, NOT incompatible closed generic IEnumerable<UnsealedAudioClip>
+                    if (baseCollection is IEnumerable<UnsealedAudioClip> wrongClosed) { _ = wrongClosed; }
+
+                    _ = radio;
+                }
+            }
+            """;
+
+        var compilation = AnalyzerTestHarness.CreateModCompilation(
+            source,
+            includeBepInExIl2Cpp: true,
+            extraReferences: [SyntheticIl2CppTypesReference.Value]);
+
+        var diagnostics = await AnalyzerTestHarness.RunAnalyzersAsync(
+            compilation,
+            [new Il2CppTypeBoundaryAnalyzer()]);
+
+        var sptil013 = diagnostics.Where(static d => d.Id == "SPTIL013").ToArray();
+        Assert.Equal(10, sptil013.Length);
+        Assert.All(sptil013, static d => Assert.Equal(DiagnosticSeverity.Error, d.Severity));
+        Assert.Equal(5, sptil013.Count(static d => d.GetMessage(CultureInfo.InvariantCulture).Contains("Unbox", StringComparison.Ordinal)));
+    }
+
+    [Fact]
+    public async Task Sptil013_MostDerivedWrappersBridgeSystemInterfacesAndManagedSubtypes_ProduceZeroFalsePositives()
+    {
+        const string source = """
+            using System;
+            using System.Collections;
+            using System.Collections.Generic;
+            using EFT;
+
+            namespace SampleMod;
+
+            public interface IModInventoryExtension
+            {
+                void Sync();
+            }
+
+            public sealed class CustomModInventoryController : InventoryController, IModInventoryExtension
+            {
+                public CustomModInventoryController(IntPtr ptr) : base(ptr) { }
+                public void Sync() { }
+            }
+
+            public static class ValidSpt50Casts
+            {
+                public static void Verify(
+                    Item baseItem,
+                    IKillable killable,
+                    AbstractOperation operation,
+                    InventoryController invController,
+                    IMedEffect medEffect,
+                    GenericContainer<Item> genericBase,
+                    Il2CppSystem.Collections.Generic.List<Item> il2cppList,
+                    Il2CppSystem.IDisposable il2cppDisposable,
+                    BaseItemCollection baseCollection,
+                    Il2CppSystem.Object rawIl2CppObj,
+                    object plainClrObject)
+                {
+                    // 1. Most-derived non-generic wrapper class -> derived class ('is', 'as', 'switch', 'and not')
+                    if (baseItem is Ammo ammo) { _ = ammo; }
+                    var asAmmo = baseItem as Ammo;
+                    if (killable is LootItem loot and not Corpse) { _ = loot; }
+
+                    // 2. Generic base -> non-generic derived wrapper (Il2CppWrapperTypes resolves non-generic subclass!)
+                    if (genericBase is NonGenericStashInteractions stash) { _ = stash; }
+
+                    // 3. Property-only recursive pattern and 'var' pattern on generic base (no runtime type narrow!)
+                    if (genericBase is { IsActive: true }) { }
+                    if (genericBase is var sameRef) { _ = sameRef; }
+
+                    // 4. Abstract base class -> interface implemented by concrete game subtype (MoveOperation : AbstractOperation, IServerDependentOperation)
+                    if (operation is IServerDependentOperation dep) { _ = dep; }
+
+                    // 5. Game base class -> managed interface implemented by injected mod subclass in current compilation
+                    if (invController is IModInventoryExtension ext) { ext.Sync(); }
+
+                    // 6. Non-generic IL2CPP interface -> sub-interface, and Il2CppSystem.Object -> non-generic ValueType box wrapper (MongoID)
+                    if (medEffect is IFractureEffect frac) { _ = frac; }
+                    if (rawIl2CppObj is MongoID mongoId) { _ = mongoId; }
+
+                    // 7. BridgeSystemInterfaces static upcasts, non-generic subtype bridge casts, and generic covariance (IEnumerable<Item> -> IEnumerable<Il2CppSystem.Object>)
+                    if (il2cppList is IList<Item> asSysList && il2cppList is IEnumerable asSysEnum) { _ = asSysList; _ = asSysEnum; }
+                    if (il2cppDisposable is IDisposable sysDisp) { sysDisp.Dispose(); }
+                    if (baseCollection is IEnumerable<Item> bridgedItems) { _ = bridgedItems; }
+                    if (baseCollection is IEnumerable<Il2CppSystem.Object> covariantItems) { _ = covariantItems; }
+
+                    // 8. Proper TryCast / Cast / Unbox / op_Explicit and plain managed CLR object pattern matching
+                    var listViaTryCast = rawIl2CppObj.TryCast<Il2CppSystem.Collections.Generic.List<Item>>();
+                    var unboxedInt = rawIl2CppObj.Unbox<int>();
+                    var explicitVec = (HitVector3)rawIl2CppObj;
+                    if (plainClrObject is int plainInt) { _ = plainInt; }
+                    if (plainClrObject is List<Item> plainList) { _ = plainList; }
+
+                    _ = asAmmo;
+                    _ = listViaTryCast;
+                    _ = unboxedInt;
+                    _ = explicitVec;
+                }
+            }
+            """;
+
+        var compilation = AnalyzerTestHarness.CreateModCompilation(
+            source,
+            includeBepInExIl2Cpp: true,
+            extraReferences: [SyntheticIl2CppTypesReference.Value]);
+
+        var diagnostics = await AnalyzerTestHarness.RunAnalyzersAsync(
+            compilation,
+            [new Il2CppTypeBoundaryAnalyzer()]);
+
+        Assert.Empty(diagnostics);
+    }
+}

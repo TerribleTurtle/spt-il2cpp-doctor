@@ -1,0 +1,1632 @@
+using System.Collections.Concurrent;
+using System.Collections.Immutable;
+using Microsoft.CodeAnalysis;
+using Microsoft.CodeAnalysis.CSharp.Syntax;
+using Microsoft.CodeAnalysis.Diagnostics;
+using Microsoft.CodeAnalysis.Operations;
+
+namespace SptIl2CppDoctor.Analyzers;
+
+[DiagnosticAnalyzer(LanguageNames.CSharp)]
+public sealed class ClassInjectionAnalyzer : DiagnosticAnalyzer
+{
+    private static readonly ImmutableHashSet<string> UnityCallbackMethodNames =
+        ImmutableHashSet.Create(
+            StringComparer.Ordinal,
+            "Awake",
+            "Start",
+            "Update",
+            "FixedUpdate",
+            "LateUpdate",
+            "OnGUI",
+            "OnDestroy",
+            "OnEnable",
+            "OnDisable",
+            "Reset",
+            "OnApplicationQuit",
+            "OnApplicationFocus",
+            "OnApplicationPause",
+            "OnBecameVisible",
+            "OnBecameInvisible",
+            "OnBeforeTransformParentChanged",
+            "OnTransformParentChanged",
+            "OnTransformChildrenChanged",
+            "OnRectTransformDimensionsChange",
+            "OnCanvasGroupChanged",
+            "OnCanvasHierarchyChanged",
+            "OnValidate",
+            "OnDrawGizmos",
+            "OnDrawGizmosSelected",
+            "OnPostRender",
+            "OnPreCull",
+            "OnPreRender",
+            "OnWillRenderObject",
+            "OnMouseDown",
+            "OnMouseDrag",
+            "OnMouseEnter",
+            "OnMouseExit",
+            "OnMouseOver",
+            "OnMouseUp",
+            "OnMouseUpAsButton",
+            "OnParticleSystemStopped",
+            "OnParticleCollision",
+            "OnTriggerEnter",
+            "OnTriggerExit",
+            "OnTriggerStay",
+            "OnCollisionEnter",
+            "OnCollisionExit",
+            "OnCollisionStay",
+            "OnTriggerEnter2D",
+            "OnTriggerExit2D",
+            "OnTriggerStay2D",
+            "OnCollisionEnter2D",
+            "OnCollisionExit2D",
+            "OnCollisionStay2D",
+            "OnControllerColliderHit",
+            "OnAnimatorIK",
+            "OnAnimatorMove",
+            "OnAudioFilterRead",
+            "OnRenderImage");
+
+    public override ImmutableArray<DiagnosticDescriptor> SupportedDiagnostics =>
+        ImmutableArray.Create(
+            DiagnosticDescriptors.Sptil010MissingIntPtrConstructor,
+            DiagnosticDescriptors.Sptil011MissingInvokeBaseConstructor,
+            DiagnosticDescriptors.Sptil012UnsupportedIl2CppExportSignature,
+            DiagnosticDescriptors.Sptil017NonPointerBaseConstructor);
+
+    public override void Initialize(AnalysisContext context)
+    {
+        if (context is null)
+        {
+            throw new ArgumentNullException(nameof(context));
+        }
+
+        context.ConfigureGeneratedCodeAnalysis(GeneratedCodeAnalysisFlags.None);
+        context.EnableConcurrentExecution();
+
+        context.RegisterCompilationStartAction(static compilationContext =>
+        {
+            if (!Il2CppSymbols.ReferencesBepInExIl2Cpp(compilationContext.Compilation))
+            {
+                return;
+            }
+
+            compilationContext.RegisterSymbolStartAction(
+                AnalyzeNamedTypeStart,
+                SymbolKind.NamedType);
+        });
+    }
+
+    private static void AnalyzeNamedTypeStart(SymbolStartAnalysisContext symbolStartContext)
+    {
+        if (symbolStartContext.Symbol is not INamedTypeSymbol namedType ||
+            !Il2CppSymbols.IsManagedIl2CppSubclass(namedType, symbolStartContext.Compilation))
+        {
+            return;
+        }
+
+        var methodOperations = new ConcurrentDictionary<IMethodSymbol, ImmutableArray<IOperation>>(SymbolEqualityComparer.Default);
+
+        symbolStartContext.RegisterOperationBlockAction(
+            opBlockContext =>
+            {
+                if (opBlockContext.OwningSymbol is IMethodSymbol method)
+                {
+                    methodOperations[method.OriginalDefinition] = opBlockContext.OperationBlocks;
+                }
+            });
+
+        symbolStartContext.RegisterSymbolEndAction(
+            symbolEndContext => AnalyzeManagedSubclass(symbolEndContext, namedType, methodOperations));
+    }
+
+    private static void AnalyzeManagedSubclass(
+        SymbolAnalysisContext context,
+        INamedTypeSymbol namedType,
+        ConcurrentDictionary<IMethodSymbol, ImmutableArray<IOperation>> methodOperations)
+    {
+        if (namedType.IsGenericType)
+        {
+            return;
+        }
+
+        if (!namedType.IsAbstract)
+        {
+            if (!HasValidPublicIntPtrConstructor(namedType, methodOperations))
+            {
+                context.ReportDiagnostic(
+                    Diagnostic.Create(
+                        DiagnosticDescriptors.Sptil010MissingIntPtrConstructor,
+                        Il2CppSymbols.GetPrimaryLocation(namedType),
+                        namedType.Name));
+            }
+
+            AnalyzeNonPointerBaseConstructors(context, namedType, methodOperations);
+        }
+
+        AnalyzeDerivedConstructorPointerFlows(context, namedType, methodOperations);
+        AnalyzeExportedInstanceMethods(context, namedType);
+    }
+
+    private static bool HasValidPublicIntPtrConstructor(
+        INamedTypeSymbol namedType,
+        ConcurrentDictionary<IMethodSymbol, ImmutableArray<IOperation>> methodOperations)
+    {
+        foreach (var ctor in namedType.InstanceConstructors)
+        {
+            if (ctor.IsImplicitlyDeclared ||
+                ctor.DeclaredAccessibility != Accessibility.Public ||
+                !IsSingleIntPtrParameterConstructor(ctor))
+            {
+                continue;
+            }
+
+            var visited = new HashSet<IMethodSymbol>(SymbolEqualityComparer.Default);
+            if (ForwardsParameterToBaseIntPtrConstructor(ctor, ctor.Parameters[0], methodOperations, visited))
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    private static bool ForwardsParameterToBaseIntPtrConstructor(
+        IMethodSymbol ctor,
+        IParameterSymbol ptrParam,
+        ConcurrentDictionary<IMethodSymbol, ImmutableArray<IOperation>> methodOperations,
+        HashSet<IMethodSymbol> visited)
+    {
+        if (!visited.Add(ctor.OriginalDefinition))
+        {
+            return false;
+        }
+
+        var initializer = FindConstructorInitializerInvocation(ctor.OriginalDefinition, methodOperations);
+        if (initializer is null || initializer.IsImplicit)
+        {
+            return false;
+        }
+
+        IParameterSymbol? forwardedTargetParam = null;
+        foreach (var argument in initializer.Arguments)
+        {
+            if (argument.Parameter is null)
+            {
+                continue;
+            }
+
+            var unwrapped = UnwrapIdentityOrIntPtrConversion(argument.Value);
+            if (unwrapped is IParameterReferenceOperation paramRef &&
+                SymbolEqualityComparer.Default.Equals(paramRef.Parameter.OriginalDefinition, ptrParam.OriginalDefinition))
+            {
+                forwardedTargetParam = argument.Parameter.OriginalDefinition;
+                break;
+            }
+        }
+
+        if (forwardedTargetParam is null)
+        {
+            return false;
+        }
+
+        var targetCtor = initializer.TargetMethod.OriginalDefinition;
+        if (SymbolEqualityComparer.Default.Equals(targetCtor.ContainingType.OriginalDefinition, ctor.ContainingType.OriginalDefinition))
+        {
+            return ForwardsParameterToBaseIntPtrConstructor(targetCtor, forwardedTargetParam, methodOperations, visited);
+        }
+
+        return forwardedTargetParam.Type.SpecialType == SpecialType.System_IntPtr;
+    }
+
+    private static void AnalyzeDerivedConstructorPointerFlows(
+        SymbolAnalysisContext context,
+        INamedTypeSymbol namedType,
+        ConcurrentDictionary<IMethodSymbol, ImmutableArray<IOperation>> methodOperations)
+    {
+        var nativeBase = FindNearestNativeIl2CppBase(namedType, context.Compilation);
+        if (!RequiresNativeBaseConstructorInvocation(nativeBase))
+        {
+            return;
+        }
+
+        foreach (var ctor in namedType.InstanceConstructors)
+        {
+            if (ctor.IsImplicitlyDeclared)
+            {
+                continue;
+            }
+
+            var initializer = FindConstructorInitializerInvocation(ctor.OriginalDefinition, methodOperations);
+            if (initializer is null || initializer.IsImplicit || !ContainsDerivedConstructorPointerCall(initializer))
+            {
+                continue;
+            }
+
+            var visited = new HashSet<IMethodSymbol>(SymbolEqualityComparer.Default);
+            if (!CallsInvokeBaseConstructorInChain(ctor.OriginalDefinition, methodOperations, context.Compilation, visited))
+            {
+                context.ReportDiagnostic(
+                    Diagnostic.Create(
+                        DiagnosticDescriptors.Sptil011MissingInvokeBaseConstructor,
+                        Il2CppSymbols.GetPrimaryLocation(ctor),
+                        FormatConstructorSignature(namedType, ctor),
+                        nativeBase!.ToDisplayString(SymbolDisplayFormat.CSharpErrorMessageFormat)));
+            }
+        }
+    }
+
+    private static void AnalyzeNonPointerBaseConstructors(
+        SymbolAnalysisContext context,
+        INamedTypeSymbol namedType,
+        ConcurrentDictionary<IMethodSymbol, ImmutableArray<IOperation>> methodOperations)
+    {
+        var directBase = namedType.BaseType;
+        if (directBase is null || directBase.TypeKind == TypeKind.Error)
+        {
+            return;
+        }
+
+        foreach (var ctor in namedType.InstanceConstructors)
+        {
+            if (ctor.IsImplicitlyDeclared || IsSingleIntPtrParameterConstructor(ctor))
+            {
+                continue;
+            }
+
+            var initializer = FindConstructorInitializerInvocation(ctor.OriginalDefinition, methodOperations);
+            if (initializer is null)
+            {
+                if (!HasImplicitParameterlessBaseInitializer(ctor.OriginalDefinition, namedType))
+                {
+                    continue;
+                }
+
+                context.ReportDiagnostic(
+                    Diagnostic.Create(
+                        DiagnosticDescriptors.Sptil017NonPointerBaseConstructor,
+                        Il2CppSymbols.GetPrimaryLocation(ctor),
+                        BuildSptil017Message(
+                            namedType,
+                            ctor,
+                            baseCtorSignature: $"{directBase.Name}()",
+                            baseTypeDisplay: directBase.ToDisplayString(SymbolDisplayFormat.CSharpErrorMessageFormat))));
+                continue;
+            }
+
+            var targetCtor = initializer.TargetMethod.OriginalDefinition;
+            var targetOwner = targetCtor.ContainingType;
+            if (targetOwner is null || targetOwner.TypeKind == TypeKind.Error)
+            {
+                continue;
+            }
+
+            if (SymbolEqualityComparer.Default.Equals(targetOwner.OriginalDefinition, namedType.OriginalDefinition))
+            {
+                if (TryDetectInvalidThisPointerDelegation(
+                        initializer,
+                        targetCtor,
+                        methodOperations,
+                        out var thisIsIntWidening))
+                {
+                    context.ReportDiagnostic(
+                        Diagnostic.Create(
+                            DiagnosticDescriptors.Sptil017NonPointerBaseConstructor,
+                            Il2CppSymbols.GetPrimaryLocation(ctor),
+                            BuildSptil017ZeroOrWidenedPointerMessage(
+                                namedType,
+                                ctor,
+                                FormatConstructorSignature(namedType, targetCtor),
+                                thisIsIntWidening)));
+                }
+
+                continue;
+            }
+
+            if (CallsValidIntPtrBaseConstructor(
+                    initializer,
+                    targetCtor,
+                    targetOwner,
+                    context.Compilation,
+                    out var failureKind))
+            {
+                continue;
+            }
+
+            var message = failureKind == NonPointerBaseFailureKind.NonIntPtrBaseConstructor
+                ? BuildSptil017Message(
+                    namedType,
+                    ctor,
+                    FormatConstructorSignature(targetOwner, targetCtor),
+                    targetOwner.ToDisplayString(SymbolDisplayFormat.CSharpErrorMessageFormat))
+                : BuildSptil017ZeroOrWidenedPointerMessage(
+                    namedType,
+                    ctor,
+                    FormatConstructorSignature(targetOwner, targetCtor),
+                    isImplicitIntToIntPtrWidening: failureKind == NonPointerBaseFailureKind.ImplicitIntWidening);
+
+            context.ReportDiagnostic(
+                Diagnostic.Create(
+                    DiagnosticDescriptors.Sptil017NonPointerBaseConstructor,
+                    Il2CppSymbols.GetPrimaryLocation(ctor),
+                    message));
+        }
+    }
+
+    private enum NonPointerBaseFailureKind
+    {
+        None = 0,
+        NonIntPtrBaseConstructor = 1,
+        ImplicitIntWidening = 2,
+        ZeroOrDefaultIntPtr = 3,
+    }
+
+    private static string BuildSptil017Message(
+        INamedTypeSymbol namedType,
+        IMethodSymbol ctor,
+        string baseCtorSignature,
+        string baseTypeDisplay)
+    {
+        var ctorSignature = FormatConstructorSignature(namedType, ctor);
+        return $"Constructor '{ctorSignature}' on managed Il2CppObjectBase subclass '{namedType.Name}' chains to non-IntPtr base constructor '{baseCtorSignature}', allocating '{baseTypeDisplay}' without InjectedClassData or subclass overrides; chain to ': base(ClassInjector.DerivedConstructorPointer<{namedType.Name}>())' and call 'ClassInjector.DerivedConstructorBody(this)' (plus 'ClassInjector.InvokeBaseConstructor(this, ...)' when needed)";
+    }
+
+    private static string BuildSptil017ZeroOrWidenedPointerMessage(
+        INamedTypeSymbol namedType,
+        IMethodSymbol ctor,
+        string targetCtorSignature,
+        bool isImplicitIntToIntPtrWidening)
+    {
+        var ctorSignature = FormatConstructorSignature(namedType, ctor);
+        if (isImplicitIntToIntPtrWidening)
+        {
+            return $"Constructor '{ctorSignature}' on managed Il2CppObjectBase subclass '{namedType.Name}' passes a 32-bit integer to pointer constructor '{targetCtorSignature}' via implicit 'int' -> 'nint' conversion instead of 'ClassInjector.DerivedConstructorPointer<{namedType.Name}>()'; allocate via 'ClassInjector.DerivedConstructorPointer<{namedType.Name}>()' and pass constructor arguments via 'ClassInjector.InvokeBaseConstructor(this, ...)'";
+        }
+
+        return $"Constructor '{ctorSignature}' on managed Il2CppObjectBase subclass '{namedType.Name}' passes a zero/default IntPtr to pointer constructor '{targetCtorSignature}' instead of 'ClassInjector.DerivedConstructorPointer<{namedType.Name}>()'; allocate via 'ClassInjector.DerivedConstructorPointer<{namedType.Name}>()' and call 'ClassInjector.DerivedConstructorBody(this)'";
+    }
+
+    private static bool TryDetectInvalidThisPointerDelegation(
+        IInvocationOperation initializer,
+        IMethodSymbol targetCtor,
+        ConcurrentDictionary<IMethodSymbol, ImmutableArray<IOperation>> methodOperations,
+        out bool isImplicitIntToIntPtrWidening)
+    {
+        isImplicitIntToIntPtrWidening = false;
+        foreach (var argument in initializer.Arguments)
+        {
+            if (argument.Parameter is null)
+            {
+                continue;
+            }
+
+            var targetParam = argument.Parameter.OriginalDefinition;
+            if (targetParam.RefKind != RefKind.None ||
+                targetParam.Type.SpecialType != SpecialType.System_IntPtr)
+            {
+                continue;
+            }
+
+            var visited = new HashSet<IMethodSymbol>(SymbolEqualityComparer.Default);
+            if (!ForwardsParameterToBaseIntPtrConstructor(targetCtor, targetParam, methodOperations, visited))
+            {
+                continue;
+            }
+
+            if (IsImplicitNonPointerIntegerToIntPtrConversion(argument.Value))
+            {
+                isImplicitIntToIntPtrWidening = true;
+                return true;
+            }
+
+            if (IsZeroOrDefaultIntPtr(argument.Value))
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    private static bool HasImplicitParameterlessBaseInitializer(IMethodSymbol originalCtor, INamedTypeSymbol namedType)
+    {
+        var isPrimaryCtor = false;
+        foreach (var syntaxRef in originalCtor.DeclaringSyntaxReferences)
+        {
+            var syntax = syntaxRef.GetSyntax();
+            if (syntax is ConstructorDeclarationSyntax ctorSyntax)
+            {
+                if (ctorSyntax.Initializer is not null)
+                {
+                    return false;
+                }
+
+                if (ctorSyntax.Body is not null || ctorSyntax.ExpressionBody is not null)
+                {
+                    return true;
+                }
+            }
+            else if (syntax is ClassDeclarationSyntax { ParameterList: not null })
+            {
+                isPrimaryCtor = true;
+            }
+        }
+
+        if (!isPrimaryCtor)
+        {
+            return false;
+        }
+
+        foreach (var typeSyntaxRef in namedType.DeclaringSyntaxReferences)
+        {
+            if (typeSyntaxRef.GetSyntax() is ClassDeclarationSyntax { BaseList: { } baseList })
+            {
+                foreach (var baseEntry in baseList.Types)
+                {
+                    if (baseEntry is PrimaryConstructorBaseTypeSyntax)
+                    {
+                        return false;
+                    }
+                }
+            }
+        }
+
+        return true;
+    }
+
+    private static bool IsSingleIntPtrParameterConstructor(IMethodSymbol method)
+    {
+        return method.Parameters.Length == 1 &&
+               method.Parameters[0].RefKind == RefKind.None &&
+               method.Parameters[0].Type.SpecialType == SpecialType.System_IntPtr;
+    }
+
+    private static bool CallsValidIntPtrBaseConstructor(
+        IInvocationOperation initializer,
+        IMethodSymbol targetCtor,
+        INamedTypeSymbol targetOwner,
+        Compilation compilation,
+        out NonPointerBaseFailureKind failureKind)
+    {
+        failureKind = NonPointerBaseFailureKind.NonIntPtrBaseConstructor;
+        if (initializer.IsImplicit)
+        {
+            return false;
+        }
+
+        if (!Il2CppSymbols.IsManagedIl2CppSubclass(targetOwner, compilation))
+        {
+            if (!IsSingleIntPtrParameterConstructor(targetCtor) || initializer.Arguments.Length != 1)
+            {
+                return false;
+            }
+
+            var argValue = initializer.Arguments[0].Value;
+            if (IsImplicitNonPointerIntegerToIntPtrConversion(argValue))
+            {
+                failureKind = NonPointerBaseFailureKind.ImplicitIntWidening;
+                return false;
+            }
+
+            if (IsZeroOrDefaultIntPtr(argValue))
+            {
+                failureKind = NonPointerBaseFailureKind.ZeroOrDefaultIntPtr;
+                return false;
+            }
+
+            failureKind = NonPointerBaseFailureKind.None;
+            return true;
+        }
+
+        var sawFallbackFailure = NonPointerBaseFailureKind.NonIntPtrBaseConstructor;
+        foreach (var argument in initializer.Arguments)
+        {
+            if (argument.Parameter is null)
+            {
+                continue;
+            }
+
+            var targetParam = argument.Parameter.OriginalDefinition;
+            if (targetParam.RefKind != RefKind.None ||
+                targetParam.Type.SpecialType != SpecialType.System_IntPtr)
+            {
+                continue;
+            }
+
+            var visited = new HashSet<IMethodSymbol>(SymbolEqualityComparer.Default);
+            if (!ManagedAncestorConstructorForwardsIntPtrParameter(targetCtor, targetParam, compilation, visited))
+            {
+                continue;
+            }
+
+            if (IsImplicitNonPointerIntegerToIntPtrConversion(argument.Value))
+            {
+                sawFallbackFailure = NonPointerBaseFailureKind.ImplicitIntWidening;
+                continue;
+            }
+
+            if (IsZeroOrDefaultIntPtr(argument.Value))
+            {
+                sawFallbackFailure = NonPointerBaseFailureKind.ZeroOrDefaultIntPtr;
+                continue;
+            }
+
+            failureKind = NonPointerBaseFailureKind.None;
+            return true;
+        }
+
+        failureKind = sawFallbackFailure;
+        return false;
+    }
+
+    private static bool IsZeroOrDefaultIntPtr(IOperation operation)
+    {
+        var unwrapped = UnwrapIdentityOrIntPtrConversion(operation);
+        if (unwrapped is IDefaultValueOperation)
+        {
+            return true;
+        }
+
+        if (unwrapped is IFieldReferenceOperation fieldRef &&
+            string.Equals(fieldRef.Field.Name, "Zero", StringComparison.Ordinal) &&
+            fieldRef.Field.ContainingType?.SpecialType == SpecialType.System_IntPtr)
+        {
+            return true;
+        }
+
+        if (unwrapped is IObjectCreationOperation { Type.SpecialType: SpecialType.System_IntPtr } creation)
+        {
+            return creation.Arguments.Length == 0 ||
+                   (creation.Arguments.Length == 1 && IsZeroIntegerConstant(creation.Arguments[0].Value));
+        }
+
+        return IsZeroIntegerConstant(unwrapped);
+    }
+
+    private static bool IsZeroIntegerConstant(IOperation operation)
+    {
+        if (!operation.ConstantValue.HasValue)
+        {
+            return false;
+        }
+
+        return operation.ConstantValue.Value switch
+        {
+            int i => i == 0,
+            long l => l == 0L,
+            short s => s == 0,
+            sbyte sb => sb == 0,
+            byte b => b == 0,
+            ushort us => us == 0,
+            uint ui => ui == 0U,
+            ulong ul => ul == 0UL,
+            _ => false,
+        };
+    }
+
+    private static bool IsImplicitNonPointerIntegerToIntPtrConversion(IOperation operation)
+    {
+        if (operation is IConversionOperation { IsImplicit: true } conversion &&
+            conversion.Type?.SpecialType == SpecialType.System_IntPtr &&
+            conversion.Operand.Type is { } operandType)
+        {
+            return operandType.SpecialType is
+                SpecialType.System_SByte or
+                SpecialType.System_Byte or
+                SpecialType.System_Int16 or
+                SpecialType.System_UInt16 or
+                SpecialType.System_Int32;
+        }
+
+        return false;
+    }
+
+    private static bool ManagedAncestorConstructorForwardsIntPtrParameter(
+        IMethodSymbol ancestorCtor,
+        IParameterSymbol intPtrParam,
+        Compilation compilation,
+        HashSet<IMethodSymbol> visited)
+    {
+        var originalCtor = ancestorCtor.OriginalDefinition;
+        if (!visited.Add(originalCtor))
+        {
+            return false;
+        }
+
+        if (originalCtor.DeclaringSyntaxReferences.IsEmpty)
+        {
+            return true;
+        }
+
+        foreach (var syntaxRef in originalCtor.DeclaringSyntaxReferences)
+        {
+            var syntax = syntaxRef.GetSyntax();
+            if (syntax is ConstructorDeclarationSyntax ctorSyntax)
+            {
+                if (ctorSyntax.Initializer is { } initializer &&
+                    InitializerSyntaxForwardsIntPtrParameter(
+                        originalCtor,
+                        intPtrParam.Name,
+                        initializer.ArgumentList,
+                        isThisInitializer: string.Equals(initializer.ThisOrBaseKeyword.ValueText, "this", StringComparison.Ordinal),
+                        compilation,
+                        visited))
+                {
+                    return true;
+                }
+            }
+            else if (syntax is ClassDeclarationSyntax { ParameterList: not null, BaseList: { } baseList })
+            {
+                foreach (var baseEntry in baseList.Types)
+                {
+                    if (baseEntry is PrimaryConstructorBaseTypeSyntax primaryBase &&
+                        InitializerSyntaxForwardsIntPtrParameter(
+                            originalCtor,
+                            intPtrParam.Name,
+                            primaryBase.ArgumentList,
+                            isThisInitializer: false,
+                            compilation,
+                            visited))
+                    {
+                        return true;
+                    }
+                }
+            }
+        }
+
+        return false;
+    }
+
+    private static bool InitializerSyntaxForwardsIntPtrParameter(
+        IMethodSymbol sourceCtor,
+        string intPtrParamName,
+        ArgumentListSyntax argumentList,
+        bool isThisInitializer,
+        Compilation compilation,
+        HashSet<IMethodSymbol> visited)
+    {
+        var arguments = argumentList.Arguments;
+        var forwardedArgIndex = -1;
+        string? forwardedNamedParam = null;
+
+        for (var i = 0; i < arguments.Count; i++)
+        {
+            var expr = UnwrapParenthesesAndIntPtrCastSyntax(arguments[i].Expression);
+            if (expr is IdentifierNameSyntax id &&
+                string.Equals(id.Identifier.ValueText, intPtrParamName, StringComparison.Ordinal))
+            {
+                forwardedArgIndex = i;
+                forwardedNamedParam = arguments[i].NameColon?.Name.Identifier.ValueText;
+                break;
+            }
+        }
+
+        if (forwardedArgIndex < 0)
+        {
+            return false;
+        }
+
+        var targetType = isThisInitializer
+            ? sourceCtor.ContainingType
+            : sourceCtor.ContainingType.BaseType;
+        if (targetType is null || targetType.TypeKind == TypeKind.Error)
+        {
+            return true;
+        }
+
+        if (!Il2CppSymbols.IsManagedIl2CppSubclass(targetType, compilation))
+        {
+            return arguments.Count == 1 && HasAccessibleSingleIntPtrConstructor(targetType);
+        }
+
+        foreach (var candidate in targetType.InstanceConstructors)
+        {
+            if (candidate.IsImplicitlyDeclared || !AcceptsArgumentCount(candidate, arguments.Count))
+            {
+                continue;
+            }
+
+            var candidateParam = ResolveCandidateParameter(candidate.OriginalDefinition, forwardedArgIndex, forwardedNamedParam);
+            if (candidateParam is null ||
+                candidateParam.RefKind != RefKind.None ||
+                candidateParam.Type.SpecialType != SpecialType.System_IntPtr)
+            {
+                continue;
+            }
+
+            var branchVisited = new HashSet<IMethodSymbol>(visited, SymbolEqualityComparer.Default);
+            if (ManagedAncestorConstructorForwardsIntPtrParameter(candidate.OriginalDefinition, candidateParam, compilation, branchVisited))
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    private static ExpressionSyntax UnwrapParenthesesAndIntPtrCastSyntax(ExpressionSyntax expression)
+    {
+        var current = expression;
+        while (true)
+        {
+            if (current is ParenthesizedExpressionSyntax parenthesized)
+            {
+                current = parenthesized.Expression;
+                continue;
+            }
+
+            if (current is CastExpressionSyntax cast && IsIntPtrTypeSyntax(cast.Type))
+            {
+                current = cast.Expression;
+                continue;
+            }
+
+            return current;
+        }
+    }
+
+    private static bool IsIntPtrTypeSyntax(TypeSyntax typeSyntax)
+    {
+        return typeSyntax switch
+        {
+            IdentifierNameSyntax id => id.Identifier.ValueText is "IntPtr" or "nint",
+            QualifiedNameSyntax qualified => qualified.Right.Identifier.ValueText is "IntPtr",
+            AliasQualifiedNameSyntax aliasQualified => aliasQualified.Name.Identifier.ValueText is "IntPtr",
+            _ => false,
+        };
+    }
+
+    private static bool HasAccessibleSingleIntPtrConstructor(INamedTypeSymbol targetType)
+    {
+        foreach (var ctor in targetType.InstanceConstructors)
+        {
+            if (ctor.DeclaredAccessibility != Accessibility.Private && IsSingleIntPtrParameterConstructor(ctor))
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    private static IParameterSymbol? ResolveCandidateParameter(
+        IMethodSymbol candidate,
+        int argIndex,
+        string? namedParam)
+    {
+        if (!string.IsNullOrEmpty(namedParam))
+        {
+            foreach (var param in candidate.Parameters)
+            {
+                if (string.Equals(param.Name, namedParam, StringComparison.Ordinal))
+                {
+                    return param;
+                }
+            }
+
+            return null;
+        }
+
+        return argIndex < candidate.Parameters.Length ? candidate.Parameters[argIndex] : null;
+    }
+
+    private static void AnalyzeExportedInstanceMethods(SymbolAnalysisContext context, INamedTypeSymbol namedType)
+    {
+        var compilation = context.Compilation;
+        var candidateMethods = new List<IMethodSymbol>();
+        var boundCleanMethodNames = new HashSet<string>(StringComparer.Ordinal);
+
+        foreach (var member in namedType.GetMembers())
+        {
+            if (member is not IMethodSymbol method ||
+                method.IsStatic ||
+                !IsClassInjectorReflectedInstanceMethodKind(method.MethodKind) ||
+                string.Equals(method.Name, "Finalize", StringComparison.Ordinal))
+            {
+                continue;
+            }
+
+            if (method.IsImplicitlyDeclared &&
+                (method.AssociatedSymbol is null || method.AssociatedSymbol.IsImplicitlyDeclared))
+            {
+                continue;
+            }
+
+            candidateMethods.Add(method);
+
+            if (!HasHideFromIl2Cpp(method) &&
+                !TryFindUnsupportedExportReason(method, compilation, out _))
+            {
+                boundCleanMethodNames.Add(method.Name);
+                foreach (var explicitImpl in method.ExplicitInterfaceImplementations)
+                {
+                    boundCleanMethodNames.Add(explicitImpl.Name);
+                }
+            }
+        }
+
+        if (candidateMethods.Count == 0)
+        {
+            return;
+        }
+
+        var il2CppSlotNames = CollectIl2CppVirtualAndInterfaceSlotNames(namedType, compilation);
+        var isUnityScript =
+            Il2CppSymbols.InheritsFrom(namedType, "UnityEngine", "MonoBehaviour") ||
+            Il2CppSymbols.InheritsFrom(namedType, "UnityEngine", "ScriptableObject");
+        var reportedSymbols = new HashSet<ISymbol>(SymbolEqualityComparer.Default);
+
+        foreach (var method in candidateMethods)
+        {
+            if (HasHideFromIl2Cpp(method))
+            {
+                continue;
+            }
+
+            if (!TryFindUnsupportedExportReason(method, compilation, out var unsupportedReason))
+            {
+                continue;
+            }
+
+            var isDirectIl2CppOverrideOrExplicitImpl = IsDirectIl2CppOverrideOrInterfaceImplementation(method, compilation);
+
+            // Any unsupported method whose types still pass runtime ClassInjector.IsTypeSupported (generic methods,
+            // by-ref returns, or closed generic managed Il2CppObjectBase subclasses) bypasses ReportIneligible and
+            // either exports a 0x0 MethodPointer or crashes ConvertMethodInfo at registration time.
+            var crashesOrExportsNullTrampoline = AllTypesPassRuntimeIsTypeSupported(method, compilation);
+
+            // Methods overriding/implementing an IL2CPP slot, matching an unbound IL2CPP base/interface slot,
+            // or declaring an unbound Unity message callback silently fail IL2CPP binding when unsupported types are used.
+            var isUnboundNamedIl2CppOrUnitySlot =
+                !boundCleanMethodNames.Contains(method.Name) &&
+                (il2CppSlotNames.Contains(method.Name) ||
+                 (isUnityScript && UnityCallbackMethodNames.Contains(method.Name)));
+
+            if (!crashesOrExportsNullTrampoline &&
+                !isDirectIl2CppOverrideOrExplicitImpl &&
+                !isUnboundNamedIl2CppOrUnitySlot)
+            {
+                continue;
+            }
+
+            var reportSymbol = method.AssociatedSymbol ?? (ISymbol)method;
+            if (!reportedSymbols.Add(reportSymbol))
+            {
+                continue;
+            }
+
+            var message = BuildSptil012Message(
+                namedType,
+                reportSymbol,
+                unsupportedReason,
+                isDirectIl2CppOverrideOrExplicitImpl || isUnboundNamedIl2CppOrUnitySlot);
+
+            context.ReportDiagnostic(
+                Diagnostic.Create(
+                    DiagnosticDescriptors.Sptil012UnsupportedIl2CppExportSignature,
+                    Il2CppSymbols.GetPrimaryLocation(reportSymbol),
+                    message));
+        }
+    }
+
+    private static bool IsClassInjectorReflectedInstanceMethodKind(MethodKind kind)
+    {
+        return kind is
+            MethodKind.Ordinary or
+            MethodKind.ExplicitInterfaceImplementation or
+            MethodKind.PropertyGet or
+            MethodKind.PropertySet or
+            MethodKind.EventAdd or
+            MethodKind.EventRemove;
+    }
+
+    private static string BuildSptil012Message(
+        INamedTypeSymbol namedType,
+        ISymbol memberSymbol,
+        string unsupportedReason,
+        bool targetsIl2CppOrUnitySlot)
+    {
+        var kindLabel = memberSymbol.Kind == SymbolKind.Method ? "Method" : "Member";
+        if (targetsIl2CppOrUnitySlot)
+        {
+            return $"{kindLabel} '{namedType.Name}.{memberSymbol.Name}' targets an IL2CPP or Unity callback slot but {unsupportedReason}; use IL2CPP-supported interop types or mark managed-only members with '[HideFromIl2Cpp]'";
+        }
+
+        return $"Injected {kindLabel.ToLowerInvariant()} '{namedType.Name}.{memberSymbol.Name}' {unsupportedReason} and cannot be marshaled by ClassInjector; add '[HideFromIl2Cpp]' so ClassInjector does not export or crash on an invalid native entry";
+    }
+
+    private static bool HasHideFromIl2Cpp(IMethodSymbol method)
+    {
+        if (Il2CppSymbols.HasAttribute(method, "Il2CppInterop.Runtime.Attributes", "HideFromIl2CppAttribute"))
+        {
+            return true;
+        }
+
+        return method.AssociatedSymbol is not null &&
+               Il2CppSymbols.HasAttribute(method.AssociatedSymbol, "Il2CppInterop.Runtime.Attributes", "HideFromIl2CppAttribute");
+    }
+
+    private static HashSet<string> CollectIl2CppVirtualAndInterfaceSlotNames(INamedTypeSymbol namedType, Compilation compilation)
+    {
+        var names = new HashSet<string>(StringComparer.Ordinal);
+
+        for (var baseType = namedType.BaseType; baseType is not null; baseType = baseType.BaseType)
+        {
+            if (Il2CppSymbols.IsManagedIl2CppSubclass(baseType, compilation))
+            {
+                continue;
+            }
+
+            foreach (var member in baseType.GetMembers())
+            {
+                if (member is IMethodSymbol { IsStatic: false } baseMethod &&
+                    IsClassInjectorReflectedInstanceMethodKind(baseMethod.MethodKind) &&
+                    (baseMethod.IsVirtual || baseMethod.IsAbstract || baseMethod.IsOverride))
+                {
+                    names.Add(baseMethod.Name);
+                }
+            }
+        }
+
+        foreach (var iface in namedType.AllInterfaces)
+        {
+            if (!IsNativeIl2CppInterface(iface, compilation))
+            {
+                continue;
+            }
+
+            foreach (var member in iface.GetMembers())
+            {
+                if (member is IMethodSymbol { IsStatic: false } ifaceMethod &&
+                    IsClassInjectorReflectedInstanceMethodKind(ifaceMethod.MethodKind))
+                {
+                    names.Add(ifaceMethod.Name);
+                }
+            }
+        }
+
+        return names;
+    }
+
+    private static bool IsDirectIl2CppOverrideOrInterfaceImplementation(IMethodSymbol method, Compilation compilation)
+    {
+        for (var overridden = method.OverriddenMethod; overridden is not null; overridden = overridden.OverriddenMethod)
+        {
+            if (!Il2CppSymbols.IsManagedIl2CppSubclass(overridden.ContainingType, compilation))
+            {
+                return true;
+            }
+        }
+
+        foreach (var explicitImpl in method.ExplicitInterfaceImplementations)
+        {
+            if (IsNativeIl2CppInterface(explicitImpl.ContainingType, compilation))
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    private static bool TryFindUnsupportedExportReason(
+        IMethodSymbol method,
+        Compilation compilation,
+        out string reason)
+    {
+        if (method.IsGenericMethod)
+        {
+            reason = "declares generic type parameters (ClassInjector cannot emit generic method trampolines)";
+            return true;
+        }
+
+        if (method.RefKind != RefKind.None)
+        {
+            reason = $"uses a by-ref return ('{FormatType(method.ReturnType)}')";
+            return true;
+        }
+
+        if (!IsSupportedNonGenericExportType(method.ReturnType, compilation, isByRef: false, out var returnReason))
+        {
+            reason = $"returns unsupported {returnReason}";
+            return true;
+        }
+
+        foreach (var parameter in method.Parameters)
+        {
+            var isByRef = parameter.RefKind != RefKind.None;
+            if (!IsSupportedNonGenericExportType(parameter.Type, compilation, isByRef, out var paramReason))
+            {
+                reason = $"takes parameter '{parameter.Name}' with unsupported {paramReason}";
+                return true;
+            }
+        }
+
+        reason = string.Empty;
+        return false;
+    }
+
+    private static bool AllTypesPassRuntimeIsTypeSupported(IMethodSymbol method, Compilation compilation)
+    {
+        if (!PassesRuntimeIsTypeSupported(method.ReturnType, compilation))
+        {
+            return false;
+        }
+
+        foreach (var parameter in method.Parameters)
+        {
+            if (!PassesRuntimeIsTypeSupported(parameter.Type, compilation))
+            {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
+    private static bool PassesRuntimeIsTypeSupported(ITypeSymbol type, Compilation compilation)
+    {
+        if (type.TypeKind == TypeKind.TypeParameter)
+        {
+            return true;
+        }
+
+        if (type is INamedTypeSymbol { TypeKind: TypeKind.Class } classType &&
+            (Il2CppSymbols.IsExactType(classType, "Il2CppInterop.Runtime.InteropTypes", "Il2CppObjectBase") ||
+             Il2CppSymbols.InheritsFrom(classType, "Il2CppInterop.Runtime.InteropTypes", "Il2CppObjectBase")) &&
+            Il2CppSymbols.HasPublicIntPtrConstructor(classType))
+        {
+            return true;
+        }
+
+        return IsSupportedNonGenericExportType(type, compilation, isByRef: false, out _);
+    }
+
+    private static bool IsSupportedNonGenericExportType(
+        ITypeSymbol? type,
+        Compilation compilation,
+        bool isByRef,
+        out string reason)
+    {
+        reason = string.Empty;
+        if (type is null || type.TypeKind == TypeKind.Error)
+        {
+            return true;
+        }
+
+        if (type.TypeKind == TypeKind.TypeParameter)
+        {
+            reason = $"generic type parameter '{type.Name}'";
+            return false;
+        }
+
+        if (type.IsRefLikeType)
+        {
+            reason = $"ref-struct type '{FormatType(type)}'";
+            return false;
+        }
+
+        if (type.TypeKind is TypeKind.Pointer or TypeKind.FunctionPointer or TypeKind.Dynamic)
+        {
+            reason = $"unmanaged pointer/dynamic type '{FormatType(type)}'";
+            return false;
+        }
+
+        if (type.TypeKind == TypeKind.Array)
+        {
+            reason = $"managed array '{FormatType(type)}' (use 'Il2CppStructArray<T>', 'Il2CppReferenceArray<T>', or 'Il2CppStringArray')";
+            return false;
+        }
+
+        if (type.TypeKind == TypeKind.Delegate)
+        {
+            reason = $"managed delegate '{FormatType(type)}' (use an 'Il2CppSystem.*' or game delegate wrapper)";
+            return false;
+        }
+
+        if (type.SpecialType is SpecialType.System_Void or SpecialType.System_String ||
+            IsClrPrimitiveSpecialType(type.SpecialType))
+        {
+            return true;
+        }
+
+        if (type.IsValueType)
+        {
+            if (IsIl2CppBackedValueType(type, compilation))
+            {
+                return true;
+            }
+
+            var prefix = isByRef ? "by-ref ('in'/'out'/'ref') non-IL2CPP value type" : "non-IL2CPP value type";
+            reason = $"{prefix} '{FormatType(type)}'";
+            return false;
+        }
+
+        if (type.TypeKind == TypeKind.Interface)
+        {
+            if (IsNativeIl2CppInterface(type, compilation) && !ContainsTypeParameters(type))
+            {
+                return true;
+            }
+
+            reason = IsManagedCollectionOrEnumeratorType(type)
+                ? $"managed collection/enumerator interface '{FormatType(type)}' (use 'Il2CppSystem.Collections.*')"
+                : $"managed interface '{FormatType(type)}'";
+            return false;
+        }
+
+        if (type is INamedTypeSymbol { TypeKind: TypeKind.Class } classType)
+        {
+            if (!ContainsTypeParameters(classType) &&
+                (Il2CppSymbols.IsExactType(classType, "Il2CppInterop.Runtime.InteropTypes", "Il2CppObjectBase") ||
+                 Il2CppSymbols.InheritsFrom(classType, "Il2CppInterop.Runtime.InteropTypes", "Il2CppObjectBase")))
+            {
+                if (Il2CppSymbols.IsManagedIl2CppSubclass(classType, compilation) && classType.IsGenericType)
+                {
+                    reason = $"generic managed Il2CppObjectBase subclass '{FormatType(classType)}'";
+                    return false;
+                }
+
+                if (Il2CppSymbols.HasPublicIntPtrConstructor(classType))
+                {
+                    return true;
+                }
+
+                reason = $"Il2CppObjectBase type '{FormatType(classType)}' lacking a public '(IntPtr)' constructor";
+                return false;
+            }
+
+            if (IsManagedTaskType(classType))
+            {
+                reason = $"managed Task type '{FormatType(classType)}' (use 'Il2CppSystem.Threading.Tasks.Task' via '.ToIl2Cpp()')";
+                return false;
+            }
+
+            if (IsManagedCollectionOrEnumeratorType(classType))
+            {
+                reason = $"managed collection '{FormatType(classType)}' (use 'Il2CppSystem.Collections.*' via 'Il2CppConversions')";
+                return false;
+            }
+        }
+
+        reason = $"managed type '{FormatType(type)}'";
+        return false;
+    }
+
+    private static bool IsClrPrimitiveSpecialType(SpecialType specialType)
+    {
+        return specialType is
+            SpecialType.System_Boolean or
+            SpecialType.System_Byte or
+            SpecialType.System_SByte or
+            SpecialType.System_Int16 or
+            SpecialType.System_UInt16 or
+            SpecialType.System_Int32 or
+            SpecialType.System_UInt32 or
+            SpecialType.System_Int64 or
+            SpecialType.System_UInt64 or
+            SpecialType.System_IntPtr or
+            SpecialType.System_UIntPtr or
+            SpecialType.System_Char or
+            SpecialType.System_Single or
+            SpecialType.System_Double;
+    }
+
+    private static bool IsIl2CppBackedValueType(ITypeSymbol type, Compilation compilation)
+    {
+        if (ContainsTypeParameters(type))
+        {
+            return false;
+        }
+
+        var original = type.OriginalDefinition;
+        if (SymbolEqualityComparer.Default.Equals(original.ContainingAssembly, compilation.Assembly))
+        {
+            return original is INamedTypeSymbol inSourceNamed &&
+                   Il2CppSymbols.IsIl2CppGeneratedWrapper(inSourceNamed);
+        }
+
+        var ns = original.ContainingNamespace?.ToDisplayString() ?? string.Empty;
+        if (ns.Equals("System", StringComparison.Ordinal) ||
+            ns.StartsWith("System.", StringComparison.Ordinal) ||
+            ns.Equals("Microsoft", StringComparison.Ordinal) ||
+            ns.StartsWith("Microsoft.", StringComparison.Ordinal) ||
+            ns.Equals("BepInEx", StringComparison.Ordinal) ||
+            ns.StartsWith("BepInEx.", StringComparison.Ordinal) ||
+            ns.Equals("HarmonyLib", StringComparison.Ordinal) ||
+            ns.StartsWith("HarmonyLib.", StringComparison.Ordinal) ||
+            ns.Equals("SPTushonka", StringComparison.Ordinal) ||
+            ns.StartsWith("SPTushonka.", StringComparison.Ordinal))
+        {
+            return false;
+        }
+
+        var asmName = original.ContainingAssembly?.Name ?? string.Empty;
+        if (asmName.Equals("mscorlib", StringComparison.OrdinalIgnoreCase) ||
+            asmName.Equals("netstandard", StringComparison.OrdinalIgnoreCase) ||
+            asmName.Equals("System.Runtime", StringComparison.OrdinalIgnoreCase) ||
+            asmName.Equals("System.Private.CoreLib", StringComparison.OrdinalIgnoreCase) ||
+            asmName.StartsWith("System.", StringComparison.OrdinalIgnoreCase) ||
+            asmName.StartsWith("Microsoft.", StringComparison.OrdinalIgnoreCase))
+        {
+            return false;
+        }
+
+        return true;
+    }
+
+    private static bool IsNativeIl2CppInterface(ITypeSymbol? type, Compilation compilation)
+    {
+        if (type is not INamedTypeSymbol { TypeKind: TypeKind.Interface } iface)
+        {
+            return false;
+        }
+
+        if (SymbolEqualityComparer.Default.Equals(iface.OriginalDefinition.ContainingAssembly, compilation.Assembly) &&
+            !Il2CppSymbols.IsIl2CppGeneratedWrapper(iface.OriginalDefinition))
+        {
+            return false;
+        }
+
+        return Il2CppSymbols.ImplementsInterface(iface, "Il2CppInterop.Runtime.InteropTypes", "IIl2CppObjectBase");
+    }
+
+    private static bool ContainsTypeParameters(ITypeSymbol type)
+    {
+        if (type.TypeKind == TypeKind.TypeParameter)
+        {
+            return true;
+        }
+
+        if (type is INamedTypeSymbol { IsGenericType: true } named)
+        {
+            foreach (var arg in named.TypeArguments)
+            {
+                if (ContainsTypeParameters(arg))
+                {
+                    return true;
+                }
+            }
+        }
+
+        if (type is IArrayTypeSymbol array)
+        {
+            return ContainsTypeParameters(array.ElementType);
+        }
+
+        return false;
+    }
+
+    private static bool IsManagedTaskType(INamedTypeSymbol type)
+    {
+        var original = type.OriginalDefinition;
+        return Il2CppSymbols.HasFullNamespace(original.ContainingNamespace, "System.Threading.Tasks") &&
+               original.MetadataName is "Task" or "Task`1" or "ValueTask" or "ValueTask`1";
+    }
+
+    private static bool IsManagedCollectionOrEnumeratorType(ITypeSymbol type)
+    {
+        var ns = type.OriginalDefinition.ContainingNamespace?.ToDisplayString() ?? string.Empty;
+        return ns.Equals("System.Collections", StringComparison.Ordinal) ||
+               ns.StartsWith("System.Collections.", StringComparison.Ordinal);
+    }
+
+    private static string FormatType(ITypeSymbol type)
+    {
+        return type.ToDisplayString(SymbolDisplayFormat.MinimallyQualifiedFormat);
+    }
+
+    private static INamedTypeSymbol? FindNearestNativeIl2CppBase(INamedTypeSymbol namedType, Compilation compilation)
+    {
+        var current = namedType.BaseType;
+        while (current is not null && Il2CppSymbols.IsManagedIl2CppSubclass(current, compilation))
+        {
+            current = current.BaseType;
+        }
+
+        return current;
+    }
+
+    private static bool RequiresNativeBaseConstructorInvocation(INamedTypeSymbol? nativeBase)
+    {
+        if (nativeBase is null || nativeBase.TypeKind == TypeKind.Error)
+        {
+            return false;
+        }
+
+        var original = nativeBase.OriginalDefinition;
+        if (Il2CppSymbols.IsExactType(original, "Il2CppInterop.Runtime.InteropTypes", "Il2CppObjectBase") ||
+            Il2CppSymbols.IsExactType(original, "Il2CppSystem", "Object") ||
+            IsUnityEngineLifecycleObjectBase(original))
+        {
+            return false;
+        }
+
+        foreach (var ctor in nativeBase.InstanceConstructors)
+        {
+            if (ctor.DeclaredAccessibility is Accessibility.Private)
+            {
+                continue;
+            }
+
+            if (!IsSingleIntPtrParameterConstructor(ctor))
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    private static bool IsUnityEngineLifecycleObjectBase(INamedTypeSymbol original)
+    {
+        return Il2CppSymbols.IsExactType(original, "UnityEngine", "Object") ||
+               Il2CppSymbols.IsExactType(original, "UnityEngine", "Component") ||
+               Il2CppSymbols.IsExactType(original, "UnityEngine", "Behaviour") ||
+               Il2CppSymbols.IsExactType(original, "UnityEngine", "MonoBehaviour") ||
+               Il2CppSymbols.IsExactType(original, "UnityEngine", "ScriptableObject");
+    }
+
+    private static bool ContainsDerivedConstructorPointerCall(IOperation operation)
+    {
+        foreach (var child in operation.DescendantsAndSelf())
+        {
+            if (child is IInvocationOperation invocation &&
+                string.Equals(invocation.TargetMethod.Name, "DerivedConstructorPointer", StringComparison.Ordinal) &&
+                Il2CppSymbols.IsExactType(invocation.TargetMethod.ContainingType, "Il2CppInterop.Runtime.Injection", "ClassInjector"))
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    private static bool CallsInvokeBaseConstructorInChain(
+        IMethodSymbol currentMethod,
+        ConcurrentDictionary<IMethodSymbol, ImmutableArray<IOperation>> methodOperations,
+        Compilation compilation,
+        HashSet<IMethodSymbol> visited)
+    {
+        var original = currentMethod.OriginalDefinition;
+        if (!visited.Add(original))
+        {
+            return false;
+        }
+
+        if (methodOperations.TryGetValue(original, out var blocks))
+        {
+            foreach (var block in blocks)
+            {
+                if (ScanOperationForInvokeBaseConstructor(block, methodOperations, compilation, visited))
+                {
+                    return true;
+                }
+            }
+
+            return false;
+        }
+
+        return ManagedAncestorConstructorSyntaxInvokesBase(original, compilation, visited);
+    }
+
+    private static bool ScanOperationForInvokeBaseConstructor(
+        IOperation root,
+        ConcurrentDictionary<IMethodSymbol, ImmutableArray<IOperation>> methodOperations,
+        Compilation compilation,
+        HashSet<IMethodSymbol> visited)
+    {
+        if (root is IAnonymousFunctionOperation)
+        {
+            return false;
+        }
+
+        if (root is IInvocationOperation invocation)
+        {
+            var target = invocation.TargetMethod;
+            if (string.Equals(target.Name, "InvokeBaseConstructor", StringComparison.Ordinal) &&
+                Il2CppSymbols.IsExactType(target.ContainingType, "Il2CppInterop.Runtime.Injection", "ClassInjector"))
+            {
+                return true;
+            }
+
+            if (target.MethodKind == MethodKind.Constructor &&
+                Il2CppSymbols.IsManagedIl2CppSubclass(target.ContainingType, compilation) &&
+                CallsInvokeBaseConstructorInChain(target.OriginalDefinition, methodOperations, compilation, visited))
+            {
+                return true;
+            }
+
+            if (target.MethodKind == MethodKind.Ordinary &&
+                !target.IsStatic &&
+                Il2CppSymbols.IsManagedIl2CppSubclass(target.ContainingType, compilation) &&
+                CallsInvokeBaseConstructorInChain(target.OriginalDefinition, methodOperations, compilation, visited))
+            {
+                return true;
+            }
+        }
+
+        foreach (var child in root.ChildOperations)
+        {
+            if (ScanOperationForInvokeBaseConstructor(child, methodOperations, compilation, visited))
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    private static bool ManagedAncestorConstructorSyntaxInvokesBase(
+        IMethodSymbol ancestorCtor,
+        Compilation compilation,
+        HashSet<IMethodSymbol> visited)
+    {
+        foreach (var syntaxRef in ancestorCtor.DeclaringSyntaxReferences)
+        {
+            var syntax = syntaxRef.GetSyntax();
+            if (syntax is ConstructorDeclarationSyntax ctorSyntax)
+            {
+                if (SyntaxNodeContainsInvokeBaseConstructor(ctorSyntax.Body) ||
+                    SyntaxNodeContainsInvokeBaseConstructor(ctorSyntax.ExpressionBody))
+                {
+                    return true;
+                }
+
+                if (ctorSyntax.Initializer is { } initializer)
+                {
+                    var argCount = initializer.ArgumentList.Arguments.Count;
+                    var targetType = initializer.ThisOrBaseKeyword.ValueText == "this"
+                        ? ancestorCtor.ContainingType
+                        : ancestorCtor.ContainingType.BaseType;
+
+                    if (TryRecurseManagedConstructorTargets(targetType, argCount, compilation, visited))
+                    {
+                        return true;
+                    }
+                }
+            }
+            else if (syntax is ClassDeclarationSyntax { BaseList: { } baseList })
+            {
+                foreach (var baseEntry in baseList.Types)
+                {
+                    if (baseEntry is PrimaryConstructorBaseTypeSyntax primaryBase &&
+                        TryRecurseManagedConstructorTargets(
+                            ancestorCtor.ContainingType.BaseType,
+                            primaryBase.ArgumentList.Arguments.Count,
+                            compilation,
+                            visited))
+                    {
+                        return true;
+                    }
+                }
+            }
+        }
+
+        return false;
+    }
+
+    private static bool SyntaxNodeContainsInvokeBaseConstructor(SyntaxNode? node)
+    {
+        if (node is null)
+        {
+            return false;
+        }
+
+        foreach (var invocation in node.DescendantNodesAndSelf().OfType<InvocationExpressionSyntax>())
+        {
+            if (IsInvokeBaseConstructorSyntax(invocation))
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    private static bool TryRecurseManagedConstructorTargets(
+        INamedTypeSymbol? targetType,
+        int argCount,
+        Compilation compilation,
+        HashSet<IMethodSymbol> visited)
+    {
+        if (!Il2CppSymbols.IsManagedIl2CppSubclass(targetType, compilation))
+        {
+            return false;
+        }
+
+        foreach (var candidate in targetType!.InstanceConstructors)
+        {
+            if (!candidate.IsImplicitlyDeclared &&
+                AcceptsArgumentCount(candidate, argCount) &&
+                visited.Add(candidate.OriginalDefinition) &&
+                ManagedAncestorConstructorSyntaxInvokesBase(candidate.OriginalDefinition, compilation, visited))
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    private static bool AcceptsArgumentCount(IMethodSymbol method, int argCount)
+    {
+        var required = 0;
+        var hasParams = false;
+        foreach (var param in method.Parameters)
+        {
+            if (param.IsParams)
+            {
+                hasParams = true;
+            }
+            else if (!param.IsOptional)
+            {
+                required++;
+            }
+        }
+
+        return argCount >= required && (hasParams || argCount <= method.Parameters.Length);
+    }
+
+    private static bool IsInvokeBaseConstructorSyntax(InvocationExpressionSyntax invocation)
+    {
+        var invokedName = invocation.Expression switch
+        {
+            MemberAccessExpressionSyntax memberAccess => memberAccess.Name.Identifier.ValueText,
+            SimpleNameSyntax simpleName => simpleName.Identifier.ValueText,
+            _ => null,
+        };
+
+        return string.Equals(invokedName, "InvokeBaseConstructor", StringComparison.Ordinal);
+    }
+
+    private static IInvocationOperation? FindConstructorInitializerInvocation(
+        IMethodSymbol originalCtor,
+        ConcurrentDictionary<IMethodSymbol, ImmutableArray<IOperation>> methodOperations)
+    {
+        if (!methodOperations.TryGetValue(originalCtor, out var blocks))
+        {
+            return null;
+        }
+
+        foreach (var block in blocks)
+        {
+            foreach (var op in block.DescendantsAndSelf())
+            {
+                if (op is IInvocationOperation { TargetMethod.MethodKind: MethodKind.Constructor } ctorInvocation)
+                {
+                    return ctorInvocation;
+                }
+            }
+        }
+
+        return null;
+    }
+
+    private static IOperation UnwrapIdentityOrIntPtrConversion(IOperation operation)
+    {
+        var current = operation;
+        while (current is IConversionOperation conversion &&
+               (conversion.Conversion.IsIdentity ||
+                conversion.Type?.SpecialType == SpecialType.System_IntPtr))
+        {
+            current = conversion.Operand;
+        }
+
+        return current;
+    }
+
+    private static string FormatConstructorSignature(INamedTypeSymbol namedType, IMethodSymbol ctor)
+    {
+        if (ctor.Parameters.Length == 0)
+        {
+            return $"{namedType.Name}()";
+        }
+
+        var paramList = string.Join(
+            ", ",
+            ctor.Parameters.Select(static p => p.Type.ToDisplayString(SymbolDisplayFormat.MinimallyQualifiedFormat)));
+        return $"{namedType.Name}({paramList})";
+    }
+}

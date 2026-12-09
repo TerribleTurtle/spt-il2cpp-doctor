@@ -1,0 +1,24 @@
+; Unshipped analyzer release
+; https://github.com/dotnet/roslyn-analyzers/blob/main/src/Microsoft.CodeAnalysis.Analyzers/ReleaseTrackingAnalyzers.Help.md
+
+### New Rules
+
+Rule ID | Category | Severity | Notes
+--------|----------|----------|-------
+SPTIL001 | Lifecycle | Error | PluginLifecycleAnalyzer
+SPTIL002 | Lifecycle | Error | PluginLifecycleAnalyzer
+SPTIL003 | Manifest | Warning | BepInDependencyAnalyzer
+SPTIL004 | Patching | Error | HarmonyPatchSafetyAnalyzer
+SPTIL005 | Patching | Error | HarmonyPatchSafetyAnalyzer
+SPTIL006 | Patching | Error | HarmonyPatchSafetyAnalyzer
+SPTIL007 | Patching | Error | HarmonyPatchSafetyAnalyzer
+SPTIL008 | Patching | Warning | HarmonyPatchSafetyAnalyzer
+SPTIL009 | Patching | Warning | HarmonyPatchSafetyAnalyzer
+SPTIL010 | ClassInjection | Error | ClassInjectionAnalyzer
+SPTIL011 | ClassInjection | Warning | ClassInjectionAnalyzer
+SPTIL012 | ClassInjection | Error | ClassInjectionAnalyzer
+SPTIL013 | TypeBoundary | Error | Il2CppTypeBoundaryAnalyzer
+SPTIL014 | RuntimeFootgun | Warning | AddDisposableAnalyzer
+SPTIL015 | RuntimeFootgun | Warning | Il2CppValueTypeMutationAnalyzer
+SPTIL016 | Serialization | Warning | NativeJsonModelAnalyzer
+SPTIL017 | ClassInjection | Error | ClassInjectionAnalyzer
