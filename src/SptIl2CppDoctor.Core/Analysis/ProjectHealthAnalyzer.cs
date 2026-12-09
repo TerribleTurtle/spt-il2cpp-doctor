@@ -11,6 +11,14 @@ public static partial class ProjectHealthAnalyzer
 {
     private const string SptFeedHost = "nuget.sp-tushonka.com";
 
+    private static readonly EnumerationOptions TopDirectoryCaseInsensitive = new()
+    {
+        MatchCasing = MatchCasing.CaseInsensitive,
+        RecurseSubdirectories = false,
+        AttributesToSkip = FileAttributes.None,
+        IgnoreInaccessible = false,
+    };
+
     private static readonly HashSet<string> LegacySptPackageOrAssemblyNames = new(StringComparer.OrdinalIgnoreCase)
     {
         "BepInEx",
@@ -1972,7 +1980,7 @@ public static partial class ProjectHealthAnalyzer
         var foundInnerToOuter = new List<string>();
         foreach (var dir in EnumerateAncestorsUpToBoundary(projectDirectory, workspaceBoundaryDir))
         {
-            var match = Directory.EnumerateFiles(dir, "*.config", SearchOption.TopDirectoryOnly)
+            var match = Directory.EnumerateFiles(dir, "*.config", TopDirectoryCaseInsensitive)
                 .FirstOrDefault(static f => Path.GetFileName(f).Equals("nuget.config", StringComparison.OrdinalIgnoreCase));
             if (match is not null)
             {
@@ -2160,7 +2168,7 @@ public static partial class ProjectHealthAnalyzer
         var versions = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         foreach (var dir in EnumerateAncestorsUpToBoundary(projectDirectory, workspaceBoundaryDir))
         {
-            var propsFile = Directory.EnumerateFiles(dir, "*.props", SearchOption.TopDirectoryOnly)
+            var propsFile = Directory.EnumerateFiles(dir, "*.props", TopDirectoryCaseInsensitive)
                 .FirstOrDefault(static f => Path.GetFileName(f).Equals("Directory.Packages.props", StringComparison.OrdinalIgnoreCase));
             if (propsFile is null)
             {
@@ -2473,7 +2481,7 @@ public static partial class ProjectHealthAnalyzer
 
             if (patSegs.Length == 1 && patSegs[0] != "**")
             {
-                foreach (var f in Directory.EnumerateFiles(baseDir, patSegs[0], SearchOption.TopDirectoryOnly))
+                foreach (var f in Directory.EnumerateFiles(baseDir, patSegs[0], TopDirectoryCaseInsensitive))
                 {
                     if (f.EndsWith(".cs", StringComparison.OrdinalIgnoreCase))
                     {
@@ -2543,7 +2551,7 @@ public static partial class ProjectHealthAnalyzer
         while (stack.Count > 0)
         {
             var dir = stack.Pop();
-            foreach (var file in Directory.EnumerateFiles(dir, searchPattern, SearchOption.TopDirectoryOnly))
+            foreach (var file in Directory.EnumerateFiles(dir, searchPattern, TopDirectoryCaseInsensitive))
             {
                 yield return file;
             }
@@ -2560,7 +2568,7 @@ public static partial class ProjectHealthAnalyzer
                 }
 
                 if (excludeNestedProjectDirectories &&
-                    Directory.EnumerateFiles(sub, "*.csproj", SearchOption.TopDirectoryOnly).Any())
+                    Directory.EnumerateFiles(sub, "*.csproj", TopDirectoryCaseInsensitive).Any())
                 {
                     continue;
                 }
