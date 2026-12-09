@@ -128,6 +128,31 @@ function Invoke-VtRequestWithRetry {
     throw "VirusTotal $OperationLabel exhausted retries."
 }
 
+function Get-SafeVtErrorDetail {
+    param(
+        [Parameter(Mandatory)][System.Net.Http.HttpResponseMessage]$Response,
+        [Parameter(Mandatory)][string]$SecretToScrub
+    )
+
+    try {
+        $raw = $Response.Content.ReadAsStringAsync().GetAwaiter().GetResult()
+        if ([string]::IsNullOrWhiteSpace($raw)) {
+            return ''
+        }
+        $compact = ($raw -replace '\s+', ' ').Trim()
+        if (-not [string]::IsNullOrEmpty($SecretToScrub)) {
+            $compact = $compact.Replace($SecretToScrub, '[REDACTED]')
+        }
+        if ($compact.Length -gt 400) {
+            $compact = $compact.Substring(0, 400) + '...'
+        }
+        return " Body: $compact"
+    }
+    catch {
+        return ''
+    }
+}
+
 try {
     foreach ($asset in $assets) {
         $sha256 = (Get-FileHash -LiteralPath $asset.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
@@ -150,7 +175,8 @@ try {
                 }
 
                 if ($lookupResponse.StatusCode -ne [System.Net.HttpStatusCode]::NotFound) {
-                    throw "VirusTotal lookup for '$($asset.Name)' returned HTTP $([int]$lookupResponse.StatusCode) ($($lookupResponse.ReasonPhrase))."
+                    $detail = Get-SafeVtErrorDetail -Response $lookupResponse -SecretToScrub $trimmedKey
+                    throw "VirusTotal lookup for '$($asset.Name)' returned HTTP $([int]$lookupResponse.StatusCode) ($($lookupResponse.ReasonPhrase)).$detail"
                 }
             }
             finally {
@@ -164,7 +190,8 @@ try {
                 }
                 try {
                     if (-not $urlResponse.IsSuccessStatusCode) {
-                        throw "VirusTotal large-file upload_url request failed for '$($asset.Name)' with HTTP $([int]$urlResponse.StatusCode)."
+                        $detail = Get-SafeVtErrorDetail -Response $urlResponse -SecretToScrub $trimmedKey
+                        throw "VirusTotal large-file upload_url request failed for '$($asset.Name)' with HTTP $([int]$urlResponse.StatusCode).$detail"
                     }
                     $urlPayload = $urlResponse.Content.ReadAsStringAsync().GetAwaiter().GetResult() | ConvertFrom-Json
                     $candidateUrl = [string]$urlPayload.data
@@ -192,12 +219,21 @@ try {
 
             Write-Host "Uploading $($asset.Name) ($([math]::Round($asset.Length / 1MB, 2)) MB) to VirusTotal..."
             $postResponse = Invoke-VtRequestWithRetry -OperationLabel "upload '$($asset.Name)'" -SendOnce {
+                $boundary = "----SptDoctorVt$([guid]::NewGuid().ToString('N'))"
+                $safeFileName = $asset.Name -replace '["\r\n\\]', '_'
                 $fileStream = [System.IO.File]::OpenRead($asset.FullName)
-                $multipart = [System.Net.Http.MultipartFormDataContent]::new()
+                $multipart = [System.Net.Http.MultipartFormDataContent]::new($boundary)
                 try {
+                    # Unquoted boundary + quoted Content-Disposition + buffered Content-Length for App Engine /_ah/upload compatibility
+                    [void]$multipart.Headers.Remove('Content-Type')
+                    [void]$multipart.Headers.TryAddWithoutValidation('Content-Type', "multipart/form-data; boundary=$boundary")
+
                     $streamContent = [System.Net.Http.StreamContent]::new($fileStream)
                     $streamContent.Headers.ContentType = [System.Net.Http.Headers.MediaTypeHeaderValue]::new('application/octet-stream')
-                    $multipart.Add($streamContent, 'file', $asset.Name)
+                    [void]$streamContent.Headers.TryAddWithoutValidation('Content-Disposition', "form-data; name=`"file`"; filename=`"$safeFileName`"")
+                    $multipart.Add($streamContent)
+                    [void]$multipart.LoadIntoBufferAsync().GetAwaiter().GetResult()
+
                     $client.PostAsync($uploadUrl, $multipart).GetAwaiter().GetResult()
                 }
                 finally {
@@ -207,7 +243,8 @@ try {
             }
             try {
                 if (-not $postResponse.IsSuccessStatusCode) {
-                    throw "VirusTotal upload for '$($asset.Name)' returned HTTP $([int]$postResponse.StatusCode) ($($postResponse.ReasonPhrase))."
+                    $detail = Get-SafeVtErrorDetail -Response $postResponse -SecretToScrub $trimmedKey
+                    throw "VirusTotal upload for '$($asset.Name)' returned HTTP $([int]$postResponse.StatusCode) ($($postResponse.ReasonPhrase)).$detail"
                 }
             }
             finally {
