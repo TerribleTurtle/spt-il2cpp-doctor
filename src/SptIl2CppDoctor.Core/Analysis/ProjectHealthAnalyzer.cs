@@ -2310,10 +2310,10 @@ public static partial class ProjectHealthAnalyzer
         return null;
     }
 
-    private static string FindWorkspaceBoundary(string startDir)
+    internal static string FindWorkspaceBoundary(string startDir)
     {
-        var fullStart = Path.GetFullPath(startDir).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
-        var tempRoot = Path.GetFullPath(Path.GetTempPath()).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+        var fullStart = Path.TrimEndingDirectorySeparator(Path.GetFullPath(startDir));
+        var tempRoot = Path.TrimEndingDirectorySeparator(Path.GetFullPath(Path.GetTempPath()));
 
         var current = fullStart;
         var highestAllowed = fullStart;
@@ -2332,7 +2332,13 @@ public static partial class ProjectHealthAnalyzer
                 return current;
             }
 
-            var parent = Directory.GetParent(current)?.FullName.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+            var parentDir = Directory.GetParent(current)?.FullName;
+            if (string.IsNullOrEmpty(parentDir))
+            {
+                break;
+            }
+
+            var parent = Path.TrimEndingDirectorySeparator(parentDir);
             if (string.IsNullOrEmpty(parent) || parent.Equals(current, StringComparison.OrdinalIgnoreCase))
             {
                 break;
@@ -2343,10 +2349,10 @@ public static partial class ProjectHealthAnalyzer
         return highestAllowed;
     }
 
-    private static IEnumerable<string> EnumerateAncestorsUpToBoundary(string startDir, string boundaryDir)
+    internal static IEnumerable<string> EnumerateAncestorsUpToBoundary(string startDir, string boundaryDir)
     {
-        var cur = Path.GetFullPath(startDir).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
-        var bound = Path.GetFullPath(boundaryDir).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+        var cur = Path.TrimEndingDirectorySeparator(Path.GetFullPath(startDir));
+        var bound = Path.TrimEndingDirectorySeparator(Path.GetFullPath(boundaryDir));
 
         while (!string.IsNullOrEmpty(cur))
         {
@@ -2356,7 +2362,13 @@ public static partial class ProjectHealthAnalyzer
                 yield break;
             }
 
-            var parent = Directory.GetParent(cur)?.FullName.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+            var parentDir = Directory.GetParent(cur)?.FullName;
+            if (string.IsNullOrEmpty(parentDir))
+            {
+                yield break;
+            }
+
+            var parent = Path.TrimEndingDirectorySeparator(parentDir);
             if (string.IsNullOrEmpty(parent) || parent.Equals(cur, StringComparison.OrdinalIgnoreCase))
             {
                 yield break;

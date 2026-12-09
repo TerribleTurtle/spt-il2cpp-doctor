@@ -833,6 +833,32 @@ public sealed class ProjectHealthAnalyzerTests
         }
     }
 
+    [Fact]
+    public void WorkspaceBoundaryAndAncestorWalk_ReachingFilesystemRoot_PreservesRootAndTerminatesWithoutLooping()
+    {
+        var root = Path.GetPathRoot(Environment.CurrentDirectory)!;
+        var probeDir = Path.Combine(root, $"spt_boundary_probe_{Guid.NewGuid():N}");
+
+        var ancestorsToRoot = ProjectHealthAnalyzer
+            .EnumerateAncestorsUpToBoundary(probeDir, root)
+            .Take(16)
+            .ToArray();
+        Assert.Equal(2, ancestorsToRoot.Length);
+        Assert.Equal(probeDir, ancestorsToRoot[0]);
+        Assert.Equal(root, ancestorsToRoot[1]);
+
+        var ancestorsToUnrelatedBoundary = ProjectHealthAnalyzer
+            .EnumerateAncestorsUpToBoundary(probeDir, Environment.CurrentDirectory)
+            .Take(16)
+            .ToArray();
+        Assert.Equal(2, ancestorsToUnrelatedBoundary.Length);
+        Assert.Equal(root, ancestorsToUnrelatedBoundary[1]);
+
+        var boundary = ProjectHealthAnalyzer.FindWorkspaceBoundary(probeDir);
+        Assert.True(Path.IsPathFullyQualified(boundary), $"Expected fully-qualified boundary path, got '{boundary}'.");
+        Assert.Equal(root, boundary);
+    }
+
     private static void WriteMinimal50Csproj(string directory)
     {
         File.WriteAllText(
