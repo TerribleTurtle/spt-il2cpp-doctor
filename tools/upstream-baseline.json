@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "capturedAtUtc": "2026-12-09T18:16:37Z",
+  "capturedAtUtc": "2026-12-12T22:59:48Z",
   "description": "Pinned SPT 5.0 upstream versions, repository HEADs, and Il2CppInterop rule-surface hashes for tools/refresh-upstream.ps1.",
   "nuget": {
     "serviceIndexUrl": "https://nuget.sp-tushonka.com/v3/index.json",
@@ -8,7 +8,7 @@
       {
         "id": "SPTushonka.Modules",
         "versionFilterRegex": "^5\\.",
-        "latestVersion": "5.0.0-pre.202612011746",
+        "latestVersion": "5.0.0-pre.202612111513",
         "localRelativePath": "BepInEx/plugins/sptushonka/SPTushonka.Common.dll",
         "localCompareMode": "gitCommit",
         "linkedGitHubRepo": "SP-Tushonka/modules",
@@ -26,7 +26,7 @@
       {
         "id": "Il2CppInterop.Runtime",
         "versionFilterRegex": "^1\\.",
-        "latestVersion": "1.6.18",
+        "latestVersion": "1.6.20",
         "localRelativePath": "BepInEx/core/Il2CppInterop.Runtime.dll",
         "localCompareMode": "nugetAndGitCommit",
         "linkedGitHubRepo": "SP-Tushonka/Il2CppInterop",
@@ -35,7 +35,7 @@
       {
         "id": "BepInEx.Unity.IL2CPP",
         "versionFilterRegex": "^6\\.",
-        "latestVersion": "6.0.0-be.75",
+        "latestVersion": "6.0.0-be.80",
         "localRelativePath": "BepInEx/core/BepInEx.Unity.IL2CPP.dll",
         "localCompareMode": "nugetAndGitCommit",
         "linkedGitHubRepo": "SP-Tushonka/BepInXDX",
@@ -57,17 +57,17 @@
       {
         "repo": "SP-Tushonka/Il2CppInterop",
         "branch": "master",
-        "headSha": "b5e60938b5265cf7fcfd6ecba9db20f80e9fcb3d",
-        "commitDateUtc": "2026-12-09T17:24:32Z",
-        "commitSubject": "Bump the version to 1.6.18",
+        "headSha": "d41c34571ac065d48d610b88f3df02c93736da0c",
+        "commitDateUtc": "2026-12-12T12:51:53Z",
+        "commitSubject": "Bump the version to 1.6.20",
         "impact": "Doctor rules & local SPT 5.0 install"
       },
       {
         "repo": "SP-Tushonka/modules",
         "branch": "5.0x-dev",
-        "headSha": "90f21f0089fecd99ca0b04ba6870eba91e98f7d5",
-        "commitDateUtc": "2026-12-09T09:02:41Z",
-        "commitSubject": "Reference BepInEx and game libraries from NuGet",
+        "headSha": "319a401915eeee4cec366d53a4b00040712695dd",
+        "commitDateUtc": "2026-12-12T01:00:44Z",
+        "commitSubject": "Scan types in PatchConstants on first use",
         "corpusEntryId": "spt-modules-50",
         "impact": "Tier-1 zero-FP corpus & local SPT 5.0 install"
       },
@@ -85,7 +85,7 @@
     "repo": "SP-Tushonka/Il2CppInterop",
     "branch": "master",
     "sptAdditionsPath": "Documentation/SPT-Additions.md",
-    "sptAdditionsBlobSha": "c4e164829c5c912360887332b8936c4c000dbf07",
+    "sptAdditionsBlobSha": "6261a6694e217973a9f97309fa4e4a5633f35877",
     "passesDirectoryPrefix": "Il2CppInterop.Generator/Passes/",
     "passesCount": 40,
     "passesAggregateSha256": "d4dfbc451cf5d9a2f76c9d845c6b210cfc5abfa5ce52431235e19890744690cd",
