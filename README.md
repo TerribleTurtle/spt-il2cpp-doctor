@@ -47,7 +47,7 @@ Summary: methods=1 | Patchable=0, Inlined=1, SharedRva=0, GenericShared=0, Unpat
 
 Scan a solution or compiled mod DLL against SPT 5.0:
 
-`spt-il2cpp-doctor scan Tyfon.UIFixes.dll --spt5-dir D:\SPT5.0 --rule SPTIL008,SHARED_NATIVE_BODY --limit 2`:
+`spt-il2cpp-doctor scan Tyfon.UIFixes.dll --spt5-dir D:\SPT5.0 --rule SPTIL008,SHARED_NATIVE_BODY --limit 1`:
 
 ```text
 spt-il2cpp-doctor v0.2.0-preview.1 :: scan
@@ -56,7 +56,7 @@ Check scope: Full SPT 5.0 checks (interop DLLs, MethodAddressToToken.db, and Gam
 Patch resolution: 353/383 resolved (92.2%) — 9 dynamic, 21 missing, 351 verified in native RVA map
 Summary: errors=0, warnings=33, info=0 | ConfirmedTrap=33, ApiDiffHandoff=0, ManualCheck=0
 
-=== ConfirmedTrap — Must-Fix Runtime & Compile Traps (2) ===
+=== ConfirmedTrap — Must-Fix Runtime & Compile Traps (1) ===
 [Warning][ConfirmedTrap] SPTIL008: Target 'EFT.UI.TransferItemsScreen.TryCloseScreen' is AOT-inlined into EFT.UI.TransferItemsScreen+TransferItemsScreenController+_CloseScreenInterruption_d__11.MoveNext() (0 direct native calls); calls from those functions skip this patch. (Tyfon.UIFixes :: UIFixes.TransferConfirmPatch.GetTargetMethod -> [Assembly-CSharp]EFT.UI.TransferItemsScreen.TryCloseScreen)
   at Tyfon.UIFixes.dll
   Fix: Patch the inlining caller(s): EFT.UI.TransferItemsScreen+TransferItemsScreenController+_CloseScreenInterruption_d__11.MoveNext().
