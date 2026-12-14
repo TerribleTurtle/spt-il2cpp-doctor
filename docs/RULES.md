@@ -471,6 +471,7 @@ nextId._counter++;
 - **Category:** `Serialization` · **Severity:** `Warning` · **Certainty:** `ConfirmedTrap` · **Engine:** `Engine B (Roslyn)`
 - **Trigger:** A managed subclass of an EFT model serialized by EFT's native IL2CPP `Newtonsoft.Json` pipeline (`BaseInventoryCommand`, `CommandWithOwner`, `EFT.Quests.Condition`, `ItemTemplate`, `EFT.Hideout.Requirement`, `DialogAction`, `DialogCondition`, `BackendDialogNodeConditionData`) declares an exported plain C# field or auto-property (unless marked `[NonSerialized]`, `[JsonIgnore]`, or `[HideFromIl2Cpp]`, or declared `private` without JSON attributes).
 - **Why it breaks in SPT 5.0 IL2CPP:** EFT's client-server inventory commands, quest conditions, and hideout requirements are serialized by the native C++ `Newtonsoft.Json` compiled inside `GameAssembly.dll`. That serializer reflects over the native `Il2CppClass` field table and cannot see managed CoreCLR fields or auto-properties unless they are registered via `ClassInjector` `Il2CppStringField`, `Il2CppValueField<T>`, or `Il2CppReferenceField<T>`. Plain C# fields serialize as empty `{}` payloads without throwing an exception.
+- **Note (`Il2CppInterop 1.6.23+`):** Attach native IL2CPP JSON attributes (such as `[Il2CppAttribute<JsonPropertyAttribute>("name")]`) only on `Il2Cpp*Field` declarations—plain C# fields are skipped by `ClassInjector` attribute reflection.
 
 **Before:**
 ```csharp

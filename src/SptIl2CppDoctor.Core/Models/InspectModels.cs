@@ -159,6 +159,9 @@ public sealed class InspectReport
         this.Notes = Notes;
         this.SchemaVersion = SchemaVersion;
         this.ToolVersion = string.IsNullOrWhiteSpace(ToolVersion) ? DoctorReport.CurrentToolVersion : ToolVersion;
+        TotalMethods = Methods.Count;
+        OmittedFieldAccessors = 0;
+        OmittedByLimit = 0;
 
         foreach (var method in Methods)
         {
@@ -200,6 +203,48 @@ public sealed class InspectReport
         }
     }
 
+    private InspectReport(
+        string query,
+        bool found,
+        InspectTargetKind targetKind,
+        ScanCapabilities capabilities,
+        InspectedTypeInfo? type,
+        IReadOnlyList<InspectedMethodInfo> methods,
+        string notes,
+        int schemaVersion,
+        string toolVersion,
+        int totalMethods,
+        int omittedFieldAccessors,
+        int omittedByLimit,
+        int patchableCount,
+        int inlinedCount,
+        int sharedNativeBodyCount,
+        int genericSharedBodyCount,
+        int unpatchableCount,
+        int oneHopCallerCount,
+        int ambiguousCallerCount)
+    {
+        Query = query;
+        Found = found;
+        TargetKind = targetKind;
+        Capabilities = capabilities;
+        Type = type;
+        Methods = methods;
+        Notes = notes;
+        SchemaVersion = schemaVersion;
+        ToolVersion = toolVersion;
+        TotalMethods = totalMethods;
+        OmittedFieldAccessors = omittedFieldAccessors;
+        OmittedByLimit = omittedByLimit;
+        PatchableCount = patchableCount;
+        InlinedCount = inlinedCount;
+        SharedNativeBodyCount = sharedNativeBodyCount;
+        GenericSharedBodyCount = genericSharedBodyCount;
+        UnpatchableCount = unpatchableCount;
+        OneHopCallerCount = oneHopCallerCount;
+        AmbiguousCallerCount = ambiguousCallerCount;
+    }
+
     public int SchemaVersion { get; }
     public string ToolVersion { get; }
     public string Command { get; } = "inspect";
@@ -211,7 +256,10 @@ public sealed class InspectReport
     public IReadOnlyList<InspectedMethodInfo> Methods { get; }
     public string Notes { get; }
 
-    public int TotalMethods => Methods.Count;
+    public int TotalMethods { get; }
+    public int ReturnedMethods => Methods.Count;
+    public int OmittedFieldAccessors { get; }
+    public int OmittedByLimit { get; }
     public int PatchableCount { get; }
     public int InlinedCount { get; }
     public int SharedNativeBodyCount { get; }
@@ -219,4 +267,48 @@ public sealed class InspectReport
     public int UnpatchableCount { get; }
     public int OneHopCallerCount { get; }
     public int AmbiguousCallerCount { get; }
+
+    public InspectReport Slice(bool includeFieldAccessors = true, int? limit = null)
+    {
+        if (limit is < 0)
+        {
+            throw new ArgumentOutOfRangeException(nameof(limit), limit, "Limit must be >= 0.");
+        }
+
+        IReadOnlyList<InspectedMethodInfo> afterFieldFilter = !includeFieldAccessors && TargetKind == InspectTargetKind.Type
+            ? Methods.Where(static m => m.Verdict != PatchabilityVerdict.UnpatchableFieldAccessor).ToArray()
+            : Methods;
+        var newlyOmittedFields = Methods.Count - afterFieldFilter.Count;
+
+        IReadOnlyList<InspectedMethodInfo> finalMethods = limit.HasValue && afterFieldFilter.Count > limit.Value
+            ? afterFieldFilter.Take(limit.Value).ToArray()
+            : afterFieldFilter;
+        var newlyOmittedLimit = afterFieldFilter.Count - finalMethods.Count;
+
+        if (newlyOmittedFields == 0 && newlyOmittedLimit == 0)
+        {
+            return this;
+        }
+
+        return new InspectReport(
+            query: Query,
+            found: Found,
+            targetKind: TargetKind,
+            capabilities: Capabilities,
+            type: Type,
+            methods: finalMethods,
+            notes: Notes,
+            schemaVersion: SchemaVersion,
+            toolVersion: ToolVersion,
+            totalMethods: TotalMethods,
+            omittedFieldAccessors: OmittedFieldAccessors + newlyOmittedFields,
+            omittedByLimit: OmittedByLimit + newlyOmittedLimit,
+            patchableCount: PatchableCount,
+            inlinedCount: InlinedCount,
+            sharedNativeBodyCount: SharedNativeBodyCount,
+            genericSharedBodyCount: GenericSharedBodyCount,
+            unpatchableCount: UnpatchableCount,
+            oneHopCallerCount: OneHopCallerCount,
+            ambiguousCallerCount: AmbiguousCallerCount);
+    }
 }

@@ -916,4 +916,200 @@ public sealed class InteropInspectorTests
             }
         }
     }
+
+    [Fact]
+    public void Inspect_TypeFiltering_LimitSlicing_MemberExemption_AndPlainEnglishCheckScope_AreExact()
+    {
+        var tempRoot = Path.Combine(Path.GetTempPath(), $"spt_inspect_slice_{Guid.NewGuid():N}");
+        try
+        {
+            var interopDir = Path.Combine(tempRoot, "BepInEx", "interop");
+            Directory.CreateDirectory(interopDir);
+
+            var coreBytes = SyntheticAssemblyCompiler.CompileToBytes(
+                "UnityEngine.CoreModule",
+                CommonInteropAttributesAndBaseTypesSource);
+            File.WriteAllBytes(Path.Combine(interopDir, "UnityEngine.CoreModule.dll"), coreBytes);
+
+            const string acsSource = """
+                using System;
+                using Il2CppInterop.Runtime.InteropTypes;
+
+                namespace EFT
+                {
+                    public class SamplePlayer : UnityEngine.MonoBehaviour
+                    {
+                        private static readonly IntPtr NativeFieldInfoPtr_Health = new IntPtr(1);
+                        private static readonly IntPtr NativeFieldInfoPtr_Stamina = new IntPtr(2);
+                        private static readonly IntPtr NativeMethodInfoPtr_Move = new IntPtr(3);
+                        private static readonly IntPtr NativeMethodInfoPtr_Shoot = new IntPtr(4);
+                        private static readonly IntPtr NativeMethodInfoPtr_Reload = new IntPtr(5);
+
+                        public SamplePlayer(IntPtr ptr) : base(ptr) { }
+
+                        public float Health
+                        {
+                            get { _ = NativeFieldInfoPtr_Health; return 100f; }
+                            set { _ = NativeFieldInfoPtr_Health; }
+                        }
+
+                        public float Stamina
+                        {
+                            get { _ = NativeFieldInfoPtr_Stamina; return 100f; }
+                            set { _ = NativeFieldInfoPtr_Stamina; }
+                        }
+
+                        public void Move() { _ = NativeMethodInfoPtr_Move; }
+                        public void Shoot() { _ = NativeMethodInfoPtr_Shoot; }
+                        public void Reload() { _ = NativeMethodInfoPtr_Reload; }
+                    }
+                }
+                """;
+
+            SyntheticAssemblyCompiler.WriteAssembly(interopDir, "Assembly-CSharp", acsSource, [coreBytes]);
+
+            using var universe = InteropUniverse.Open(tempRoot);
+
+            // 1. Whole-type query with includeFieldAccessors=true returns every method including the 4 field accessors
+            var fullType = InteropInspector.Inspect("EFT.SamplePlayer", universe, includeFieldAccessors: true);
+            Assert.True(fullType.Found);
+            Assert.Equal(InspectTargetKind.Type, fullType.TargetKind);
+            Assert.Equal(0, fullType.OmittedFieldAccessors);
+            Assert.Equal(0, fullType.OmittedByLimit);
+            Assert.Equal(fullType.TotalMethods, fullType.ReturnedMethods);
+            var fieldAccessorTotal = fullType.Methods.Count(static m => m.Verdict == PatchabilityVerdict.UnpatchableFieldAccessor);
+            Assert.Equal(4, fieldAccessorTotal);
+
+            // 2. Default whole-type query hides UnpatchableFieldAccessor while preserving full TotalMethods & UnpatchableCount
+            var defaultType = InteropInspector.Inspect("EFT.SamplePlayer", universe);
+            Assert.True(defaultType.Found);
+            Assert.Equal(fullType.TotalMethods, defaultType.TotalMethods);
+            Assert.Equal(fullType.UnpatchableCount, defaultType.UnpatchableCount);
+            Assert.Equal(fullType.PatchableCount, defaultType.PatchableCount);
+            Assert.Equal(4, defaultType.OmittedFieldAccessors);
+            Assert.Equal(0, defaultType.OmittedByLimit);
+            Assert.Equal(fullType.TotalMethods - 4, defaultType.ReturnedMethods);
+            Assert.DoesNotContain(defaultType.Methods, static m => m.Verdict == PatchabilityVerdict.UnpatchableFieldAccessor);
+
+            using (var sw = new StringWriter())
+            {
+                ReportFormatter.Format(defaultType, ReportFormat.Text, sw);
+                var text = sw.ToString();
+                Assert.Contains("Check scope: Partial SPT 5.0 checks", text, StringComparison.Ordinal);
+                Assert.DoesNotContain("Capabilities:", text, StringComparison.Ordinal);
+                Assert.DoesNotContain("interop=", text, StringComparison.Ordinal);
+                Assert.Contains("4 unpatchable field accessor(s) hidden by default", text, StringComparison.Ordinal);
+                Assert.Contains("--include-field-accessors", text, StringComparison.Ordinal);
+            }
+
+            // 3. Whole-type query with --limit 2 combines field-accessor filtering + limit slicing
+            var limitedType = InteropInspector.Inspect("EFT.SamplePlayer", universe, limit: 2);
+            Assert.Equal(fullType.TotalMethods, limitedType.TotalMethods);
+            Assert.Equal(2, limitedType.ReturnedMethods);
+            Assert.Equal(4, limitedType.OmittedFieldAccessors);
+            Assert.Equal(fullType.TotalMethods - 4 - 2, limitedType.OmittedByLimit);
+            Assert.Equal(limitedType.TotalMethods, limitedType.ReturnedMethods + limitedType.OmittedFieldAccessors + limitedType.OmittedByLimit);
+
+            using (var sw = new StringWriter())
+            {
+                ReportFormatter.Format(limitedType, ReportFormat.Text, sw);
+                var text = sw.ToString();
+                Assert.Contains($"Showing 2 of {fullType.TotalMethods} method(s)", text, StringComparison.Ordinal);
+                Assert.Contains("4 unpatchable field accessor(s) hidden by default", text, StringComparison.Ordinal);
+                Assert.Contains("omitted by --limit", text, StringComparison.Ordinal);
+            }
+
+            // 4. --limit 0 summary-only (both default filtered and includeFieldAccessors=true)
+            var limitZeroFiltered = InteropInspector.Inspect("EFT.SamplePlayer", universe, limit: 0);
+            Assert.Equal(fullType.TotalMethods, limitZeroFiltered.TotalMethods);
+            Assert.Equal(0, limitZeroFiltered.ReturnedMethods);
+            Assert.Equal(4, limitZeroFiltered.OmittedFieldAccessors);
+            Assert.Equal(fullType.TotalMethods - 4, limitZeroFiltered.OmittedByLimit);
+            Assert.Empty(limitZeroFiltered.Methods);
+
+            var limitZeroAll = InteropInspector.Inspect("EFT.SamplePlayer", universe, limit: 0, includeFieldAccessors: true);
+            Assert.Equal(fullType.TotalMethods, limitZeroAll.TotalMethods);
+            Assert.Equal(0, limitZeroAll.ReturnedMethods);
+            Assert.Equal(0, limitZeroAll.OmittedFieldAccessors);
+            Assert.Equal(fullType.TotalMethods, limitZeroAll.OmittedByLimit);
+
+            using (var sw = new StringWriter())
+            {
+                ReportFormatter.Format(limitZeroAll, ReportFormat.Text, sw);
+                var text = sw.ToString();
+                Assert.Contains("--limit 0 summary-only", text, StringComparison.Ordinal);
+                Assert.Contains($"{fullType.TotalMethods} omitted", text, StringComparison.Ordinal);
+            }
+
+            // 5. Explicit Member query NEVER filters UnpatchableFieldAccessor even with default includeFieldAccessors=false
+            var memberHealth = InteropInspector.Inspect("EFT.SamplePlayer.Health", universe);
+            Assert.True(memberHealth.Found);
+            Assert.Equal(InspectTargetKind.Member, memberHealth.TargetKind);
+            Assert.Equal(2, memberHealth.TotalMethods);
+            Assert.Equal(2, memberHealth.ReturnedMethods);
+            Assert.Equal(0, memberHealth.OmittedFieldAccessors);
+            Assert.Equal(0, memberHealth.OmittedByLimit);
+            Assert.All(memberHealth.Methods, static m => Assert.Equal(PatchabilityVerdict.UnpatchableFieldAccessor, m.Verdict));
+
+            // Member query still honors --limit without hiding field accessors
+            var memberHealthLimited = InteropInspector.Inspect("EFT.SamplePlayer.Health", universe, limit: 1);
+            Assert.Equal(2, memberHealthLimited.TotalMethods);
+            Assert.Equal(1, memberHealthLimited.ReturnedMethods);
+            Assert.Equal(0, memberHealthLimited.OmittedFieldAccessors);
+            Assert.Equal(1, memberHealthLimited.OmittedByLimit);
+
+            // 6. Negative limit throws loudly
+            Assert.Throws<ArgumentOutOfRangeException>(() => InteropInspector.Inspect("EFT.SamplePlayer", universe, limit: -1));
+            Assert.Throws<ArgumentOutOfRangeException>(() => fullType.Slice(limit: -1));
+
+            // 7. Plain-English Check scope header covers full, partial, ref-stubs, and degraded capability combinations
+            var fullCapReport = new InspectReport(
+                Query: "EFT.SamplePlayer",
+                Found: false,
+                TargetKind: InspectTargetKind.NotFound,
+                Capabilities: new ScanCapabilities(true, false, true, true),
+                Type: null,
+                Methods: []);
+            var degradedCapReport = new InspectReport(
+                Query: "EFT.SamplePlayer",
+                Found: false,
+                TargetKind: InspectTargetKind.NotFound,
+                Capabilities: new ScanCapabilities(false, false, false, false),
+                Type: null,
+                Methods: []);
+            var refStubCapReport = new InspectReport(
+                Query: "EFT.SamplePlayer",
+                Found: false,
+                TargetKind: InspectTargetKind.NotFound,
+                Capabilities: new ScanCapabilities(true, true, false, false),
+                Type: null,
+                Methods: []);
+
+            using (var sw = new StringWriter())
+            {
+                ReportFormatter.Format(fullCapReport, ReportFormat.Text, sw);
+                Assert.Contains("Check scope: Full SPT 5.0 checks (interop DLLs, MethodAddressToToken.db, and GameAssembly.dll .pdata).", sw.ToString(), StringComparison.Ordinal);
+                Assert.DoesNotContain("Capabilities:", sw.ToString(), StringComparison.Ordinal);
+            }
+
+            using (var sw = new StringWriter())
+            {
+                ReportFormatter.Format(degradedCapReport, ReportFormat.Text, sw);
+                Assert.Contains("Check scope: Degraded", sw.ToString(), StringComparison.Ordinal);
+            }
+
+            using (var sw = new StringWriter())
+            {
+                ReportFormatter.Format(refStubCapReport, ReportFormat.Text, sw);
+                Assert.Contains("Check scope: Partial SPT 5.0 checks (reference stubs only", sw.ToString(), StringComparison.Ordinal);
+            }
+        }
+        finally
+        {
+            if (Directory.Exists(tempRoot))
+            {
+                Directory.Delete(tempRoot, recursive: true);
+            }
+        }
+    }
 }

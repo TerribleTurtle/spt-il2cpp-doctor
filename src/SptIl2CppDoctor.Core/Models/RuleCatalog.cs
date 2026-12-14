@@ -205,7 +205,7 @@ public static class RuleCatalog
             "Managed subclass of EFT native-Newtonsoft model declares plain C# field or auto-property instead of Il2Cpp*Field.",
             DiagnosticSeverity.Warning,
             DiagnosticCertainty.ConfirmedTrap,
-            "Declare serialized fields on injected EFT native-Newtonsoft models using Il2CppStringField, Il2CppValueField<T>, or Il2CppReferenceField<T>.",
+            "Declare serialized fields on injected EFT native-Newtonsoft models using Il2CppStringField, Il2CppValueField<T>, or Il2CppReferenceField<T> (in Il2CppInterop 1.6.23+, apply [Il2CppAttribute<T>] on Il2Cpp*Field declarations rather than plain C# fields).",
             "public sealed class ConditionCustom : Condition\n{\n    public ConditionCustom(IntPtr p) : base(p) { }\n    public string targetId = \"\";\n}",
             "public sealed class ConditionCustom : Condition\n{\n    public ConditionCustom(IntPtr p) : base(p) { }\n    public Il2CppStringField targetId;\n}"),
 

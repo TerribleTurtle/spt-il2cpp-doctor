@@ -565,6 +565,45 @@ public sealed class RuleDocumentationAndSchemaParityTests
                     ]),
             ]);
 
+        var fieldAccessorMethod = new InspectedMethodInfo(
+            Name: "get_Health",
+            Signature: "System.Single get_Health()",
+            MetadataToken: "0x06007002",
+            ObfuscatedName: null,
+            IsStatic: false,
+            IsVirtual: false,
+            IsAbstract: false,
+            IsConstructor: false,
+            GenericArity: 0,
+            BackingKind: Core.Metadata.Il2CppBackingKind.FieldAccessor,
+            HasNegativeOverloadPriority: false,
+            CallerCount: null,
+            InlinedInto: null,
+            NativeBody: new InspectedNativeBodyInfo(
+                Rva: null,
+                SharedRvaCount: 0,
+                Sharers: [],
+                SharedBodyGuard: SharedBodyGuardStatus.NotApplicable,
+                HasPdataUnwindEntry: null,
+                IsPdataInlinedLeaf: false),
+            IsInlined: false,
+            IsSharedNativeBody: false,
+            IsGenericSharedBody: false,
+            Verdict: PatchabilityVerdict.UnpatchableFieldAccessor,
+            PatchNotes: ["Generated IL2CPP field property accessor."],
+            OneHopCallers: []);
+
+        var unfilteredTypeReport = new InspectReport(
+            Query: "EFT.AbstractGame",
+            Found: true,
+            TargetKind: InspectTargetKind.Type,
+            Capabilities: new ScanCapabilities(true, false, true, true),
+            Type: inspectedType,
+            Methods: [memberReport.Methods[0], fieldAccessorMethod]);
+
+        var filteredAndLimitedTypeReport = unfilteredTypeReport.Slice(includeFieldAccessors: false, limit: 1);
+        var limitZeroTypeReport = unfilteredTypeReport.Slice(includeFieldAccessors: false, limit: 0);
+
         var notFoundReport = new InspectReport(
             Query: "UnknownNamespace.UnknownType",
             Found: false,
@@ -581,10 +620,21 @@ public sealed class RuleDocumentationAndSchemaParityTests
             return sw.ToString();
         }
 
+        // Legacy v1 payload omitting the optional BL-41 additive summary properties must still validate
+        var legacyV1Node = JsonNode.Parse(RenderInspectJson(memberReport))!.AsObject();
+        var legacySummary = legacyV1Node["summary"]!.AsObject();
+        legacySummary.Remove("returnedMethods");
+        legacySummary.Remove("omittedFieldAccessors");
+        legacySummary.Remove("omittedByLimit");
+
         string[] validPayloads =
         [
             RenderInspectJson(memberReport),
+            RenderInspectJson(unfilteredTypeReport),
+            RenderInspectJson(filteredAndLimitedTypeReport),
+            RenderInspectJson(limitZeroTypeReport),
             RenderInspectJson(notFoundReport),
+            legacyV1Node.ToJsonString(),
         ];
 
         foreach (var validJson in validPayloads)
@@ -615,6 +665,12 @@ public sealed class RuleDocumentationAndSchemaParityTests
         var missingAmbiguousFlag = baseNode.DeepClone().AsObject();
         missingAmbiguousFlag["methods"]![0]!["oneHopCallers"]![1]!.AsObject().Remove("ambiguousOverload");
 
+        var negativeOmittedFields = baseNode.DeepClone().AsObject();
+        negativeOmittedFields["summary"]!.AsObject()["omittedFieldAccessors"] = -1;
+
+        var extraSummaryProp = baseNode.DeepClone().AsObject();
+        extraSummaryProp["summary"]!.AsObject()["unexpectedSummaryProp"] = 1;
+
         foreach (var badJson in new[]
                  {
                      wrongVersion.ToJsonString(),
@@ -624,6 +680,8 @@ public sealed class RuleDocumentationAndSchemaParityTests
                      badVerdict.ToJsonString(),
                      badGuard.ToJsonString(),
                      missingAmbiguousFlag.ToJsonString(),
+                     negativeOmittedFields.ToJsonString(),
+                     extraSummaryProp.ToJsonString(),
                  })
         {
             AssertInvalidAgainstDraft202012Schema(schemaDoc.RootElement, schemaPath, badJson);

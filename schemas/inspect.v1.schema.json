@@ -119,6 +119,18 @@
           "type": "integer",
           "minimum": 0
         },
+        "returnedMethods": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "omittedFieldAccessors": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "omittedByLimit": {
+          "type": "integer",
+          "minimum": 0
+        },
         "patchableCount": {
           "type": "integer",
           "minimum": 0

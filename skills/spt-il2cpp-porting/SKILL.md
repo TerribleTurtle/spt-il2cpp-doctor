@@ -13,9 +13,11 @@ Follow this bounded companion loop whenever authoring, reviewing, or upgrading a
 Before hooking an SPT 5.0 method or subclassing a wrapper, check its native RVA sharers, `SharedBodyGuard` status, `.pdata` leaf inlining, non-blittable `ValueType` box semantics, and 1-hop `[InlinedInto]` callers offline:
 ```powershell
 spt-il2cpp-doctor inspect EFT.AbstractGame.get_InRaid --format json
+spt-il2cpp-doctor inspect EFT.Player --limit 10 --format json
 spt-il2cpp-doctor scan ./MyMod.sln --certainty ConfirmedTrap --limit 15 --format json
 ```
-- Treat every `ConfirmedTrap` as mandatory, including `Warning`-severity traps (`SPTIL003`, `SPTIL008`, `SPTIL009`, `SPTIL011`, `SPTIL014`, `SPTIL015`, `SPTIL016`, `SPTIL019`, `SHARED_NATIVE_BODY`, `NUGET_SOURCE_MAPPING`, `LEGACY_SPT_GUID`, `LEGACY_SPT_DATA_PATH`).
+- Whole-type `inspect` hides unpatchable field accessors by default (`--include-field-accessors` restores all; member queries always show them).
+- Treat every `ConfirmedTrap` as mandatory, including `Warning`-severity traps (`SPTIL003`, `SPTIL008`, `SPTIL009`, `SPTIL011`, `SPTIL014`, `SPTIL015`, `SPTIL016`, `SPTIL019`, `SPTIL021`, `SHARED_NATIVE_BODY`, `NUGET_SOURCE_MAPPING`, `LEGACY_SPT_GUID`, `LEGACY_SPT_DATA_PATH`).
 - Pull rule triggers and Before/After C# fixes on demand (`spt-il2cpp-doctor explain SPTIL018 --format json`). In Visual Studio or Rider, `SptIl2CppDoctor.Analyzers` also ships `Alt+Enter` / Fix All CodeFixes for `SPTIL003`, `SPTIL010`, `SPTIL012`, `SPTIL014`, `SPTIL019`, and `SPTIL020`.
 - **Done when:** `scan --certainty ConfirmedTrap --limit 0 --format json` reports `summary.confirmedTrapCount == 0`.
 
@@ -29,7 +31,7 @@ spt-il2cpp-doctor scan ./MyMod.sln --certainty ConfirmedTrap --limit 15 --format
 - **Done when:** `dotnet build -c Release` exits `0` with `SptIl2CppDoctor.Analyzers` enabled.
 
 ## 3. Run Full Compiled-Binary + Roslyn Verification
-Once the `.dll` builds on `net10.0`, run an unfiltered `scan` so `MethodAddressToToken.db` (`SHARED_NATIVE_BODY`), `GameAssembly.dll` `.pdata` leaf inlining (`SPTIL008`), and `diff-api` check the compiled binary alongside all Roslyn source rules (`SPTIL001`-`SPTIL020`):
+Once the `.dll` builds on `net10.0`, run an unfiltered `scan` so `MethodAddressToToken.db` (`SHARED_NATIVE_BODY`), `GameAssembly.dll` `.pdata` leaf inlining (`SPTIL008`), and `diff-api` check the compiled binary alongside all 21 Roslyn source rules (`SPTIL001`-`SPTIL021`; 36 rules total):
 ```powershell
 spt-il2cpp-doctor scan ./MyMod.sln --format json --fail-on warn
 ```
