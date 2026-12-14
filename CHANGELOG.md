@@ -6,6 +6,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+### Changed
+- Deduplicate `BepInDependency` SemVer range and legacy SPT/AKI GUID parsing by sharing `internal static` helpers from `BepInDependencyAnalyzer` with `BepInDependencyCodeFixProvider` over `InternalsVisibleTo` (zero new public types; `Microsoft.CodeAnalysis.CSharp.Workspaces` remains isolated to `SptIl2CppDoctor.CodeFixes`).
+- Extract shared path canonicalization and outside-repo `-CorpusDir` guard helpers (`Resolve-FullPathFromPwd`, `Resolve-CanonicalPath`, `Resolve-ExternalCorpusRoot`) into `tools/Common-PathGuards.ps1` and dot-source it across `tools/refresh-upstream.ps1`, `tools/run-corpus-scorecard.ps1`, and `tools/sync-corpus.ps1`.
+
 ### Fixed
 - Align Engine A (`PatchSafetyAnalyzer`) Harmony patch discovery and handler checks with Engine B (`HarmonyPatchSafetyAnalyzer`): retain class-scoped handlers and give method-level `[HarmonyPatch]` attributes precedence over class defaults on mixed-scope classes, treat `[HarmonyTargetMethods]` / `TargetMethods()` as dynamic multi-target units (`UNRESOLVED_DYNAMIC_TARGET` plus `SPTIL004`/`SPTIL005` on IL2CPP assemblies without misparsing partial class `[HarmonyPatch]` specs), and report `SPTIL004` on `[HarmonyILManipulator]` and convention `ILManipulator` methods.
 - Guard optional `MethodAddressToToken.db` and `GameAssembly.dll` `.pdata` loads in `InteropUniverse.Open` so corrupt, unreadable, or unsupported-version files degrade `ScanCapabilities` (`MethodAddressDbLoaded` / `PdataLoaded`) cleanly instead of aborting CLI commands with exit code `2`.

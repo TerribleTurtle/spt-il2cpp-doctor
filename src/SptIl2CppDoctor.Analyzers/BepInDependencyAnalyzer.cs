@@ -124,7 +124,21 @@ public sealed class BepInDependencyAnalyzer : DiagnosticAnalyzer
 
     private static bool TryBuildSuggestedThreePartRange(string trimmed, out string suggestion)
     {
+        if (TryBuildSuggestedThreePartRange(trimmed, out var normalizedCore, out var suffix))
+        {
+            suggestion = ">=" + normalizedCore + suffix;
+            return true;
+        }
+
         suggestion = ">=1.0.0";
+        return false;
+    }
+
+    internal static bool TryBuildSuggestedThreePartRange(string trimmed, out string normalizedCore, out string suffix)
+    {
+        normalizedCore = "1.0.0";
+        suffix = string.Empty;
+
         var candidate = trimmed;
         var opLen = candidate.Length > 0 ? MatchComparatorOperatorLength(candidate, 0) : 0;
         if (opLen > 0)
@@ -139,7 +153,7 @@ public sealed class BepInDependencyAnalyzer : DiagnosticAnalyzer
 
         var suffixIdx = candidate.IndexOfAny(PreReleaseOrBuildSeparators);
         var core = suffixIdx >= 0 ? candidate.Substring(0, suffixIdx) : candidate;
-        var suffix = suffixIdx >= 0 ? candidate.Substring(suffixIdx) : string.Empty;
+        suffix = suffixIdx >= 0 ? candidate.Substring(suffixIdx) : string.Empty;
         var segments = core.Split('.');
         if (segments.Length == 0 || segments.Length > 4)
         {
@@ -154,7 +168,7 @@ public sealed class BepInDependencyAnalyzer : DiagnosticAnalyzer
             }
         }
 
-        var normalizedCore = segments.Length switch
+        normalizedCore = segments.Length switch
         {
             1 => $"{segments[0]}.0.0",
             2 => $"{segments[0]}.{segments[1]}.0",
@@ -162,11 +176,10 @@ public sealed class BepInDependencyAnalyzer : DiagnosticAnalyzer
             _ => core,
         };
 
-        suggestion = ">=" + normalizedCore + suffix;
         return true;
     }
 
-    private static bool TryMapLegacySptGuid(string? guid, out string replacementGuid)
+    internal static bool TryMapLegacySptGuid(string? guid, out string replacementGuid)
     {
         replacementGuid = string.Empty;
         if (string.IsNullOrWhiteSpace(guid))
@@ -200,7 +213,7 @@ public sealed class BepInDependencyAnalyzer : DiagnosticAnalyzer
         return false;
     }
 
-    private static bool IsValidExplicitSemVerRange(string? rawRange)
+    internal static bool IsValidExplicitSemVerRange(string? rawRange)
     {
         if (string.IsNullOrWhiteSpace(rawRange))
         {
