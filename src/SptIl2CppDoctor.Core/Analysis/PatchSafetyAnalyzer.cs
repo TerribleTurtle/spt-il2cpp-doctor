@@ -70,7 +70,8 @@ public static class PatchSafetyAnalyzer
             ScannedAssemblies: assemblyPaths,
             Capabilities: universe.Capabilities,
             PatchResolution: summary,
-            Diagnostics: diagnostics);
+            Diagnostics: diagnostics,
+            UpstreamBaseline: universe.UpstreamBaseline);
     }
 
     internal static DoctorReport Analyze(IReadOnlyList<string> assemblyPaths, InteropUniverse universe)
@@ -86,7 +87,8 @@ public static class PatchSafetyAnalyzer
             ScannedAssemblies: assemblyPaths,
             Capabilities: universe.Capabilities,
             PatchResolution: summary,
-            Diagnostics: diagnostics);
+            Diagnostics: diagnostics,
+            UpstreamBaseline: universe.UpstreamBaseline);
     }
 
     private static PatchResolutionSummary AnalyzeCore(

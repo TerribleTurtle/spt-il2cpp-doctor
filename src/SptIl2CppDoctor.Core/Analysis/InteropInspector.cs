@@ -89,7 +89,8 @@ public static class InteropInspector
                 Capabilities: universe.Capabilities,
                 Type: null,
                 Methods: [],
-                Notes: $"Invalid query '{typeOrMemberQuery}'; expected a type or member name such as 'EFT.Player' or 'EFT.AbstractGame.get_InRaid'.");
+                Notes: $"Invalid query '{typeOrMemberQuery}'; expected a type or member name such as 'EFT.Player' or 'EFT.AbstractGame.get_InRaid'.",
+                UpstreamBaseline: universe.UpstreamBaseline);
         }
 
         // 1. Check if query specifies a parameter list "(...)" at the end (e.g. pasted PassSptInlineMarks caller string)
@@ -118,7 +119,8 @@ public static class InteropInspector
                     Capabilities: universe.Capabilities,
                     Type: typeInfo,
                     Methods: [],
-                    Notes: $"Type '{paramDeclType.FullName}' was found in '{paramDefAsm.ShortAssemblyName}', but no overload of '{paramMemberName}({rawParamSlice})' matched.");
+                    Notes: $"Type '{paramDeclType.FullName}' was found in '{paramDefAsm.ShortAssemblyName}', but no overload of '{paramMemberName}({rawParamSlice})' matched.",
+                    UpstreamBaseline: universe.UpstreamBaseline);
             }
 
             var inspectedOverloads = filtered
@@ -131,7 +133,8 @@ public static class InteropInspector
                 TargetKind: InspectTargetKind.Member,
                 Capabilities: universe.Capabilities,
                 Type: typeInfo,
-                Methods: inspectedOverloads);
+                Methods: inspectedOverloads,
+                UpstreamBaseline: universe.UpstreamBaseline);
         }
 
         // 2. Check if query resolves directly to an entire type
@@ -150,7 +153,8 @@ public static class InteropInspector
                 TargetKind: InspectTargetKind.Type,
                 Capabilities: universe.Capabilities,
                 Type: wholeTypeInfo,
-                Methods: methods);
+                Methods: methods,
+                UpstreamBaseline: universe.UpstreamBaseline);
         }
 
         // 3. Split TypeFullName + MemberName via longest-prefix type resolution
@@ -176,7 +180,8 @@ public static class InteropInspector
                 Capabilities: universe.Capabilities,
                 Type: declTypeInfo,
                 Methods: [],
-                Notes: fieldNote);
+                Notes: fieldNote,
+                UpstreamBaseline: universe.UpstreamBaseline);
         }
 
         var inspectedMethods = matchedMethods
@@ -189,7 +194,8 @@ public static class InteropInspector
             TargetKind: InspectTargetKind.Member,
             Capabilities: universe.Capabilities,
             Type: declTypeInfo,
-            Methods: inspectedMethods);
+            Methods: inspectedMethods,
+            UpstreamBaseline: universe.UpstreamBaseline);
     }
 
     private static InspectReport BuildNotFoundReport(
@@ -221,7 +227,8 @@ public static class InteropInspector
             Capabilities: universe.Capabilities,
             Type: null,
             Methods: [],
-            Notes: note);
+            Notes: note,
+            UpstreamBaseline: universe.UpstreamBaseline);
     }
 
     private static InspectedTypeInfo BuildInspectedTypeInfo(

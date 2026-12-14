@@ -29,6 +29,12 @@ param(
     [string]$BaselinePath = (Join-Path $PSScriptRoot "upstream-baseline.json"),
 
     [Parameter()]
+    [string]$OutputJsonPath,
+
+    [Parameter()]
+    [string]$OutputMarkdownPath,
+
+    [Parameter()]
     [int]$TimeoutSec = 20
 )
 
@@ -609,10 +615,153 @@ function Format-DriftTable {
     return $sb.ToString().TrimEnd()
 }
 
+function Get-NuGetDriftCategory {
+    param([Parameter(Mandatory)][string]$PackageId)
+
+    switch -Exact ($PackageId) {
+        "Il2CppInterop.Runtime" { return "RuleSurface" }
+        "EscapeFromTushonka.GameLibs" { return "RuleSurface" }
+        "UnityEngine.Modules.IL2CPP" { return "RuleSurface" }
+        default { return "EcosystemChatter" }
+    }
+}
+
+function ConvertTo-MarkdownTableCell {
+    param([string]$Text)
+
+    if ([string]::IsNullOrEmpty($Text)) {
+        return ""
+    }
+
+    $cleaned = ($Text -replace "`r?`n", " ").Trim()
+    $cleaned = $cleaned.Replace("|", "\|")
+    $cleaned = $cleaned.Replace("<", "&lt;").Replace(">", "&gt;")
+    return $cleaned
+}
+
+function Format-MarkdownRowsTable {
+    param([object[]]$Rows)
+
+    $lines = [System.Collections.Generic.List[string]]::new()
+    $lines.Add("| Signal | Status | Expected | Observed | Action |")
+    $lines.Add("| :--- | :--- | :--- | :--- | :--- |")
+    foreach ($r in @($Rows)) {
+        if ($null -eq $r) { continue }
+        $sig = ConvertTo-MarkdownTableCell -Text ([string]$r.Signal)
+        $status = ConvertTo-MarkdownTableCell -Text ([string]$r.Status)
+        $exp = ConvertTo-MarkdownTableCell -Text ([string]$r.Expected)
+        $obs = ConvertTo-MarkdownTableCell -Text ([string]$r.Observed)
+        $act = ConvertTo-MarkdownTableCell -Text ([string]$r.Action)
+        $lines.Add("| ``$sig`` | ``$status`` | $exp | $obs | $act |")
+    }
+    return ($lines -join "`n")
+}
+
+function Sort-RowsDriftedFirst {
+    param([object[]]$Rows)
+
+    $drifted = [System.Collections.Generic.List[object]]::new()
+    $other = [System.Collections.Generic.List[object]]::new()
+    foreach ($r in @($Rows)) {
+        if ($null -eq $r) { continue }
+        if ($r.Status -eq "DRIFT_DETECTED") {
+            $drifted.Add($r)
+        }
+        else {
+            $other.Add($r)
+        }
+    }
+    $combined = [System.Collections.Generic.List[object]]::new()
+    foreach ($r in $drifted) { $combined.Add($r) }
+    foreach ($r in $other) { $combined.Add($r) }
+    return ,$combined.ToArray()
+}
+
+function Convert-RowToJsonObject {
+    param([Parameter(Mandatory)][object]$Row)
+
+    return [ordered]@{
+        scope    = [string]$Row.Scope
+        category = [string]$Row.Category
+        signal   = [string]$Row.Signal
+        status   = [string]$Row.Status
+        expected = [string]$Row.Expected
+        observed = [string]$Row.Observed
+        action   = [string]$Row.Action
+    }
+}
+
+function Format-DriftMarkdown {
+    param(
+        [Parameter(Mandatory)][string]$OverallStatus,
+        [Parameter(Mandatory)][string]$BaselineCapturedAtUtc,
+        [Parameter(Mandatory)][string]$GeneratedAtUtc,
+        [object[]]$RuleSurfaceRows,
+        [object[]]$EcosystemRows,
+        [object[]]$LocalCheckedRows,
+        [int]$RuleSurfaceDrifted,
+        [int]$EcosystemDrifted,
+        [int]$LocalDrifted,
+        [int]$SkippedCount
+    )
+
+    $lines = [System.Collections.Generic.List[string]]::new()
+    $lines.Add("## SPT 5.0 Upstream Drift Report")
+    $lines.Add("")
+    $lines.Add("- **Status:** ``$OverallStatus``")
+    $lines.Add("- **Baseline captured:** ``$BaselineCapturedAtUtc`` | **Checked:** ``$GeneratedAtUtc``")
+    $lines.Add("- **Rule surface:** $RuleSurfaceDrifted drifted / $($RuleSurfaceRows.Count) checked | **Ecosystem chatter:** $EcosystemDrifted drifted / $($EcosystemRows.Count) checked | **Local:** $LocalDrifted drifted / $($LocalCheckedRows.Count) checked ($SkippedCount skipped)")
+    $lines.Add("")
+    $lines.Add("### Rule-Surface Signals")
+    $lines.Add("")
+    $lines.Add((Format-MarkdownRowsTable -Rows (Sort-RowsDriftedFirst -Rows $RuleSurfaceRows)))
+    $lines.Add("")
+    $lines.Add("### Ecosystem Chatter")
+    $lines.Add("")
+    $lines.Add("<details>")
+    $lines.Add("<summary>Ecosystem chatter ($EcosystemDrifted drifted / $($EcosystemRows.Count) checked)</summary>")
+    $lines.Add("")
+    $lines.Add((Format-MarkdownRowsTable -Rows (Sort-RowsDriftedFirst -Rows $EcosystemRows)))
+    $lines.Add("")
+    $lines.Add("</details>")
+
+    if ($LocalCheckedRows.Count -gt 0) {
+        $lines.Add("")
+        $lines.Add("### Local Environment Parity")
+        $lines.Add("")
+        $lines.Add("<details>")
+        $lines.Add("<summary>Local checks ($LocalDrifted drifted / $($LocalCheckedRows.Count) checked)</summary>")
+        $lines.Add("")
+        $lines.Add((Format-MarkdownRowsTable -Rows (Sort-RowsDriftedFirst -Rows $LocalCheckedRows)))
+        $lines.Add("")
+        $lines.Add("</details>")
+    }
+
+    return ($lines -join "`n") + "`n"
+}
+
+function Write-Utf8NoBomFile {
+    param(
+        [Parameter(Mandatory)][string]$Path,
+        [Parameter(Mandatory)][string]$Content
+    )
+
+    $resolved = Resolve-FullPathFromPwd -RawPath $Path
+    $parent = [System.IO.Path]::GetDirectoryName($resolved)
+    if (-not [string]::IsNullOrWhiteSpace($parent) -and -not (Test-Path -LiteralPath $parent -PathType Container)) {
+        [void][System.IO.Directory]::CreateDirectory($parent)
+    }
+
+    $utf8NoBom = [System.Text.UTF8Encoding]::new($false)
+    [System.IO.File]::WriteAllText($resolved, $Content, $utf8NoBom)
+}
+
 function Add-CheckRow {
     param(
         [System.Collections.Generic.List[object]]$Rows,
         [string]$Scope,
+        [ValidateSet("RuleSurface", "EcosystemChatter", "Local")]
+        [string]$Category,
         [string]$Signal,
         [string]$Expected,
         [string]$Observed,
@@ -622,6 +771,7 @@ function Add-CheckRow {
 
     $Rows.Add([pscustomobject]@{
         Scope    = $Scope
+        Category = $Category
         Signal   = $Signal
         Expected = $Expected
         Observed = $Observed
@@ -858,6 +1008,7 @@ try {
         $isMatch = ($expectedVer -eq $observedVer)
         Add-CheckRow -Rows $rows `
             -Scope "Upstream" `
+            -Category (Get-NuGetDriftCategory -PackageId $pkgId) `
             -Signal "NuGet:$pkgId" `
             -Expected $expectedVer `
             -Observed $observedVer `
@@ -875,6 +1026,7 @@ try {
         $obsLabel = "$(Format-ShortSha $liveR.HeadSha) ($(Format-Truncated -Text $liveR.CommitSubject -MaxLength 36))"
         Add-CheckRow -Rows $rows `
             -Scope "Upstream" `
+            -Category "EcosystemChatter" `
             -Signal "GitHub:$repoName@$branch" `
             -Expected (Format-ShortSha $expectedSha) `
             -Observed $obsLabel `
@@ -887,6 +1039,7 @@ try {
     $sptAddMatch = ($baseSptAddSha -eq $liveSptAddSha)
     Add-CheckRow -Rows $rows `
         -Scope "Upstream" `
+        -Category "RuleSurface" `
         -Signal "Il2CppInterop:SPT-Additions.md" `
         -Expected (Format-ShortSha $baseSptAddSha) `
         -Observed (Format-ShortSha $liveSptAddSha) `
@@ -923,6 +1076,7 @@ try {
 
     Add-CheckRow -Rows $rows `
         -Scope "Upstream" `
+        -Category "RuleSurface" `
         -Signal "Il2CppInterop:Generator/Passes" `
         -Expected "$($surfacesCfg.passesCount) files ($(Format-ShortSha $basePassesAgg))" `
         -Observed $passObs `
@@ -933,6 +1087,7 @@ try {
     if ($null -eq $resolvedSpt5Dir) {
         Add-CheckRow -Rows $rows `
             -Scope "Local" `
+            -Category "Local" `
             -Signal "Local:SPT5_DIR binaries" `
             -Expected "Live upstream" `
             -Observed "<unset>" `
@@ -969,6 +1124,7 @@ try {
             if ($null -eq $binInfo) {
                 Add-CheckRow -Rows $rows `
                     -Scope "Local" `
+                    -Category "Local" `
                     -Signal "Local:$pkgId" `
                     -Expected $liveVer `
                     -Observed "missing ($relPath)" `
@@ -1018,6 +1174,7 @@ try {
 
             Add-CheckRow -Rows $rows `
                 -Scope "Local" `
+                -Category "Local" `
                 -Signal "Local:$pkgId" `
                 -Expected $expectedLabel `
                 -Observed $observedLabel `
@@ -1030,6 +1187,7 @@ try {
     if ($null -eq $resolvedIl2CppDir) {
         Add-CheckRow -Rows $rows `
             -Scope "Local" `
+            -Category "Local" `
             -Signal "Local:Il2CppInterop clone" `
             -Expected (Format-ShortSha $surfaceHeadSha) `
             -Observed "<unset>" `
@@ -1043,6 +1201,7 @@ try {
         $obsClone = "$(Format-ShortSha $cloneState.HeadSha) ($($cloneState.Branch)$dirtyTag)"
         Add-CheckRow -Rows $rows `
             -Scope "Local" `
+            -Category "Local" `
             -Signal "Local:Il2CppInterop clone" `
             -Expected (Format-ShortSha $surfaceHeadSha) `
             -Observed $obsClone `
@@ -1058,6 +1217,7 @@ try {
         if ($null -eq $resolvedCorpusDir) {
             Add-CheckRow -Rows $rows `
                 -Scope "Local" `
+                -Category "Local" `
                 -Signal "Corpus:$entryId" `
                 -Expected (Format-ShortSha $liveModHead) `
                 -Observed "<unset>" `
@@ -1069,6 +1229,7 @@ try {
             if (-not (Test-Path -LiteralPath (Join-Path $corpusRepoPath ".git"))) {
                 Add-CheckRow -Rows $rows `
                     -Scope "Local" `
+                    -Category "Local" `
                     -Signal "Corpus:$entryId" `
                     -Expected (Format-ShortSha $liveModHead) `
                     -Observed "not cloned" `
@@ -1080,6 +1241,7 @@ try {
                 $corpusMatch = ($corpusState.HeadSha -eq $liveModHead)
                 Add-CheckRow -Rows $rows `
                     -Scope "Local" `
+                    -Category "Local" `
                     -Signal "Corpus:$entryId" `
                     -Expected (Format-ShortSha $liveModHead) `
                     -Observed (Format-ShortSha $corpusState.HeadSha) `
@@ -1143,6 +1305,82 @@ try {
     }
 
     $failedCount = if ($gateFailed) { 1 } else { 0 }
+
+    $ruleSurfaceRows = @($rows | Where-Object { $_.Category -eq "RuleSurface" })
+    $ecosystemRows = @($rows | Where-Object { $_.Category -eq "EcosystemChatter" })
+    $localRows = @($rows | Where-Object { $_.Category -eq "Local" })
+    $localCheckedRows = @($localRows | Where-Object { $_.Status -ne "SKIPPED" })
+
+    $ruleSurfaceDriftedCount = @($ruleSurfaceRows | Where-Object { $_.Status -eq "DRIFT_DETECTED" }).Count
+    $ecosystemDriftedCount = @($ecosystemRows | Where-Object { $_.Status -eq "DRIFT_DETECTED" }).Count
+    $localDriftedCount = @($localCheckedRows | Where-Object { $_.Status -eq "DRIFT_DETECTED" }).Count
+
+    if (-not [string]::IsNullOrWhiteSpace($OutputJsonPath) -or -not [string]::IsNullOrWhiteSpace($OutputMarkdownPath)) {
+        $generatedAtUtc = [DateTimeOffset]::UtcNow.ToString("yyyy-MM-ddTHH:mm:ssZ")
+        $baselineCapturedUtc = Format-IsoUtc $baseline.capturedAtUtc
+
+        if (-not [string]::IsNullOrWhiteSpace($OutputJsonPath)) {
+            $allJsonRows = [System.Collections.Generic.List[object]]::new()
+            foreach ($r in $rows) { $allJsonRows.Add((Convert-RowToJsonObject -Row $r)) }
+
+            $ruleJsonRows = [System.Collections.Generic.List[object]]::new()
+            foreach ($r in $ruleSurfaceRows) { $ruleJsonRows.Add((Convert-RowToJsonObject -Row $r)) }
+
+            $ecoJsonRows = [System.Collections.Generic.List[object]]::new()
+            foreach ($r in $ecosystemRows) { $ecoJsonRows.Add((Convert-RowToJsonObject -Row $r)) }
+
+            $localJsonRows = [System.Collections.Generic.List[object]]::new()
+            foreach ($r in $localRows) { $localJsonRows.Add((Convert-RowToJsonObject -Row $r)) }
+
+            $jsonPayload = [ordered]@{
+                schemaVersion         = 1
+                generatedAtUtc        = $generatedAtUtc
+                baselineCapturedAtUtc = $baselineCapturedUtc
+                status                = $overallStatus
+                hasDrift              = ($driftedRows.Count -gt 0)
+                hasRuleSurfaceDrift   = ($ruleSurfaceDriftedCount -gt 0)
+                hasEcosystemDrift     = ($ecosystemDriftedCount -gt 0)
+                ruleSurfaceDrifted    = $ruleSurfaceDriftedCount
+                ecosystemDrifted      = $ecosystemDriftedCount
+                localDrifted          = $localDriftedCount
+                counts                = [ordered]@{
+                    processed          = $checkedRows.Count
+                    drifted            = $driftedRows.Count
+                    skipped            = $skippedRows.Count
+                    failed             = $failedCount
+                    ruleSurfaceChecked = $ruleSurfaceRows.Count
+                    ruleSurfaceDrifted = $ruleSurfaceDriftedCount
+                    ecosystemChecked   = $ecosystemRows.Count
+                    ecosystemDrifted   = $ecosystemDriftedCount
+                    localChecked       = $localCheckedRows.Count
+                    localDrifted       = $localDriftedCount
+                }
+                rows                  = $allJsonRows
+                ruleSurfaceRows       = $ruleJsonRows
+                ecosystemChatterRows  = $ecoJsonRows
+                localRows             = $localJsonRows
+            }
+
+            $jsonText = ($jsonPayload | ConvertTo-Json -Depth 6) + "`n"
+            Write-Utf8NoBomFile -Path $OutputJsonPath -Content $jsonText
+        }
+
+        if (-not [string]::IsNullOrWhiteSpace($OutputMarkdownPath)) {
+            $mdText = Format-DriftMarkdown `
+                -OverallStatus $overallStatus `
+                -BaselineCapturedAtUtc $baselineCapturedUtc `
+                -GeneratedAtUtc $generatedAtUtc `
+                -RuleSurfaceRows $ruleSurfaceRows `
+                -EcosystemRows $ecosystemRows `
+                -LocalCheckedRows $localCheckedRows `
+                -RuleSurfaceDrifted $ruleSurfaceDriftedCount `
+                -EcosystemDrifted $ecosystemDriftedCount `
+                -LocalDrifted $localDriftedCount `
+                -SkippedCount $skippedRows.Count
+            Write-Utf8NoBomFile -Path $OutputMarkdownPath -Content $mdText
+        }
+    }
+
     Write-Host ("Upstream drift summary: status={0}, processed={1}, drifted={2}, skipped={3}, failed={4}" -f `
         $overallStatus, $checkedRows.Count, $driftedRows.Count, $skippedRows.Count, $failedCount)
 

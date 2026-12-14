@@ -93,6 +93,46 @@ public static class ReportFormatter
         return BuildInteropCheckScopeSummary(report.Capabilities);
     }
 
+    internal static string? BuildUpstreamBaselineNotice(UpstreamBaselineDrift? drift)
+    {
+        if (drift is not { HasDrift: true })
+        {
+            return null;
+        }
+
+        var hasOlder = false;
+        var hasNewer = false;
+        var parts = new List<string>(drift.DriftedComponents.Count);
+
+        foreach (var c in drift.DriftedComponents)
+        {
+            if (c.Relation == UpstreamVersionRelation.OlderThanBaseline)
+            {
+                hasOlder = true;
+                parts.Add($"{c.PackageId} {c.LocalVersion} < {c.BaselineVersion}");
+            }
+            else if (c.Relation == UpstreamVersionRelation.NewerThanBaseline)
+            {
+                hasNewer = true;
+                parts.Add($"{c.PackageId} {c.LocalVersion} > {c.BaselineVersion}");
+            }
+        }
+
+        if (parts.Count == 0)
+        {
+            return null;
+        }
+
+        var guidance = (hasOlder, hasNewer) switch
+        {
+            (true, false) => "local SPT 5.0 is older than doctor baseline; results still apply, but runtime behavior may differ — update SPT 5.0 when ready",
+            (false, true) => "local SPT 5.0 is newer than doctor baseline; results still apply, but rule coverage may lag — check for a newer spt-il2cpp-doctor release",
+            _ => "local SPT 5.0 differs from doctor baseline; results still apply, but rule assumptions may differ — check SPT 5.0 and spt-il2cpp-doctor updates",
+        };
+
+        return $"{string.Join(", ", parts)} ({guidance}).";
+    }
+
     internal static (string Summary, bool IsDegraded) BuildCheckScopeSummary(DoctorReport report)
     {
         ArgumentNullException.ThrowIfNull(report);

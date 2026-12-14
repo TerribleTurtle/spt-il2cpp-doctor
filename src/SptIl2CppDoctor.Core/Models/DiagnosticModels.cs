@@ -1,6 +1,7 @@
 using System.Globalization;
 using System.Reflection;
 using System.Runtime.CompilerServices;
+using System.Text.Json.Serialization;
 
 [assembly: InternalsVisibleTo("SptIl2CppDoctor.Core.Tests")]
 
@@ -139,6 +140,28 @@ public sealed record ScanCapabilities(
     bool MethodAddressDbLoaded,
     bool PdataLoaded);
 
+public enum UpstreamVersionRelation
+{
+    Match = 0,
+    OlderThanBaseline = 1,
+    NewerThanBaseline = 2,
+}
+
+public sealed record UpstreamBaselineComponentDrift(
+    string PackageId,
+    string LocalRelativePath,
+    string BaselineVersion,
+    string LocalVersion,
+    UpstreamVersionRelation Relation);
+
+public sealed record UpstreamBaselineDrift(
+    IReadOnlyList<UpstreamBaselineComponentDrift> DriftedComponents)
+{
+    public static UpstreamBaselineDrift Empty { get; } = new([]);
+
+    public bool HasDrift => DriftedComponents.Count > 0;
+}
+
 public sealed record PatchResolutionSummary(
     int TotalPatches,
     int ResolvedPatches,
@@ -165,7 +188,8 @@ public sealed class DoctorReport
         PatchResolutionSummary? PatchResolution,
         IReadOnlyList<DoctorDiagnostic> Diagnostics,
         int SchemaVersion = SchemaConstants.CurrentSchemaVersion,
-        string? ToolVersion = null)
+        string? ToolVersion = null,
+        UpstreamBaselineDrift? UpstreamBaseline = null)
     {
         ArgumentNullException.ThrowIfNull(Command);
         ArgumentNullException.ThrowIfNull(ScannedAssemblies);
@@ -179,6 +203,7 @@ public sealed class DoctorReport
         this.Diagnostics = Diagnostics;
         this.SchemaVersion = SchemaVersion;
         this.ToolVersion = string.IsNullOrWhiteSpace(ToolVersion) ? CurrentToolVersion : ToolVersion;
+        this.UpstreamBaseline = UpstreamBaseline;
         TotalDiagnostics = Diagnostics.Count;
         OmittedDiagnostics = 0;
         _matchedRuleIds = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
@@ -230,7 +255,8 @@ public sealed class DoctorReport
         int confirmedTrapCount,
         int manualCheckCount,
         int apiDiffHandoffCount,
-        HashSet<string> matchedRuleIds)
+        HashSet<string> matchedRuleIds,
+        UpstreamBaselineDrift? upstreamBaseline)
     {
         Command = command;
         ScannedAssemblies = scannedAssemblies;
@@ -248,6 +274,7 @@ public sealed class DoctorReport
         ManualCheckCount = manualCheckCount;
         ApiDiffHandoffCount = apiDiffHandoffCount;
         _matchedRuleIds = matchedRuleIds;
+        UpstreamBaseline = upstreamBaseline;
     }
 
     public int SchemaVersion { get; }
@@ -257,6 +284,8 @@ public sealed class DoctorReport
     public ScanCapabilities Capabilities { get; }
     public PatchResolutionSummary? PatchResolution { get; }
     public IReadOnlyList<DoctorDiagnostic> Diagnostics { get; }
+    [JsonIgnore]
+    public UpstreamBaselineDrift? UpstreamBaseline { get; }
 
     public int TotalDiagnostics { get; }
     public int ReturnedDiagnostics => Diagnostics.Count;
@@ -419,7 +448,8 @@ public sealed class DoctorReport
             confirmedTrapCount: confirmedTrapCount,
             manualCheckCount: manualCheckCount,
             apiDiffHandoffCount: apiDiffHandoffCount,
-            matchedRuleIds: matchedRuleIds);
+            matchedRuleIds: matchedRuleIds,
+            upstreamBaseline: UpstreamBaseline);
     }
 
     internal static string ResolveCurrentToolVersion(

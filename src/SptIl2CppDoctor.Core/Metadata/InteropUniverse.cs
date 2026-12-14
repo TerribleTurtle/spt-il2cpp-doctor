@@ -32,10 +32,12 @@ public sealed class InteropUniverse : IDisposable
     private InteropUniverse(
         MethodAddressDb? methodAddressDb,
         PdataIndex pdataIndex,
-        List<RegisteredAssemblyPath> priorityPaths)
+        List<RegisteredAssemblyPath> priorityPaths,
+        UpstreamBaselineDrift? upstreamBaseline)
     {
         MethodAddressDb = methodAddressDb;
         PdataIndex = pdataIndex;
+        UpstreamBaseline = upstreamBaseline;
 
         foreach (var item in priorityPaths.OrderBy(p => p.Tier).ThenBy(p => p.ShortName, StringComparer.OrdinalIgnoreCase))
         {
@@ -64,6 +66,7 @@ public sealed class InteropUniverse : IDisposable
     public MethodAddressDb? MethodAddressDb { get; }
     public PdataIndex PdataIndex { get; }
     public ScanCapabilities Capabilities { get; }
+    public UpstreamBaselineDrift? UpstreamBaseline { get; }
 
     public static InteropUniverse Open(
         string? spt5Dir,
@@ -73,6 +76,7 @@ public sealed class InteropUniverse : IDisposable
         var discovered = new List<RegisteredAssemblyPath>();
         MethodAddressDb? methodDb = null;
         var pdata = PdataIndex.Empty;
+        UpstreamBaselineDrift? upstreamBaseline = null;
 
         if (additionalDirectories is not null)
         {
@@ -91,6 +95,8 @@ public sealed class InteropUniverse : IDisposable
             {
                 throw new DirectoryNotFoundException($"SPT 5.0 directory does not exist: '{spt5Dir}'.");
             }
+
+            upstreamBaseline = UpstreamBaselineChecker.CheckDirectory(spt5Dir);
 
             var pluginsDir = Path.Combine(spt5Dir, "BepInEx", "plugins");
             var coreDir = Path.Combine(spt5Dir, "BepInEx", "core");
@@ -150,7 +156,7 @@ public sealed class InteropUniverse : IDisposable
             }
         }
 
-        return new InteropUniverse(methodDb, pdata, discovered);
+        return new InteropUniverse(methodDb, pdata, discovered, upstreamBaseline);
     }
 
     public static InteropUniverse OpenSpt4(
@@ -203,7 +209,7 @@ public sealed class InteropUniverse : IDisposable
             CollectDlls(spt4Dir, SearchOption.TopDirectoryOnly, AssemblyOriginTier.Interop, discovered);
         }
 
-        return new InteropUniverse(methodAddressDb: null, PdataIndex.Empty, discovered);
+        return new InteropUniverse(methodAddressDb: null, PdataIndex.Empty, discovered, upstreamBaseline: null);
     }
 
     public bool HasRegisteredAssembly(string shortAssemblyName) =>

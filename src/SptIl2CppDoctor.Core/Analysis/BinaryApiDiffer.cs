@@ -75,7 +75,8 @@ public static class BinaryApiDiffer
             ScannedAssemblies: assemblyPaths,
             Capabilities: universe.Capabilities,
             PatchResolution: null,
-            Diagnostics: diagnostics);
+            Diagnostics: diagnostics,
+            UpstreamBaseline: universe.UpstreamBaseline);
     }
 
     internal static DoctorReport Analyze(IReadOnlyList<string> assemblyPaths, InteropUniverse universe)
@@ -95,7 +96,8 @@ public static class BinaryApiDiffer
             ScannedAssemblies: assemblyPaths,
             Capabilities: universe.Capabilities,
             PatchResolution: null,
-            Diagnostics: diagnostics);
+            Diagnostics: diagnostics,
+            UpstreamBaseline: universe.UpstreamBaseline);
     }
 
     private static void AnalyzeSingleAssembly(

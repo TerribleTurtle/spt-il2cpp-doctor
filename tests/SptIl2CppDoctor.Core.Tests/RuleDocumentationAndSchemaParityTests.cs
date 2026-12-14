@@ -3,6 +3,7 @@ using System.Reflection;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
+using System.Xml.Linq;
 using Microsoft.CodeAnalysis.Diagnostics;
 using SptIl2CppDoctor.Analyzers;
 using SptIl2CppDoctor.Core.Analysis;
@@ -244,6 +245,64 @@ public sealed class RuleDocumentationAndSchemaParityTests
 
         var doneWhenCount = lines.Count(static l => l.Contains("**Done when:**", StringComparison.Ordinal));
         Assert.True(doneWhenCount >= 4, $"Expected at least 4 binary 'Done when:' gates in SKILL.md, found {doneWhenCount}.");
+    }
+
+    [Fact]
+    public void Readme_VerifiedBaselineAndInstallSnippets_MatchUpstreamBaselineJsonAndDirectoryBuildProps()
+    {
+        var repoRoot = FindRepositoryRoot();
+
+        var propsPath = Path.Combine(repoRoot, "Directory.Build.props");
+        Assert.True(File.Exists(propsPath), $"Missing {propsPath}.");
+        var propsDoc = XDocument.Load(propsPath);
+        var expectedVersion = propsDoc.Descendants().FirstOrDefault(static e => e.Name.LocalName == "Version")?.Value;
+        Assert.False(string.IsNullOrWhiteSpace(expectedVersion));
+
+        var baselinePath = Path.Combine(repoRoot, "tools", "upstream-baseline.json");
+        Assert.True(File.Exists(baselinePath), $"Missing {baselinePath}.");
+        using var baselineDoc = JsonDocument.Parse(File.ReadAllText(baselinePath));
+        var packages = baselineDoc.RootElement.GetProperty("nuget").GetProperty("packages");
+
+        var expectedBaselineVersions = new Dictionary<string, string>(StringComparer.Ordinal);
+        foreach (var pkg in packages.EnumerateArray())
+        {
+            var id = pkg.GetProperty("id").GetString();
+            if (id is "Il2CppInterop.Runtime" or "BepInEx.Unity.IL2CPP" or "EscapeFromTushonka.GameLibs")
+            {
+                var ver = pkg.GetProperty("latestVersion").GetString();
+                Assert.False(string.IsNullOrWhiteSpace(ver), $"Missing latestVersion for {id}.");
+                expectedBaselineVersions[id] = ver!;
+            }
+        }
+
+        Assert.Equal(3, expectedBaselineVersions.Count);
+
+        var readmePath = Path.Combine(repoRoot, "README.md");
+        Assert.True(File.Exists(readmePath), $"Missing {readmePath}.");
+        var readmeText = File.ReadAllText(readmePath);
+        var readmeLines = readmeText.Split('\n').Select(static l => l.TrimEnd('\r')).ToArray();
+
+        var baselineLine = readmeLines.SingleOrDefault(static l =>
+            l.StartsWith("**Verified against SPT 5.0 baseline:**", StringComparison.Ordinal));
+        Assert.NotNull(baselineLine);
+        Assert.Contains($"`Il2CppInterop.Runtime` `{expectedBaselineVersions["Il2CppInterop.Runtime"]}`", baselineLine, StringComparison.Ordinal);
+        Assert.Contains($"`BepInEx.Unity.IL2CPP` `{expectedBaselineVersions["BepInEx.Unity.IL2CPP"]}`", baselineLine, StringComparison.Ordinal);
+        Assert.Contains($"`EscapeFromTushonka.GameLibs` `{expectedBaselineVersions["EscapeFromTushonka.GameLibs"]}`", baselineLine, StringComparison.Ordinal);
+
+        var installHeading = $"## Install & Clean Uninstall (`{expectedVersion}`)";
+        Assert.Contains(installHeading, readmeLines);
+        var expectedInstallAnchor = $"#{ComputeGitHubHeadingSlug($"Install & Clean Uninstall ({expectedVersion})")}";
+        Assert.Contains(expectedInstallAnchor, readmeText, StringComparison.Ordinal);
+
+        Assert.Contains($"dnx SptIl2CppDoctor.Cli@{expectedVersion} -- scan ./MyMod.sln --certainty ConfirmedTrap", readmeText, StringComparison.Ordinal);
+        Assert.Contains($"dnx SptIl2CppDoctor.Cli@{expectedVersion} -- scan ./MyMod.sln --spt5-dir", readmeText, StringComparison.Ordinal);
+        Assert.Contains($"dotnet tool install --global SptIl2CppDoctor.Cli --version {expectedVersion}", readmeText, StringComparison.Ordinal);
+        Assert.Contains("dotnet tool update --global SptIl2CppDoctor.Cli --prerelease", readmeText, StringComparison.Ordinal);
+        Assert.Contains("dotnet tool uninstall --global SptIl2CppDoctor.Cli", readmeText, StringComparison.Ordinal);
+        Assert.Contains($"""<PackageReference Include="SptIl2CppDoctor.Analyzers" Version="{expectedVersion}" PrivateAssets="all" />""", readmeText, StringComparison.Ordinal);
+        Assert.Contains($"spt-il2cpp-doctor-{expectedVersion}-win-x64.zip", readmeText, StringComparison.Ordinal);
+        Assert.Contains($"releases/tag/v{expectedVersion}", readmeText, StringComparison.Ordinal);
+        Assert.Contains("`BepInEx/plugins/` or `user/mods/`", readmeText, StringComparison.Ordinal);
     }
 
     [Fact]
