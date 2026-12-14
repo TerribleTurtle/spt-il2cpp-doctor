@@ -7,6 +7,7 @@
 
   <ItemGroup>
     <PackageReference Include="Microsoft.CodeAnalysis.CSharp" Version="4.12.0" />
+    <PackageReference Include="Microsoft.CodeAnalysis.CSharp.Workspaces" Version="4.12.0" />
     <PackageReference Include="Microsoft.NET.Test.Sdk" Version="17.12.0" />
     <PackageReference Include="xunit" Version="2.9.3" />
     <PackageReference Include="xunit.runner.visualstudio" Version="3.0.2">
@@ -17,5 +18,6 @@
 
   <ItemGroup>
     <ProjectReference Include="..\..\src\SptIl2CppDoctor.Analyzers\SptIl2CppDoctor.Analyzers.csproj" />
+    <ProjectReference Include="..\..\src\SptIl2CppDoctor.CodeFixes\SptIl2CppDoctor.CodeFixes.csproj" />
   </ItemGroup>
 </Project>

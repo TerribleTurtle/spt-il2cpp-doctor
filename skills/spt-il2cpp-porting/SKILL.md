@@ -3,7 +3,7 @@ name: spt-il2cpp-porting
 description: Use when porting, auditing, or fixing SPT client mods from SPT 4.1 Mono to SPT 5.0 .NET 10 IL2CPP with spt-il2cpp-doctor or SptIl2CppDoctor.Analyzers.
 ---
 
-<!-- last_verified: 2026-12-09 -->
+<!-- last_verified: 2026-12-14 -->
 
 # SPT 4.1 -> 5.0 IL2CPP Client Mod Porting Loop
 
@@ -14,7 +14,7 @@ Slice initial scans to `ConfirmedTrap` findings so `ApiDiffHandoff` rows do not 
 ```powershell
 spt-il2cpp-doctor scan ./MyMod.sln --certainty ConfirmedTrap --limit 15 --format json
 ```
-- Note `Warning`-level `ConfirmedTrap` rules (`SPTIL003`, `SPTIL008`, `SPTIL009`, `SPTIL011`, `SPTIL014`, `SPTIL015`, `SPTIL016`, `SHARED_NATIVE_BODY`, `NUGET_SOURCE_MAPPING`, `LEGACY_SPT_GUID`, `LEGACY_SPT_DATA_PATH`) are real porting traps—treat every `ConfirmedTrap` as mandatory, not just `Error` severities.
+- Note `Warning`-level `ConfirmedTrap` rules (`SPTIL003`, `SPTIL008`, `SPTIL009`, `SPTIL011`, `SPTIL014`, `SPTIL015`, `SPTIL016`, `SPTIL019`, `SHARED_NATIVE_BODY`, `NUGET_SOURCE_MAPPING`, `LEGACY_SPT_GUID`, `LEGACY_SPT_DATA_PATH`) are real porting traps—treat every `ConfirmedTrap` as mandatory, not just `Error` severities.
 - Inspect unfamiliar rule triggers and Before/After C# fixes on demand:
   ```powershell
   spt-il2cpp-doctor explain SPTIL008 --format json
@@ -23,7 +23,7 @@ spt-il2cpp-doctor scan ./MyMod.sln --certainty ConfirmedTrap --limit 15 --format
 
 ## 2. Migrate Project Manifests, NuGet Feeds, & `ApiDiffHandoff` Symbols
 1. Target `<TargetFramework>net10.0</TargetFramework>`, add `nuget.config` mapping `BepInEx.*`, `Il2CppInterop.*`, `UnityEngine.Modules.IL2CPP`, `EscapeFromTushonka.*`, and `SPTushonka.*` to `https://nuget.sp-tushonka.com/v3/index.json`, and reference `SPTushonka.Modules` (never server-only `SPTushonka.Reflection`) plus `SptIl2CppDoctor.Analyzers`.
-2. For numbered SPT 4.1 targets (`method_N`, `smethod_N`, `vmethod_N`), resolve SPT 5.0 counterparts via neighbor anchoring:
+2. For numbered SPT 4.1 targets (`method_N`, `smethod_N`, `vmethod_N`), pass `--spt4-dir` (or `$env:SPT4_DIR` alongside `--spt5-dir`) on `scan`/`check-patches`/`diff-api` for inline `RecommendedFix` candidates, or resolve directly via neighbor anchoring:
    ```powershell
    spt-il2cpp-doctor map-symbols EFT.LocalGame.smethod_8 --format json
    ```

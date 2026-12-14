@@ -1,0 +1,860 @@
+using Microsoft.CodeAnalysis;
+using Microsoft.CodeAnalysis.CodeFixes;
+using SptIl2CppDoctor.Analyzers.Tests.TestHelpers;
+using SptIl2CppDoctor.CodeFixes;
+using Xunit;
+
+namespace SptIl2CppDoctor.Analyzers.Tests;
+
+public sealed class CodeFixProviderTests
+{
+    private const string SharedCodeFixStubsSource = """
+        using System;
+        using System.Runtime.CompilerServices;
+        using Il2CppInterop.Runtime.InteropTypes;
+        using Il2CppInterop.Runtime.InteropTypes.Arrays;
+
+        namespace System.Runtime.CompilerServices
+        {
+            [AttributeUsage(AttributeTargets.Method | AttributeTargets.Constructor | AttributeTargets.Property, Inherited = false)]
+            internal sealed class OverloadResolutionPriorityAttribute : Attribute
+            {
+                public OverloadResolutionPriorityAttribute(int priority) => Priority = priority;
+                public int Priority { get; }
+            }
+        }
+
+        public class CompositeDisposable : Il2CppSystem.Object
+        {
+            private static readonly IntPtr NativeMethodInfoPtr_AddDisposable = new IntPtr(1);
+            public CompositeDisposable(IntPtr ptr) : base(ptr) { }
+            public CompositeDisposable() : base(IntPtr.Zero) { }
+
+            public void AddDisposable(Il2CppSystem.Action destroy) { _ = NativeMethodInfoPtr_AddDisposable; }
+            public T AddDisposable<T>(T disposable) => disposable;
+
+            [OverloadResolutionPriority(-1)]
+            public void AddDisposable(System.Action destroy) { }
+        }
+
+        namespace SPTushonka.Reflection.Il2Cpp
+        {
+            public static class MainThread
+            {
+                public static Il2CppThreadScope AttachToIl2Cpp() => default;
+
+                public readonly struct Il2CppThreadScope : IDisposable
+                {
+                    public void Dispose() { }
+                }
+            }
+        }
+
+        namespace EFT
+        {
+            public class Player : UnityEngine.MonoBehaviour
+            {
+                public Player(IntPtr ptr) : base(ptr) { }
+                public Player() : base(IntPtr.Zero) { }
+                public virtual void Proceed<T>(int slotIndex) { }
+                public virtual void OnInventoryOpened() { }
+            }
+
+            public class InventoryController : Il2CppSystem.Object
+            {
+                public InventoryController(IntPtr ptr) : base(ptr) { }
+                public virtual bool TryCheckBuffer(Il2CppStructArray<byte> data) => true;
+            }
+
+            public interface IGenericMagazineProcess : IIl2CppObjectBase
+            {
+                void ExecuteStep<T>(int step);
+            }
+        }
+
+        namespace EFT.UI
+        {
+            public class UIInputNode : UnityEngine.MonoBehaviour
+            {
+                private static readonly IntPtr NativeFieldInfoPtr_UI = new IntPtr(1);
+                public UIInputNode(IntPtr ptr) : base(ptr) { }
+                public CompositeDisposable UI => new CompositeDisposable(IntPtr.Zero);
+                public T AddDisposable<T>(T disposable) => disposable;
+                public void AddDisposable(Il2CppSystem.Action destroy) { }
+            }
+        }
+        """;
+
+    private static readonly Lazy<PortableExecutableReference> SharedStubsRef = new(() =>
+        AnalyzerTestHarness.CompileInteropStubReference("CodeFixStubs", SharedCodeFixStubsSource));
+
+    // =========================================================================
+    // SPTIL003 — BepInDependencyCodeFixProvider
+    // =========================================================================
+
+    [Fact]
+    public async Task Sptil003_SingleFix_RewritesLegacyGuidAndBareVersion_AndPreservesTrivia()
+    {
+        const string source = """
+            using BepInEx;
+            using BepInEx.Unity.IL2CPP;
+
+            namespace SampleMod;
+
+            /// <summary>Main plugin entry.</summary>
+            [BepInPlugin("com.author.mod", "Mod", "1.0.0")]
+            // Keep leading dependency comment
+            [BepInDependency(/* guid */ "com.SPT.Core", /* ver */ "5.0.0")] // Keep trailing comment
+            public sealed class SamplePlugin : BasePlugin
+            {
+                public override void Load() { }
+            }
+            """;
+
+        var fixedText = await CodeFixTestHarness.ApplySingleFixAsync(
+            source,
+            new BepInDependencyAnalyzer(),
+            new BepInDependencyCodeFixProvider());
+
+        Assert.Contains("\"com.sptushonka.core\"", fixedText, StringComparison.Ordinal);
+        Assert.Contains("\">=5.0.0\"", fixedText, StringComparison.Ordinal);
+        Assert.Contains("/// <summary>Main plugin entry.</summary>", fixedText, StringComparison.Ordinal);
+        Assert.Contains("// Keep leading dependency comment", fixedText, StringComparison.Ordinal);
+        Assert.Contains("/* guid */", fixedText, StringComparison.Ordinal);
+        Assert.Contains("/* ver */", fixedText, StringComparison.Ordinal);
+        Assert.Contains("// Keep trailing comment", fixedText, StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData("com.aki", "1.2.0", "com.sptushonka.core", ">=1.2.0")]
+    [InlineData("com.spt", "v1.2.0-pre.1", "com.sptushonka.core", ">=1.2.0-pre.1")]
+    [InlineData("com.other.mod", "1.2.0.0", "com.other.mod", ">=1.2.0")]
+    [InlineData("com.other.mod", "1.2", "com.other.mod", ">=1.2.0")]
+    [InlineData("com.other.mod", "1.2.0-", "com.other.mod", ">=1.2.0")]
+    [InlineData("com.other.mod", "1.2.0+", "com.other.mod", ">=1.2.0")]
+    [InlineData("com.other.mod", "1.2.0-bad suffix", "com.other.mod", ">=1.2.0")]
+    [InlineData("com.other.mod", "", "com.other.mod", ">=1.0.0")]
+    public async Task Sptil003_SingleFix_NormalizesMalformedVersionsAndNamedArguments(
+        string inputGuid,
+        string inputVersion,
+        string expectedGuid,
+        string expectedVersion)
+    {
+        var source = $$"""
+            using BepInEx;
+            using BepInEx.Unity.IL2CPP;
+
+            namespace SampleMod;
+
+            [BepInPlugin("com.author.mod", "Mod", "1.0.0")]
+            [BepInDependency(version: "{{inputVersion}}", guid: "{{inputGuid}}")]
+            public sealed class SamplePlugin : BasePlugin
+            {
+                public override void Load() { }
+            }
+            """;
+
+        var fixedText = await CodeFixTestHarness.ApplySingleFixAsync(
+            source,
+            new BepInDependencyAnalyzer(),
+            new BepInDependencyCodeFixProvider());
+
+        Assert.Contains($"version: \"{expectedVersion}\"", fixedText, StringComparison.Ordinal);
+        Assert.Contains($"guid: \"{expectedGuid}\"", fixedText, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task Sptil003_BatchFixer_FixesSharedAttributeListConstRefsAndMultipleDocuments()
+    {
+        const string doc0 = """
+            using BepInEx;
+            using BepInEx.Unity.IL2CPP;
+
+            namespace SampleMod;
+
+            [BepInPlugin("com.author.mod", "Mod", "1.0.0")]
+            [BepInDependency("com.spt.core"), BepInDependency("com.aki.singleplayer", BepInDependency.DependencyFlags.SoftDependency)]
+            [BepInDependency("com.spt.debugging", "4.0.0")]
+            [BepInDependency("com.other.dep", MinDepVersion)]
+            public sealed class FirstPlugin : BasePlugin
+            {
+                private const string MinDepVersion = "2.1.0";
+                public override void Load() { }
+            }
+            """;
+
+        const string doc1 = """
+            using BepInEx;
+            using BepInEx.Unity.IL2CPP;
+
+            namespace SampleMod;
+
+            [BepInPlugin("com.author.second", "Second", "1.0.0")]
+            [BepInDependency("com.SPT.Custom", "5.0.0.0")]
+            public sealed class SecondPlugin : BasePlugin
+            {
+                public override void Load() { }
+            }
+            """;
+
+        var fixedDocs = await CodeFixTestHarness.ApplyBatchFixAllMultiDocumentAsync(
+            [doc0, doc1],
+            new BepInDependencyAnalyzer(),
+            new BepInDependencyCodeFixProvider(),
+            FixAllScope.Solution,
+            expectedInitialDiagnostics: 5);
+
+        Assert.Contains("\"com.sptushonka.core\"", fixedDocs[0], StringComparison.Ordinal);
+        Assert.Contains("\"com.sptushonka.singleplayer\"", fixedDocs[0], StringComparison.Ordinal);
+        Assert.Contains("\"com.sptushonka.debugging\", \">=4.0.0\"", fixedDocs[0], StringComparison.Ordinal);
+        Assert.Contains("\"com.other.dep\", \">=2.1.0\"", fixedDocs[0], StringComparison.Ordinal);
+        Assert.Contains("\"com.sptushonka.custom\", \">=5.0.0\"", fixedDocs[1], StringComparison.Ordinal);
+    }
+
+    // =========================================================================
+    // SPTIL010 — IntPtrConstructorCodeFixProvider
+    // =========================================================================
+
+    [Fact]
+    public async Task Sptil010_SingleFix_InsertsPublicIntPtrConstructor_PreservesTrivia_AndHandlesMissingUsingSystem()
+    {
+        const string sourceWithoutUsingSystem = """
+            namespace SampleMod;
+
+            /// <summary>Custom HUD overlay.</summary>
+            public sealed class CustomHud : UnityEngine.MonoBehaviour
+            {
+                // Keep method comment
+                private void Update() { }
+            }
+            """;
+
+        var fixedText = await CodeFixTestHarness.ApplySingleFixAsync(
+            sourceWithoutUsingSystem,
+            new ClassInjectionAnalyzer(),
+            new IntPtrConstructorCodeFixProvider(),
+            extraReferences: [SharedStubsRef.Value]);
+
+        Assert.Contains("public CustomHud(System.IntPtr ptr) : base(ptr) { }", fixedText, StringComparison.Ordinal);
+        Assert.Contains("/// <summary>Custom HUD overlay.</summary>", fixedText, StringComparison.Ordinal);
+        Assert.Contains("// Keep method comment", fixedText, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task Sptil010_BatchFixer_FixesSemicolonBodiesNonPublicUnchainedAndHierarchySubclassesWithoutCs0111()
+    {
+        const string source = """
+            using System;
+            using EFT;
+
+            namespace SampleMod;
+
+            // 1. Semicolon-bodied C# 12 class
+            public class ManagedHudBase : UnityEngine.MonoBehaviour;
+
+            // 2. Derived from ManagedHudBase (both fixed in same BatchFixer pass!)
+            public sealed class ChildHud : ManagedHudBase { }
+
+            // 3. Non-public (internal) IntPtr constructor -> upgraded in place (no duplicate CS0111)
+            public sealed class InternalCtorHud : UnityEngine.MonoBehaviour
+            {
+                internal InternalCtorHud(IntPtr handle) : base(handle) { }
+            }
+
+            // 4. Unchained base(IntPtr.Zero) constructor -> re-chained to base(rawPtr)
+            public sealed class ZeroChainedPlayer : Player
+            {
+                public ZeroChainedPlayer(IntPtr rawPtr) : base(IntPtr.Zero) { }
+            }
+
+            // 5. Implicit base() on (IntPtr) constructor -> chained to base(ptr)
+            public sealed class ImplicitBasePlayer : Player
+            {
+                public ImplicitBasePlayer(IntPtr ptr) { }
+            }
+
+            // 6. Optional second parameter constructor -> adds dedicated 1-arg (IntPtr) overload
+            public sealed class OptionalParamHud : UnityEngine.MonoBehaviour
+            {
+                public OptionalParamHud(IntPtr ptr, int flags = 0) : base(ptr) { _ = flags; }
+            }
+            """;
+
+        var fixedText = await CodeFixTestHarness.ApplyBatchFixAllAsync(
+            source,
+            new ClassInjectionAnalyzer(),
+            new IntPtrConstructorCodeFixProvider(),
+            extraReferences: [SharedStubsRef.Value],
+            expectedInitialDiagnostics: 6);
+
+        Assert.Contains("public ManagedHudBase(IntPtr ptr) : base(ptr) { }", fixedText, StringComparison.Ordinal);
+        Assert.Contains("public ChildHud(IntPtr ptr) : base(ptr) { }", fixedText, StringComparison.Ordinal);
+        Assert.Contains("public InternalCtorHud(IntPtr handle) : base(handle) { }", fixedText, StringComparison.Ordinal);
+        Assert.Contains("public ZeroChainedPlayer(IntPtr rawPtr) : base(rawPtr) { }", fixedText, StringComparison.Ordinal);
+        Assert.Contains("public ImplicitBasePlayer(IntPtr ptr) : base(ptr) { }", fixedText, StringComparison.Ordinal);
+        Assert.Contains("public OptionalParamHud(IntPtr ptr) : base(ptr) { }", fixedText, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task Sptil010_MultiDocumentPartialClass_RepairsExistingNonPublicConstructorInOtherFileWithoutCs0111()
+    {
+        const string part0 = """
+            using EFT;
+
+            namespace SampleMod;
+
+            public sealed partial class SplitOverlay : Player
+            {
+                public int Frame { get; }
+            }
+            """;
+
+        const string part1 = """
+            using System;
+
+            namespace SampleMod;
+
+            public sealed partial class SplitOverlay
+            {
+                internal SplitOverlay(IntPtr ptr) : base(IntPtr.Zero) { }
+            }
+            """;
+
+        var fixedDocs = await CodeFixTestHarness.ApplyBatchFixAllMultiDocumentAsync(
+            [part0, part1],
+            new ClassInjectionAnalyzer(),
+            new IntPtrConstructorCodeFixProvider(),
+            FixAllScope.Solution,
+            extraReferences: [SharedStubsRef.Value],
+            expectedInitialDiagnostics: 1);
+
+        Assert.DoesNotContain("SplitOverlay(System.IntPtr", fixedDocs[0], StringComparison.Ordinal);
+        Assert.Contains("public SplitOverlay(IntPtr ptr) : base(ptr) { }", fixedDocs[1], StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task Sptil010_PreservesValidThisAndParameterizedBaseChaining_WhenPromotingNonPublicIntPtrConstructors()
+    {
+        const string source = """
+            using System;
+            using EFT;
+
+            namespace SampleMod;
+
+            public abstract class TaggedManagedBase : UnityEngine.MonoBehaviour
+            {
+                public string Tag { get; }
+
+                protected TaggedManagedBase(IntPtr ptr, string tag) : base(ptr)
+                {
+                    Tag = tag;
+                }
+            }
+
+            public sealed class ThisChainedNullableHud : Player
+            {
+                private readonly string _label;
+
+                public ThisChainedNullableHud(IntPtr ptr, string label) : base(ptr)
+                {
+                    _label = label;
+                }
+
+                internal ThisChainedNullableHud(IntPtr ptr) : this(ptr, "default") { }
+
+                public string ReadLabel() => _label;
+            }
+
+            public sealed class ParameterizedBaseHud : TaggedManagedBase
+            {
+                internal ParameterizedBaseHud(IntPtr ptr) : base(ptr, "hud") { }
+            }
+            """;
+
+        var fixedText = await CodeFixTestHarness.ApplyBatchFixAllAsync(
+            source,
+            new ClassInjectionAnalyzer(),
+            new IntPtrConstructorCodeFixProvider(),
+            extraReferences: [SharedStubsRef.Value],
+            expectedInitialDiagnostics: 2);
+
+        Assert.Contains("public ThisChainedNullableHud(IntPtr ptr) : this(ptr, \"default\") { }", fixedText, StringComparison.Ordinal);
+        Assert.Contains("public ParameterizedBaseHud(IntPtr ptr) : base(ptr, \"hud\") { }", fixedText, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task Sptil010_PrimaryConstructorAndPartialEdgeCases_RepairValidPrimaryBaseAndSkipUncompilableShapes()
+    {
+        // 1. Primary constructor whose abstract base has NO 1-arg (IntPtr) constructor -> must not emit CS1729
+        const string unfixablePrimaryBaseSource = """
+            using System;
+
+            namespace SampleMod;
+
+            public abstract class NoPtrBase : UnityEngine.MonoBehaviour
+            {
+                protected NoPtrBase() : base(IntPtr.Zero) { }
+            }
+
+            public sealed class UnfixablePrimaryHud(IntPtr ptr) : NoPtrBase
+            {
+                public IntPtr Unused => ptr;
+            }
+            """;
+
+        var unfixableBaseActions = await CodeFixTestHarness.GetRegisteredCodeActionsAsync(
+            unfixablePrimaryBaseSource,
+            new ClassInjectionAnalyzer(),
+            new IntPtrConstructorCodeFixProvider(),
+            extraReferences: [SharedStubsRef.Value]);
+        Assert.Empty(unfixableBaseActions);
+
+        // 2. Partial primary constructor with interface on primary part and base class on other part (both orders) -> must not emit CS8865 / CS8862 / CS0111
+        const string interfaceOnPrimaryPart0 = """
+            using System;
+
+            namespace SampleMod;
+
+            public sealed partial class InterfaceFirstSplitHud(IntPtr ptr) : IDisposable
+            {
+                public IntPtr Handle => ptr;
+                public void Dispose() { }
+            }
+
+            public sealed partial class InterfaceFirstSplitHud : EFT.Player
+            {
+            }
+            """;
+
+        var ifaceFirstActions = await CodeFixTestHarness.GetRegisteredCodeActionsAsync(
+            interfaceOnPrimaryPart0,
+            new ClassInjectionAnalyzer(),
+            new IntPtrConstructorCodeFixProvider(),
+            extraReferences: [SharedStubsRef.Value]);
+        Assert.Empty(ifaceFirstActions);
+
+        const string primaryOnSecondPart = """
+            using System;
+
+            namespace SampleMod;
+
+            public sealed partial class BaseFirstSplitHud : EFT.Player
+            {
+            }
+
+            public sealed partial class BaseFirstSplitHud(IntPtr ptr) : IDisposable
+            {
+                public IntPtr Handle => ptr;
+                public void Dispose() { }
+            }
+            """;
+
+        var baseFirstActions = await CodeFixTestHarness.GetRegisteredCodeActionsAsync(
+            primaryOnSecondPart,
+            new ClassInjectionAnalyzer(),
+            new IntPtrConstructorCodeFixProvider(),
+            extraReferences: [SharedStubsRef.Value]);
+        Assert.Empty(baseFirstActions);
+
+        // 3. Partial class where second partial declares BOTH primary (IntPtr) parameter list AND base class -> repairs second partial cleanly
+        const string fixableSecondPartialPrimary = """
+            using System;
+
+            namespace SampleMod;
+
+            public sealed partial class FixableSecondPartialHud
+            {
+                public int Version => 1;
+            }
+
+            public sealed partial class FixableSecondPartialHud(IntPtr ptr) : EFT.Player
+            {
+            }
+            """;
+
+        var fixedSecondPartial = await CodeFixTestHarness.ApplySingleFixAsync(
+            fixableSecondPartialPrimary,
+            new ClassInjectionAnalyzer(),
+            new IntPtrConstructorCodeFixProvider(),
+            extraReferences: [SharedStubsRef.Value]);
+        Assert.Contains("public sealed partial class FixableSecondPartialHud(IntPtr ptr) : EFT.Player(ptr)", fixedSecondPartial, StringComparison.Ordinal);
+    }
+
+    // =========================================================================
+    // SPTIL012 — HideFromIl2CppCodeFixProvider
+    // =========================================================================
+
+    [Fact]
+    public async Task Sptil012_SingleFix_UsesShortAttributeWhenImported_QualifiedWhenUnimported_AndKeepsXmlDocAboveAttribute()
+    {
+        const string importedSource = """
+            using System;
+            using System.Threading.Tasks;
+            using Il2CppInterop.Runtime.Attributes;
+
+            namespace SampleMod;
+
+            public sealed class CustomHud : UnityEngine.MonoBehaviour
+            {
+                public CustomHud(IntPtr ptr) : base(ptr) { }
+
+                /// <summary>Refreshes item rows from managed cache.</summary>
+                // Leading implementation note
+                public Task Start() => Task.CompletedTask;
+            }
+            """;
+
+        var fixedImported = await CodeFixTestHarness.ApplySingleFixAsync(
+            importedSource,
+            new ClassInjectionAnalyzer(),
+            new HideFromIl2CppCodeFixProvider(),
+            extraReferences: [SharedStubsRef.Value]);
+
+        var xmlDocIdx = fixedImported.IndexOf("/// <summary>Refreshes item rows from managed cache.</summary>", StringComparison.Ordinal);
+        var commentIdx = fixedImported.IndexOf("// Leading implementation note", StringComparison.Ordinal);
+        var attrIdx = fixedImported.IndexOf("[HideFromIl2Cpp]", StringComparison.Ordinal);
+        var methodIdx = fixedImported.IndexOf("public Task Start", StringComparison.Ordinal);
+
+        Assert.True(xmlDocIdx >= 0 && xmlDocIdx < commentIdx);
+        Assert.True(commentIdx < attrIdx);
+        Assert.True(attrIdx < methodIdx);
+
+        const string unimportedSource = """
+            using System;
+            using System.Threading.Tasks;
+
+            namespace SampleMod;
+
+            public sealed class UnimportedHud : UnityEngine.MonoBehaviour
+            {
+                public UnimportedHud(IntPtr ptr) : base(ptr) { }
+
+                [Obsolete("Legacy callback")]
+                public Task Start() => Task.CompletedTask;
+            }
+            """;
+
+        var fixedUnimported = await CodeFixTestHarness.ApplySingleFixAsync(
+            unimportedSource,
+            new ClassInjectionAnalyzer(),
+            new HideFromIl2CppCodeFixProvider(),
+            extraReferences: [SharedStubsRef.Value]);
+
+        Assert.Contains("[Obsolete(\"Legacy callback\")]", fixedUnimported, StringComparison.Ordinal);
+        Assert.Contains("[Il2CppInterop.Runtime.Attributes.HideFromIl2Cpp]", fixedUnimported, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task Sptil012_BatchFixer_DecoratesAllSixMethodsRefPropertiesOverridesAndExplicitInterfaces_WithAndWithoutImport()
+    {
+        const string unimportedSource = """
+            using System;
+            using System.Collections.Generic;
+            using System.Threading.Tasks;
+            using EFT;
+
+            namespace SampleMod;
+
+            public sealed class MultiUnsupportedOverlay : Player, IGenericMagazineProcess
+            {
+                private int _slot;
+
+                public MultiUnsupportedOverlay(IntPtr ptr) : base(ptr) { }
+
+                public T ResolveGeneric<T>(T item) => item;
+
+                public ref int GetSlotRef() => ref _slot;
+
+                public ref int ExposedSlotRef => ref _slot;
+
+                public Task Start() => Task.CompletedTask;
+
+                public override void Proceed<T>(int slotIndex) { }
+
+                void IGenericMagazineProcess.ExecuteStep<T>(int step) { }
+            }
+            """;
+
+        var fixedUnimported = await CodeFixTestHarness.ApplyBatchFixAllAsync(
+            unimportedSource,
+            new ClassInjectionAnalyzer(),
+            new HideFromIl2CppCodeFixProvider(),
+            extraReferences: [SharedStubsRef.Value],
+            expectedInitialDiagnostics: 6);
+
+        var qualifiedCount = fixedUnimported.Split("[Il2CppInterop.Runtime.Attributes.HideFromIl2Cpp]", StringSplitOptions.None).Length - 1;
+        Assert.Equal(6, qualifiedCount);
+
+        var importedSource = "using Il2CppInterop.Runtime.Attributes;\n" + unimportedSource;
+        var fixedImported = await CodeFixTestHarness.ApplyBatchFixAllAsync(
+            importedSource,
+            new ClassInjectionAnalyzer(),
+            new HideFromIl2CppCodeFixProvider(),
+            extraReferences: [SharedStubsRef.Value],
+            expectedInitialDiagnostics: 6);
+
+        var shortCount = fixedImported.Split("[HideFromIl2Cpp]", StringSplitOptions.None).Length - 1;
+        Assert.Equal(6, shortCount);
+    }
+
+    // =========================================================================
+    // SPTIL014 — AddDisposableActionCastCodeFixProvider
+    // =========================================================================
+
+    [Fact]
+    public async Task Sptil014_SingleFix_WrapsInlineLambdaWithParenthesizedIl2CppActionCast_AndPreservesTrivia()
+    {
+        const string source = """
+            using EFT.UI;
+
+            namespace SampleMod;
+
+            public static class ScreenHelper
+            {
+                public static void Wire(UIInputNode node)
+                {
+                    // Before call
+                    node.UI.AddDisposable(/* inline */ () => Cleanup()); // After call
+                }
+
+                private static void Cleanup() { }
+            }
+            """;
+
+        var fixedText = await CodeFixTestHarness.ApplySingleFixAsync(
+            source,
+            new AddDisposableAnalyzer(),
+            new AddDisposableActionCastCodeFixProvider(),
+            extraReferences: [SharedStubsRef.Value]);
+
+        Assert.Contains("node.UI.AddDisposable(/* inline */ (Il2CppSystem.Action)(() => Cleanup())); // After call", fixedText, StringComparison.Ordinal);
+        Assert.Contains("// Before call", fixedText, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task Sptil014_BatchFixer_FixesVariablesNewActionExplicitGenericArgsNamedArgsAndCustomVoidDelegates()
+    {
+        const string source = """
+            using System;
+            using EFT.UI;
+
+            namespace SampleMod;
+
+            public delegate void CustomCleanupDelegate();
+
+            public static class LeakyUiScreen
+            {
+                public static void BindAll(UIInputNode node, Action onClose, CustomCleanupDelegate custom)
+                {
+                    node.UI.AddDisposable(onClose);
+                    node.UI.AddDisposable(new Action(Cleanup));
+                    node.UI.AddDisposable(() => Cleanup());
+                    node.UI.AddDisposable<Action>(onClose);
+                    node.UI.AddDisposable(disposable: onClose);
+                    node.UI.AddDisposable(Cleanup);
+                    node.AddDisposable(custom);
+                }
+
+                private static void Cleanup() { }
+            }
+            """;
+
+        var fixedText = await CodeFixTestHarness.ApplyBatchFixAllAsync(
+            source,
+            new AddDisposableAnalyzer(),
+            new AddDisposableActionCastCodeFixProvider(),
+            extraReferences: [SharedStubsRef.Value],
+            expectedInitialDiagnostics: 7);
+
+        Assert.DoesNotContain("AddDisposable<Action>", fixedText, StringComparison.Ordinal);
+        Assert.Contains("(Il2CppSystem.Action)onClose", fixedText, StringComparison.Ordinal);
+        Assert.Contains("(Il2CppSystem.Action)new Action(Cleanup)", fixedText, StringComparison.Ordinal);
+        Assert.Contains("(Il2CppSystem.Action)(() => Cleanup())", fixedText, StringComparison.Ordinal);
+        Assert.Contains("(Il2CppSystem.Action)new System.Action(Cleanup)", fixedText, StringComparison.Ordinal);
+        Assert.Contains("(Il2CppSystem.Action)new System.Action(custom)", fixedText, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task Sptil014_BatchFixer_HandlesNonVoidReturnLambdasAsyncLambdasAndReorderedNamedExtensionArguments()
+    {
+        const string source = """
+            using System;
+            using System.Collections.Generic;
+            using System.Threading.Tasks;
+            using EFT.UI;
+
+            namespace SampleMod;
+
+            public static class CustomUiDisposableExtensions
+            {
+                public static T AddDisposable<T>(this UIInputNode node, T callback) => callback;
+                public static void AddDisposable(this UIInputNode node, Il2CppSystem.Action destroyAction) { }
+            }
+
+            public static class TrickyDisposableCallers
+            {
+                public static void Wire(UIInputNode node, Dictionary<string, int> cache, Action onClose)
+                {
+                    node.UI.AddDisposable<Action>(() => cache.Remove("k"));
+                    node.UI.AddDisposable<Action>(async () => await Task.Yield());
+                    CustomUiDisposableExtensions.AddDisposable(node: node, callback: onClose);
+                }
+            }
+            """;
+
+        var fixedText = await CodeFixTestHarness.ApplyBatchFixAllAsync(
+            source,
+            new AddDisposableAnalyzer(),
+            new AddDisposableActionCastCodeFixProvider(),
+            extraReferences: [SharedStubsRef.Value],
+            expectedInitialDiagnostics: 3);
+
+        Assert.Contains("(Il2CppSystem.Action)new System.Action(() => cache.Remove(\"k\"))", fixedText, StringComparison.Ordinal);
+        Assert.Contains("(Il2CppSystem.Action)new System.Action(async () => await Task.Yield())", fixedText, StringComparison.Ordinal);
+        Assert.Contains("CustomUiDisposableExtensions.AddDisposable(node: node, destroyAction: (Il2CppSystem.Action)onClose);", fixedText, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task Sptil014_UsedReturnValue_DoesNotOfferUncompilableVoidCastFix()
+    {
+        const string source = """
+            using System;
+            using EFT.UI;
+
+            namespace SampleMod;
+
+            public static class UsedReturnCaller
+            {
+                public static Action Capture(UIInputNode node, Action onClose) =>
+                    node.UI.AddDisposable(onClose);
+            }
+            """;
+
+        var actions = await CodeFixTestHarness.GetRegisteredCodeActionsAsync(
+            source,
+            new AddDisposableAnalyzer(),
+            new AddDisposableActionCastCodeFixProvider(),
+            extraReferences: [SharedStubsRef.Value]);
+
+        Assert.Empty(actions);
+    }
+
+    // =========================================================================
+    // SPTIL019 — AttachToIl2CppUsingCodeFixProvider
+    // =========================================================================
+
+    [Fact]
+    public async Task Sptil019_SingleFix_WrapsBareStatementInUsingVar_KeepingSubsequentStatementsInScopeAndPreservingTrivia()
+    {
+        const string source = """
+            using System.Threading.Tasks;
+            using SPTushonka.Reflection.Il2Cpp;
+
+            namespace SampleMod;
+
+            public static class WorkerJob
+            {
+                public static Task RunAsync() =>
+                    Task.Run(() =>
+                    {
+                        // Attach worker thread before native calls
+                        MainThread.AttachToIl2Cpp(); // Must detach on exit
+                        DoNativeWork();
+                    });
+
+                private static void DoNativeWork() { }
+            }
+            """;
+
+        var fixedText = await CodeFixTestHarness.ApplySingleFixAsync(
+            source,
+            new Il2CppThreadScopeAnalyzer(),
+            new AttachToIl2CppUsingCodeFixProvider(),
+            extraReferences: [SharedStubsRef.Value]);
+
+        Assert.Contains("using var scope = MainThread.AttachToIl2Cpp(); // Must detach on exit", fixedText, StringComparison.Ordinal);
+        Assert.Contains("// Attach worker thread before native calls", fixedText, StringComparison.Ordinal);
+        Assert.Contains("DoNativeWork();", fixedText, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task Sptil019_BatchFixer_FixesMultipleCallsInSameMethodDiscardsLocalsVoidLambdasAndEmbeddedIfsWithoutNameCollisions()
+    {
+        const string source = """
+            using System;
+            using SPTushonka.Reflection.Il2Cpp;
+
+            namespace SampleMod;
+
+            public static class ThreadAttachmentCases
+            {
+                public static void MultipleInSameAndNestedScopes(bool flag)
+                {
+                    var scope = MainThread.AttachToIl2Cpp();
+                    _ = scope.ToString();
+
+                    MainThread.AttachToIl2Cpp();
+                    _ = MainThread.AttachToIl2Cpp();
+
+                    if (flag)
+                    {
+                        MainThread.AttachToIl2Cpp();
+                    }
+
+                    if (!flag)
+                        MainThread.AttachToIl2Cpp();
+                }
+
+                public static void VoidLambdaAndConditionalLocal(bool flag)
+                {
+                    Action callback = () => MainThread.AttachToIl2Cpp();
+                    callback();
+
+                    var conditionalScope = flag ? MainThread.AttachToIl2Cpp() : default;
+                    _ = conditionalScope.ToString();
+                }
+
+                public static void ExpressionBodiedVoidMethod() => MainThread.AttachToIl2Cpp();
+            }
+            """;
+
+        var fixedText = await CodeFixTestHarness.ApplyBatchFixAllAsync(
+            source,
+            new Il2CppThreadScopeAnalyzer(),
+            new AttachToIl2CppUsingCodeFixProvider(),
+            extraReferences: [SharedStubsRef.Value],
+            expectedInitialDiagnostics: 8);
+
+        Assert.Contains("using var scope = MainThread.AttachToIl2Cpp();", fixedText, StringComparison.Ordinal);
+        Assert.Contains("using var conditionalScope = flag ? MainThread.AttachToIl2Cpp() : default;", fixedText, StringComparison.Ordinal);
+        Assert.Contains("using (MainThread.AttachToIl2Cpp()) { }", fixedText, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task Sptil019_ReassignedLocal_DoesNotOfferInvalidCs1656UsingFix()
+    {
+        const string source = """
+            using SPTushonka.Reflection.Il2Cpp;
+
+            namespace SampleMod;
+
+            public static class MutatedScopeLocal
+            {
+                public static void Reassigned()
+                {
+                    var scope = MainThread.AttachToIl2Cpp();
+                    scope = default;
+                    _ = scope;
+                }
+            }
+            """;
+
+        var actions = await CodeFixTestHarness.GetRegisteredCodeActionsAsync(
+            source,
+            new Il2CppThreadScopeAnalyzer(),
+            new AttachToIl2CppUsingCodeFixProvider(),
+            extraReferences: [SharedStubsRef.Value]);
+
+        Assert.Empty(actions);
+    }
+}

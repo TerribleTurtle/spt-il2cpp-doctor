@@ -592,6 +592,22 @@ public sealed class LocalCorpusAnalyzerTests
         Assert.Empty(fikaSptil015);
         Assert.Empty(fikaSptil016);
 
+        var fikaWave11Diagnostics = await AnalyzerTestHarness.RunAnalyzersAsync(
+            fikaCompilation,
+            [
+                new ManagedJsonOnIl2CppAnalyzer(),
+                new Il2CppThreadScopeAnalyzer(),
+            ],
+            reportSuppressedDiagnostics: false);
+
+        foreach (var d in fikaWave11Diagnostics.OrderBy(static x => x.Id, StringComparer.Ordinal))
+        {
+            _output.WriteLine($"Fika Wave 11 finding: [{d.Severity}] {d.Id} @ {d.Location}: {d.GetMessage(CultureInfo.InvariantCulture)}");
+        }
+
+        // FikaJson.cs uses explicit JsonSerializerOptions + GameObjectConverterFactory and all AttachToIl2Cpp() sites use 'using var' -> 0 SPTIL018/SPTIL019 FPs
+        Assert.Empty(fikaWave11Diagnostics);
+
         // 4. Live git differential verification on Fika-Plugin commit f34715a2~1 -> f34715a2 (100% in-memory SyntaxTree replacement)
         var fikaRepoRoot = Directory.GetParent(fikaSourceRoot)?.FullName;
         var itemContextTree = fikaTrees.FirstOrDefault(
@@ -664,6 +680,123 @@ public sealed class LocalCorpusAnalyzerTests
             Assert.Contains("BotHealthController", botFinding.GetMessage(CultureInfo.InvariantCulture), StringComparison.Ordinal);
             Assert.Empty(afterSptil017);
         }
+
+        // 6. Wave 11 real-SPT-5.0 verification for SPTIL018 (managed JSON vs native IL2CPP Newtonsoft) & SPTIL019 (AttachToIl2Cpp)
+        const string wave11RealInteropSource = """
+            using System.Text.Json;
+            using EFT;
+            using Newtonsoft.Json;
+            using SPTushonka.Reflection.Il2Cpp;
+
+            namespace Wave11RealCheck;
+
+            public static class RealSpt50Checks
+            {
+                public static void Check(RaidSettings raidSettings)
+                {
+                    // Native IL2CPP Newtonsoft.Json (from BepInEx/interop/Newtonsoft.Json.dll) matches FikaHeadlessPlugin.cs:480 -> valid, 0 SPTIL018
+                    _ = JsonConvert.SerializeObject(raidSettings);
+
+                    // Managed System.Text.Json.JsonSerializer on real EFT.RaidSettings -> SPTIL018 Error
+                    _ = System.Text.Json.JsonSerializer.Serialize(raidSettings);
+
+                    // Properly scoped AttachToIl2Cpp -> valid, 0 SPTIL019
+                    using (var ok = MainThread.AttachToIl2Cpp())
+                    {
+                        _ = ok;
+                    }
+
+                    // Discarded AttachToIl2Cpp -> SPTIL019 Warning
+                    MainThread.AttachToIl2Cpp();
+                }
+            }
+            """;
+
+        var wave11Tree = CSharpSyntaxTree.ParseText(wave11RealInteropSource, parseOptions, path: "Wave11RealCheck.cs");
+        var wave11Compilation = CSharpCompilation.Create(
+            assemblyName: "Wave11RealCheck",
+            syntaxTrees: [wave11Tree],
+            references: references,
+            options: new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary));
+
+        Assert.Empty(wave11Compilation.GetDiagnostics().Where(static d => d.Severity == DiagnosticSeverity.Error));
+
+        var wave11RealDiagnostics = await AnalyzerTestHarness.RunAnalyzersAsync(
+            wave11Compilation,
+            [
+                new ManagedJsonOnIl2CppAnalyzer(),
+                new Il2CppThreadScopeAnalyzer(),
+            ],
+            reportSuppressedDiagnostics: false);
+
+        var realSptil018 = Assert.Single(wave11RealDiagnostics, static d => d.Id == "SPTIL018");
+        Assert.Contains("RaidSettings", realSptil018.GetMessage(CultureInfo.InvariantCulture), StringComparison.Ordinal);
+        var realSptil019 = Assert.Single(wave11RealDiagnostics, static d => d.Id == "SPTIL019");
+        Assert.Contains("AttachToIl2Cpp", realSptil019.GetMessage(CultureInfo.InvariantCulture), StringComparison.Ordinal);
+        Assert.Equal(2, wave11RealDiagnostics.Length);
+
+        // 7. Live Tier-1 SP-Tushonka/modules (.cs) & FikaHeadlessPlugin.cs:480 check when local SPT_CORPUS_DIR is present
+        var corpusDir = ResolveOptionalCorpusDir();
+        if (corpusDir is not null)
+        {
+            var sptModulesDir = Path.Combine(corpusDir, "spt50", "spt-modules-50", "repo");
+            if (Directory.Exists(sptModulesDir))
+            {
+                var moduleTrees = Directory.EnumerateFiles(sptModulesDir, "*.cs", SearchOption.AllDirectories)
+                    .Where(static p =>
+                        !p.Contains(@"\bin\", StringComparison.OrdinalIgnoreCase) &&
+                        !p.Contains(@"\obj\", StringComparison.OrdinalIgnoreCase))
+                    .OrderBy(static p => p, StringComparer.OrdinalIgnoreCase)
+                    .Select(path => CSharpSyntaxTree.ParseText(File.ReadAllText(path), parseOptions, path: path))
+                    .ToArray();
+
+                var modulesCompilation = CSharpCompilation.Create(
+                    assemblyName: "SPTushonka.Modules.Wave11Check",
+                    syntaxTrees: moduleTrees,
+                    references: references,
+                    options: new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary, allowUnsafe: true));
+
+                var moduleWave11Diagnostics = await AnalyzerTestHarness.RunAnalyzersAsync(
+                    modulesCompilation,
+                    [
+                        new ManagedJsonOnIl2CppAnalyzer(),
+                        new Il2CppThreadScopeAnalyzer(),
+                    ],
+                    reportSuppressedDiagnostics: false);
+
+                foreach (var d in moduleWave11Diagnostics)
+                {
+                    _output.WriteLine($"Tier-1 spt-modules-50 Wave 11 diagnostic: {d.Id} @ {d.Location}: {d.GetMessage(CultureInfo.InvariantCulture)}");
+                }
+
+                Assert.Empty(moduleWave11Diagnostics);
+            }
+
+            var fikaHeadlessPluginPath = Path.Combine(corpusDir, "spt50", "fika-headless-50", "repo", "Fika.Headless", "FikaHeadlessPlugin.cs");
+            if (File.Exists(fikaHeadlessPluginPath))
+            {
+                var headlessSource = File.ReadAllText(fikaHeadlessPluginPath);
+                Assert.Contains("JsonConvert.SerializeObject(raidSettings)", headlessSource, StringComparison.Ordinal);
+
+                var headlessTree = CSharpSyntaxTree.ParseText(headlessSource, parseOptions, path: fikaHeadlessPluginPath);
+                var headlessCompilation = CSharpCompilation.Create(
+                    assemblyName: "Fika.Headless.Wave11Check",
+                    syntaxTrees: [headlessTree],
+                    references: references,
+                    options: new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary, allowUnsafe: true));
+
+                var headlessWave11Diagnostics = await AnalyzerTestHarness.RunAnalyzersAsync(
+                    headlessCompilation,
+                    [
+                        new ManagedJsonOnIl2CppAnalyzer(),
+                        new Il2CppThreadScopeAnalyzer(),
+                    ],
+                    reportSuppressedDiagnostics: false);
+
+                // FikaHeadlessPlugin.cs:480 binds to native IL2CPP Newtonsoft.Json.JsonConvert (from BepInEx/interop/Newtonsoft.Json.dll) -> 0 FPs!
+                Assert.Empty(headlessWave11Diagnostics);
+            }
+        }
     }
 
     private static bool TryReadGitBlob(string repoRoot, string revSpec, out string content)
@@ -705,6 +838,8 @@ public sealed class LocalCorpusAnalyzerTests
         new AddDisposableAnalyzer(),
         new Il2CppValueTypeMutationAnalyzer(),
         new NativeJsonModelAnalyzer(),
+        new ManagedJsonOnIl2CppAnalyzer(),
+        new Il2CppThreadScopeAnalyzer(),
         new BepInExPluginBaseSuppressor(),
         new Il2CppUnusedMemberSuppressor(),
         new AnalyzerTestHarness.UpstreamBepInEx002StubAnalyzer(),
@@ -714,11 +849,28 @@ public sealed class LocalCorpusAnalyzerTests
     private static List<MetadataReference> LoadRealSpt50MetadataReferences(string spt5Dir, string? interopOverrideDir)
     {
         var trusted = (AppContext.GetData("TRUSTED_PLATFORM_ASSEMBLIES") as string) ?? string.Empty;
+        var trustedEntries = trusted.Split(Path.PathSeparator, StringSplitOptions.RemoveEmptyEntries);
+        var coreLibPath = trustedEntries.FirstOrDefault(static p =>
+            Path.GetFileName(p).Equals("System.Private.CoreLib.dll", StringComparison.OrdinalIgnoreCase) &&
+            File.Exists(p));
+        var coreLibDir = coreLibPath is not null ? Path.GetDirectoryName(coreLibPath) : null;
+
         var refs = new List<MetadataReference>();
         var seenFileNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
 
-        foreach (var path in trusted.Split(Path.PathSeparator, StringSplitOptions.RemoveEmptyEntries))
+        foreach (var path in trustedEntries)
         {
+            if (!File.Exists(path))
+            {
+                continue;
+            }
+
+            if (coreLibDir is not null &&
+                !string.Equals(Path.GetDirectoryName(path), coreLibDir, StringComparison.OrdinalIgnoreCase))
+            {
+                continue;
+            }
+
             var fileName = Path.GetFileName(path);
             if (seenFileNames.Add(fileName))
             {
@@ -814,6 +966,18 @@ public sealed class LocalCorpusAnalyzerTests
         }
 
         const string defaultLocal = @"C:\dev\oss\fika\Fika-Plugin\Fika.Core";
+        return Directory.Exists(defaultLocal) ? defaultLocal : null;
+    }
+
+    private static string? ResolveOptionalCorpusDir()
+    {
+        var envDir = Environment.GetEnvironmentVariable("SPT_CORPUS_DIR");
+        if (!string.IsNullOrWhiteSpace(envDir) && Directory.Exists(envDir))
+        {
+            return envDir;
+        }
+
+        const string defaultLocal = @"C:\dev\spt-corpus";
         return Directory.Exists(defaultLocal) ? defaultLocal : null;
     }
 }

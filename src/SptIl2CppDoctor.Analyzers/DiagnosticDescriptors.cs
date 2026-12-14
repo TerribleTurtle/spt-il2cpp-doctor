@@ -176,6 +176,26 @@ internal static class DiagnosticDescriptors
         description: "Calling a generated non-IntPtr IL2CPP base constructor directly allocates BaseType.NativeClassPtr via il2cpp_object_new without InjectedClassData GCHandle storage or managed virtual overrides; non-abstract managed Il2CppObjectBase constructors must chain to ClassInjector.DerivedConstructorPointer<T>() (directly or via : this(...)) or wrap an incoming IntPtr.",
         helpLinkUri: RulesDocBaseUri + "#sptil017");
 
+    public static readonly DiagnosticDescriptor Sptil018ManagedJsonOnIl2Cpp = new(
+        id: "SPTIL018",
+        title: "Managed JSON serializer cannot serialize or deserialize Il2CppObjectBase wrappers directly",
+        messageFormat: "{0}",
+        category: "Serialization",
+        defaultSeverity: DiagnosticSeverity.Error,
+        isEnabledByDefault: true,
+        description: "System.Text.Json.JsonSerializer and managed Newtonsoft.Json reflect over CLR wrapper properties (including IntPtr Pointer and ObjectClass) on Il2CppObjectBase types, throwing NotSupportedException on .NET 10 or producing corrupted pointer JSON / NullReferenceException; use EFT's native JsonExtensions/IL2CPP Newtonsoft.Json, map to a plain managed DTO, or pass explicit custom options/settings/converters.",
+        helpLinkUri: RulesDocBaseUri + "#sptil018");
+
+    public static readonly DiagnosticDescriptor Sptil019UndisposedIl2CppThreadScope = new(
+        id: "SPTIL019",
+        title: "MainThread.AttachToIl2Cpp() scope is discarded or never disposed",
+        messageFormat: "{0}",
+        category: "Threading",
+        defaultSeverity: DiagnosticSeverity.Warning,
+        isEnabledByDefault: true,
+        description: "MainThread.AttachToIl2Cpp() returns an IDisposable Il2CppThreadScope struct that detaches the CLR worker thread from IL2CPP on Dispose(); discarding or leaking the scope leaves thread-pool workers attached and hangs game shutdown APCs.",
+        helpLinkUri: RulesDocBaseUri + "#sptil019");
+
     public static readonly SuppressionDescriptor Sptsup01SuppressBepInEx002OnBasePlugin = new(
         id: "SPTSUP01",
         suppressedDiagnosticId: "BepInEx002",

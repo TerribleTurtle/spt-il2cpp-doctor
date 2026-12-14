@@ -127,6 +127,7 @@ public sealed class NuGetPackagingTests
         var entryNames = zip.Entries.Select(static e => e.FullName.Replace('\\', '/')).ToHashSet(StringComparer.OrdinalIgnoreCase);
 
         Assert.Contains("analyzers/dotnet/cs/SptIl2CppDoctor.Analyzers.dll", entryNames);
+        Assert.Contains("analyzers/dotnet/cs/SptIl2CppDoctor.CodeFixes.dll", entryNames);
         Assert.Contains("README.md", entryNames);
         Assert.Contains("LICENSE", entryNames);
         Assert.DoesNotContain(entryNames, static e => e.StartsWith("lib/", StringComparison.OrdinalIgnoreCase));
@@ -157,6 +158,9 @@ public sealed class NuGetPackagingTests
         Assert.Contains("README.md", entryNames);
         Assert.Contains("LICENSE", entryNames);
         Assert.DoesNotContain(entryNames, static e => e.EndsWith(".resources.dll", StringComparison.OrdinalIgnoreCase));
+        Assert.DoesNotContain(entryNames, static e => e.Contains("CodeFixes", StringComparison.OrdinalIgnoreCase));
+        Assert.DoesNotContain(entryNames, static e => e.Contains("Workspaces", StringComparison.OrdinalIgnoreCase));
+        Assert.DoesNotContain(entryNames, static e => e.Contains("System.Composition", StringComparison.OrdinalIgnoreCase));
 
         var toolSettingsEntry = zip.Entries.First(static e => e.FullName.Replace('\\', '/').Equals("tools/net10.0/any/DotnetToolSettings.xml", StringComparison.OrdinalIgnoreCase));
         using (var toolStream = toolSettingsEntry.Open())

@@ -217,4 +217,259 @@ public sealed class BinaryApiDifferAndCliTests
             }
         }
     }
+
+    [Fact]
+    public void InlineMapSymbols_EnrichesNumberedMissesAcrossScanCheckPatchesAndDiffApi_PreservesSchemaAndWarmLatency()
+    {
+        var tempRoot = Path.Combine(Path.GetTempPath(), $"spt_wave13_inline_{Guid.NewGuid():N}");
+        try
+        {
+            var spt4Managed = Path.Combine(tempRoot, "spt4", "EscapeFromTarkov_Data", "Managed");
+            var spt5Interop = Path.Combine(tempRoot, "spt5", "BepInEx", "interop");
+            var modDir = Path.Combine(tempRoot, "mod41");
+            Directory.CreateDirectory(spt4Managed);
+            Directory.CreateDirectory(spt5Interop);
+            Directory.CreateDirectory(modDir);
+
+            const string spt4AcsSource = """
+                namespace EFT
+                {
+                    public class WavesSettings { }
+                    public class BossLocationSpawn { }
+
+                    public class LocalGame
+                    {
+                        public float RemovedField41;
+                        public void Spawn() { }
+                        public static void ModifySettings(WavesSettings w) { }
+                        public static BossLocationSpawn[] smethod_8(bool isPve, WavesSettings w, BossLocationSpawn[] bossWaves) => bossWaves;
+                        public void CreateBotByProfile(int id) { }
+                        public void RemovedNamedPatch(int x) { }
+                        public void RemovedMethod41(string s) { }
+                    }
+
+                    public class TieHost
+                    {
+                        public void Begin() { }
+                        public void method_2(int slot) { }
+                        public void End() { }
+                    }
+                }
+                """;
+
+            const string spt5AcsSource = """
+                using System;
+                namespace Il2CppInterop.Runtime.InteropTypes
+                {
+                    public class Il2CppObjectBase { public Il2CppObjectBase(IntPtr p) { } }
+                }
+                namespace Il2CppInterop.Runtime.InteropTypes.Arrays
+                {
+                    public class Il2CppReferenceArray<T> : Il2CppInterop.Runtime.InteropTypes.Il2CppObjectBase
+                    {
+                        public Il2CppReferenceArray(IntPtr p) : base(p) { }
+                    }
+                }
+                namespace EFT
+                {
+                    using Il2CppInterop.Runtime.InteropTypes;
+                    using Il2CppInterop.Runtime.InteropTypes.Arrays;
+
+                    public enum ELocalMode { Local, Pve }
+                    public class WavesSettings : Il2CppObjectBase { public WavesSettings(IntPtr p) : base(p) { } }
+                    public class BossLocationSpawn : Il2CppObjectBase { public BossLocationSpawn(IntPtr p) : base(p) { } }
+
+                    public class LocalGame : Il2CppObjectBase
+                    {
+                        private static readonly IntPtr NativeMethodInfoPtr_Stub = new IntPtr(1);
+                        public LocalGame(IntPtr p) : base(p) { }
+                        public void Spawn() { _ = NativeMethodInfoPtr_Stub; }
+                        public static void ModifySettings(WavesSettings w) { _ = NativeMethodInfoPtr_Stub; }
+                        public static Il2CppReferenceArray<BossLocationSpawn> ModifyBossWaveSettings(ELocalMode mode, WavesSettings w, Il2CppReferenceArray<BossLocationSpawn> bossWaves) { _ = NativeMethodInfoPtr_Stub; return bossWaves; }
+                        public void CreateBotByProfile(int id) { _ = NativeMethodInfoPtr_Stub; }
+                    }
+
+                    public class TieHost : Il2CppObjectBase
+                    {
+                        private static readonly IntPtr NativeMethodInfoPtr_Stub = new IntPtr(1);
+                        public TieHost(IntPtr p) : base(p) { }
+                        public void Begin() { _ = NativeMethodInfoPtr_Stub; }
+                        public void ResolveAlpha(int slot) { _ = NativeMethodInfoPtr_Stub; }
+                        public void ResolveBeta(int slot) { _ = NativeMethodInfoPtr_Stub; }
+                        public void End() { _ = NativeMethodInfoPtr_Stub; }
+                    }
+                }
+                """;
+
+            const string harmonySource = """
+                using System;
+                namespace HarmonyLib
+                {
+                    [AttributeUsage(AttributeTargets.Class)]
+                    public sealed class HarmonyPatch : Attribute { public HarmonyPatch(Type t, string m) { } }
+                    [AttributeUsage(AttributeTargets.Method)]
+                    public sealed class HarmonyPrefix : Attribute { }
+                }
+                """;
+
+            var spt4Bytes = SyntheticAssemblyCompiler.CompileToBytes("Assembly-CSharp", spt4AcsSource);
+            File.WriteAllBytes(Path.Combine(spt4Managed, "Assembly-CSharp.dll"), spt4Bytes);
+            SyntheticAssemblyCompiler.WriteAssembly(spt5Interop, "Assembly-CSharp", spt5AcsSource);
+            var harmonyBytes = SyntheticAssemblyCompiler.CompileToBytes("0Harmony", harmonySource);
+
+            const string modSource = """
+                using EFT;
+                using HarmonyLib;
+
+                namespace Legacy41InlineMod;
+
+                [HarmonyPatch(typeof(LocalGame), "smethod_8")]
+                public static class NumberedTargetPatch
+                {
+                    [HarmonyPrefix]
+                    public static void Prefix() { }
+                }
+
+                [HarmonyPatch(typeof(LocalGame), "RemovedNamedPatch")]
+                public static class NamedTargetPatch
+                {
+                    [HarmonyPrefix]
+                    public static void Prefix() { }
+                }
+
+                public static class LegacyCallers
+                {
+                    public static void InvokeAll(LocalGame g, TieHost t)
+                    {
+                        _ = LocalGame.smethod_8(true, new WavesSettings(), []);
+                        t.method_2(4);
+                        g.RemovedMethod41("x");
+                        _ = g.RemovedField41;
+                    }
+                }
+                """;
+
+            var modDll = SyntheticAssemblyCompiler.WriteAssembly(modDir, "Legacy41InlineMod", modSource, [spt4Bytes, harmonyBytes]);
+            var spt4Root = Path.Combine(tempRoot, "spt4");
+            var spt5Root = Path.Combine(tempRoot, "spt5");
+
+            // 1. Baseline without --spt4-dir: zero enrichment
+            var baselineScan = UnifiedEngineScanner.Scan(modDll, spt5Root);
+            var baseNamedTarget = Assert.Single(baselineScan.Diagnostics, d => d.RuleId == RuleIds.MissingTarget && d.TargetMember == "RemovedNamedPatch");
+            var baseNamedMember = Assert.Single(baselineScan.Diagnostics, d => d.RuleId == RuleIds.MissingMember && d.TargetMember == "RemovedMethod41");
+            var baseFieldMember = Assert.Single(baselineScan.Diagnostics, d => d.RuleId == RuleIds.MissingMember && d.TargetMember == "RemovedField41");
+            var baseNumberedTarget = Assert.Single(baselineScan.Diagnostics, d => d.RuleId == RuleIds.MissingTarget && d.TargetMember == "smethod_8");
+            Assert.DoesNotContain("ModifyBossWaveSettings", baseNumberedTarget.RecommendedFix ?? string.Empty, StringComparison.Ordinal);
+
+            // 2. CLI scan, check-patches, diff-api with explicit --spt4-dir + --spt5-dir
+            var schemaPath = FindDoctorReportSchemaPath();
+            using var schemaDoc = JsonDocument.Parse(File.ReadAllText(schemaPath));
+            var allowedDiagKeys = schemaDoc.RootElement
+                .GetProperty("$defs")
+                .GetProperty("doctorDiagnostic")
+                .GetProperty("properties")
+                .EnumerateObject()
+                .Select(static p => p.Name)
+                .ToHashSet(StringComparer.Ordinal);
+
+            foreach (var cmd in new[] { "scan", "check-patches", "diff-api" })
+            {
+                using var stdout = new StringWriter();
+                using var stderr = new StringWriter();
+                var exit = CliRunner.Run(
+                    [cmd, modDll, "--spt5-dir", spt5Root, "--spt4-dir", spt4Root, "--format", "json"],
+                    stdout,
+                    stderr,
+                    getEnvironmentVariable: static _ => null);
+                Assert.Equal(1, exit);
+                Assert.Empty(stderr.ToString());
+
+                using var doc = JsonDocument.Parse(stdout.ToString());
+                Assert.Equal(1, doc.RootElement.GetProperty("schemaVersion").GetInt32());
+                Assert.Equal(cmd, doc.RootElement.GetProperty("command").GetString());
+
+                var diags = doc.RootElement.GetProperty("diagnostics").EnumerateArray().ToArray();
+                Assert.NotEmpty(diags);
+
+                foreach (var diagEl in diags)
+                {
+                    var keys = diagEl.EnumerateObject().Select(static p => p.Name).ToHashSet(StringComparer.Ordinal);
+                    Assert.True(keys.SetEquals(allowedDiagKeys), $"JSON diagnostic keys drifted from doctor-report.v1.schema.json on '{cmd}'.");
+                }
+
+                if (cmd is "scan" or "check-patches")
+                {
+                    var numTarget = Assert.Single(diags, d => d.GetProperty("ruleId").GetString() == RuleIds.MissingTarget && d.GetProperty("targetMember").GetString() == "smethod_8");
+                    Assert.Contains("ModifyBossWaveSettings", numTarget.GetProperty("recommendedFix").GetString()!, StringComparison.Ordinal);
+                    Assert.Contains("High", numTarget.GetProperty("recommendedFix").GetString()!, StringComparison.Ordinal);
+
+                    var namedTarget = Assert.Single(diags, d => d.GetProperty("ruleId").GetString() == RuleIds.MissingTarget && d.GetProperty("targetMember").GetString() == "RemovedNamedPatch");
+                    Assert.Equal(baseNamedTarget.RecommendedFix, namedTarget.GetProperty("recommendedFix").GetString());
+                }
+
+                if (cmd is "scan" or "diff-api")
+                {
+                    var numMember = Assert.Single(diags, d => d.GetProperty("ruleId").GetString() == RuleIds.MissingMember && d.GetProperty("targetMember").GetString() == "smethod_8");
+                    Assert.Contains("ModifyBossWaveSettings", numMember.GetProperty("recommendedFix").GetString()!, StringComparison.Ordinal);
+
+                    var ambigMember = Assert.Single(diags, d => d.GetProperty("ruleId").GetString() == RuleIds.MissingMember && d.GetProperty("targetMember").GetString() == "method_2");
+                    var ambigFix = ambigMember.GetProperty("recommendedFix").GetString()!;
+                    Assert.Contains("Ambiguous", ambigFix, StringComparison.Ordinal);
+                    Assert.Contains("ResolveAlpha", ambigFix, StringComparison.Ordinal);
+                    Assert.Contains("ResolveBeta", ambigFix, StringComparison.Ordinal);
+
+                    var namedMember = Assert.Single(diags, d => d.GetProperty("ruleId").GetString() == RuleIds.MissingMember && d.GetProperty("targetMember").GetString() == "RemovedMethod41");
+                    Assert.Equal(baseNamedMember.RecommendedFix, namedMember.GetProperty("recommendedFix").GetString());
+
+                    var fieldMember = Assert.Single(diags, d => d.GetProperty("ruleId").GetString() == RuleIds.MissingMember && d.GetProperty("targetMember").GetString() == "RemovedField41");
+                    Assert.Equal(baseFieldMember.RecommendedFix, fieldMember.GetProperty("recommendedFix").GetString());
+                }
+            }
+
+            // 3. Hermetic $env:SPT4_DIR + $env:SPT5_DIR triggers identical inline enrichment without explicit --spt4-dir
+            var env = new Dictionary<string, string?>(StringComparer.OrdinalIgnoreCase)
+            {
+                ["SPT4_DIR"] = spt4Root,
+                ["SPT5_DIR"] = spt5Root,
+            };
+            using (var envOut = new StringWriter())
+            using (var envErr = new StringWriter())
+            {
+                var exitEnv = CliRunner.Run(["scan", modDll, "--format", "json"], envOut, envErr, key => env.GetValueOrDefault(key));
+                Assert.Equal(1, exitEnv);
+                Assert.Empty(envErr.ToString());
+                Assert.Contains("ModifyBossWaveSettings", envOut.ToString(), StringComparison.Ordinal);
+            }
+
+            // 4. Warm enrichment latency budget (<150 ms)
+            _ = UnifiedEngineScanner.Scan(modDll, spt5Root, spt4Root);
+            var sw = System.Diagnostics.Stopwatch.StartNew();
+            var warmReport = UnifiedEngineScanner.Scan(modDll, spt5Root, spt4Root);
+            sw.Stop();
+            Assert.Contains(warmReport.Diagnostics, d => d.TargetMember == "smethod_8" && (d.RecommendedFix?.Contains("ModifyBossWaveSettings", StringComparison.Ordinal) ?? false));
+            Assert.True(sw.ElapsedMilliseconds < 150, $"Expected warm inline scan+enrichment < 150 ms, took {sw.ElapsedMilliseconds} ms.");
+        }
+        finally
+        {
+            if (Directory.Exists(tempRoot))
+            {
+                Directory.Delete(tempRoot, recursive: true);
+            }
+        }
+    }
+
+    private static string FindDoctorReportSchemaPath()
+    {
+        var dir = new DirectoryInfo(AppContext.BaseDirectory);
+        while (dir is not null)
+        {
+            var candidate = Path.Combine(dir.FullName, "schemas", "doctor-report.v1.schema.json");
+            if (File.Exists(candidate))
+            {
+                return candidate;
+            }
+            dir = dir.Parent;
+        }
+        throw new FileNotFoundException("Could not locate schemas/doctor-report.v1.schema.json.");
+    }
 }

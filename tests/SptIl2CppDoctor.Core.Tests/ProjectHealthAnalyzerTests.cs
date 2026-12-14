@@ -859,6 +859,293 @@ public sealed class ProjectHealthAnalyzerTests
         Assert.Equal(root, boundary);
     }
 
+    [Fact]
+    public void Analyze_PreprocessorDirectivesAndSptRuntimePathJoins_SkipsInactive41BlocksAndSptRuntimeData_WhileFiringActive41AndRootSptData()
+    {
+        var tempRoot = Path.Combine(Path.GetTempPath(), $"spt_proj_bl24_{Guid.NewGuid():N}");
+        try
+        {
+            var portedDir = Path.Combine(tempRoot, "Ported50Mod");
+            var unportedDir = Path.Combine(tempRoot, "Unported41Mod");
+            Directory.CreateDirectory(portedDir);
+            Directory.CreateDirectory(unportedDir);
+
+            File.WriteAllText(
+                Path.Combine(tempRoot, "nuget.config"),
+                """
+                <configuration>
+                  <packageSources>
+                    <add key="NuGet" value="https://api.nuget.org/v3/index.json" />
+                    <add key="SP-Tushonka" value="https://nuget.sp-tushonka.com/v3/index.json" />
+                  </packageSources>
+                  <packageSourceMapping>
+                    <packageSource key="SP-Tushonka">
+                      <package pattern="BepInEx.*" />
+                      <package pattern="Il2CppInterop.*" />
+                      <package pattern="UnityEngine.Modules.IL2CPP" />
+                      <package pattern="EscapeFromTushonka.*" />
+                      <package pattern="SPTushonka.*" />
+                    </packageSource>
+                    <packageSource key="NuGet">
+                      <package pattern="*" />
+                    </packageSource>
+                  </packageSourceMapping>
+                </configuration>
+                """);
+
+            // 1. Ported net10.0 mod with DefineConstants SPT5_IL2CPP + conditional GoldMaster DefineConstants + SPT_Runtime/SPT_Data joins
+            var portedCsproj = Path.Combine(portedDir, "Ported50Mod.csproj");
+            File.WriteAllText(
+                portedCsproj,
+                """
+                <Project Sdk="Microsoft.NET.Sdk">
+                  <PropertyGroup>
+                    <TargetFramework>net10.0</TargetFramework>
+                    <DefineConstants>$(DefineConstants);SPT5_IL2CPP</DefineConstants>
+                    <DefineConstants Condition="'$(Configuration)' == 'GoldMaster|AnyCPU'">TRACE;GOLDMASTER</DefineConstants>
+                  </PropertyGroup>
+                  <ItemGroup>
+                    <PackageReference Include="BepInEx.Unity.IL2CPP" Version="6.0.0-be.*" />
+                    <PackageReference Include="EscapeFromTushonka.GameLibs" Version="1.3.5.1-*" />
+                    <PackageReference Include="SPTushonka.Modules" Version="5.0.0-pre.*" />
+                  </ItemGroup>
+                </Project>
+                """);
+
+            const string dualConditionalSource = """
+                using System.IO;
+
+                namespace DualPortSample;
+
+                #if SPT5_IL2CPP
+                [BepInDependency("com.sptushonka.core", ">=5.0.0")]
+                #elif !DEBUG
+                [BepInDependency("com.SPT.core", "4.1.0")]
+                #endif
+                public sealed class DualPlugin
+                {
+                #if !SPT5_IL2CPP
+                    public const string LegacySinglePlayer = "com.aki.singleplayer";
+                #else
+                    public const string CurrentSinglePlayer = "com.sptushonka.singleplayer";
+                #endif
+
+                #if GOLDMASTER
+                    public const string ConditionalInactive = "com.spt.goldmaster";
+                #endif
+
+                #if NET10_0_OR_GREATER
+                    public const string TfmActive = "com.sptushonka.custom";
+                #else
+                    public const string TfmInactive = "com.spt.custom";
+                #endif
+
+                    public static string[] ResolveRuntimeDataPaths(string gameRoot) =>
+                    [
+                        Path.Combine(gameRoot, "SPT_Runtime", "SPT_Data", "database", "locations"),
+                        Path.Join(gameRoot, "SPT_Runtime", "SPT_Data", "database", "templates", "quests.json"),
+                        Path.Combine(Path.Combine(gameRoot, "SPT_Runtime"), "SPT_Data", "Server"),
+                        Path.Combine(new[] { gameRoot, "SPT_Runtime", "SPT_Data", "locales" }),
+                        $"{gameRoot}/SPT_Runtime/SPT_Data/database",
+                        @"SPT_Runtime\SPT_Data\templates",
+                    ];
+                }
+                """;
+            File.WriteAllText(Path.Combine(portedDir, "DualPlugin.cs"), dualConditionalSource);
+
+            var portedReport = ProjectHealthAnalyzer.Analyze(portedCsproj);
+            Assert.Empty(portedReport.Diagnostics);
+
+            // 2. Unported 4.1 project compiling the same conditional blocks WITHOUT SPT5_IL2CPP + mixed SPT_Runtime/SPT_Data vs root SPT_Data array
+            var unportedCsproj = Path.Combine(unportedDir, "Unported41Mod.csproj");
+            File.WriteAllText(
+                unportedCsproj,
+                """
+                <Project Sdk="Microsoft.NET.Sdk">
+                  <PropertyGroup>
+                    <TargetFramework>netstandard2.1</TargetFramework>
+                    <DefineConstants>$(DefineConstants);RELEASE</DefineConstants>
+                  </PropertyGroup>
+                  <ItemGroup>
+                    <Reference Include="BepInEx" />
+                  </ItemGroup>
+                </Project>
+                """);
+
+            File.WriteAllText(
+                Path.Combine(unportedDir, "DualPlugin41.cs"),
+                dualConditionalSource + "\n" +
+                """
+                public static class FallbackLoader
+                {
+                    public static string[] CandidateQuestPaths(string gameRoot) =>
+                    [
+                        Path.Combine(gameRoot, "SPT_Runtime", "SPT_Data", "database", "templates", "quests.json"),
+                        Path.Combine(gameRoot, "SPT_Data", "database", "templates", "quests.json"),
+                        "SPT_Runtime/Aki_Data/Tables",
+                    ];
+                }
+                """);
+
+            var unportedReport = ProjectHealthAnalyzer.Analyze(unportedCsproj);
+            var guidTargets = unportedReport.Diagnostics
+                .Where(static d => d.RuleId == RuleIds.LegacySptGuid)
+                .Select(static d => d.TargetMember)
+                .ToArray();
+            Assert.Contains("com.SPT.core", guidTargets);
+            Assert.Contains("com.aki.singleplayer", guidTargets);
+            Assert.Contains("com.spt.custom", guidTargets);
+            Assert.DoesNotContain("com.spt.goldmaster", guidTargets);
+
+            var dataDiags = unportedReport.Diagnostics
+                .Where(static d => d.RuleId == RuleIds.LegacySptDataPath)
+                .ToArray();
+            Assert.Equal(2, dataDiags.Length);
+            Assert.Single(dataDiags, static d => string.Equals(d.TargetMember, "SPT_Data", StringComparison.Ordinal));
+            Assert.Single(dataDiags, static d => string.Equals(d.TargetMember, "Aki_Data", StringComparison.Ordinal));
+        }
+        finally
+        {
+            if (Directory.Exists(tempRoot))
+            {
+                Directory.Delete(tempRoot, recursive: true);
+            }
+        }
+    }
+
+    [Fact]
+    public void Analyze_StandaloneExeUtilityWithoutModRefs_SkippedInDirectoryAndSolutionDiscovery_WhileNet6Plugins_ModExe_AndExplicitCsprojStillFire()
+    {
+        var tempRoot = Path.Combine(Path.GetTempPath(), $"spt_proj_bl25_{Guid.NewGuid():N}");
+        try
+        {
+            var repoDir = Path.Combine(tempRoot, "fika_headless_like");
+            var clientDir = Path.Combine(repoDir, "Fika.Headless");
+            var nukerDir = Path.Combine(repoDir, "Fika.Headless.AssetNuker");
+            var winGuiDir = Path.Combine(repoDir, "Fika.Headless.GuiTool");
+            Directory.CreateDirectory(clientDir);
+            Directory.CreateDirectory(nukerDir);
+            Directory.CreateDirectory(winGuiDir);
+
+            File.WriteAllText(
+                Path.Combine(repoDir, "nuget.config"),
+                """
+                <configuration>
+                  <packageSources>
+                    <add key="NuGet" value="https://api.nuget.org/v3/index.json" />
+                    <add key="SP-Tushonka" value="https://nuget.sp-tushonka.com/v3/index.json" />
+                  </packageSources>
+                  <packageSourceMapping>
+                    <packageSource key="SP-Tushonka">
+                      <package pattern="BepInEx.*" />
+                      <package pattern="Il2CppInterop.*" />
+                      <package pattern="UnityEngine.Modules.IL2CPP" />
+                      <package pattern="EscapeFromTushonka.*" />
+                      <package pattern="SPTushonka.*" />
+                    </packageSource>
+                    <packageSource key="NuGet">
+                      <package pattern="*" />
+                    </packageSource>
+                  </packageSourceMapping>
+                </configuration>
+                """);
+
+            WriteMinimal50Csproj(clientDir);
+            var clientCsproj = Path.Combine(clientDir, "Fika.Headless.csproj");
+            File.Move(Path.Combine(clientDir, "Sample50Mod.csproj"), clientCsproj);
+
+            var nukerCsproj = Path.Combine(nukerDir, "Fika.Headless.AssetNuker.csproj");
+            File.WriteAllText(
+                nukerCsproj,
+                """
+                <Project Sdk="Microsoft.NET.Sdk">
+                  <PropertyGroup>
+                    <OutputType>Exe</OutputType>
+                    <TargetFramework>net9.0</TargetFramework>
+                  </PropertyGroup>
+                  <ItemGroup>
+                    <PackageReference Include="AssetsTools.NET" Version="3.0.0" />
+                    <PackageReference Include="AssetsTools.NET.Texture" Version="1.0.0" />
+                    <PackageReference Include="SixLabors.ImageSharp" Version="3.1.11" />
+                  </ItemGroup>
+                </Project>
+                """);
+            File.WriteAllText(
+                Path.Combine(nukerDir, "Program.cs"),
+                """
+                public static class Program { public const string Unrelated = "SPT_Data"; }
+                """);
+
+            var winGuiCsproj = Path.Combine(winGuiDir, "Fika.Headless.GuiTool.csproj");
+            File.WriteAllText(
+                winGuiCsproj,
+                """
+                <Project Sdk="Microsoft.NET.Sdk">
+                  <PropertyGroup>
+                    <OutputType>WinExe</OutputType>
+                    <TargetFramework>net8.0</TargetFramework>
+                  </PropertyGroup>
+                </Project>
+                """);
+
+            var slnxPath = Path.Combine(repoDir, "Fika.Headless.slnx");
+            File.WriteAllText(
+                slnxPath,
+                """
+                <Solution>
+                  <Project Path="Fika.Headless/Fika.Headless.csproj" />
+                  <Project Path="Fika.Headless.AssetNuker/Fika.Headless.AssetNuker.csproj" />
+                  <Project Path="Fika.Headless.GuiTool/Fika.Headless.GuiTool.csproj" />
+                </Solution>
+                """);
+
+            // 1. Directory discovery and solution discovery skip standalone Exe/WinExe utilities with zero mod refs
+            var dirReport = ProjectHealthAnalyzer.Analyze(repoDir);
+            Assert.Equal([Path.GetFullPath(clientCsproj)], dirReport.ScannedAssemblies);
+            Assert.Empty(dirReport.Diagnostics);
+
+            var slnxReport = ProjectHealthAnalyzer.Analyze(slnxPath);
+            Assert.Equal([Path.GetFullPath(clientCsproj)], slnxReport.ScannedAssemblies);
+            Assert.Empty(slnxReport.Diagnostics);
+
+            // 2. Explicit .csproj target on the standalone Exe still analyzes it directly
+            var explicitExeReport = ProjectHealthAnalyzer.Analyze(nukerCsproj);
+            Assert.Equal([Path.GetFullPath(nukerCsproj)], explicitExeReport.ScannedAssemblies);
+            Assert.Contains(explicitExeReport.Diagnostics, static d => d.RuleId == RuleIds.TargetFrameworkMismatch);
+
+            // 3. An Exe project that DOES reference Harmony/BepInEx/SPT/Unity is NOT skipped during directory discovery
+            var modExeRepo = Path.Combine(tempRoot, "mod_exe_repo");
+            Directory.CreateDirectory(modExeRepo);
+            File.WriteAllText(
+                Path.Combine(modExeRepo, "MisconfiguredPluginExe.csproj"),
+                """
+                <Project Sdk="Microsoft.NET.Sdk">
+                  <PropertyGroup>
+                    <OutputType>Exe</OutputType>
+                    <TargetFramework>net6.0</TargetFramework>
+                  </PropertyGroup>
+                  <ItemGroup>
+                    <Reference Include="0Harmony" />
+                  </ItemGroup>
+                </Project>
+                """);
+
+            var modExeDirReport = ProjectHealthAnalyzer.Analyze(modExeRepo);
+            Assert.Single(modExeDirReport.ScannedAssemblies);
+            Assert.Contains(
+                modExeDirReport.Diagnostics,
+                static d => d.RuleId == RuleIds.TargetFrameworkMismatch &&
+                            d.Message.Contains("net6.0", StringComparison.Ordinal));
+        }
+        finally
+        {
+            if (Directory.Exists(tempRoot))
+            {
+                Directory.Delete(tempRoot, recursive: true);
+            }
+        }
+    }
+
     private static void WriteMinimal50Csproj(string directory)
     {
         File.WriteAllText(

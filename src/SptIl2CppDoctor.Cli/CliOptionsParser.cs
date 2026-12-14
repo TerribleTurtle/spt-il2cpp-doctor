@@ -22,7 +22,9 @@ public sealed record AnalyzeCliCommand(
     string? SarifPath,
     IReadOnlySet<DiagnosticCertainty>? Certainties,
     IReadOnlySet<string>? RuleIds,
-    int? Limit) : ParsedCliCommand;
+    int? Limit,
+    string? Spt4Dir = null,
+    bool IsExplicitSpt4Dir = false) : ParsedCliCommand;
 
 public sealed record MapSymbolsCliCommand(
     string Target,
@@ -146,7 +148,7 @@ public static class CliOptionsParser
                 {
                     case "--spt4-dir":
                     {
-                        if (command != "map-symbols")
+                        if (command is not ("map-symbols" or "scan" or "check-patches" or "diff-api"))
                         {
                             throw new CliUsageException($"Option '--spt4-dir' is not supported for '{command}'.");
                         }
@@ -325,8 +327,15 @@ public static class CliOptionsParser
             return new MapSymbolsCliCommand(targetArg, spt4Dir, spt5Dir, resolvedFormat, outputPath);
         }
 
-        // Analyze commands (scan, check-project, check-patches, diff-api): resolve SPT5_DIR only (never SPT4_DIR).
+        // Analyze commands (scan, check-project, check-patches, diff-api):
+        // resolve SPT5_DIR on all analyze commands; resolve SPT4_DIR fallback on
+        // scan, check-patches, and diff-api only when SPT5_DIR is active.
         spt5Dir ??= readEnv("SPT5_DIR");
+        var isExplicitSpt4Dir = spt4Dir is not null;
+        if (command is "scan" or "check-patches" or "diff-api" && !string.IsNullOrWhiteSpace(spt5Dir))
+        {
+            spt4Dir ??= readEnv("SPT4_DIR");
+        }
 
         if (command == "diff-api" && string.IsNullOrWhiteSpace(spt5Dir))
         {
@@ -344,7 +353,9 @@ public static class CliOptionsParser
             SarifPath: sarifPath,
             Certainties: certainties,
             RuleIds: ruleIds,
-            Limit: limit);
+            Limit: limit,
+            Spt4Dir: spt4Dir,
+            IsExplicitSpt4Dir: isExplicitSpt4Dir);
     }
 
     public static bool IsKnownCommand(string? command) =>

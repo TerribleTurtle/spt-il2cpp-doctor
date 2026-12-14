@@ -3,17 +3,16 @@
     <TargetFramework>netstandard2.0</TargetFramework>
     <RootNamespace>SptIl2CppDoctor.Analyzers</RootNamespace>
     <AssemblyName>SptIl2CppDoctor.Analyzers</AssemblyName>
-    <PackageId>SptIl2CppDoctor.Analyzers</PackageId>
+    <PackageId>SptIl2CppDoctor.Analyzers.Core</PackageId>
+    <IsPackable>false</IsPackable>
     <EnforceExtendedAnalyzerRules>true</EnforceExtendedAnalyzerRules>
     <IsRoslynComponent>true</IsRoslynComponent>
-    <IncludeBuildOutput>false</IncludeBuildOutput>
-    <DevelopmentDependency>true</DevelopmentDependency>
-    <SuppressDependenciesWhenPacking>true</SuppressDependenciesWhenPacking>
-    <NoPackageAnalysis>true</NoPackageAnalysis>
-    <PackageReadmeFile>README.md</PackageReadmeFile>
-    <PackageTags>spt;sptushonka;escapefromtushonka;il2cpp;bepinex;bepinxdx;harmony;modulepatch;classinjector;unity6;roslyn;analyzer;static-analysis</PackageTags>
-    <Description>Read-only Roslyn IDE analyzers (SPTIL001-SPTIL017) and diagnostic suppressors (SPTSUP01-SPTSUP02) for SPT 5.0 (SPTushonka / BepInXDX) Unity 6 IL2CPP client mods: catches BasePlugin lifecycle, ClassInjector, Il2CppObjectBase cast, ValueType box-aliasing, native Newtonsoft JSON, and Harmony/ModulePatch traps at compile time.</Description>
+    <Description>Read-only Roslyn IDE analyzers (SPTIL001-SPTIL019) and diagnostic suppressors (SPTSUP01-SPTSUP02) for SPT 5.0 (SPTushonka / BepInXDX) Unity 6 IL2CPP client mods.</Description>
   </PropertyGroup>
+
+  <ItemGroup>
+    <InternalsVisibleTo Include="SptIl2CppDoctor.CodeFixes" />
+  </ItemGroup>
 
   <ItemGroup>
     <PackageReference Include="Microsoft.CodeAnalysis.CSharp" Version="4.12.0" PrivateAssets="all" />
@@ -22,11 +21,5 @@
   <ItemGroup>
     <AdditionalFiles Include="AnalyzerReleases.Shipped.md" />
     <AdditionalFiles Include="AnalyzerReleases.Unshipped.md" />
-  </ItemGroup>
-
-  <ItemGroup>
-    <None Include="$(OutputPath)\$(AssemblyName).dll" Pack="true" PackagePath="analyzers/dotnet/cs" Visible="false" />
-    <None Include="..\..\README.md" Pack="true" PackagePath="\" Visible="false" />
-    <None Include="..\..\LICENSE" Pack="true" PackagePath="\" Visible="false" />
   </ItemGroup>
 </Project>
