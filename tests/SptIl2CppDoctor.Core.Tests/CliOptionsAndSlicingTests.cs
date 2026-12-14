@@ -71,6 +71,8 @@ public sealed class CliOptionsAndSlicingTests
             ["scan", "./Mod.csproj", "--limit", "abc"],
             ["scan", "./Mod.csproj", "--certainty", "BogusTier"],
             ["scan", "./Mod.csproj", "--rule", "NOT_A_REAL_RULE"],
+            ["scan", "./Mod.csproj", "--spt4-dir", "C:\\spt4"],
+            ["check-patches", "./Mod.dll", "--spt4-dir", "C:\\spt4"],
             ["check-project", "./Mod.csproj", "--spt4-dir", "C:\\spt4"],
             ["explain", "--spt4-dir", "C:\\spt4"],
             ["map-symbols", "EFT.LocalGame.smethod_8", "--spt4-dir", "C:\\a", "--spt5-dir", "C:\\b", "--certainty", "ConfirmedTrap"],
@@ -161,6 +163,31 @@ public sealed class CliOptionsAndSlicingTests
                 CliOptionsParser.Parse(["scan", cleanModDll], key => spt4OnlyEnv.GetValueOrDefault(key)));
             Assert.Null(noSpt5.Spt5Dir);
             Assert.Null(noSpt5.Spt4Dir);
+
+            // 1b. Explicit --spt4-dir without --spt5-dir or $env:SPT5_DIR fails loudly (exit 2), while explicit --spt4-dir with $env:SPT5_DIR succeeds
+            var spt5OnlyEnv = new Dictionary<string, string?>(StringComparer.OrdinalIgnoreCase)
+            {
+                ["SPT5_DIR"] = spt5Dir,
+            };
+            foreach (var cmd in new[] { "scan", "check-patches" })
+            {
+                using var stdout = new StringWriter();
+                using var stderr = new StringWriter();
+                var exit = CliRunner.Run(
+                    [cmd, cleanModDll, "--spt4-dir", spt4Dir],
+                    stdout,
+                    stderr,
+                    getEnvironmentVariable: static _ => null);
+                Assert.Equal(2, exit);
+                Assert.Empty(stdout.ToString());
+                Assert.Contains("--spt5-dir", stderr.ToString(), StringComparison.Ordinal);
+
+                var parsedWithEnvSpt5 = Assert.IsType<AnalyzeCliCommand>(
+                    CliOptionsParser.Parse([cmd, cleanModDll, "--spt4-dir", spt4Dir], key => spt5OnlyEnv.GetValueOrDefault(key)));
+                Assert.Equal(spt5Dir, parsedWithEnvSpt5.Spt5Dir);
+                Assert.Equal(spt4Dir, parsedWithEnvSpt5.Spt4Dir);
+                Assert.True(parsedWithEnvSpt5.IsExplicitSpt4Dir);
+            }
 
             // 2. $env:SPT4_DIR IS picked up on scan/check-patches/diff-api when --spt5-dir is active, and ignored on check-project
             foreach (var cmd in new[] { "scan", "check-patches", "diff-api" })

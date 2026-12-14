@@ -7,10 +7,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 ## [0.2.0-preview.1] - 2026-12-14
 
 ### Added
-- Add `SPTIL018` (`ManagedJsonOnIl2CppAnalyzer`, `Serialization` / `Error`) to flag managed `System.Text.Json.JsonSerializer` and NuGet `Newtonsoft.Json` calls on `Il2CppObjectBase` or `IIl2CppObjectBase` wrappers without explicit options, settings, or converters, while skipping EFT's native IL2CPP `Newtonsoft.Json`, `JsonExtensions`, plain DTOs, and blittable structs.
+- Add `SPTIL018` (`ManagedJsonOnIl2CppAnalyzer`, `Serialization` / `Error`) to flag managed `System.Text.Json.JsonSerializer` and NuGet `Newtonsoft.Json` calls on `Il2CppObjectBase` or `IIl2CppObjectBase` wrappers without explicit options, settings, or converters, while skipping EFT's native IL2CPP `Newtonsoft.Json`, `JsonExtensions`, plain DTOs, and blittable structs. Note: `SPTIL018` defaults to `Error` severity; projects upgrading from `0.1.x` that prefer warnings during migration can set `dotnet_diagnostic.SPTIL018.severity = warning` in `.editorconfig`.
 - Add `SPTIL019` (`Il2CppThreadScopeAnalyzer`, `Threading` / `Warning`) to catch discarded or undisposed `MainThread.AttachToIl2Cpp()` scopes across value-flow and pattern-matching paths.
 - Ship 5 `BatchFixer` Visual Studio and Rider `Alt+Enter` CodeFixes (`SptIl2CppDoctor.CodeFixes`, packed inside `SptIl2CppDoctor.Analyzers` under `analyzers/dotnet/cs/` with zero `Workspaces` dependencies in `SptIl2CppDoctor.Cli` or `win-x64.zip`) covering `SPTIL003`, `SPTIL010`, `SPTIL012`, `SPTIL014`, and `SPTIL019`.
-- Add `spt-il2cpp-doctor inspect <TypeOrMember> --spt5-dir <dir> [-f text|json]` and Draft 2020-12 [schemas/inspect.v1.schema.json](https://github.com/TerribleTurtle/spt-il2cpp-doctor/blob/main/schemas/inspect.v1.schema.json) for offline SPT 5.0 type and method queries (`[ObfuscatedName]`, hierarchy, non-blittable `Il2CppSystem.ValueType` box status, `Il2CppBackingKind`, `[OverloadResolutionPriority(-1)]`, `[CallerCount]`, `MethodAddressToToken.db` RVA sharers, `SharedBodyGuard` Win64 slot checks, `GameAssembly.dll` `.pdata` leaf status, `PatchabilityVerdict`, and 1-hop `PassSptInlineMarks` `[InlinedInto]` caller resolution).
+- Add `spt-il2cpp-doctor inspect <TypeOrMember> --spt5-dir <dir> [-f text|json]` and Draft 2020-12 [schemas/inspect.v1.schema.json](https://github.com/TerribleTurtle/spt-il2cpp-doctor/blob/main/schemas/inspect.v1.schema.json) for offline SPT 5.0 type and method inspection (hierarchy, `[ObfuscatedName]`, `ValueType` box status, RVA sharers, `SharedBodyGuard` coverage, `.pdata` leaf status, `PatchabilityVerdict`, and 1-hop `[InlinedInto]` caller resolution).
 - Enrich numbered (`method_N` / `smethod_N` / `vmethod_N`) `MISSING_TARGET` and `MISSING_MEMBER` `RecommendedFix` hints inline when `--spt4-dir` (`$env:SPT4_DIR`) is passed alongside `--spt5-dir` on `scan`, `check-patches`, and `diff-api`, sharing one `InteropUniverse` with per-type spine memoization and zero breaking changes to [schemas/doctor-report.v1.schema.json](https://github.com/TerribleTurtle/spt-il2cpp-doctor/blob/main/schemas/doctor-report.v1.schema.json).
 
 ### Changed
@@ -25,8 +25,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 - Filter inactive C# preprocessor branches and `"SPT_Runtime"` path-combine literals in `ProjectHealthAnalyzer` (`LEGACY_SPT_DATA_PATH`), skip standalone `<OutputType>Exe|WinExe</OutputType>` utilities without SPT/BepInEx/Unity references during directory scans, and skip 0-byte or corrupt `.dll` files during directory enumeration while keeping explicit file targets failing with exit code `2`.
 
 ### Verification
-- `188/188` unit tests passing (`dotnet build -warnaserror`, `dotnet test --no-build`, `dotnet pack --no-build`).
-- Verified across 34 pinned SPT 5.0 (`19`) and SPT 4.1 (`15`) repositories with `0` crashes, `0` false positives on shipped `SP-Tushonka/modules@5.0x-dev` (`.cs` sources and `6` compiled `.dll`s, `55/55` = `100%` patch resolution), and `94.87%` (`851/897`) overall static patch resolution (`96.15%`, `75/78` across compiled SPT 5.0 `.dll`s; `99.51%`, `205/206` across Tier-1 modules and `Fika.Core.dll`).
+- `189/189` unit tests passing (`dotnet build -warnaserror`, `dotnet test --no-build`, `dotnet pack --no-build`).
+- Verified across 34 pinned SPT 5.0 (`19`) and SPT 4.1 (`15`) repositories with `0` crashes, `0` false positives on shipped `SP-Tushonka/modules@5.0x-dev` (`.cs` sources and `6` compiled `.dll`s, `55/55` = `100%` patch resolution), and `94.87%` (`851/897`) overall static patch resolution (`96.15%`, `75/78` across compiled SPT 5.0 `.dll`s; `99.51%`, `205/206` across `SP-Tushonka/modules` and `Fika.Core.dll`).
 
 ## [0.1.0-preview.2] - 2026-12-09
 
@@ -53,7 +53,7 @@ First public preview of `spt-il2cpp-doctor`, a read-only `.NET 10` CLI (`SptIl2C
 
 ### Verification
 - `135/135` offline and local-corpus unit tests passing (`dotnet build -warnaserror`, `dotnet test --no-build`, `dotnet pack`).
-- Tested across 34 pinned SPT 4.1 and 5.0 repositories with `0` crashes, `0` false positives on shipped `SP-Tushonka/modules`, and `94.87%` (`851/897`) static patch resolution (`99.51%`, `205/206` across Tier-1 modules and `Fika.Core.dll`).
+- Tested across 34 pinned SPT 4.1 and 5.0 repositories with `0` crashes, `0` false positives on shipped `SP-Tushonka/modules`, and `94.87%` (`851/897`) static patch resolution (`99.51%`, `205/206` across `SP-Tushonka/modules` and `Fika.Core.dll`).
 
 ### Known Limitations
 - Static analysis does not execute the game loop; runtime checks (dynamic `GetTargetMethod()` reflection, Unity 6 AssetBundles/shaders, `UnsealClasses` direct C++ calls, and worker-thread `MainThread.AttachToIl2Cpp()` usage) require in-game verification in SPT 5.0.

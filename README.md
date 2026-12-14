@@ -42,6 +42,7 @@ Summary: methods=1 | Patchable=0, Inlined=1, SharedRva=0, GenericShared=0, Unpat
   1-Hop Callers & Forwarders:
     - (InlinedCaller) EFT.Skill.get_IsInRaid() -> [Patchable] [Assembly-CSharp]EFT.Skill.get_IsInRaid (token=0x0601AE1E, rva=0x927750)
     - (InlinedCaller) EFT.UI.GUISounds.UseStandardUIRouting() -> [Patchable] [Assembly-CSharp]EFT.UI.GUISounds.UseStandardUIRouting (token=0x0602B7D4, rva=0x1505EE0)
+    ... (3 more callers)
 ```
 
 Scan a solution or compiled mod DLL against SPT 5.0:
@@ -66,7 +67,7 @@ Next: Fix ConfirmedTrap findings first, then re-run 'spt-il2cpp-doctor scan' to 
 
 ## Real Findings Across 34 SPT 5.0 & 4.1 Mods
 
-Validated across 34 pinned repositories (`19` SPT 5.0, `15` SPT 4.1) with `0` crashes, `0` false positives on shipped `SP-Tushonka/modules` (`.cs` sources and `6` compiled `.dll`s, `55/55` = `100%` patch resolution), and `94.87%` (`851/897`) overall static patch resolution (`96.15%`, `75/78` across compiled SPT 5.0 `.dll`s; `99.51%`, `205/206` across Tier-1 modules and `Fika.Core.dll`).
+Validated across 34 pinned repositories (`19` SPT 5.0, `15` SPT 4.1) with `0` crashes, `0` false positives on shipped `SP-Tushonka/modules` (`.cs` sources and `6` compiled `.dll`s, `55/55` = `100%` patch resolution), and `94.87%` (`851/897`) overall static patch resolution (`96.15%`, `75/78` across compiled SPT 5.0 `.dll`s; `99.51%`, `205/206` across `SP-Tushonka/modules` and `Fika.Core.dll`).
 
 1. Class injection pointer ctors and unhidden generic exports (`SPTIL010` + `SPTIL012`, 26 hits across 6 SPT 5.0 mods, both with `Alt+Enter` CodeFixes): Greenfield and ported SPT 5.0 plugins (including `Spt-Vzor` and `Fika-Plugin`) hit missing `public T(IntPtr ptr) : base(ptr)` constructors and generic methods exported to `ClassInjector` without `[HideFromIl2Cpp]`.
    ```csharp
@@ -94,7 +95,7 @@ Validated across 34 pinned repositories (`19` SPT 5.0, `15` SPT 4.1) with `0` cr
 
 > **Standalone developer tool:** Never extract `spt-il2cpp-doctor-0.2.0-preview.1-win-x64.zip` into `BepInEx/plugins/` or `user/mods/`. Both NuGet packages install strictly from `nuget.org` and never require `nuget.sp-tushonka.com`.
 
-Requirements: Optional local SPT 5.0 install (`--spt5-dir` or `$env:SPT5_DIR`) for `inspect`, full interop checks, `MethodAddressToToken.db`, and `GameAssembly.dll` `.pdata` checks; optional SPT 4.1 install (`--spt4-dir` or `$env:SPT4_DIR`) for `map-symbols` and inline numbered-symbol enrichment on `scan`, `check-patches`, and `diff-api`. `.NET 10` SDK is required only for `dotnet tool`/`dnx`, `Analyzers`, or source builds.
+Requirements: Local SPT 5.0 install (`--spt5-dir` or `$env:SPT5_DIR`) is required for `inspect` and `diff-api`, and optional (recommended) on `scan` and `check-patches` for full interop checks, `MethodAddressToToken.db`, and `GameAssembly.dll` `.pdata` checks. Local SPT 4.1 install (`--spt4-dir` or `$env:SPT4_DIR`) is required for `map-symbols` and optional alongside `--spt5-dir` for inline numbered-symbol enrichment on `scan`, `check-patches`, and `diff-api`. `.NET 10` SDK is required only for `dotnet tool`/`dnx`, `Analyzers`, or source builds.
 
 ### 1. Roslyn IDE Analyzer & `Alt+Enter` CodeFixes (`SptIl2CppDoctor.Analyzers`)
 Add live Visual Studio, Rider, and `dotnet build` diagnostics (`SPTIL001`-`SPTIL019`), 5 deterministic `BatchFixer` CodeFixes (`SPTIL003`, `SPTIL010`, `SPTIL012`, `SPTIL014`, `SPTIL019`), and 2 IDE suppressors (`SPTSUP01`-`SPTSUP02`). Self-gates on `BepInEx.Unity.IL2CPP` (dormant on server, 4.1, or plain `.NET` projects) and never copies into mod output (`DevelopmentDependency` + `PrivateAssets="all"`):

@@ -43,20 +43,24 @@ public sealed class AttachToIl2CppUsingCodeFixProvider : CodeFixProvider
             return;
         }
 
-        // 1. Direct expression statement: 'MainThread.AttachToIl2Cpp();'
-        if (invocationSyntax.Parent is ExpressionStatementSyntax bareStmt)
+        // 1. Direct expression statement in a block or top-level scope with >= 1 following statement:
+        //    'MainThread.AttachToIl2Cpp(); DoWork();'
+        if (invocationSyntax.Parent is ExpressionStatementSyntax bareStmt &&
+            HasFollowingStatementInBlockOrGlobalScope(bareStmt))
         {
             RegisterFix(context, diagnostic, ct => RewriteStatementToUsingAsync(context.Document, bareStmt, invocationSyntax, ct));
             return;
         }
 
-        // 2. Explicit discard statement: '_ = MainThread.AttachToIl2Cpp();'
+        // 2. Explicit discard statement in a block or top-level scope with >= 1 following statement:
+        //    '_ = MainThread.AttachToIl2Cpp(); DoWork();'
         if (invocationSyntax.Parent is AssignmentExpressionSyntax
             {
                 RawKind: (int)SyntaxKind.SimpleAssignmentExpression
             } assign &&
             assign.Right == invocationSyntax &&
             assign.Parent is ExpressionStatementSyntax discardStmt &&
+            HasFollowingStatementInBlockOrGlobalScope(discardStmt) &&
             semanticModel.GetOperation(assign.Left, context.CancellationToken) is IDiscardOperation)
         {
             RegisterFix(context, diagnostic, ct => RewriteStatementToUsingAsync(context.Document, discardStmt, invocationSyntax, ct));
@@ -67,24 +71,6 @@ public sealed class AttachToIl2CppUsingCodeFixProvider : CodeFixProvider
         if (TryFindFixableLocalDeclaration(invocationSyntax, semanticModel, context.CancellationToken, out var localDecl))
         {
             RegisterFix(context, diagnostic, ct => AddUsingModifierToLocalDeclarationAsync(context.Document, localDecl!, ct));
-            return;
-        }
-
-        // 4. Void lambda expression body: '() => MainThread.AttachToIl2Cpp()'
-        if (invocationSyntax.Parent is AnonymousFunctionExpressionSyntax lambda &&
-            lambda.ExpressionBody == invocationSyntax &&
-            semanticModel.GetSymbolInfo(lambda, context.CancellationToken).Symbol is IMethodSymbol { ReturnsVoid: true })
-        {
-            RegisterFix(context, diagnostic, ct => RewriteVoidLambdaToBlockUsingAsync(context.Document, lambda, invocationSyntax, ct));
-            return;
-        }
-
-        // 5. Void expression-bodied method or local function: 'void Work() => MainThread.AttachToIl2Cpp();'
-        if (invocationSyntax.Parent is ArrowExpressionClauseSyntax arrow &&
-            arrow.Expression == invocationSyntax &&
-            IsVoidArrowBodyOwner(arrow.Parent, semanticModel, context.CancellationToken))
-        {
-            RegisterFix(context, diagnostic, ct => RewriteVoidArrowMemberToBlockUsingAsync(context.Document, arrow, invocationSyntax, ct));
         }
     }
 
@@ -225,17 +211,33 @@ public sealed class AttachToIl2CppUsingCodeFixProvider : CodeFixProvider
         return false;
     }
 
-    private static bool IsVoidArrowBodyOwner(
-        SyntaxNode? owner,
-        SemanticModel semanticModel,
-        CancellationToken cancellationToken)
+    private static bool HasFollowingStatementInBlockOrGlobalScope(ExpressionStatementSyntax statement)
     {
-        if (owner is not (MethodDeclarationSyntax or LocalFunctionStatementSyntax))
+        if (statement.Parent is BlockSyntax block)
         {
-            return false;
+            var index = block.Statements.IndexOf(statement);
+            return index >= 0 && index + 1 < block.Statements.Count;
         }
 
-        return semanticModel.GetDeclaredSymbol(owner, cancellationToken) is IMethodSymbol { ReturnsVoid: true };
+        if (statement.Parent is GlobalStatementSyntax globalStmt &&
+            globalStmt.Parent is CompilationUnitSyntax compilationUnit)
+        {
+            var index = compilationUnit.Members.IndexOf(globalStmt);
+            if (index < 0)
+            {
+                return false;
+            }
+
+            for (var i = index + 1; i < compilationUnit.Members.Count; i++)
+            {
+                if (compilationUnit.Members[i] is GlobalStatementSyntax)
+                {
+                    return true;
+                }
+            }
+        }
+
+        return false;
     }
 
     private static async Task<Document> AddUsingModifierToLocalDeclarationAsync(
@@ -269,138 +271,22 @@ public sealed class AttachToIl2CppUsingCodeFixProvider : CodeFixProvider
     {
         var root = await document.GetSyntaxRootAsync(cancellationToken).ConfigureAwait(false);
         var semanticModel = await document.GetSemanticModelAsync(cancellationToken).ConfigureAwait(false);
-        if (root is null || semanticModel is null)
+        if (root is null ||
+            semanticModel is null ||
+            !HasFollowingStatementInBlockOrGlobalScope(statement))
         {
             return document;
         }
 
         var cleanInvocation = invocationSyntax.WithoutTrivia();
-
-        if (statement.Parent is BlockSyntax or GlobalStatementSyntax)
-        {
-            var localName = ChooseBatchSafeScopeLocalName(invocationSyntax, semanticModel, cancellationToken);
-            var usingLocalStmt = BuildUsingVarDeclarationStatement(
-                localName,
-                cleanInvocation,
-                statement.GetLeadingTrivia(),
-                statement.SemicolonToken);
-
-            return document.WithSyntaxRoot(root.ReplaceNode(statement, usingLocalStmt));
-        }
-
-        // Embedded statement (e.g. unbraced 'if (cond) MainThread.AttachToIl2Cpp();' or unbraced switch case):
-        // 'using var' is illegal without braces (CS1023 / CS8647), whereas 'using (MainThread.AttachToIl2Cpp()) { }' is valid.
-        var emptyBlock = SyntaxFactory.Block()
-            .WithOpenBraceToken(SyntaxFactory.Token(SyntaxTriviaList.Empty, SyntaxKind.OpenBraceToken, SyntaxFactory.TriviaList(SyntaxFactory.Space)))
-            .WithCloseBraceToken(SyntaxFactory.Token(SyntaxTriviaList.Empty, SyntaxKind.CloseBraceToken, statement.GetTrailingTrivia()));
-
-        var usingStmt = SyntaxFactory.UsingStatement(
-            declaration: null,
-            expression: cleanInvocation,
-            statement: emptyBlock)
-            .WithUsingKeyword(
-                SyntaxFactory.Token(
-                    statement.GetLeadingTrivia(),
-                    SyntaxKind.UsingKeyword,
-                    SyntaxFactory.TriviaList(SyntaxFactory.Space)))
-            .WithCloseParenToken(
-                SyntaxFactory.Token(
-                    SyntaxTriviaList.Empty,
-                    SyntaxKind.CloseParenToken,
-                    SyntaxFactory.TriviaList(SyntaxFactory.Space)));
-
-        return document.WithSyntaxRoot(root.ReplaceNode(statement, usingStmt));
-    }
-
-    private static async Task<Document> RewriteVoidLambdaToBlockUsingAsync(
-        Document document,
-        AnonymousFunctionExpressionSyntax lambda,
-        InvocationExpressionSyntax invocationSyntax,
-        CancellationToken cancellationToken)
-    {
-        var root = await document.GetSyntaxRootAsync(cancellationToken).ConfigureAwait(false);
-        var semanticModel = await document.GetSemanticModelAsync(cancellationToken).ConfigureAwait(false);
-        if (root is null || semanticModel is null)
-        {
-            return document;
-        }
-
         var localName = ChooseBatchSafeScopeLocalName(invocationSyntax, semanticModel, cancellationToken);
-        var block = BuildSingleLineUsingBlock(localName, invocationSyntax.WithoutTrivia(), invocationSyntax.GetTrailingTrivia());
+        var usingLocalStmt = BuildUsingVarDeclarationStatement(
+            localName,
+            cleanInvocation,
+            statement.GetLeadingTrivia(),
+            statement.SemicolonToken);
 
-        AnonymousFunctionExpressionSyntax updatedLambda = lambda switch
-        {
-            ParenthesizedLambdaExpressionSyntax parenLambda => parenLambda.WithExpressionBody(null).WithBlock(block),
-            SimpleLambdaExpressionSyntax simpleLambda => simpleLambda.WithExpressionBody(null).WithBlock(block),
-            _ => lambda,
-        };
-
-        return document.WithSyntaxRoot(root.ReplaceNode(lambda, updatedLambda));
-    }
-
-    private static async Task<Document> RewriteVoidArrowMemberToBlockUsingAsync(
-        Document document,
-        ArrowExpressionClauseSyntax arrow,
-        InvocationExpressionSyntax invocationSyntax,
-        CancellationToken cancellationToken)
-    {
-        var root = await document.GetSyntaxRootAsync(cancellationToken).ConfigureAwait(false);
-        var semanticModel = await document.GetSemanticModelAsync(cancellationToken).ConfigureAwait(false);
-        if (root is null || semanticModel is null || arrow.Parent is null)
-        {
-            return document;
-        }
-
-        var localName = ChooseBatchSafeScopeLocalName(invocationSyntax, semanticModel, cancellationToken);
-        if (arrow.Parent is MethodDeclarationSyntax methodDecl)
-        {
-            var block = BuildSingleLineUsingBlock(localName, invocationSyntax.WithoutTrivia(), methodDecl.SemicolonToken.TrailingTrivia)
-                .WithLeadingTrivia(SyntaxFactory.Space);
-            var updatedMethod = methodDecl
-                .WithParameterList(TrimTrailingWhitespaceOnParameterList(methodDecl.ParameterList))
-                .WithExpressionBody(null)
-                .WithSemicolonToken(default)
-                .WithBody(block);
-            return document.WithSyntaxRoot(root.ReplaceNode(methodDecl, updatedMethod));
-        }
-
-        if (arrow.Parent is LocalFunctionStatementSyntax localFunc)
-        {
-            var block = BuildSingleLineUsingBlock(localName, invocationSyntax.WithoutTrivia(), localFunc.SemicolonToken.TrailingTrivia)
-                .WithLeadingTrivia(SyntaxFactory.Space);
-            var updatedLocalFunc = localFunc
-                .WithParameterList(TrimTrailingWhitespaceOnParameterList(localFunc.ParameterList))
-                .WithExpressionBody(null)
-                .WithSemicolonToken(default)
-                .WithBody(block);
-            return document.WithSyntaxRoot(root.ReplaceNode(localFunc, updatedLocalFunc));
-        }
-
-        return document;
-    }
-
-    private static ParameterListSyntax TrimTrailingWhitespaceOnParameterList(ParameterListSyntax paramList)
-    {
-        var close = paramList.CloseParenToken;
-        if (close.TrailingTrivia.All(static t => t.IsKind(SyntaxKind.WhitespaceTrivia)))
-        {
-            return paramList.WithCloseParenToken(close.WithTrailingTrivia(SyntaxTriviaList.Empty));
-        }
-
-        return paramList;
-    }
-
-    private static BlockSyntax BuildSingleLineUsingBlock(
-        string localName,
-        InvocationExpressionSyntax cleanInvocation,
-        SyntaxTriviaList closeBraceTrailingTrivia)
-    {
-        var semi = SyntaxFactory.Token(SyntaxTriviaList.Empty, SyntaxKind.SemicolonToken, SyntaxFactory.TriviaList(SyntaxFactory.Space));
-        var usingLocalStmt = BuildUsingVarDeclarationStatement(localName, cleanInvocation, SyntaxTriviaList.Empty, semi);
-
-        return SyntaxFactory.Block(usingLocalStmt)
-            .WithOpenBraceToken(SyntaxFactory.Token(SyntaxTriviaList.Empty, SyntaxKind.OpenBraceToken, SyntaxFactory.TriviaList(SyntaxFactory.Space)))
-            .WithCloseBraceToken(SyntaxFactory.Token(SyntaxTriviaList.Empty, SyntaxKind.CloseBraceToken, closeBraceTrailingTrivia));
+        return document.WithSyntaxRoot(root.ReplaceNode(statement, usingLocalStmt));
     }
 
     private static LocalDeclarationStatementSyntax BuildUsingVarDeclarationStatement(
@@ -485,7 +371,7 @@ public sealed class AttachToIl2CppUsingCodeFixProvider : CodeFixProvider
         }
 
         if (inv.Parent is ExpressionStatementSyntax bareStmt &&
-            bareStmt.Parent is BlockSyntax or GlobalStatementSyntax)
+            HasFollowingStatementInBlockOrGlobalScope(bareStmt))
         {
             return true;
         }
@@ -493,18 +379,8 @@ public sealed class AttachToIl2CppUsingCodeFixProvider : CodeFixProvider
         if (inv.Parent is AssignmentExpressionSyntax { RawKind: (int)SyntaxKind.SimpleAssignmentExpression } assign &&
             assign.Right == inv &&
             assign.Parent is ExpressionStatementSyntax discardStmt &&
-            discardStmt.Parent is BlockSyntax or GlobalStatementSyntax &&
+            HasFollowingStatementInBlockOrGlobalScope(discardStmt) &&
             semanticModel.GetOperation(assign.Left, cancellationToken) is IDiscardOperation)
-        {
-            return true;
-        }
-
-        if (inv.Parent is AnonymousFunctionExpressionSyntax lambda && lambda.ExpressionBody == inv)
-        {
-            return true;
-        }
-
-        if (inv.Parent is ArrowExpressionClauseSyntax arrow && arrow.Expression == inv)
         {
             return true;
         }

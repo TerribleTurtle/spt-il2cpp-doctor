@@ -361,6 +361,12 @@ public static class CliOptionsParser
             throw new CliUsageException("Command 'diff-api' requires '--spt5-dir <dir>' (or $env:SPT5_DIR).");
         }
 
+        if (isExplicitSpt4Dir && string.IsNullOrWhiteSpace(spt5Dir))
+        {
+            throw new CliUsageException(
+                $"Option '--spt4-dir' on '{command}' requires '--spt5-dir <dir>' (or $env:SPT5_DIR).");
+        }
+
         return new AnalyzeCliCommand(
             CommandName: command,
             Target: targetArg,

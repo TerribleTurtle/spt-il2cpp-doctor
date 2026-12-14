@@ -441,13 +441,20 @@ public sealed class BinaryApiDifferAndCliTests
                 Assert.Contains("ModifyBossWaveSettings", envOut.ToString(), StringComparison.Ordinal);
             }
 
-            // 4. Warm enrichment latency budget (<150 ms)
-            _ = UnifiedEngineScanner.Scan(modDll, spt5Root, spt4Root);
-            var sw = System.Diagnostics.Stopwatch.StartNew();
-            var warmReport = UnifiedEngineScanner.Scan(modDll, spt5Root, spt4Root);
-            sw.Stop();
-            Assert.Contains(warmReport.Diagnostics, d => d.TargetMember == "smethod_8" && (d.RecommendedFix?.Contains("ModifyBossWaveSettings", StringComparison.Ordinal) ?? false));
-            Assert.True(sw.ElapsedMilliseconds < 150, $"Expected warm inline scan+enrichment < 150 ms, took {sw.ElapsedMilliseconds} ms.");
+            // 4. Repeated warm scans remain deterministic and preserve inline enrichment (memoization SpineBuildCount == 1 is pinned in SymbolAnchorMapperTests)
+            var firstWarmReport = UnifiedEngineScanner.Scan(modDll, spt5Root, spt4Root);
+            var secondWarmReport = UnifiedEngineScanner.Scan(modDll, spt5Root, spt4Root);
+            var firstFixes = firstWarmReport.Diagnostics
+                .Where(static d => d.TargetMember == "smethod_8")
+                .Select(static d => (d.RuleId, d.RecommendedFix))
+                .ToArray();
+            var secondFixes = secondWarmReport.Diagnostics
+                .Where(static d => d.TargetMember == "smethod_8")
+                .Select(static d => (d.RuleId, d.RecommendedFix))
+                .ToArray();
+            Assert.Equal(2, firstFixes.Length);
+            Assert.All(firstFixes, static item => Assert.Contains("ModifyBossWaveSettings", item.RecommendedFix, StringComparison.Ordinal));
+            Assert.Equal(firstFixes, secondFixes);
         }
         finally
         {

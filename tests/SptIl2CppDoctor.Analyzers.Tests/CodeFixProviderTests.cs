@@ -778,7 +778,7 @@ public sealed class CodeFixProviderTests
     }
 
     [Fact]
-    public async Task Sptil019_BatchFixer_FixesMultipleCallsInSameMethodDiscardsLocalsVoidLambdasAndEmbeddedIfsWithoutNameCollisions()
+    public async Task Sptil019_BatchFixer_FixesMultiStatementBlocksDiscardsAndLocalsWithoutNameCollisions()
     {
         const string source = """
             using System;
@@ -795,26 +795,22 @@ public sealed class CodeFixProviderTests
 
                     MainThread.AttachToIl2Cpp();
                     _ = MainThread.AttachToIl2Cpp();
+                    DoNativeWork();
 
                     if (flag)
                     {
                         MainThread.AttachToIl2Cpp();
+                        DoNativeWork();
                     }
-
-                    if (!flag)
-                        MainThread.AttachToIl2Cpp();
                 }
 
-                public static void VoidLambdaAndConditionalLocal(bool flag)
+                public static void ConditionalLocal(bool flag)
                 {
-                    Action callback = () => MainThread.AttachToIl2Cpp();
-                    callback();
-
                     var conditionalScope = flag ? MainThread.AttachToIl2Cpp() : default;
                     _ = conditionalScope.ToString();
                 }
 
-                public static void ExpressionBodiedVoidMethod() => MainThread.AttachToIl2Cpp();
+                private static void DoNativeWork() { }
             }
             """;
 
@@ -823,11 +819,78 @@ public sealed class CodeFixProviderTests
             new Il2CppThreadScopeAnalyzer(),
             new AttachToIl2CppUsingCodeFixProvider(),
             extraReferences: [SharedStubsRef.Value],
-            expectedInitialDiagnostics: 8);
+            expectedInitialDiagnostics: 5);
 
         Assert.Contains("using var scope = MainThread.AttachToIl2Cpp();", fixedText, StringComparison.Ordinal);
+        Assert.Contains("using var scope2 = MainThread.AttachToIl2Cpp();", fixedText, StringComparison.Ordinal);
+        Assert.Contains("using var scope3 = MainThread.AttachToIl2Cpp();", fixedText, StringComparison.Ordinal);
+        Assert.Contains("using var scope4 = MainThread.AttachToIl2Cpp();", fixedText, StringComparison.Ordinal);
         Assert.Contains("using var conditionalScope = flag ? MainThread.AttachToIl2Cpp() : default;", fixedText, StringComparison.Ordinal);
-        Assert.Contains("using (MainThread.AttachToIl2Cpp()) { }", fixedText, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task Sptil019_SingleFix_SkipsUnbracedIfSwitchSectionLastInBlockVoidLambdaAndVoidArrow()
+    {
+        const string source = """
+            using System;
+            using SPTushonka.Reflection.Il2Cpp;
+
+            namespace SampleMod;
+
+            public static class UnfixableThreadScopeShapes
+            {
+                public static void UnbracedIf(bool flag)
+                {
+                    if (flag)
+                        MainThread.AttachToIl2Cpp();
+                }
+
+                public static void SwitchSection(int mode)
+                {
+                    switch (mode)
+                    {
+                        case 1:
+                            MainThread.AttachToIl2Cpp();
+                            DoNativeWork();
+                            break;
+                    }
+                }
+
+                public static void LastInBlock()
+                {
+                    DoNativeWork();
+                    MainThread.AttachToIl2Cpp();
+                }
+
+                public static void LastDiscardInBlock()
+                {
+                    DoNativeWork();
+                    _ = MainThread.AttachToIl2Cpp();
+                }
+
+                public static void VoidLambda()
+                {
+                    Action callback = () => MainThread.AttachToIl2Cpp();
+                    callback();
+                }
+
+                public static void VoidArrow() => MainThread.AttachToIl2Cpp();
+
+                private static void DoNativeWork() { }
+            }
+            """;
+
+        for (var i = 0; i < 6; i++)
+        {
+            var actions = await CodeFixTestHarness.GetRegisteredCodeActionsAsync(
+                source,
+                new Il2CppThreadScopeAnalyzer(),
+                new AttachToIl2CppUsingCodeFixProvider(),
+                extraReferences: [SharedStubsRef.Value],
+                diagnosticIndex: i);
+
+            Assert.Empty(actions);
+        }
     }
 
     [Fact]

@@ -1189,6 +1189,9 @@ public static class CliRunner
                 writer.WriteLine("  --fail-on <level>        Exit 1 threshold: error (default) | warn | none");
                 writer.WriteLine("  -h, --help               Show overview or 'spt-il2cpp-doctor <command> --help'");
                 writer.WriteLine("  -v, --version            Print tool version");
+                writer.WriteLine();
+                writer.WriteLine("IDE companion:");
+                writer.WriteLine("  Install NuGet package 'SptIl2CppDoctor.Analyzers' for live Visual Studio/Rider diagnostics and Alt+Enter CodeFixes.");
                 break;
         }
 
