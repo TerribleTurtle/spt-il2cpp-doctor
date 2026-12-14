@@ -566,7 +566,7 @@ var json = JsonExtensions.ToJson(raidSettings);
 - **Category:** `Threading` · **Severity:** `Warning` · **Certainty:** `ConfirmedTrap` · **Engine:** `Engine B (Roslyn)`
 - **Trigger:** A call to `SPTushonka.Reflection.Il2Cpp.MainThread.AttachToIl2Cpp()` is discarded as a bare expression statement, void lambda body, or `_ = ...` discard, or assigned to a non-`using` local variable that is neither disposed (`.Dispose()`, `?.Dispose()`, `using (scope)`) nor returned/transferred to another owner.
 - **Why it breaks in SPT 5.0 IL2CPP:** `MainThread.AttachToIl2Cpp()` returns a `readonly struct Il2CppThreadScope : IDisposable` that calls `IL2CPP.il2cpp_thread_detach(...)` on `Dispose()`. During game exit, IL2CPP aborts every attached native thread with an APC and joins it; CLR thread-pool workers never wait alertably, so a leaked attachment scope hangs EFT on shutdown.
-- **IDE CodeFix (`Alt+Enter` / Fix All):** Disposes `MainThread.AttachToIl2Cpp()` via `using var` (or `using (...)` on unbraced embedded statements, `BatchFixer`-enabled).
+- **IDE CodeFix (`Alt+Enter` / Fix All):** Adds `using` to non-`using` local declarations or rewrites bare/discard `MainThread.AttachToIl2Cpp()` statements to `using var` when enclosed in a block or top-level scope with at least one subsequent statement (`BatchFixer`-enabled).
 
 **Before:**
 ```csharp
