@@ -40,7 +40,10 @@ public static class PatchSafetyAnalyzer
         "HarmonyFinalizerAttribute",
     };
 
-    public static DoctorReport Analyze(IReadOnlyList<string> assemblyPaths, string? spt5Dir)
+    public static DoctorReport Analyze(
+        IReadOnlyList<string> assemblyPaths,
+        string? spt5Dir,
+        string? spt4Dir = null)
     {
         ArgumentNullException.ThrowIfNull(assemblyPaths);
 
@@ -53,6 +56,42 @@ public static class PatchSafetyAnalyzer
 
         using var universe = InteropUniverse.Open(spt5Dir, extraDirs);
         var diagnostics = new List<DoctorDiagnostic>();
+        var summary = AnalyzeCore(assemblyPaths, universe, diagnostics);
+
+        if (!string.IsNullOrWhiteSpace(spt4Dir))
+        {
+            SymbolAnchorMapper.EnrichDiagnostics(diagnostics, universe, spt4Dir);
+        }
+
+        return new DoctorReport(
+            Command: "check-patches",
+            ScannedAssemblies: assemblyPaths,
+            Capabilities: universe.Capabilities,
+            PatchResolution: summary,
+            Diagnostics: diagnostics);
+    }
+
+    internal static DoctorReport Analyze(IReadOnlyList<string> assemblyPaths, InteropUniverse universe)
+    {
+        ArgumentNullException.ThrowIfNull(assemblyPaths);
+        ArgumentNullException.ThrowIfNull(universe);
+
+        var diagnostics = new List<DoctorDiagnostic>();
+        var summary = AnalyzeCore(assemblyPaths, universe, diagnostics);
+
+        return new DoctorReport(
+            Command: "check-patches",
+            ScannedAssemblies: assemblyPaths,
+            Capabilities: universe.Capabilities,
+            PatchResolution: summary,
+            Diagnostics: diagnostics);
+    }
+
+    private static PatchResolutionSummary AnalyzeCore(
+        IReadOnlyList<string> assemblyPaths,
+        InteropUniverse universe,
+        List<DoctorDiagnostic> diagnostics)
+    {
 
         if (!universe.Capabilities.InteropAssembliesLoaded)
         {
@@ -215,7 +254,7 @@ public static class PatchSafetyAnalyzer
                             Severity: DiagnosticSeverity.Warning,
                             Certainty: DiagnosticCertainty.ConfirmedTrap,
                             Message: $"Target '{targetType.FullName}.{targetMethod.Name}' shares native RVA 0x{targetRva:X} with {sharedCount - 1} other method(s) ({string.Join(", ", sharerNames)}); a native detour intercepts all of them with mismatched arguments.",
-                            RecommendedFix: "Patch a caller or callee that owns an unshared native body.",
+                            RecommendedFix: "Patch a caller or callee that owns an unshared native body (Il2CppInterop 1.6.16+ SharedBodyGuard filters distinct checkable class slots on Win64, not primitives, byref args, value-type 'this', Il2CppSystem.Object, generics, interfaces, or >8B struct return buffers).",
                             AssemblyName: modAsm.ShortAssemblyName,
                             AssemblyPath: modAsm.FilePath,
                             SourceType: unit.PatchType.FullName,
@@ -359,19 +398,12 @@ public static class PatchSafetyAnalyzer
             }
         }
 
-        var summary = new PatchResolutionSummary(
+        return new PatchResolutionSummary(
             TotalPatches: totalPatches,
             ResolvedPatches: resolvedPatches,
             UnresolvedDynamicPatches: dynamicPatches,
             MissingTargetPatches: missingPatches,
             MatchedMethodAddressDbPatches: dbMatchedPatches);
-
-        return new DoctorReport(
-            Command: "check-patches",
-            ScannedAssemblies: assemblyPaths,
-            Capabilities: universe.Capabilities,
-            PatchResolution: summary,
-            Diagnostics: diagnostics);
     }
 
     private static void CheckInlinedTarget(

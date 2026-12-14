@@ -365,4 +365,82 @@ public sealed class Il2CppTypeBoundaryAnalyzerTests
 
         Assert.Empty(diagnostics);
     }
+
+    [Fact]
+    public async Task Sptil013_Il2CppInterop1622BlittableStructsWithInterfaces_AllowStructSourceAndCatchInterfaceToStructIsCheck()
+    {
+        const string interop1622StubSource = """
+            using Il2CppInterop.Runtime.InteropTypes;
+
+            namespace EFT.InventoryLogic
+            {
+                public interface IContainerResizeResult : IIl2CppObjectBase { }
+
+                public struct NoContainerResizeResult : IContainerResizeResult
+                {
+                    public int Code;
+                }
+            }
+            """;
+
+        var stub1622Ref = AnalyzerTestHarness.CompileInteropStubReference("Interop1622TypeBoundaryStubs", interop1622StubSource);
+
+        const string source = """
+            using EFT.InventoryLogic;
+
+            namespace SampleMod;
+
+            public static class Interop1622BoundaryPatterns
+            {
+                public static int ValidStructSourcePatterns(NoContainerResizeResult resizeStruct)
+                {
+                    IContainerResizeResult passedAsInterface = resizeStruct;
+                    _ = passedAsInterface;
+
+                    if (resizeStruct is IContainerResizeResult asIface) { _ = asIface; }
+                    if ((object)resizeStruct is int plainInt) { return plainInt; }
+
+                    return (object)resizeStruct switch
+                    {
+                        string text => text.Length,
+                        _ => 0,
+                    };
+                }
+
+                public static int BrokenInterfaceToStructPatterns(IContainerResizeResult iface)
+                {
+                    if (iface is NoContainerResizeResult direct)
+                    {
+                        return direct.Code;
+                    }
+
+                    return iface switch
+                    {
+                        NoContainerResizeResult matched => matched.Code,
+                        _ => -1,
+                    };
+                }
+            }
+            """;
+
+        var compilation = AnalyzerTestHarness.CreateModCompilation(
+            source,
+            includeBepInExIl2Cpp: true,
+            extraReferences: [SyntheticIl2CppTypesReference.Value, stub1622Ref]);
+
+        Assert.Empty(compilation.GetDiagnostics().Where(static d => d.Severity == DiagnosticSeverity.Error));
+
+        var diagnostics = await AnalyzerTestHarness.RunAnalyzersAsync(
+            compilation,
+            [new Il2CppTypeBoundaryAnalyzer()]);
+
+        var sptil013 = diagnostics.Where(static d => d.Id == "SPTIL013").ToArray();
+        Assert.Equal(2, sptil013.Length);
+        Assert.All(sptil013, static d =>
+        {
+            Assert.Equal(DiagnosticSeverity.Error, d.Severity);
+            Assert.Contains("NoContainerResizeResult", d.GetMessage(CultureInfo.InvariantCulture), StringComparison.Ordinal);
+            Assert.Contains("Unbox", d.GetMessage(CultureInfo.InvariantCulture), StringComparison.Ordinal);
+        });
+    }
 }

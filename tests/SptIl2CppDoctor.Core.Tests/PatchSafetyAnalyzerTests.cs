@@ -582,6 +582,18 @@ public sealed class PatchSafetyAnalyzerTests
             AssertRuleForPatch(report, "SampleMod.GenericMethodPatch", RuleIds.Sptil009GenericSharedBody, DiagnosticCertainty.ConfirmedTrap);
             AssertRuleForPatch(report, "SampleMod.GenericClassPatch", RuleIds.Sptil009GenericSharedBody, DiagnosticCertainty.ConfirmedTrap);
             AssertRuleForPatch(report, "SampleMod.SharedBodyPatch", RuleIds.SharedNativeBody, DiagnosticCertainty.ConfirmedTrap);
+            var sharedBodyDiag = Assert.Single(
+                report.Diagnostics,
+                static d => d.SourceType == "SampleMod.SharedBodyPatch" && d.RuleId == RuleIds.SharedNativeBody);
+            Assert.NotNull(sharedBodyDiag.RecommendedFix);
+            Assert.Contains("1.6.16+", sharedBodyDiag.RecommendedFix, StringComparison.Ordinal);
+            Assert.Contains("SharedBodyGuard", sharedBodyDiag.RecommendedFix, StringComparison.Ordinal);
+            Assert.Contains("primitives", sharedBodyDiag.RecommendedFix, StringComparison.OrdinalIgnoreCase);
+            Assert.Contains("byref", sharedBodyDiag.RecommendedFix, StringComparison.OrdinalIgnoreCase);
+            Assert.Contains(">8B", sharedBodyDiag.RecommendedFix, StringComparison.Ordinal);
+            Assert.True(RuleCatalog.TryGet(RuleIds.SharedNativeBody, out var sharedBodyCatalogRule));
+            Assert.Contains("1.6.16+", sharedBodyCatalogRule.DefaultRecommendedFix, StringComparison.Ordinal);
+            Assert.Contains("SharedBodyGuard", sharedBodyCatalogRule.DefaultRecommendedFix, StringComparison.Ordinal);
             AssertRuleForPatch(report, "SampleMod.MissingMethodPatch", RuleIds.MissingTarget, DiagnosticCertainty.ConfirmedTrap);
 
             // Verify PDM local function ByNativeName & LINQ dynamic targets emitted ManualCheck Info (NOT MISSING_TARGET!)

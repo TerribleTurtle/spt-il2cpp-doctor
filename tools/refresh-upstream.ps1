@@ -498,6 +498,92 @@ function Get-NuGetPackageBaseUrl {
     throw "NuGet service index '$ServiceIndexUrl' does not advertise a PackageBaseAddress resource."
 }
 
+function Get-NuGetPackageCommitSha {
+    param(
+        [Parameter(Mandatory)][string]$PackageBaseUrl,
+        [Parameter(Mandatory)][string]$PackageId,
+        [Parameter(Mandatory)][string]$Version,
+        [int]$RequestTimeoutSec = 20
+    )
+
+    $lowerId = $PackageId.Trim().ToLowerInvariant()
+    $lowerVer = (($Version.Trim() -split '\+', 2)[0]).ToLowerInvariant()
+    $nuspecUri = "${PackageBaseUrl}${lowerId}/${lowerVer}/${lowerId}.nuspec"
+
+    $parsedUri = $null
+    if (-not [System.Uri]::TryCreate($nuspecUri, [System.UriKind]::Absolute, [ref]$parsedUri)) {
+        throw "Invalid NuGet nuspec URL '$nuspecUri'."
+    }
+    if (-not $parsedUri.Scheme.Equals("https", [System.StringComparison]::OrdinalIgnoreCase)) {
+        throw "Refusing non-HTTPS NuGet nuspec URL '$nuspecUri'."
+    }
+
+    $headers = @{
+        "User-Agent" = "spt-il2cpp-doctor-upstream-check/1.0"
+        "Accept"     = "application/xml, text/xml;q=0.9, */*;q=0.8"
+    }
+
+    try {
+        $resp = Invoke-WebRequest -Uri $nuspecUri -Headers $headers -TimeoutSec $RequestTimeoutSec -Method Get
+    }
+    catch {
+        $statusCode = $null
+        $httpResp = Get-OptionalPropertyValue -Object $_.Exception -PropertyName "Response"
+        if ($null -ne $httpResp) {
+            $codeProp = Get-OptionalPropertyValue -Object $httpResp -PropertyName "StatusCode"
+            if ($null -ne $codeProp) {
+                $statusCode = [int]$codeProp
+            }
+        }
+        $statusLabel = if ($null -ne $statusCode) { "HTTP $statusCode" } else { "network/request error" }
+        throw "NuGet nuspec request failed ($statusLabel) for '$nuspecUri': $($_.Exception.Message)"
+    }
+
+    $rawContent = $resp.Content
+    $rawXml = if ($rawContent -is [byte[]]) {
+        [System.Text.Encoding]::UTF8.GetString($rawContent)
+    }
+    else {
+        [string]$rawContent
+    }
+    if ([string]::IsNullOrWhiteSpace($rawXml)) {
+        return $null
+    }
+
+    $cleanedXml = $rawXml.TrimStart([char]0xFEFF)
+    $xmlSettings = [System.Xml.XmlReaderSettings]::new()
+    $xmlSettings.DtdProcessing = [System.Xml.DtdProcessing]::Prohibit
+    $xmlSettings.XmlResolver = $null
+
+    $xmlDoc = [System.Xml.XmlDocument]::new()
+    $xmlDoc.XmlResolver = $null
+    $stringReader = [System.IO.StringReader]::new($cleanedXml)
+    try {
+        $xmlReader = [System.Xml.XmlReader]::Create($stringReader, $xmlSettings)
+        try {
+            $xmlDoc.Load($xmlReader)
+        }
+        finally {
+            $xmlReader.Dispose()
+        }
+    }
+    finally {
+        $stringReader.Dispose()
+    }
+
+    $commitAttr = $xmlDoc.SelectSingleNode("/*[local-name()='package']/*[local-name()='metadata']/*[local-name()='repository']/@commit")
+    if ($null -eq $commitAttr -or [string]::IsNullOrWhiteSpace([string]$commitAttr.Value)) {
+        return $null
+    }
+
+    $commitSha = ([string]$commitAttr.Value).Trim().ToLowerInvariant()
+    if ($commitSha -notmatch '^[0-9a-f]{7,40}$') {
+        return $null
+    }
+
+    return $commitSha
+}
+
 function Get-LocalBinaryVersionInfo {
     param([Parameter(Mandatory)][string]$FilePath)
 
@@ -991,6 +1077,13 @@ try {
             else {
                 $null
             }
+            $expectedCommitSha = $linkedHead
+            if ($compareMode -in @("nugetAndGitCommit", "gitCommit")) {
+                $nuspecCommit = Get-NuGetPackageCommitSha -PackageBaseUrl $packageBaseUrl -PackageId $pkgId -Version $liveVer -RequestTimeoutSec $TimeoutSec
+                if (-not [string]::IsNullOrWhiteSpace($nuspecCommit)) {
+                    $expectedCommitSha = $nuspecCommit
+                }
+            }
 
             $fullBinPath = Join-Path $resolvedSpt5Dir $relPath
             $binInfo = Get-LocalBinaryVersionInfo -FilePath $fullBinPath
@@ -1012,15 +1105,15 @@ try {
             switch ($compareMode) {
                 "nugetAndGitCommit" {
                     $verOk = ($binInfo.Version -eq $liveVer)
-                    $shaOk = if ($null -ne $linkedHead -and -not [string]::IsNullOrWhiteSpace($binInfo.CommitSha)) {
-                        Test-ShaPrefixMatch -ShaA $binInfo.CommitSha -ShaB $linkedHead
+                    $shaOk = if ($null -ne $expectedCommitSha -and -not [string]::IsNullOrWhiteSpace($binInfo.CommitSha)) {
+                        Test-ShaPrefixMatch -ShaA $binInfo.CommitSha -ShaB $expectedCommitSha
                     }
                     else {
                         $true
                     }
                     $localMatch = ($verOk -and $shaOk)
-                    if ($null -ne $linkedHead) {
-                        $expectedLabel = "$liveVer+$(Format-ShortSha $linkedHead)"
+                    if ($null -ne $expectedCommitSha) {
+                        $expectedLabel = "$liveVer+$(Format-ShortSha $expectedCommitSha)"
                     }
                     if (-not [string]::IsNullOrWhiteSpace($binInfo.CommitSha)) {
                         $observedLabel = "$($binInfo.Version)+$(Format-ShortSha $binInfo.CommitSha)"
@@ -1029,9 +1122,9 @@ try {
                 "gitCommit" {
                     $majorPrefix = ($liveVer -split '\.')[0] + "."
                     $majorOk = (-not [string]::IsNullOrWhiteSpace($binInfo.Version)) -and $binInfo.Version.StartsWith($majorPrefix, [System.StringComparison]::Ordinal)
-                    $shaOk = ($null -ne $linkedHead) -and (Test-ShaPrefixMatch -ShaA $binInfo.CommitSha -ShaB $linkedHead)
+                    $shaOk = ($null -ne $expectedCommitSha) -and (Test-ShaPrefixMatch -ShaA $binInfo.CommitSha -ShaB $expectedCommitSha)
                     $localMatch = ($majorOk -and $shaOk)
-                    $expectedLabel = "$liveVer (commit $(Format-ShortSha $linkedHead))"
+                    $expectedLabel = "$liveVer (commit $(Format-ShortSha $expectedCommitSha))"
                     $observedLabel = "$($binInfo.Version)+$(Format-ShortSha $binInfo.CommitSha)"
                 }
                 "eftBuildPrefix" {

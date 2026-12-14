@@ -207,7 +207,8 @@ public sealed class HarmonyPatchSafetyAnalyzer : DiagnosticAnalyzer
                 methodBlocks,
                 memberInitializers);
 
-            EvaluatePatchUnit(context, namedType, target, handlers, lazyPrivateProbe);
+            var reportedClassLevelIlAttributes = false;
+            EvaluatePatchUnit(context, namedType, target, handlers, lazyPrivateProbe, ref reportedClassLevelIlAttributes);
             return;
         }
 
@@ -275,22 +276,12 @@ public sealed class HarmonyPatchSafetyAnalyzer : DiagnosticAnalyzer
             return;
         }
 
-        if (harmonyTargetMethod is not null)
-        {
-            methodBlocks.TryGetValue(harmonyTargetMethod.OriginalDefinition, out var targetBlocks);
-            var target = PatchTargetResolver.ResolveFromMethodBody(
-                context.Compilation,
-                lazyPrivateProbe,
-                harmonyTargetMethod,
-                targetBlocks,
-                methodBlocks,
-                memberInitializers);
-            EvaluatePatchUnit(context, namedType, target, allHandlers, lazyPrivateProbe);
-            return;
-        }
+        var reportedClassLevelIlAttributes = false;
+        HashSet<IMethodSymbol>? methodScopedHandlers = null;
 
         if (hasMethodLevelHarmonyPatch)
         {
+            methodScopedHandlers = new HashSet<IMethodSymbol>(SymbolEqualityComparer.Default);
             var handlerByMethod = new Dictionary<IMethodSymbol, PatchHandlerEntry>(SymbolEqualityComparer.Default);
             foreach (var h in allHandlers)
             {
@@ -309,6 +300,8 @@ public sealed class HarmonyPatchSafetyAnalyzer : DiagnosticAnalyzer
                 {
                     continue;
                 }
+
+                methodScopedHandlers.Add(method);
 
                 // Method-level [HarmonyPatch] attributes take precedence over class-level defaults
                 var combined = new List<AttributeData>(methodHarmonyAttrs.Count + classHarmonyAttrs.Count);
@@ -331,21 +324,62 @@ public sealed class HarmonyPatchSafetyAnalyzer : DiagnosticAnalyzer
                     ? new[] { singleHandler }
                     : Array.Empty<PatchHandlerEntry>();
 
-                EvaluatePatchUnit(context, namedType, target, unitHandlers, lazyPrivateProbe);
+                EvaluatePatchUnit(
+                    context,
+                    namedType,
+                    target,
+                    unitHandlers,
+                    lazyPrivateProbe,
+                    ref reportedClassLevelIlAttributes);
+            }
+        }
+
+        IReadOnlyList<PatchHandlerEntry> classScopedHandlers = methodScopedHandlers is null
+            ? allHandlers
+            : allHandlers.Where(h => !methodScopedHandlers.Contains(h.Method)).ToList();
+
+        if (harmonyTargetMethod is not null)
+        {
+            if (!hasMethodLevelHarmonyPatch || classScopedHandlers.Count > 0)
+            {
+                methodBlocks.TryGetValue(harmonyTargetMethod.OriginalDefinition, out var targetBlocks);
+                var target = PatchTargetResolver.ResolveFromMethodBody(
+                    context.Compilation,
+                    lazyPrivateProbe,
+                    harmonyTargetMethod,
+                    targetBlocks,
+                    methodBlocks,
+                    memberInitializers);
+                EvaluatePatchUnit(
+                    context,
+                    namedType,
+                    target,
+                    classScopedHandlers,
+                    lazyPrivateProbe,
+                    ref reportedClassLevelIlAttributes);
             }
 
             return;
         }
 
-        var classTarget = PatchTargetResolver.ResolveFromHarmonyAttributes(
-            context.Compilation,
-            lazyPrivateProbe,
-            classHarmonyAttrs,
-            isMethodLevel: false,
-            Il2CppSymbols.GetPrimaryLocation(namedType),
-            context.CancellationToken);
+        if (classHarmonyAttrs.Count > 0 && (!hasMethodLevelHarmonyPatch || classScopedHandlers.Count > 0))
+        {
+            var classTarget = PatchTargetResolver.ResolveFromHarmonyAttributes(
+                context.Compilation,
+                lazyPrivateProbe,
+                classHarmonyAttrs,
+                isMethodLevel: false,
+                Il2CppSymbols.GetPrimaryLocation(namedType),
+                context.CancellationToken);
 
-        EvaluatePatchUnit(context, namedType, classTarget, allHandlers, lazyPrivateProbe);
+            EvaluatePatchUnit(
+                context,
+                namedType,
+                classTarget,
+                classScopedHandlers,
+                lazyPrivateProbe,
+                ref reportedClassLevelIlAttributes);
+        }
     }
 
     private static void ReportRemovedSptAttributes(
@@ -375,7 +409,8 @@ public sealed class HarmonyPatchSafetyAnalyzer : DiagnosticAnalyzer
         INamedTypeSymbol patchType,
         ResolvedPatchTarget target,
         IReadOnlyList<PatchHandlerEntry> handlers,
-        Lazy<CSharpCompilation> lazyPrivateProbe)
+        Lazy<CSharpCompilation> lazyPrivateProbe,
+        ref bool reportedClassLevelIlAttributes)
     {
         if (target.TargetType is null ||
             !Il2CppSymbols.IsIl2CppTarget(context.Compilation, lazyPrivateProbe.Value, target.TargetType, target.TargetMethod))
@@ -387,20 +422,24 @@ public sealed class HarmonyPatchSafetyAnalyzer : DiagnosticAnalyzer
             ? FormatMethodDisplay(target.TargetType, target.TargetMethod)
             : FormatTypeDisplay(target.TargetType);
 
-        // Class-level [HarmonyReversePatch] on an IL2CPP target
-        foreach (var classAttr in patchType.GetAttributes())
+        // Class-level [HarmonyReversePatch] on an IL2CPP target (report once per patch class)
+        if (!reportedClassLevelIlAttributes)
         {
-            if (IsUnsupportedHarmonyIlAttribute(classAttr.AttributeClass))
+            reportedClassLevelIlAttributes = true;
+            foreach (var classAttr in patchType.GetAttributes())
             {
-                var attrName = TrimAttributeSuffix(classAttr.AttributeClass!.Name);
-                var loc = GetAttributeOrSymbolLocation(classAttr, patchType, context.CancellationToken);
-                var message =
-                    $"Patch class '{patchType.Name}' applies [{attrName}] to IL2CPP target '{targetDisplay}', which has no original CIL body; rewrite with [HarmonyPrefix], [HarmonyPostfix], or [HarmonyFinalizer]";
-                context.ReportDiagnostic(
-                    Diagnostic.Create(
-                        DiagnosticDescriptors.Sptil004RemovedOrUnsupportedPatchKind,
-                        loc,
-                        message));
+                if (IsUnsupportedHarmonyIlAttribute(classAttr.AttributeClass))
+                {
+                    var attrName = TrimAttributeSuffix(classAttr.AttributeClass!.Name);
+                    var loc = GetAttributeOrSymbolLocation(classAttr, patchType, context.CancellationToken);
+                    var message =
+                        $"Patch class '{patchType.Name}' applies [{attrName}] to IL2CPP target '{targetDisplay}', which has no original CIL body; rewrite with [HarmonyPrefix], [HarmonyPostfix], or [HarmonyFinalizer]";
+                    context.ReportDiagnostic(
+                        Diagnostic.Create(
+                            DiagnosticDescriptors.Sptil004RemovedOrUnsupportedPatchKind,
+                            loc,
+                            message));
+                }
             }
         }
 
@@ -752,12 +791,28 @@ public sealed class HarmonyPatchSafetyAnalyzer : DiagnosticAnalyzer
             return true;
         }
 
-        // Open generic parameter inside identical generic definition (e.g. unconstructed generic target List<T>)
+        // Open generic parameter inside matching array types (e.g. BaseLocalGame<T>.Nested[])
+        if (mappedDeclared is IArrayTypeSymbol arrDecl &&
+            mappedExpected is IArrayTypeSymbol arrExp &&
+            arrDecl.Rank == arrExp.Rank &&
+            (ContainsTypeParameter(arrDecl) || ContainsTypeParameter(arrExp)))
+        {
+            return AreTypesCompatibleForIl2CppPatch(compilation, arrDecl.ElementType, arrExp.ElementType);
+        }
+
+        // Open generic parameter inside identical generic definition (including ContainingType generics such as BaseLocalGame<T>.Nested)
         if (mappedDeclared is INamedTypeSymbol { IsGenericType: true } namedDecl &&
             mappedExpected is INamedTypeSymbol { IsGenericType: true } namedExp &&
             (ContainsTypeParameter(namedDecl) || ContainsTypeParameter(namedExp)) &&
             SymbolEqualityComparer.Default.Equals(namedDecl.OriginalDefinition, namedExp.OriginalDefinition))
         {
+            if (namedDecl.ContainingType is not null &&
+                namedExp.ContainingType is not null &&
+                !AreTypesCompatibleForIl2CppPatch(compilation, namedDecl.ContainingType, namedExp.ContainingType))
+            {
+                return false;
+            }
+
             for (var i = 0; i < namedDecl.Arity; i++)
             {
                 if (!AreTypesCompatibleForIl2CppPatch(compilation, namedDecl.TypeArguments[i], namedExp.TypeArguments[i]))
@@ -784,13 +839,26 @@ public sealed class HarmonyPatchSafetyAnalyzer : DiagnosticAnalyzer
             return ContainsTypeParameter(arr.ElementType);
         }
 
-        if (type is INamedTypeSymbol { IsGenericType: true, IsUnboundGenericType: false } named)
+        if (type is IPointerTypeSymbol ptr)
         {
-            foreach (var arg in named.TypeArguments)
+            return ContainsTypeParameter(ptr.PointedAtType);
+        }
+
+        if (type is INamedTypeSymbol named)
+        {
+            if (named.ContainingType is not null && ContainsTypeParameter(named.ContainingType))
             {
-                if (ContainsTypeParameter(arg))
+                return true;
+            }
+
+            if (named.IsGenericType && !named.IsUnboundGenericType)
+            {
+                foreach (var arg in named.TypeArguments)
                 {
-                    return true;
+                    if (ContainsTypeParameter(arg))
+                    {
+                        return true;
+                    }
                 }
             }
         }
@@ -836,7 +904,7 @@ public sealed class HarmonyPatchSafetyAnalyzer : DiagnosticAnalyzer
         if (type is IArrayTypeSymbol arr)
         {
             var elem = SubstitutePrivateProbeTypeParameters(compilation, arr.ElementType, constructedDeclaringType, genericMethodArgs);
-            return SymbolEqualityComparer.Default.Equals(elem, arr.ElementType)
+            return SymbolEqualityComparer.Default.Equals(elem, arr.ElementType) || !IsTypeFullyInCompilation(compilation, elem)
                 ? type
                 : compilation.CreateArrayTypeSymbol(elem, arr.Rank);
         }
@@ -844,7 +912,7 @@ public sealed class HarmonyPatchSafetyAnalyzer : DiagnosticAnalyzer
         if (type is IPointerTypeSymbol ptr)
         {
             var pointed = SubstitutePrivateProbeTypeParameters(compilation, ptr.PointedAtType, constructedDeclaringType, genericMethodArgs);
-            return SymbolEqualityComparer.Default.Equals(pointed, ptr.PointedAtType)
+            return SymbolEqualityComparer.Default.Equals(pointed, ptr.PointedAtType) || !IsTypeFullyInCompilation(compilation, pointed)
                 ? type
                 : compilation.CreatePointerTypeSymbol(pointed);
         }
@@ -854,18 +922,18 @@ public sealed class HarmonyPatchSafetyAnalyzer : DiagnosticAnalyzer
             if (named.ContainingType is not null)
             {
                 var substContaining = SubstitutePrivateProbeTypeParameters(compilation, named.ContainingType, constructedDeclaringType, genericMethodArgs);
-                if (EnsureInCompilation(compilation, substContaining) is not INamedTypeSymbol reboundContaining)
+                if (EnsureInCompilation(compilation, substContaining) is not INamedTypeSymbol reboundContaining ||
+                    !IsTypeFullyInCompilation(compilation, reboundContaining))
                 {
                     return EnsureInCompilation(compilation, type);
                 }
 
-                var nestedCandidates = reboundContaining.GetTypeMembers(named.Name, named.Arity);
-                if (nestedCandidates.IsDefaultOrEmpty)
+                var nestedDef = FindMatchingNestedType(reboundContaining, named);
+                if (nestedDef is null)
                 {
                     return type;
                 }
 
-                var nestedDef = nestedCandidates[0];
                 if (named.Arity == 0 || named.IsUnboundGenericType)
                 {
                     return nestedDef;
@@ -881,6 +949,11 @@ public sealed class HarmonyPatchSafetyAnalyzer : DiagnosticAnalyzer
                     {
                         return nestedDef;
                     }
+
+                    if (!IsTypeFullyInCompilation(compilation, nestedArgs[i]))
+                    {
+                        return type;
+                    }
                 }
 
                 return nestedDef.Construct(nestedArgs);
@@ -892,7 +965,9 @@ public sealed class HarmonyPatchSafetyAnalyzer : DiagnosticAnalyzer
             }
 
             var reboundOrig = EnsureInCompilation(compilation, named.OriginalDefinition) as INamedTypeSymbol;
-            if (reboundOrig is null || reboundOrig.Arity != named.TypeArguments.Length)
+            if (reboundOrig is null ||
+                !IsTypeFullyInCompilation(compilation, reboundOrig) ||
+                reboundOrig.Arity != named.TypeArguments.Length)
             {
                 return EnsureInCompilation(compilation, named);
             }
@@ -906,6 +981,11 @@ public sealed class HarmonyPatchSafetyAnalyzer : DiagnosticAnalyzer
                 if (IsForeignTypeParameter(compilation, args[i]))
                 {
                     return reboundOrig;
+                }
+
+                if (!IsTypeFullyInCompilation(compilation, args[i]))
+                {
+                    return type;
                 }
             }
 
@@ -924,8 +1004,183 @@ public sealed class HarmonyPatchSafetyAnalyzer : DiagnosticAnalyzer
             return true;
         }
 
-        var conv = compilation.ClassifyConversion(mappedFrom, mappedTo);
-        return conv.IsImplicit && !conv.IsUserDefined && (conv.IsIdentity || conv.IsReference || conv.IsBoxing);
+        var toInCompilation = IsTypeFullyInCompilation(compilation, mappedTo);
+        var fromInCompilation = IsTypeFullyInCompilation(compilation, mappedFrom);
+        if (toInCompilation && fromInCompilation)
+        {
+            var conv = compilation.ClassifyConversion(mappedFrom, mappedTo);
+            return conv.IsImplicit && !conv.IsUserDefined && (conv.IsIdentity || conv.IsReference || conv.IsBoxing);
+        }
+
+        if (toInCompilation && !fromInCompilation)
+        {
+            return IsUnboundProbeTypeAssignableTo(compilation, mappedTo, mappedFrom);
+        }
+
+        return false;
+    }
+
+    private static bool IsUnboundProbeTypeAssignableTo(
+        Compilation compilation,
+        ITypeSymbol mainToType,
+        ITypeSymbol probeFromType)
+    {
+        if (mainToType.SpecialType == SpecialType.System_Object)
+        {
+            return true;
+        }
+
+        if (probeFromType is IArrayTypeSymbol arrFrom)
+        {
+            if (mainToType is IArrayTypeSymbol arrTo)
+            {
+                return arrFrom.Rank == arrTo.Rank &&
+                       !arrFrom.ElementType.IsValueType &&
+                       !arrTo.ElementType.IsValueType &&
+                       IsClrAssignableFrom(compilation, arrTo.ElementType, arrFrom.ElementType);
+            }
+
+            var systemArray = compilation.GetTypeByMetadataName("System.Array");
+            if (systemArray is not null && IsClrAssignableFrom(compilation, mainToType, systemArray))
+            {
+                return true;
+            }
+
+            if (arrFrom.Rank == 1 &&
+                !arrFrom.ElementType.IsValueType &&
+                mainToType is INamedTypeSymbol { IsGenericType: true, IsUnboundGenericType: false, TypeArguments.Length: 1 } genericTo &&
+                IsSingleDimensionalArrayGenericInterface(genericTo.OriginalDefinition))
+            {
+                return IsClrAssignableFrom(compilation, genericTo.TypeArguments[0], arrFrom.ElementType);
+            }
+
+            return false;
+        }
+
+        if (probeFromType is not INamedTypeSymbol namedFrom)
+        {
+            return false;
+        }
+
+        if (namedFrom.TypeKind is TypeKind.Interface or TypeKind.Delegate &&
+            IsCovariantOrCompatibleUnboundInterface(compilation, mainToType, namedFrom))
+        {
+            return true;
+        }
+
+        for (var baseType = namedFrom.BaseType; baseType is not null; baseType = baseType.BaseType)
+        {
+            var reboundBase = EnsureInCompilation(compilation, baseType);
+            if (IsTypeFullyInCompilation(compilation, reboundBase) &&
+                IsClrAssignableFrom(compilation, mainToType, reboundBase))
+            {
+                return true;
+            }
+        }
+
+        foreach (var iface in namedFrom.AllInterfaces)
+        {
+            var reboundIface = EnsureInCompilation(compilation, iface);
+            if (IsTypeFullyInCompilation(compilation, reboundIface))
+            {
+                if (IsClrAssignableFrom(compilation, mainToType, reboundIface))
+                {
+                    return true;
+                }
+            }
+            else if (IsCovariantOrCompatibleUnboundInterface(compilation, mainToType, iface))
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    private static bool IsSingleDimensionalArrayGenericInterface(INamedTypeSymbol originalInterface)
+    {
+        return Il2CppSymbols.IsExactType(originalInterface, "System.Collections.Generic", "IEnumerable`1") ||
+               Il2CppSymbols.IsExactType(originalInterface, "System.Collections.Generic", "IReadOnlyCollection`1") ||
+               Il2CppSymbols.IsExactType(originalInterface, "System.Collections.Generic", "IReadOnlyList`1") ||
+               Il2CppSymbols.IsExactType(originalInterface, "System.Collections.Generic", "ICollection`1") ||
+               Il2CppSymbols.IsExactType(originalInterface, "System.Collections.Generic", "IList`1");
+    }
+
+    private static bool IsCovariantOrCompatibleUnboundInterface(
+        Compilation compilation,
+        ITypeSymbol mainToType,
+        INamedTypeSymbol probeInterface)
+    {
+        if (mainToType is not INamedTypeSymbol { IsGenericType: true, IsUnboundGenericType: false } namedTo ||
+            !probeInterface.IsGenericType ||
+            probeInterface.IsUnboundGenericType ||
+            probeInterface.Arity != namedTo.Arity)
+        {
+            return false;
+        }
+
+        if (EnsureInCompilation(compilation, probeInterface.OriginalDefinition) is not INamedTypeSymbol reboundDef ||
+            !SymbolEqualityComparer.Default.Equals(reboundDef, namedTo.OriginalDefinition))
+        {
+            return false;
+        }
+
+        var typeParams = reboundDef.TypeParameters;
+        for (var i = 0; i < namedTo.Arity; i++)
+        {
+            var toArg = namedTo.TypeArguments[i];
+            var fromArg = probeInterface.TypeArguments[i];
+            if (SymbolEqualityComparer.Default.Equals(EnsureInCompilation(compilation, fromArg), toArg))
+            {
+                continue;
+            }
+
+            switch (typeParams[i].Variance)
+            {
+                case VarianceKind.Out:
+                    if (toArg.IsValueType || fromArg.IsValueType || !IsClrAssignableFrom(compilation, toArg, fromArg))
+                    {
+                        return false;
+                    }
+                    break;
+
+                case VarianceKind.In:
+                    if (toArg.IsValueType || fromArg.IsValueType || !IsClrAssignableFrom(compilation, fromArg, toArg))
+                    {
+                        return false;
+                    }
+                    break;
+
+                default:
+                    return false;
+            }
+        }
+
+        return true;
+    }
+
+    private static INamedTypeSymbol? FindMatchingNestedType(INamedTypeSymbol reboundContaining, INamedTypeSymbol probeNested)
+    {
+        var candidates = reboundContaining.GetTypeMembers(probeNested.Name, probeNested.Arity);
+        if (candidates.IsDefaultOrEmpty)
+        {
+            return null;
+        }
+
+        if (candidates.Length == 1)
+        {
+            return candidates[0];
+        }
+
+        foreach (var candidate in candidates)
+        {
+            if (string.Equals(candidate.MetadataName, probeNested.MetadataName, StringComparison.Ordinal))
+            {
+                return candidate;
+            }
+        }
+
+        return candidates[0];
     }
 
     private static ITypeSymbol EnsureInCompilation(Compilation compilation, ITypeSymbol type)
@@ -933,7 +1188,7 @@ public sealed class HarmonyPatchSafetyAnalyzer : DiagnosticAnalyzer
         if (type is IArrayTypeSymbol arr)
         {
             var elem = EnsureInCompilation(compilation, arr.ElementType);
-            return SymbolEqualityComparer.Default.Equals(elem, arr.ElementType)
+            return SymbolEqualityComparer.Default.Equals(elem, arr.ElementType) || !IsTypeFullyInCompilation(compilation, elem)
                 ? type
                 : compilation.CreateArrayTypeSymbol(elem, arr.Rank);
         }
@@ -941,7 +1196,7 @@ public sealed class HarmonyPatchSafetyAnalyzer : DiagnosticAnalyzer
         if (type is IPointerTypeSymbol ptr)
         {
             var pointed = EnsureInCompilation(compilation, ptr.PointedAtType);
-            return SymbolEqualityComparer.Default.Equals(pointed, ptr.PointedAtType)
+            return SymbolEqualityComparer.Default.Equals(pointed, ptr.PointedAtType) || !IsTypeFullyInCompilation(compilation, pointed)
                 ? type
                 : compilation.CreatePointerTypeSymbol(pointed);
         }
@@ -955,18 +1210,18 @@ public sealed class HarmonyPatchSafetyAnalyzer : DiagnosticAnalyzer
 
         if (named.ContainingType is not null)
         {
-            if (EnsureInCompilation(compilation, named.ContainingType) is not INamedTypeSymbol reboundContaining)
+            if (EnsureInCompilation(compilation, named.ContainingType) is not INamedTypeSymbol reboundContaining ||
+                !IsTypeFullyInCompilation(compilation, reboundContaining))
             {
                 return type;
             }
 
-            var nestedCandidates = reboundContaining.GetTypeMembers(named.Name, named.Arity);
-            if (nestedCandidates.IsDefaultOrEmpty)
+            var nestedDef = FindMatchingNestedType(reboundContaining, named);
+            if (nestedDef is null)
             {
                 return type;
             }
 
-            var nestedDef = nestedCandidates[0];
             if (named.Arity == 0 ||
                 named.IsUnboundGenericType ||
                 SymbolEqualityComparer.Default.Equals(named, named.OriginalDefinition))
@@ -981,6 +1236,11 @@ public sealed class HarmonyPatchSafetyAnalyzer : DiagnosticAnalyzer
                 if (IsForeignTypeParameter(compilation, nestedArgs[i]))
                 {
                     return nestedDef;
+                }
+
+                if (!IsTypeFullyInCompilation(compilation, nestedArgs[i]))
+                {
+                    return type;
                 }
             }
 
@@ -1025,6 +1285,11 @@ public sealed class HarmonyPatchSafetyAnalyzer : DiagnosticAnalyzer
             if (IsForeignTypeParameter(compilation, mappedArgs[i]))
             {
                 return reboundDef;
+            }
+
+            if (!IsTypeFullyInCompilation(compilation, mappedArgs[i]))
+            {
+                return type;
             }
         }
 
@@ -1102,13 +1367,21 @@ public sealed class HarmonyPatchSafetyAnalyzer : DiagnosticAnalyzer
             return ContainsErrorType(ptr.PointedAtType);
         }
 
-        if (type is INamedTypeSymbol { IsGenericType: true, IsUnboundGenericType: false } named)
+        if (type is INamedTypeSymbol named)
         {
-            foreach (var arg in named.TypeArguments)
+            if (named.ContainingType is not null && ContainsErrorType(named.ContainingType))
             {
-                if (ContainsErrorType(arg))
+                return true;
+            }
+
+            if (named.IsGenericType && !named.IsUnboundGenericType)
+            {
+                foreach (var arg in named.TypeArguments)
                 {
-                    return true;
+                    if (ContainsErrorType(arg))
+                    {
+                        return true;
+                    }
                 }
             }
         }

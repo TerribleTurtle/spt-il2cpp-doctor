@@ -238,17 +238,17 @@ public sealed class UnifiedScanAndWave3CliTests
                 Assert.NotEmpty(errSymSarif.ToString());
             }
 
-            // Passing --spt4-dir to scan is rejected loudly instead of silently ignored
-            using (var outScanBadOpt = new StringWriter())
-            using (var errScanBadOpt = new StringWriter())
+            // Passing --spt4-dir to check-project is rejected loudly instead of silently ignored
+            using (var outProjBadOpt = new StringWriter())
+            using (var errProjBadOpt = new StringWriter())
             {
                 var code = CliRunner.Run(
-                    ["scan", csprojPath, "--spt4-dir", spt4Dir, "--spt5-dir", spt5Root],
-                    outScanBadOpt,
-                    errScanBadOpt);
+                    ["check-project", csprojPath, "--spt4-dir", spt4Dir, "--spt5-dir", spt5Root],
+                    outProjBadOpt,
+                    errProjBadOpt);
                 Assert.Equal(2, code);
-                Assert.Equal(string.Empty, outScanBadOpt.ToString());
-                Assert.Contains("--spt4-dir", errScanBadOpt.ToString(), StringComparison.Ordinal);
+                Assert.Equal(string.Empty, outProjBadOpt.ToString());
+                Assert.Contains("--spt4-dir", errProjBadOpt.ToString(), StringComparison.Ordinal);
             }
 
             // C. Unified scan via CliRunner (chains check-project + check-patches + diff-api across text, json, and sarif!)
@@ -1273,6 +1273,215 @@ public sealed class UnifiedScanAndWave3CliTests
                 Assert.Equal("ProvenanceMod.SameMethodMultiLine", hit.SourceType);
                 Assert.Equal("Run", hit.SourceMember);
             }
+        }
+            finally
+        {
+            if (Directory.Exists(tempRoot))
+            {
+                Directory.Delete(tempRoot, recursive: true);
+            }
+        }
+    }
+
+    [Fact]
+    public void DirectoryScans_SkipZeroByteAndTruncatedDlls_AndStandaloneExeUtilities_WhileExplicitCorruptDllTargetsExit2()
+    {
+        var tempRoot = Path.Combine(Path.GetTempPath(), $"spt_wave10b_corrupt_{Guid.NewGuid():N}");
+        try
+        {
+            var spt4Dir = Path.Combine(tempRoot, "spt4");
+            var spt5Root = Path.Combine(tempRoot, "spt5");
+            var spt5Interop = Path.Combine(spt5Root, "BepInEx", "interop");
+            var mixedDllDir = Path.Combine(tempRoot, "mixed_dlls");
+            var corruptOnlyDir = Path.Combine(tempRoot, "corrupt_only");
+            Directory.CreateDirectory(spt4Dir);
+            Directory.CreateDirectory(spt5Interop);
+            Directory.CreateDirectory(mixedDllDir);
+            Directory.CreateDirectory(corruptOnlyDir);
+
+            var spt4Bytes = SyntheticAssemblyCompiler.CompileToBytes(
+                "Assembly-CSharp",
+                """
+                namespace EFT
+                {
+                    public class LocalGame
+                    {
+                        public static void ModifySettings() { }
+                        public static int smethod_8(int count) => count;
+                        public void CreateBotByProfile(int id) { }
+                    }
+                }
+                """);
+            File.WriteAllBytes(Path.Combine(spt4Dir, "Assembly-CSharp.dll"), spt4Bytes);
+
+            var spt5Bytes = SyntheticAssemblyCompiler.CompileToBytes(
+                "Assembly-CSharp",
+                """
+                namespace EFT
+                {
+                    public class LocalGame
+                    {
+                        public static void ModifySettings() { }
+                        public static int ModifyBossWaveSettings(int count) => count;
+                        public void CreateBotByProfile(int id) { }
+                    }
+                }
+                """);
+            File.WriteAllBytes(Path.Combine(spt5Interop, "Assembly-CSharp.dll"), spt5Bytes);
+
+            var validModDll = SyntheticAssemblyCompiler.WriteAssembly(
+                mixedDllDir,
+                "Valid41Mod",
+                """
+                using EFT;
+                namespace Valid41Mod;
+                public static class Caller
+                {
+                    public static int Invoke() => LocalGame.smethod_8(1);
+                }
+                """,
+                [spt4Bytes]);
+            var validModBytes = File.ReadAllBytes(validModDll);
+
+            var zeroByteDll = Path.Combine(mixedDllDir, "ZeroByte.dll");
+            var truncHeaderDll = Path.Combine(mixedDllDir, "TruncHeader.dll");
+            var truncMidDll = Path.Combine(mixedDllDir, "TruncMid.dll");
+            var truncTailDll = Path.Combine(mixedDllDir, "TruncTail.dll");
+            File.WriteAllBytes(zeroByteDll, []);
+            File.WriteAllBytes(truncHeaderDll, validModBytes[..48]);
+            File.WriteAllBytes(truncMidDll, validModBytes[..(validModBytes.Length / 2)]);
+            File.WriteAllBytes(truncTailDll, validModBytes[..^16]);
+
+            File.WriteAllBytes(Path.Combine(corruptOnlyDir, "OnlyZero.dll"), []);
+            File.WriteAllBytes(Path.Combine(corruptOnlyDir, "OnlyTrunc.dll"), validModBytes[..128]);
+
+            // 1. HasEcma335Metadata returns false (without throwing) on 0-byte/truncated .dlls and true on Valid41Mod.dll
+            Assert.True(SptIl2CppDoctor.Core.Analysis.UnifiedEngineScanner.HasEcma335Metadata(validModDll));
+            Assert.False(SptIl2CppDoctor.Core.Analysis.UnifiedEngineScanner.HasEcma335Metadata(zeroByteDll));
+            Assert.False(SptIl2CppDoctor.Core.Analysis.UnifiedEngineScanner.HasEcma335Metadata(truncHeaderDll));
+            Assert.False(SptIl2CppDoctor.Core.Analysis.UnifiedEngineScanner.HasEcma335Metadata(truncMidDll));
+            Assert.False(SptIl2CppDoctor.Core.Analysis.UnifiedEngineScanner.HasEcma335Metadata(truncTailDll));
+
+            // 2. Directory scans across scan, check-patches, diff-api, and map-symbols skip corrupt .dlls and process Valid41Mod.dll
+            foreach (var cmd in new[] { "scan", "check-patches", "diff-api" })
+            {
+                using var stdout = new StringWriter();
+                using var stderr = new StringWriter();
+                var exit = CliRunner.Run(
+                    [cmd, mixedDllDir, "--spt5-dir", spt5Root, "--format", "json", "--fail-on", "none"],
+                    stdout,
+                    stderr,
+                    getEnvironmentVariable: static _ => null);
+                Assert.Equal(0, exit);
+                Assert.Empty(stderr.ToString());
+                using var doc = JsonDocument.Parse(stdout.ToString());
+                var scanned = doc.RootElement.GetProperty("scannedAssemblies").EnumerateArray().Select(static e => e.GetString()!).ToArray();
+                Assert.Equal([Path.GetFullPath(validModDll)], scanned);
+            }
+
+            using (var mapOut = new StringWriter())
+            using (var mapErr = new StringWriter())
+            {
+                var exit = CliRunner.Run(
+                    ["map-symbols", mixedDllDir, "--spt4-dir", spt4Dir, "--spt5-dir", spt5Root, "--format", "json"],
+                    mapOut,
+                    mapErr,
+                    getEnvironmentVariable: static _ => null);
+                Assert.Equal(0, exit);
+                Assert.Empty(mapErr.ToString());
+                using var doc = JsonDocument.Parse(mapOut.ToString());
+                var entries = doc.RootElement.GetProperty("entries").EnumerateArray().ToArray();
+                Assert.Contains(
+                    entries,
+                    static e => e.GetProperty("sourceMethod").GetString() == "smethod_8" &&
+                                e.GetProperty("bestMatch").GetProperty("targetMethod").GetString() == "ModifyBossWaveSettings");
+            }
+
+            // 3. Explicit single-file corrupt .dll targets and corrupt-only directories exit 2 across all 4 commands
+            foreach (var badTarget in new[] { zeroByteDll, truncMidDll, corruptOnlyDir })
+            {
+                foreach (var args in new[]
+                         {
+                             new[] { "scan", badTarget, "--spt5-dir", spt5Root, "--format", "json" },
+                             new[] { "check-patches", badTarget, "--spt5-dir", spt5Root, "--format", "json" },
+                             new[] { "diff-api", badTarget, "--spt5-dir", spt5Root, "--format", "json" },
+                             new[] { "map-symbols", badTarget, "--spt4-dir", spt4Dir, "--spt5-dir", spt5Root, "--format", "json" },
+                         })
+                {
+                    using var stdout = new StringWriter();
+                    using var stderr = new StringWriter();
+                    var exit = CliRunner.Run(args, stdout, stderr, getEnvironmentVariable: static _ => null);
+                    Assert.Equal(2, exit);
+                    Assert.NotEmpty(stderr.ToString());
+                }
+            }
+
+            // 4. Unified scan on a repo directory skips standalone Exe utility projects and 0-byte bin/ output .dlls
+            var repoDir = Path.Combine(tempRoot, "hybrid_repo");
+            var clientDir = Path.Combine(repoDir, "ClientMod");
+            var clientBinDir = Path.Combine(clientDir, "bin", "Debug", "net10.0");
+            var nukerDir = Path.Combine(repoDir, "AssetNuker");
+            Directory.CreateDirectory(clientBinDir);
+            Directory.CreateDirectory(nukerDir);
+
+            File.WriteAllText(
+                Path.Combine(repoDir, "nuget.config"),
+                """
+                <configuration>
+                  <packageSources>
+                    <add key="NuGet" value="https://api.nuget.org/v3/index.json" />
+                    <add key="SP-Tushonka" value="https://nuget.sp-tushonka.com/v3/index.json" />
+                  </packageSources>
+                  <packageSourceMapping>
+                    <packageSource key="SP-Tushonka">
+                      <package pattern="BepInEx.*" />
+                      <package pattern="Il2CppInterop.*" />
+                      <package pattern="UnityEngine.Modules.IL2CPP" />
+                      <package pattern="EscapeFromTushonka.*" />
+                      <package pattern="SPTushonka.*" />
+                    </packageSource>
+                    <packageSource key="NuGet">
+                      <package pattern="*" />
+                    </packageSource>
+                  </packageSourceMapping>
+                </configuration>
+                """);
+
+            var clientCsproj = Path.Combine(clientDir, "ClientMod.csproj");
+            File.WriteAllText(
+                clientCsproj,
+                """
+                <Project Sdk="Microsoft.NET.Sdk">
+                  <PropertyGroup><TargetFramework>net10.0</TargetFramework></PropertyGroup>
+                  <ItemGroup>
+                    <PackageReference Include="BepInEx.Unity.IL2CPP" Version="6.0.0-be.*" />
+                    <PackageReference Include="EscapeFromTushonka.GameLibs" Version="1.3.5.1-*" />
+                    <PackageReference Include="SPTushonka.Modules" Version="5.0.0-pre.*" />
+                  </ItemGroup>
+                </Project>
+                """);
+            File.WriteAllBytes(Path.Combine(clientBinDir, "ClientMod.dll"), []);
+
+            File.WriteAllText(
+                Path.Combine(nukerDir, "AssetNuker.csproj"),
+                """
+                <Project Sdk="Microsoft.NET.Sdk">
+                  <PropertyGroup>
+                    <OutputType>Exe</OutputType>
+                    <TargetFramework>net9.0</TargetFramework>
+                  </PropertyGroup>
+                  <ItemGroup>
+                    <PackageReference Include="AssetsTools.NET" Version="3.0.0" />
+                  </ItemGroup>
+                </Project>
+                """);
+
+            var repoReport = SptIl2CppDoctor.Core.Analysis.UnifiedEngineScanner.Scan(repoDir, spt5Root);
+            Assert.Equal([Path.GetFullPath(clientCsproj)], repoReport.ScannedAssemblies);
+            Assert.DoesNotContain(repoReport.Diagnostics, static d => d.AssemblyName == "AssetNuker");
+            Assert.DoesNotContain(repoReport.Diagnostics, static d => d.RuleId == RuleIds.TargetFrameworkMismatch);
+            var unbuiltClient = Assert.Single(repoReport.Diagnostics, static d => d.RuleId == RuleIds.UnbuiltProjectAssembly);
+            Assert.Equal("ClientMod", unbuiltClient.AssemblyName);
         }
         finally
         {

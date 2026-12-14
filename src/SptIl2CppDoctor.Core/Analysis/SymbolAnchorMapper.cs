@@ -11,6 +11,98 @@ public static partial class SymbolAnchorMapper
     [GeneratedRegex(@"^(?:method|smethod|vmethod)_\d+$", RegexOptions.CultureInvariant)]
     private static partial Regex Numbered41MethodRegex();
 
+    [GeneratedRegex(@"\((\d+) parameter\(s\)\)", RegexOptions.CultureInvariant)]
+    private static partial Regex MissingMemberParamCountRegex();
+
+    internal sealed record CachedTypeSpine(
+        List<IndexedMethod> Methods4,
+        List<IndexedMethod> Methods5,
+        Dictionary<IndexedMethod, int> Index4ByMethod,
+        int Named4Count,
+        List<AnchorPair> FullSpine,
+        HashSet<int> Anchored4Indices,
+        HashSet<int> Anchored5Indices);
+
+    internal sealed class AnchorMemoCache
+    {
+        private readonly Dictionary<IndexedType, List<IndexedMethod>> _clean41 = new();
+        private readonly Dictionary<(IndexedType Type5, InteropAssemblyIndex Asm5), List<IndexedMethod>> _clean50 = new();
+        private readonly Dictionary<(IndexedType Type4, IndexedType Type5), CachedTypeSpine> _spines = new();
+
+        internal int SpineBuildCount { get; private set; }
+
+        internal List<IndexedMethod> GetClean41Methods(IndexedType type4)
+        {
+            if (!_clean41.TryGetValue(type4, out var clean))
+            {
+                clean = SymbolAnchorMapper.GetClean41Methods(type4);
+                _clean41[type4] = clean;
+            }
+
+            return clean;
+        }
+
+        internal List<IndexedMethod> GetClean50Methods(IndexedType type5, InteropAssemblyIndex asm5)
+        {
+            var key = (type5, asm5);
+            if (!_clean50.TryGetValue(key, out var clean))
+            {
+                clean = SymbolAnchorMapper.GetClean50Methods(type5, asm5);
+                _clean50[key] = clean;
+            }
+
+            return clean;
+        }
+
+        internal CachedTypeSpine GetOrBuildTypeSpine(IndexedType type4, IndexedType type5, InteropAssemblyIndex asm5)
+        {
+            var key = (type4, type5);
+            if (_spines.TryGetValue(key, out var cached))
+            {
+                return cached;
+            }
+
+            var methods4 = GetClean41Methods(type4);
+            var methods5 = GetClean50Methods(type5, asm5);
+
+            var index4ByMethod = new Dictionary<IndexedMethod, int>(methods4.Count);
+            var named4Count = 0;
+            for (var i = 0; i < methods4.Count; i++)
+            {
+                var m4 = methods4[i];
+                index4ByMethod[m4] = i;
+                if (!IsMappable41MethodName(m4.Name))
+                {
+                    named4Count++;
+                }
+            }
+
+            var fullSpine = BuildMonotonicAnchorSpine(methods4, methods5, excludedQueryIndex4: -1);
+            var anchored4Indices = new HashSet<int>(fullSpine.Count);
+            var anchored5Indices = new HashSet<int>(fullSpine.Count);
+            foreach (var pair in fullSpine)
+            {
+                anchored4Indices.Add(pair.Index4);
+                anchored5Indices.Add(pair.Index5);
+            }
+
+            SpineBuildCount++;
+            cached = new CachedTypeSpine(
+                methods4,
+                methods5,
+                index4ByMethod,
+                named4Count,
+                fullSpine,
+                anchored4Indices,
+                anchored5Indices);
+            _spines[key] = cached;
+            return cached;
+        }
+    }
+
+    public static bool IsNumbered41MethodName(string? name) =>
+        !string.IsNullOrEmpty(name) && Numbered41MethodRegex().IsMatch(name);
+
     private sealed record NormalizedType(
         bool IsByRef,
         bool IsArray,
@@ -35,7 +127,7 @@ public static partial class SymbolAnchorMapper
         }
     }
 
-    private sealed record AnchorPair(int Index4, int Index5, string Name);
+    internal sealed record AnchorPair(int Index4, int Index5, string Name);
 
     private sealed record ScoredCandidate(
         IndexedMethod Method5,
@@ -55,16 +147,312 @@ public static partial class SymbolAnchorMapper
         using var universe4 = InteropUniverse.OpenSpt4(spt4Dir);
         using var universe5 = InteropUniverse.Open(spt5Dir, loadNativeMaps: false);
 
+        return Map(symbolOrDll, universe4, universe5);
+    }
+
+    internal static SymbolMappingReport Map(
+        string symbolOrDll,
+        InteropUniverse universe4,
+        InteropUniverse universe5,
+        AnchorMemoCache? cache = null)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(symbolOrDll);
+        ArgumentNullException.ThrowIfNull(universe4);
+        ArgumentNullException.ThrowIfNull(universe5);
+
+        cache ??= new AnchorMemoCache();
         var entries = new List<SymbolMappingEntry>();
 
         if (TryResolveDllInputs(symbolOrDll, out var dllPaths))
         {
-            MapFromCompiledAssemblies(dllPaths, universe4, universe5, entries);
+            MapFromCompiledAssemblies(dllPaths, universe4, universe5, cache, entries);
             return new SymbolMappingReport(symbolOrDll, entries);
         }
 
-        MapFromSymbolQuery(symbolOrDll.Trim(), universe4, universe5, entries);
+        MapFromSymbolQuery(symbolOrDll.Trim(), universe4, universe5, cache, entries);
         return new SymbolMappingReport(symbolOrDll, entries);
+    }
+
+    internal static void EnrichDiagnostics(
+        List<DoctorDiagnostic> diagnostics,
+        InteropUniverse universe5,
+        string? spt4Dir)
+    {
+        ArgumentNullException.ThrowIfNull(diagnostics);
+        ArgumentNullException.ThrowIfNull(universe5);
+
+        if (diagnostics.Count == 0 ||
+            string.IsNullOrWhiteSpace(spt4Dir) ||
+            !universe5.Capabilities.InteropAssembliesLoaded)
+        {
+            return;
+        }
+
+        InteropUniverse? universe4 = null;
+        AnchorMemoCache? cache = null;
+        Dictionary<(string? AssemblyHint, string TypeFullName, string MemberName, int? ParamCountHint), string?>? suffixCache = null;
+
+        try
+        {
+            for (var i = 0; i < diagnostics.Count; i++)
+            {
+                var diag = diagnostics[i];
+                if (!IsEligibleForInlineSymbolMapping(diag))
+                {
+                    continue;
+                }
+
+                var targetType = diag.TargetType!;
+                var targetMember = diag.TargetMember!;
+                var paramCountHint = TryExtractParamCountHint(diag);
+                var lookupKey = (diag.TargetAssembly, targetType, targetMember, paramCountHint);
+
+                suffixCache ??= new();
+                if (!suffixCache.TryGetValue(lookupKey, out var suffix))
+                {
+                    suffix = ResolveInlineEnrichmentSuffix(
+                        diag.TargetAssembly,
+                        targetType,
+                        targetMember,
+                        paramCountHint,
+                        universe5,
+                        spt4Dir,
+                        ref universe4,
+                        ref cache);
+                    suffixCache[lookupKey] = suffix;
+                }
+
+                if (!string.IsNullOrWhiteSpace(suffix))
+                {
+                    var updatedFix = string.IsNullOrWhiteSpace(diag.RecommendedFix)
+                        ? suffix
+                        : $"{diag.RecommendedFix.TrimEnd()} {suffix}";
+                    diagnostics[i] = diag with { RecommendedFix = updatedFix };
+                }
+            }
+        }
+        finally
+        {
+            universe4?.Dispose();
+        }
+    }
+
+    private static bool IsEligibleForInlineSymbolMapping(DoctorDiagnostic diag)
+    {
+        if (diag.RuleId is not (RuleIds.MissingTarget or RuleIds.MissingMember))
+        {
+            return false;
+        }
+
+        if (string.IsNullOrWhiteSpace(diag.TargetType) || !IsNumbered41MethodName(diag.TargetMember))
+        {
+            return false;
+        }
+
+        if (diag.RuleId == RuleIds.MissingMember &&
+            diag.Message.StartsWith("Field or property ", StringComparison.Ordinal))
+        {
+            return false;
+        }
+
+        if (HasInlineEnrichmentSuffix(diag.RecommendedFix))
+        {
+            return false;
+        }
+
+        return true;
+    }
+
+    private static bool HasInlineEnrichmentSuffix(string? recommendedFix) =>
+        !string.IsNullOrWhiteSpace(recommendedFix) &&
+        (recommendedFix.Contains("Likely SPT 5.0 match (", StringComparison.Ordinal) ||
+         recommendedFix.Contains("Candidate SPT 5.0 match", StringComparison.Ordinal) ||
+         recommendedFix.Contains("Ambiguous SPT 5.0 candidates (", StringComparison.Ordinal));
+
+    private static int? TryExtractParamCountHint(DoctorDiagnostic diag)
+    {
+        if (diag.RuleId != RuleIds.MissingMember)
+        {
+            return null;
+        }
+
+        var match = MissingMemberParamCountRegex().Match(diag.Message);
+        if (match.Success && int.TryParse(match.Groups[1].ValueSpan, out var count) && count >= 0)
+        {
+            return count;
+        }
+
+        return null;
+    }
+
+    private static string? ResolveInlineEnrichmentSuffix(
+        string? assemblyHint,
+        string typeFullName,
+        string memberName,
+        int? paramCountHint,
+        InteropUniverse universe5,
+        string spt4Dir,
+        ref InteropUniverse? universe4,
+        ref AnchorMemoCache? cache)
+    {
+        var type5Direct = universe5.ResolveType(assemblyHint, typeFullName, out var asm5Direct);
+        if (type5Direct is null || asm5Direct is null)
+        {
+            return null;
+        }
+
+        universe4 ??= InteropUniverse.OpenSpt4(spt4Dir);
+        cache ??= new AnchorMemoCache();
+
+        var type4Start = universe4.ResolveType(assemblyHint, typeFullName, out _);
+        if (type4Start is null)
+        {
+            return null;
+        }
+
+        var (declType4, matching4) = ResolveDeclaring41Methods(type4Start, memberName, universe4);
+        if (declType4 is null || matching4.Count == 0)
+        {
+            return null;
+        }
+
+        IndexedType? declType5 = type5Direct;
+        InteropAssemblyIndex? declAsm5 = asm5Direct;
+        if (!ReferenceEquals(declType4, type4Start))
+        {
+            declType5 = universe5.ResolveType(assemblyHint: null, declType4.FullName, out declAsm5);
+            if (declType5 is null || declAsm5 is null)
+            {
+                return null;
+            }
+        }
+
+        IReadOnlyList<IndexedMethod> selected4 = matching4;
+        if (matching4.Count > 1 && paramCountHint is { } expectedCount)
+        {
+            var filtered = matching4.Where(m => m.Parameters.Count == expectedCount).ToList();
+            if (filtered.Count > 0)
+            {
+                selected4 = filtered;
+            }
+        }
+
+        var entries = new List<SymbolMappingEntry>(selected4.Count);
+        foreach (var m4 in selected4)
+        {
+            entries.Add(MapSingle41Method($"{declType4.FullName}.{memberName}", declType4, m4, declType5, declAsm5, cache));
+        }
+
+        return FormatInlineEnrichmentSuffix(entries);
+    }
+
+    private static (IndexedType? DeclaringType4, IReadOnlyList<IndexedMethod> Methods) ResolveDeclaring41Methods(
+        IndexedType startType4,
+        string memberName,
+        InteropUniverse universe4)
+    {
+        var direct = startType4.FindMethods(memberName);
+        if (direct.Count > 0)
+        {
+            return (startType4, direct);
+        }
+
+        var visited = new HashSet<string>(StringComparer.Ordinal)
+        {
+            $"{startType4.Assembly.ShortAssemblyName}:{startType4.FullName}",
+        };
+        var cur = startType4;
+        for (var depth = 0; depth < 16 && cur.BaseType is not null; depth++)
+        {
+            var next = universe4.ResolveType(cur.BaseType.AssemblyName, cur.BaseType.FullName, out _);
+            if (next is null || !visited.Add($"{next.Assembly.ShortAssemblyName}:{next.FullName}"))
+            {
+                break;
+            }
+
+            var methods = next.FindMethods(memberName);
+            if (methods.Count > 0)
+            {
+                return (next, methods);
+            }
+
+            cur = next;
+        }
+
+        return (null, []);
+    }
+
+    private static string? FormatInlineEnrichmentSuffix(IReadOnlyList<SymbolMappingEntry> entries)
+    {
+        var actionable = entries
+            .Where(static e => e.Confidence != SymbolConfidenceBand.Unmatched)
+            .ToList();
+        if (actionable.Count == 0)
+        {
+            return null;
+        }
+
+        if (actionable.Count == 1)
+        {
+            return FormatSingleInlineEnrichment(actionable[0]);
+        }
+
+        var allAgreeHigh = actionable.All(static e => e.Confidence == SymbolConfidenceBand.High && e.BestMatch is not null) &&
+            actionable.Select(static e => (e.BestMatch!.TargetType, e.BestMatch!.TargetMethod)).Distinct().Count() == 1;
+        if (allAgreeHigh)
+        {
+            var bestEntry = actionable.OrderByDescending(static e => e.BestMatch!.Score).First();
+            return FormatSingleInlineEnrichment(bestEntry);
+        }
+
+        var mergedCandidates = actionable
+            .SelectMany(static e => e.Candidates)
+            .GroupBy(static c => (c.TargetType, c.TargetMethod, c.Signature))
+            .Select(static g => g.OrderByDescending(static c => c.Score).First())
+            .OrderByDescending(static c => c.Score)
+            .Take(3)
+            .ToArray();
+
+        if (mergedCandidates.Length == 0)
+        {
+            return null;
+        }
+
+        var mergedList = string.Join(", ", mergedCandidates.Select(static c => $"'{c.TargetType}.{c.TargetMethod}' ({c.Score:F1})"));
+        return $"Ambiguous SPT 5.0 candidates (Ambiguous): {mergedList}; inspect call sites before binding.";
+    }
+
+    private static string? FormatSingleInlineEnrichment(SymbolMappingEntry entry)
+    {
+        if (entry.Confidence == SymbolConfidenceBand.High && entry.BestMatch is { } highBest)
+        {
+            var inlineWarning = highBest.IsInlined
+                ? " Warning: target carries [InlinedInto] in SPT 5.0; patch its caller instead."
+                : string.Empty;
+            return $"Likely SPT 5.0 match (High): '{highBest.TargetType}.{highBest.TargetMethod}' ({highBest.Signature}; score {highBest.Score:F1}).{inlineWarning}";
+        }
+
+        if (entry.Confidence == SymbolConfidenceBand.Medium && entry.BestMatch is { } medBest)
+        {
+            var inlineWarning = medBest.IsInlined
+                ? " Warning: target carries [InlinedInto] in SPT 5.0; patch its caller instead."
+                : string.Empty;
+            if (entry.Candidates.Count > 1)
+            {
+                var others = string.Join(", ", entry.Candidates.Skip(1).Take(2).Select(static c => $"'{c.TargetMethod}' ({c.Score:F1})"));
+                return $"Candidate SPT 5.0 matches (Medium): '{medBest.TargetType}.{medBest.TargetMethod}' ({medBest.Signature}; score {medBest.Score:F1}), or {others}; verify signature.{inlineWarning}";
+            }
+
+            return $"Candidate SPT 5.0 match (Medium): '{medBest.TargetType}.{medBest.TargetMethod}' ({medBest.Signature}; score {medBest.Score:F1}; verify signature).{inlineWarning}";
+        }
+
+        if (entry.Confidence == SymbolConfidenceBand.Ambiguous && entry.Candidates.Count > 0)
+        {
+            var cands = string.Join(", ", entry.Candidates.Take(3).Select(static c => $"'{c.TargetType}.{c.TargetMethod}' ({c.Score:F1})"));
+            return $"Ambiguous SPT 5.0 candidates (Ambiguous): {cands}; inspect call sites before binding.";
+        }
+
+        return null;
     }
 
     private static bool TryResolveDllInputs(string symbolOrDll, out IReadOnlyList<string> dllPaths)
@@ -77,15 +465,31 @@ public static partial class SymbolAnchorMapper
 
         if (Directory.Exists(symbolOrDll))
         {
-            var found = Directory.EnumerateFiles(symbolOrDll, "*.dll", SearchOption.TopDirectoryOnly)
+            var allFound = Directory.EnumerateFiles(symbolOrDll, "*.dll", SearchOption.TopDirectoryOnly)
                 .Select(Path.GetFullPath)
                 .OrderBy(static p => p, StringComparer.OrdinalIgnoreCase)
                 .ToArray();
-            if (found.Length > 0)
+            if (allFound.Length == 0)
             {
-                dllPaths = found;
-                return true;
+                throw new IOException($"Directory '{symbolOrDll}' contains zero .dll files.");
             }
+
+            var managedFound = allFound
+                .Where(UnifiedEngineScanner.HasEcma335Metadata)
+                .ToArray();
+            if (managedFound.Length == 0)
+            {
+                throw new IOException(
+                    $"Directory '{symbolOrDll}' contains {allFound.Length} native/non-ECMA-335 or corrupt .dll file(s) and zero managed .NET assemblies.");
+            }
+
+            dllPaths = managedFound;
+            return true;
+        }
+
+        if (symbolOrDll.EndsWith(".dll", StringComparison.OrdinalIgnoreCase))
+        {
+            throw new FileNotFoundException($"Target assembly does not exist: '{symbolOrDll}'.", symbolOrDll);
         }
 
         dllPaths = [];
@@ -96,6 +500,7 @@ public static partial class SymbolAnchorMapper
         IReadOnlyList<string> dllPaths,
         InteropUniverse universe4,
         InteropUniverse universe5,
+        AnchorMemoCache cache,
         List<SymbolMappingEntry> entries)
     {
         var requested = new List<(string? AssemblyHint, string TypeFullName, string MethodName)>();
@@ -182,6 +587,7 @@ public static partial class SymbolAnchorMapper
                 methodName,
                 universe4,
                 universe5,
+                cache,
                 entries);
         }
     }
@@ -214,6 +620,7 @@ public static partial class SymbolAnchorMapper
         string rawQuery,
         InteropUniverse universe4,
         InteropUniverse universe5,
+        AnchorMemoCache cache,
         List<SymbolMappingEntry> entries)
     {
         var normalized = rawQuery.Replace("::", ".", StringComparison.Ordinal);
@@ -223,7 +630,7 @@ public static partial class SymbolAnchorMapper
         var wholeType5 = universe5.ResolveType(assemblyHint: null, normalized, out var wholeAsm5);
         if (wholeType4 is not null || wholeType5 is not null)
         {
-            MapWholeType(rawQuery, wholeType4, wholeType5, wholeAsm5, entries);
+            MapWholeType(rawQuery, wholeType4, wholeType5, wholeAsm5, cache, entries);
             return;
         }
 
@@ -248,7 +655,7 @@ public static partial class SymbolAnchorMapper
 
         var typeName = normalized[..lastDot];
         var memberName = normalized[(lastDot + 1)..];
-        MapSpecificMember(rawQuery, assemblyHint: null, typeName, memberName, universe4, universe5, entries);
+        MapSpecificMember(rawQuery, assemblyHint: null, typeName, memberName, universe4, universe5, cache, entries);
     }
 
     private static void MapWholeType(
@@ -256,13 +663,14 @@ public static partial class SymbolAnchorMapper
         IndexedType? type4,
         IndexedType? type5,
         InteropAssemblyIndex? asm5,
+        AnchorMemoCache cache,
         List<SymbolMappingEntry> entries)
     {
         if (type4 is null)
         {
             if (type5 is not null && asm5 is not null)
             {
-                EmitStandalone50PdmHints(rawQuery, type5, asm5, entries);
+                EmitStandalone50PdmHints(rawQuery, type5, asm5, cache, entries);
             }
             return;
         }
@@ -273,12 +681,12 @@ public static partial class SymbolAnchorMapper
 
         foreach (var m4 in mappable4)
         {
-            entries.Add(MapSingle41Method($"{type4.FullName}.{m4.Name}", type4, m4, type5, asm5));
+            entries.Add(MapSingle41Method($"{type4.FullName}.{m4.Name}", type4, m4, type5, asm5, cache));
         }
 
         if (mappable4.Count == 0 && type5 is not null && asm5 is not null && type5.HasPdmMethods)
         {
-            EmitStandalone50PdmHints(rawQuery, type5, asm5, entries);
+            EmitStandalone50PdmHints(rawQuery, type5, asm5, cache, entries);
         }
     }
 
@@ -289,6 +697,7 @@ public static partial class SymbolAnchorMapper
         string memberName,
         InteropUniverse universe4,
         InteropUniverse universe5,
+        AnchorMemoCache cache,
         List<SymbolMappingEntry> entries)
     {
         var type4 = universe4.ResolveType(assemblyHint, typeFullName, out _);
@@ -298,7 +707,7 @@ public static partial class SymbolAnchorMapper
         {
             if (type5 is not null && asm5 is not null && IsPdm50MethodName(memberName))
             {
-                EmitStandalone50PdmHints(queryLabel, type5, asm5, entries, filterMethodName: memberName);
+                EmitStandalone50PdmHints(queryLabel, type5, asm5, cache, entries, filterMethodName: memberName);
                 return;
             }
 
@@ -323,7 +732,7 @@ public static partial class SymbolAnchorMapper
             // Support querying a 5.0 *_PDM_N method directly against a shared 4.1/5.0 type
             if (type5 is not null && asm5 is not null && IsPdm50MethodName(memberName) && type5.FindMethods(memberName).Count > 0)
             {
-                EmitStandalone50PdmHints(queryLabel, type5, asm5, entries, filterMethodName: memberName);
+                EmitStandalone50PdmHints(queryLabel, type5, asm5, cache, entries, filterMethodName: memberName);
                 return;
             }
 
@@ -344,7 +753,7 @@ public static partial class SymbolAnchorMapper
 
         foreach (var m4 in matching4)
         {
-            entries.Add(MapSingle41Method(queryLabel, type4, m4, type5, asm5));
+            entries.Add(MapSingle41Method(queryLabel, type4, m4, type5, asm5, cache));
         }
     }
 
@@ -353,7 +762,8 @@ public static partial class SymbolAnchorMapper
         IndexedType type4,
         IndexedMethod target4,
         IndexedType? type5,
-        InteropAssemblyIndex? asm5)
+        InteropAssemblyIndex? asm5,
+        AnchorMemoCache cache)
     {
         var sourceSig = FormatMethodSignature(target4);
 
@@ -373,11 +783,11 @@ public static partial class SymbolAnchorMapper
                 Notes: $"Type '{type4.FullName}' does not exist by exact name in SPT 5.0 assemblies (--spt5-dir).");
         }
 
-        var methods4 = GetClean41Methods(type4);
-        var methods5 = GetClean50Methods(type5, asm5);
+        var cachedSpine = cache.GetOrBuildTypeSpine(type4, type5, asm5);
+        var methods4 = cachedSpine.Methods4;
+        var methods5 = cachedSpine.Methods5;
 
-        var q4Index = methods4.IndexOf(target4);
-        if (q4Index < 0)
+        if (!cachedSpine.Index4ByMethod.TryGetValue(target4, out var q4Index))
         {
             return new SymbolMappingEntry(
                 QuerySymbol: queryLabel,
@@ -418,9 +828,28 @@ public static partial class SymbolAnchorMapper
             }
         }
 
-        var spine = BuildMonotonicAnchorSpine(methods4, methods5, q4Index);
-        var named4Count = methods4.Count(static m => !IsMappable41MethodName(m.Name));
-        if (named4Count >= 2 && spine.Count == 0)
+        List<AnchorPair> spine;
+        HashSet<int> anchored4Indices;
+        HashSet<int> anchored5Indices;
+        if (!cachedSpine.Anchored4Indices.Contains(q4Index))
+        {
+            spine = cachedSpine.FullSpine;
+            anchored4Indices = cachedSpine.Anchored4Indices;
+            anchored5Indices = cachedSpine.Anchored5Indices;
+        }
+        else
+        {
+            spine = BuildMonotonicAnchorSpine(methods4, methods5, q4Index);
+            anchored4Indices = new HashSet<int>(spine.Count);
+            anchored5Indices = new HashSet<int>(spine.Count);
+            foreach (var pair in spine)
+            {
+                anchored4Indices.Add(pair.Index4);
+                anchored5Indices.Add(pair.Index5);
+            }
+        }
+
+        if (cachedSpine.Named4Count >= 2 && spine.Count == 0)
         {
             return new SymbolMappingEntry(
                 QuerySymbol: queryLabel,
@@ -436,24 +865,7 @@ public static partial class SymbolAnchorMapper
                 Notes: $"Type '{type4.FullName}' shares 0 method anchors with SPT 5.0 '{type5.FullName}' (type was replaced or misnamed in 4.1 deobfuscation).");
         }
 
-        AnchorPair? leftAnchor = null;
-        AnchorPair? rightAnchor = null;
-        var anchored5Indices = new HashSet<int>(spine.Count);
-        var anchored4Indices = new HashSet<int>(spine.Count);
-
-        foreach (var pair in spine)
-        {
-            anchored4Indices.Add(pair.Index4);
-            anchored5Indices.Add(pair.Index5);
-            if (pair.Index4 < q4Index)
-            {
-                leftAnchor = pair;
-            }
-            else if (pair.Index4 > q4Index && rightAnchor is null)
-            {
-                rightAnchor = pair;
-            }
-        }
+        FindEnclosingAnchors(spine, q4Index, out var leftAnchor, out var rightAnchor);
 
         var left4 = leftAnchor?.Index4 ?? -1;
         var right4 = rightAnchor?.Index4 ?? methods4.Count;
@@ -549,6 +961,51 @@ public static partial class SymbolAnchorMapper
             spine.Count,
             isLocalQuery,
             scored);
+    }
+
+    private static void FindEnclosingAnchors(
+        List<AnchorPair> spine,
+        int q4Index,
+        out AnchorPair? leftAnchor,
+        out AnchorPair? rightAnchor)
+    {
+        leftAnchor = null;
+        rightAnchor = null;
+        if (spine.Count == 0)
+        {
+            return;
+        }
+
+        var lo = 0;
+        var hi = spine.Count;
+        while (lo < hi)
+        {
+            var mid = lo + ((hi - lo) / 2);
+            if (spine[mid].Index4 < q4Index)
+            {
+                lo = mid + 1;
+            }
+            else
+            {
+                hi = mid;
+            }
+        }
+
+        if (lo > 0)
+        {
+            leftAnchor = spine[lo - 1];
+        }
+
+        var rightIdx = lo;
+        while (rightIdx < spine.Count && spine[rightIdx].Index4 <= q4Index)
+        {
+            rightIdx++;
+        }
+
+        if (rightIdx < spine.Count)
+        {
+            rightAnchor = spine[rightIdx];
+        }
     }
 
     private static List<IndexedMethod> CollectWindowCandidates(
@@ -859,10 +1316,11 @@ public static partial class SymbolAnchorMapper
         string queryLabel,
         IndexedType type5,
         InteropAssemblyIndex asm5,
+        AnchorMemoCache cache,
         List<SymbolMappingEntry> entries,
         string? filterMethodName = null)
     {
-        var clean5 = GetClean50Methods(type5, asm5);
+        var clean5 = cache.GetClean50Methods(type5, asm5);
         var pdmIndices = new List<int>();
         for (var i = 0; i < clean5.Count; i++)
         {

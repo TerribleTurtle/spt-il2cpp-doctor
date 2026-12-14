@@ -21,6 +21,8 @@ public static class RuleIds
     public const string Sptil015UnclonedValueTypeMutation = "SPTIL015";
     public const string Sptil016NativeJsonPlainField = "SPTIL016";
     public const string Sptil017NonPointerBaseConstructor = "SPTIL017";
+    public const string Sptil018ManagedJsonOnIl2Cpp = "SPTIL018";
+    public const string Sptil019UndisposedIl2CppThreadScope = "SPTIL019";
 
     public const string SharedNativeBody = "SHARED_NATIVE_BODY";
     public const string MissingTarget = "MISSING_TARGET";
@@ -216,12 +218,32 @@ public static class RuleCatalog
             "public CustomPayload() : base(ClassInjector.DerivedConstructorPointer<CustomPayload>())\n{\n    ClassInjector.DerivedConstructorBody(this);\n    ClassInjector.InvokeBaseConstructor(this);\n}"),
 
         Create(
+            RuleIds.Sptil018ManagedJsonOnIl2Cpp,
+            "Serialization",
+            "Managed JSON serializer cannot serialize or deserialize Il2CppObjectBase wrappers directly.",
+            DiagnosticSeverity.Error,
+            DiagnosticCertainty.ConfirmedTrap,
+            "Use EFT's native JsonExtensions/IL2CPP Newtonsoft.Json, map to a plain managed DTO, or pass explicit JsonSerializerOptions/JsonSerializerSettings/JsonConverter.",
+            "var json = System.Text.Json.JsonSerializer.Serialize(raidSettings);",
+            "var json = JsonExtensions.ToJson(raidSettings);"),
+
+        Create(
+            RuleIds.Sptil019UndisposedIl2CppThreadScope,
+            "Threading",
+            "MainThread.AttachToIl2Cpp() scope is discarded or never disposed.",
+            DiagnosticSeverity.Warning,
+            DiagnosticCertainty.ConfirmedTrap,
+            "Wrap MainThread.AttachToIl2Cpp() in a using declaration/statement (using var il2cppThread = MainThread.AttachToIl2Cpp();), call .Dispose() explicitly, or return the scope.",
+            "Task.Run(() =>\n{\n    MainThread.AttachToIl2Cpp();\n    ReadGameState();\n});",
+            "Task.Run(() =>\n{\n    using var il2cppThread = MainThread.AttachToIl2Cpp();\n    ReadGameState();\n});"),
+
+        Create(
             RuleIds.SharedNativeBody,
             "Patching",
             "Target method shares its native COMDAT/folded RVA with other IL2CPP methods.",
             DiagnosticSeverity.Warning,
             DiagnosticCertainty.ConfirmedTrap,
-            "Patch a caller or callee that owns an unshared native RVA in MethodAddressToToken.db.",
+            "Patch a caller or callee that owns an unshared native RVA in MethodAddressToToken.db (Il2CppInterop 1.6.16+ SharedBodyGuard filters distinct checkable class slots on Win64, not primitives, byref args, value-type 'this', Il2CppSystem.Object, generics, interfaces, or >8B struct return buffers).",
             "protected override MethodBase GetTargetMethod() =>\n    AccessTools.Method(typeof(FoldedHelper), nameof(FoldedHelper.IsActive));",
             "protected override MethodBase GetTargetMethod() =>\n    AccessTools.Method(typeof(RaidController), nameof(RaidController.TickActiveState));"),
 

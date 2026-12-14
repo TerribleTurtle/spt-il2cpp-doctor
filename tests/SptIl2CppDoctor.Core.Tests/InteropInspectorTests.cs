@@ -1,0 +1,919 @@
+using System.Reflection.Metadata.Ecma335;
+using SptIl2CppDoctor.Core.Analysis;
+using SptIl2CppDoctor.Core.Formatting;
+using SptIl2CppDoctor.Core.Metadata;
+using SptIl2CppDoctor.Core.Models;
+using SptIl2CppDoctor.Core.Tests.TestHelpers;
+using Xunit;
+
+namespace SptIl2CppDoctor.Core.Tests;
+
+public sealed class InteropInspectorTests
+{
+    private const string CommonInteropAttributesAndBaseTypesSource = """
+        using System;
+        using System.Collections;
+
+        namespace Il2CppInterop.Common.Attributes
+        {
+            [AttributeUsage(AttributeTargets.Method)]
+            public sealed class InlinedIntoAttribute : Attribute
+            {
+                public InlinedIntoAttribute(string[] callers, int count, int directCalls, string? forwardsTo) { }
+            }
+
+            [AttributeUsage(AttributeTargets.Method)]
+            public sealed class CallerCountAttribute : Attribute
+            {
+                public CallerCountAttribute(int count) { }
+            }
+
+            [AttributeUsage(AttributeTargets.Class | AttributeTargets.Struct | AttributeTargets.Interface | AttributeTargets.Enum | AttributeTargets.Method)]
+            public sealed class ObfuscatedNameAttribute : Attribute
+            {
+                public ObfuscatedNameAttribute(string obfuscatedName) { }
+            }
+        }
+
+        namespace Il2CppInterop.Runtime.InteropTypes
+        {
+            public interface IIl2CppObjectBase { }
+
+            public class Il2CppObjectBase : IIl2CppObjectBase
+            {
+                public Il2CppObjectBase(IntPtr ptr) { }
+            }
+        }
+
+        namespace Il2CppInterop.Runtime.InteropTypes.Arrays
+        {
+            public class Il2CppReferenceArray<T> : Il2CppInterop.Runtime.InteropTypes.Il2CppObjectBase
+            {
+                public Il2CppReferenceArray(IntPtr ptr) : base(ptr) { }
+            }
+        }
+
+        namespace Il2CppSystem
+        {
+            public class Object : Il2CppInterop.Runtime.InteropTypes.Il2CppObjectBase
+            {
+                public Object(IntPtr ptr) : base(ptr) { }
+            }
+
+            public class ValueType : Object
+            {
+                public ValueType(IntPtr ptr) : base(ptr) { }
+            }
+
+            public class Nullable<T> : ValueType
+            {
+                public Nullable(IntPtr ptr) : base(ptr) { }
+            }
+
+            public class Action : Object
+            {
+                public Action(IntPtr ptr) : base(ptr) { }
+            }
+
+            public class Func<T, TResult> : Object
+            {
+                public Func(IntPtr ptr) : base(ptr) { }
+            }
+        }
+
+        namespace Il2CppSystem.Collections
+        {
+            public interface IEnumerator : Il2CppInterop.Runtime.InteropTypes.IIl2CppObjectBase { }
+        }
+
+        namespace UnityEngine
+        {
+            public struct Vector3
+            {
+                public float x;
+                public float y;
+                public float z;
+            }
+
+            public struct Bounds
+            {
+                public Vector3 center;
+                public Vector3 extents;
+            }
+
+            public class Object : Il2CppSystem.Object
+            {
+                public Object(IntPtr ptr) : base(ptr) { }
+            }
+
+            public class Component : Object
+            {
+                public Component(IntPtr ptr) : base(ptr) { }
+            }
+
+            public class Transform : Component
+            {
+                private static readonly IntPtr NativeMethodInfoPtr_set_parent = new IntPtr(1);
+                public Transform(IntPtr ptr) : base(ptr) { }
+                public void set_parent(Transform parent) { _ = NativeMethodInfoPtr_set_parent; }
+            }
+
+            public class Behaviour : Component
+            {
+                public Behaviour(IntPtr ptr) : base(ptr) { }
+            }
+
+            public class MonoBehaviour : Behaviour
+            {
+                private static readonly IntPtr NativeMethodInfoPtr_StartCoroutine = new IntPtr(1);
+                public MonoBehaviour(IntPtr ptr) : base(ptr) { }
+
+                public void StartCoroutine(Il2CppSystem.Collections.IEnumerator routine) { _ = NativeMethodInfoPtr_StartCoroutine; }
+
+                [System.Runtime.CompilerServices.OverloadResolutionPriority(-1)]
+                public void StartCoroutine(System.Collections.IEnumerator routine) { }
+            }
+        }
+        """;
+
+    [Fact]
+    public void Inspect_TypeMetadata_ExposesObfuscatedName_Hierarchy_OriginTier_AndValueTypeBoxStatus()
+    {
+        var tempRoot = Path.Combine(Path.GetTempPath(), $"spt_inspect_types_{Guid.NewGuid():N}");
+        try
+        {
+            var interopDir = Path.Combine(tempRoot, "BepInEx", "interop");
+            var pluginDir = Path.Combine(tempRoot, "BepInEx", "plugins", "mymod");
+            Directory.CreateDirectory(interopDir);
+            Directory.CreateDirectory(pluginDir);
+
+            var coreInteropBytes = SyntheticAssemblyCompiler.CompileToBytes(
+                "UnityEngine.CoreModule",
+                CommonInteropAttributesAndBaseTypesSource);
+            File.WriteAllBytes(Path.Combine(interopDir, "UnityEngine.CoreModule.dll"), coreInteropBytes);
+
+            const string acsSource = """
+                using System;
+                using Il2CppInterop.Common.Attributes;
+                using Il2CppInterop.Runtime.InteropTypes;
+
+                namespace EFT
+                {
+                    public interface IIdentifiable : IIl2CppObjectBase { }
+
+                    public class MongoID : Il2CppSystem.ValueType, IIdentifiable, IEquatable<MongoID>
+                    {
+                        private static readonly IntPtr NativeFieldInfoPtr__timeStamp = new IntPtr(1);
+                        private static readonly IntPtr NativeMethodInfoPtr_Clone = new IntPtr(2);
+
+                        public MongoID(IntPtr ptr) : base(ptr) { }
+                        public uint _timeStamp => _timeStamp_Get();
+                        private uint _timeStamp_Get() { _ = NativeFieldInfoPtr__timeStamp; return 0; }
+                        public MongoID Clone() { _ = NativeMethodInfoPtr_Clone; return this; }
+                        public bool Equals(MongoID? other) => false;
+                    }
+
+                    [ObfuscatedName("GClass3921")]
+                    public class ObfuscatedController : UnityEngine.MonoBehaviour
+                    {
+                        private static readonly IntPtr NativeMethodInfoPtr_Tick = new IntPtr(3);
+                        public ObfuscatedController(IntPtr ptr) : base(ptr) { }
+
+                        [ObfuscatedName("method_14")]
+                        [CallerCount(4)]
+                        public void Tick() { _ = NativeMethodInfoPtr_Tick; }
+                    }
+                }
+                """;
+
+            var acsBytes = SyntheticAssemblyCompiler.CompileToBytes("Assembly-CSharp", acsSource, [coreInteropBytes]);
+            var acsPath = Path.Combine(interopDir, "Assembly-CSharp.dll");
+            File.WriteAllBytes(acsPath, acsBytes);
+
+            SyntheticAssemblyCompiler.WriteAssembly(
+                pluginDir,
+                "SamplePlugin",
+                """
+                using System;
+                namespace SamplePlugin
+                {
+                    public sealed class CustomHelper : UnityEngine.MonoBehaviour
+                    {
+                        public CustomHelper(IntPtr ptr) : base(ptr) { }
+                        public void Ping() { }
+                    }
+                }
+                """,
+                [coreInteropBytes]);
+
+            // 1. IndexedType.ObfuscatedName directly exposed on metadata index
+            using (var acsIndex = InteropAssemblyIndex.Load(acsPath))
+            {
+                var obfType = acsIndex.FindType("EFT.ObfuscatedController");
+                Assert.NotNull(obfType);
+                Assert.Equal("GClass3921", obfType.ObfuscatedName);
+
+                var mongoType = acsIndex.FindType("EFT.MongoID");
+                Assert.NotNull(mongoType);
+                Assert.Null(mongoType.ObfuscatedName);
+            }
+
+            // 2. Non-blittable Il2CppSystem.ValueType box wrapper (EFT.MongoID)
+            var mongoReport = InteropInspector.Inspect("EFT.MongoID", tempRoot);
+            Assert.True(mongoReport.Found);
+            Assert.Equal(InspectTargetKind.Type, mongoReport.TargetKind);
+            Assert.NotNull(mongoReport.Type);
+            Assert.Equal("Assembly-CSharp", mongoReport.Type.AssemblyName);
+            Assert.Equal(AssemblyOriginTier.Interop, mongoReport.Type.OriginTier);
+            Assert.True(mongoReport.Type.IsIl2CppObjectBase);
+            Assert.True(mongoReport.Type.IsNonBlittableValueTypeBox);
+            Assert.False(mongoReport.Type.IsBlittableClrValueType);
+            Assert.True(mongoReport.Type.HasCloneMethod);
+            Assert.Contains("Il2CppSystem.ValueType", mongoReport.Type.BaseChain);
+            Assert.Contains("Il2CppInterop.Runtime.InteropTypes.Il2CppObjectBase", mongoReport.Type.BaseChain);
+            Assert.Contains("EFT.IIdentifiable", mongoReport.Type.Interfaces);
+            Assert.Contains("System.IEquatable<EFT.MongoID>", mongoReport.Type.Interfaces);
+
+            // 3. Il2CppSystem.Nullable`1 is NOT flagged as a non-blittable struct box wrapper
+            var nullableReport = InteropInspector.Inspect("Il2CppSystem.Nullable`1", tempRoot);
+            Assert.True(nullableReport.Found);
+            Assert.NotNull(nullableReport.Type);
+            Assert.True(nullableReport.Type.IsIl2CppObjectBase);
+            Assert.False(nullableReport.Type.IsNonBlittableValueTypeBox);
+
+            // 4. Blittable CLR struct (UnityEngine.Vector3)
+            var vec3Report = InteropInspector.Inspect("UnityEngine.Vector3", tempRoot);
+            Assert.True(vec3Report.Found);
+            Assert.NotNull(vec3Report.Type);
+            Assert.Equal("Struct", vec3Report.Type.TypeKind);
+            Assert.False(vec3Report.Type.IsIl2CppObjectBase);
+            Assert.False(vec3Report.Type.IsNonBlittableValueTypeBox);
+            Assert.True(vec3Report.Type.IsBlittableClrValueType);
+
+            // 5. Type [ObfuscatedName] + method [ObfuscatedName] + text rendering
+            var obfReport = InteropInspector.Inspect("EFT.ObfuscatedController", tempRoot);
+            Assert.True(obfReport.Found);
+            Assert.NotNull(obfReport.Type);
+            Assert.Equal("GClass3921", obfReport.Type.ObfuscatedName);
+            var tick = Assert.Single(obfReport.Methods, static m => m.Name == "Tick");
+            Assert.Equal("method_14", tick.ObfuscatedName);
+            Assert.Equal(4, tick.CallerCount);
+
+            using (var sw = new StringWriter())
+            {
+                ReportFormatter.Format(obfReport, ReportFormat.Text, sw);
+                var text = sw.ToString();
+                Assert.Contains("GClass3921", text, StringComparison.Ordinal);
+                Assert.Contains("EFT.ObfuscatedController", text, StringComparison.Ordinal);
+            }
+
+            // 6. Plugin assembly resolves under ExtraOrPlugin tier
+            var pluginReport = InteropInspector.Inspect("SamplePlugin.CustomHelper", tempRoot);
+            Assert.True(pluginReport.Found);
+            Assert.NotNull(pluginReport.Type);
+            Assert.Equal(AssemblyOriginTier.ExtraOrPlugin, pluginReport.Type.OriginTier);
+
+            // 7. Non-hot split interop assembly dot-separated nested type & nested-inside-generic queries
+            SyntheticAssemblyCompiler.WriteAssembly(
+                interopDir,
+                "Diz.Skinning",
+                """
+                using System;
+                using Il2CppInterop.Runtime.InteropTypes;
+                namespace Diz.Skinning
+                {
+                    public class Skeleton : Il2CppObjectBase
+                    {
+                        public Skeleton(IntPtr p) : base(p) { }
+                        public class Bone : Il2CppObjectBase
+                        {
+                            private static readonly IntPtr NativeMethodInfoPtr_Bind = new IntPtr(1);
+                            public Bone(IntPtr p) : base(p) { }
+                            public void Bind() { _ = NativeMethodInfoPtr_Bind; }
+                        }
+                    }
+
+                    public class GenericRig<T> : Il2CppObjectBase
+                    {
+                        public GenericRig(IntPtr p) : base(p) { }
+                        public class Joint<U> : Il2CppObjectBase
+                        {
+                            private static readonly IntPtr NativeMethodInfoPtr_Snap = new IntPtr(1);
+                            public Joint(IntPtr p) : base(p) { }
+                            public void Snap() { _ = NativeMethodInfoPtr_Snap; }
+                        }
+                    }
+                }
+                """,
+                [coreInteropBytes]);
+
+            var splitDotNestedType = InteropInspector.Inspect("Diz.Skinning.Skeleton.Bone", tempRoot);
+            Assert.True(splitDotNestedType.Found);
+            Assert.Equal(InspectTargetKind.Type, splitDotNestedType.TargetKind);
+            Assert.NotNull(splitDotNestedType.Type);
+            Assert.Equal("Diz.Skinning", splitDotNestedType.Type.AssemblyName);
+            Assert.Equal("Diz.Skinning.Skeleton+Bone", splitDotNestedType.Type.FullName);
+
+            var splitGenericNestedMember = InteropInspector.Inspect("Diz.Skinning.GenericRig<EFT.MongoID>.Joint<int>.Snap", tempRoot);
+            Assert.True(splitGenericNestedMember.Found);
+            Assert.Equal(InspectTargetKind.Member, splitGenericNestedMember.TargetKind);
+            Assert.Equal("Diz.Skinning.GenericRig`1+Joint`1", splitGenericNestedMember.Type?.FullName);
+            Assert.Equal("Snap", Assert.Single(splitGenericNestedMember.Methods).Name);
+        }
+        finally
+        {
+            if (Directory.Exists(tempRoot))
+            {
+                Directory.Delete(tempRoot, recursive: true);
+            }
+        }
+    }
+
+    [Fact]
+    public void Inspect_MethodVerdicts_SharedBodyGuardSlotCheck_AndPdataLeafInlining_AreExact()
+    {
+        var tempRoot = Path.Combine(Path.GetTempPath(), $"spt_inspect_verdicts_{Guid.NewGuid():N}");
+        try
+        {
+            var interopDir = Path.Combine(tempRoot, "BepInEx", "interop");
+            Directory.CreateDirectory(interopDir);
+
+            var coreBytes = SyntheticAssemblyCompiler.CompileToBytes(
+                "UnityEngine.CoreModule",
+                CommonInteropAttributesAndBaseTypesSource);
+            File.WriteAllBytes(Path.Combine(interopDir, "UnityEngine.CoreModule.dll"), coreBytes);
+
+            var il2CppMscorlibBytes = SyntheticAssemblyCompiler.CompileToBytes(
+                "Il2Cppmscorlib",
+                """
+                using System;
+                namespace Il2CppSystem
+                {
+                    public class String : Il2CppSystem.Object
+                    {
+                        private static readonly IntPtr NativeMethodInfoPtr_TrimInstance = new IntPtr(1);
+                        public String(IntPtr ptr) : base(ptr) { }
+                        public void TrimInstance() { _ = NativeMethodInfoPtr_TrimInstance; }
+                    }
+                }
+                """,
+                [coreBytes]);
+            var il2CppMscorlibPath = Path.Combine(interopDir, "Il2Cppmscorlib.dll");
+            File.WriteAllBytes(il2CppMscorlibPath, il2CppMscorlibBytes);
+
+            const string acsSource = """
+                using System;
+                using Il2CppInterop.Common.Attributes;
+                using Il2CppInterop.Runtime.InteropTypes;
+
+                namespace EFT
+                {
+                    public class Player : UnityEngine.MonoBehaviour
+                    {
+                        private static readonly IntPtr NativeFieldInfoPtr_Health = new IntPtr(1);
+                        private static readonly IntPtr NativeMethodInfoPtr_CleanShoot = new IntPtr(2);
+                        private static readonly IntPtr NativeMethodInfoPtr_GuardedSharedA = new IntPtr(3);
+                        private static readonly IntPtr NativeMethodInfoPtr_SameClassShared1 = new IntPtr(4);
+                        private static readonly IntPtr NativeMethodInfoPtr_SameClassShared2 = new IntPtr(5);
+                        private static readonly IntPtr NativeMethodInfoPtr_LeafHelper = new IntPtr(6);
+                        private static readonly IntPtr NativeMethodInfoPtr_Update = new IntPtr(7);
+                        private static readonly IntPtr NativeMethodInfoPtr_SpawnGeneric = new IntPtr(8);
+
+                        public Player(IntPtr ptr) : base(ptr) { }
+
+                        public float Health
+                        {
+                            get { _ = NativeFieldInfoPtr_Health; return 100f; }
+                            set { _ = NativeFieldInfoPtr_Health; }
+                        }
+
+                        [CallerCount(5)]
+                        public void CleanShoot(float impulse) { _ = NativeMethodInfoPtr_CleanShoot; }
+
+                        // Shares RVA 0x2000 with LootItem.GuardedSharedB() — disjoint non-generic reference 'this' slot 0!
+                        public void GuardedSharedA() { _ = NativeMethodInfoPtr_GuardedSharedA; }
+
+                        // Shares RVA 0x2400 with SameClassShared2() on the SAME class Player — slot 0 cannot distinguish them!
+                        public bool SameClassShared1() { _ = NativeMethodInfoPtr_SameClassShared1; return false; }
+                        public bool SameClassShared2() { _ = NativeMethodInfoPtr_SameClassShared2; return false; }
+
+                        // Zero-caller leaf function absent from .pdata -> IsPdataInlinedLeaf
+                        [CallerCount(0)]
+                        public int UnmarkedLeafHelper() { _ = NativeMethodInfoPtr_LeafHelper; return 1; }
+
+                        // Unity message on MonoBehaviour with CallerCount=0 absent from .pdata -> NOT leaf-inlined!
+                        [CallerCount(0)]
+                        public void Update() { _ = NativeMethodInfoPtr_Update; }
+
+                        public T SpawnGeneric<T>() { _ = NativeMethodInfoPtr_SpawnGeneric; return default!; }
+                    }
+
+                    public class LootItem : Il2CppObjectBase
+                    {
+                        private static readonly IntPtr NativeMethodInfoPtr_GuardedSharedB = new IntPtr(1);
+                        public LootItem(IntPtr ptr) : base(ptr) { }
+                        public void GuardedSharedB() { _ = NativeMethodInfoPtr_GuardedSharedB; }
+                    }
+
+                    public static class PrimitiveFoldedMath
+                    {
+                        private static readonly IntPtr NativeMethodInfoPtr_AddA = new IntPtr(1);
+                        private static readonly IntPtr NativeMethodInfoPtr_AddB = new IntPtr(2);
+                        private static readonly IntPtr NativeMethodInfoPtr_StrStatic = new IntPtr(3);
+                        private static readonly IntPtr NativeMethodInfoPtr_ObjStatic = new IntPtr(4);
+                        public static int AddA(int x) { _ = NativeMethodInfoPtr_AddA; return x; }
+                        public static int AddB(int x) { _ = NativeMethodInfoPtr_AddB; return x; }
+                        public static void AcceptManagedString(string text) { _ = NativeMethodInfoPtr_StrStatic; }
+                        public static void AcceptIl2CppObjectBase(Il2CppObjectBase obj) { _ = NativeMethodInfoPtr_ObjStatic; }
+                    }
+
+                    public class GenericRefRepo<T> : Il2CppObjectBase
+                    {
+                        private static readonly IntPtr NativeMethodInfoPtr_Clear = new IntPtr(1);
+                        public GenericRefRepo(IntPtr ptr) : base(ptr) { }
+                        public void Clear() { _ = NativeMethodInfoPtr_Clear; }
+                    }
+
+                    public class GenericStructRepo<T> : Il2CppObjectBase where T : struct
+                    {
+                        private static readonly IntPtr NativeMethodInfoPtr_Clear = new IntPtr(1);
+                        public GenericStructRepo(IntPtr ptr) : base(ptr) { }
+                        public void Clear() { _ = NativeMethodInfoPtr_Clear; }
+                    }
+                }
+                """;
+
+            var acsPath = SyntheticAssemblyCompiler.WriteAssembly(interopDir, "Assembly-CSharp", acsSource, [coreBytes]);
+
+            // Look up real emitted MethodDefinition tokens so synthetic MethodAddressToToken.db matches them 1:1
+            int tokenCleanShoot;
+            int tokenGuardedA;
+            int tokenGuardedB;
+            int tokenSame1;
+            int tokenSame2;
+            int tokenAddA;
+            int tokenAddB;
+            int tokenAcceptStr;
+            int tokenAcceptObjBase;
+            int tokenIl2CppStrInstance;
+            int tokenLeaf;
+            int tokenUpdate;
+
+            using (var mscorlibIdx = InteropAssemblyIndex.Load(il2CppMscorlibPath))
+            {
+                var il2CppStr = mscorlibIdx.FindType("Il2CppSystem.String")!;
+                tokenIl2CppStrInstance = Assert.Single(il2CppStr.FindMethods("TrimInstance")).MetadataToken;
+            }
+
+            using (var acsIdx = InteropAssemblyIndex.Load(acsPath))
+            {
+                var player = acsIdx.FindType("EFT.Player")!;
+                var loot = acsIdx.FindType("EFT.LootItem")!;
+                var math = acsIdx.FindType("EFT.PrimitiveFoldedMath")!;
+
+                tokenCleanShoot = Assert.Single(player.FindMethods("CleanShoot")).MetadataToken;
+                tokenGuardedA = Assert.Single(player.FindMethods("GuardedSharedA")).MetadataToken;
+                tokenGuardedB = Assert.Single(loot.FindMethods("GuardedSharedB")).MetadataToken;
+                tokenSame1 = Assert.Single(player.FindMethods("SameClassShared1")).MetadataToken;
+                tokenSame2 = Assert.Single(player.FindMethods("SameClassShared2")).MetadataToken;
+                tokenAddA = Assert.Single(math.FindMethods("AddA")).MetadataToken;
+                tokenAddB = Assert.Single(math.FindMethods("AddB")).MetadataToken;
+                tokenAcceptStr = Assert.Single(math.FindMethods("AcceptManagedString")).MetadataToken;
+                tokenAcceptObjBase = Assert.Single(math.FindMethods("AcceptIl2CppObjectBase")).MetadataToken;
+                tokenLeaf = Assert.Single(player.FindMethods("UnmarkedLeafHelper")).MetadataToken;
+                tokenUpdate = Assert.Single(player.FindMethods("Update")).MetadataToken;
+            }
+
+            var dbBytes = MetadataBinaryIndexesTests.BuildSyntheticMethodAddressDb(
+                assemblies: ["Assembly-CSharp", "Il2Cppmscorlib"],
+                entries:
+                [
+                    (0x1000L, tokenCleanShoot, 0),
+                    (0x2000L, tokenGuardedA, 0),
+                    (0x2000L, tokenGuardedB, 0),
+                    (0x2400L, tokenSame1, 0),
+                    (0x2400L, tokenSame2, 0),
+                    (0x3000L, tokenAddA, 0),
+                    (0x3000L, tokenAddB, 0),
+                    (0x3400L, tokenAcceptStr, 0),
+                    (0x3400L, tokenIl2CppStrInstance, 1),
+                    (0x3400L, tokenAcceptObjBase, 0),
+                    (0x4500L, tokenLeaf, 0),
+                    (0x4600L, tokenUpdate, 0),
+                ]);
+            File.WriteAllBytes(Path.Combine(interopDir, "MethodAddressToToken.db"), dbBytes);
+
+            // .pdata covers 0x1000..0x3100, leaving 0x4500 (UnmarkedLeafHelper) and 0x4600 (Update) outside .pdata
+            var pdataPe = MetadataBinaryIndexesTests.BuildSyntheticPe64WithPdata(
+                functions:
+                [
+                    (0x1000u, 0x1040u, 0x7000u),
+                    (0x2000u, 0x2040u, 0x7020u),
+                    (0x2400u, 0x2440u, 0x7040u),
+                    (0x3000u, 0x3040u, 0x7060u),
+                ]);
+            File.WriteAllBytes(Path.Combine(tempRoot, "GameAssembly.dll"), pdataPe);
+
+            using var universe = InteropUniverse.Open(tempRoot);
+
+            // 1. Clean native method
+            var clean = Assert.Single(InteropInspector.Inspect("EFT.Player.CleanShoot", universe).Methods);
+            Assert.Equal(PatchabilityVerdict.Patchable, clean.Verdict);
+            Assert.Equal(Il2CppBackingKind.NativeMethod, clean.BackingKind);
+            Assert.Equal("0x1000", clean.NativeBody.Rva);
+            Assert.Equal(1, clean.NativeBody.SharedRvaCount);
+            Assert.Equal(SharedBodyGuardStatus.NotShared, clean.NativeBody.SharedBodyGuard);
+            Assert.True(clean.NativeBody.HasPdataUnwindEntry);
+            Assert.False(clean.NativeBody.IsPdataInlinedLeaf);
+
+            // 2. [OverloadResolutionPriority(-1)] synthetic overload vs native overload
+            var startCoroutines = InteropInspector.Inspect("UnityEngine.MonoBehaviour.StartCoroutine", universe).Methods;
+            Assert.Equal(2, startCoroutines.Count);
+            var syntheticOverload = Assert.Single(startCoroutines, static m => m.HasNegativeOverloadPriority);
+            Assert.Equal(PatchabilityVerdict.UnpatchableSyntheticOverload, syntheticOverload.Verdict);
+            var nativeOverload = Assert.Single(startCoroutines, static m => !m.HasNegativeOverloadPriority);
+            Assert.Equal(PatchabilityVerdict.Patchable, nativeOverload.Verdict);
+
+            // 3. FieldAccessor via property query ("EFT.Player.Health") and direct getter ("EFT.Player.get_Health")
+            var propInspect = InteropInspector.Inspect("EFT.Player.Health", universe);
+            Assert.True(propInspect.Found);
+            Assert.Equal(2, propInspect.Methods.Count);
+            Assert.All(propInspect.Methods, static m =>
+            {
+                Assert.Equal(Il2CppBackingKind.FieldAccessor, m.BackingKind);
+                Assert.Equal(PatchabilityVerdict.UnpatchableFieldAccessor, m.Verdict);
+            });
+
+            // 4. Shared RVA across disjoint non-generic reference classes -> Win64SlotGuarded
+            var guardedShared = Assert.Single(InteropInspector.Inspect("EFT.Player.GuardedSharedA", universe).Methods);
+            Assert.Equal(PatchabilityVerdict.SharedNativeBody, guardedShared.Verdict);
+            Assert.True(guardedShared.IsSharedNativeBody);
+            Assert.Equal(2, guardedShared.NativeBody.SharedRvaCount);
+            Assert.Contains("EFT.LootItem.GuardedSharedB", guardedShared.NativeBody.Sharers);
+            Assert.Equal(SharedBodyGuardStatus.Win64SlotGuarded, guardedShared.NativeBody.SharedBodyGuard);
+
+            // 5. Shared RVA across two methods on the SAME class -> PartiallyCheckable
+            var sameClassShared = Assert.Single(InteropInspector.Inspect("EFT.Player.SameClassShared1", universe).Methods);
+            Assert.Equal(PatchabilityVerdict.SharedNativeBody, sameClassShared.Verdict);
+            Assert.Equal(SharedBodyGuardStatus.PartiallyCheckable, sameClassShared.NativeBody.SharedBodyGuard);
+
+            // 6. Shared RVA across primitive-only static methods -> Unguarded
+            var unguardedShared = Assert.Single(InteropInspector.Inspect("EFT.PrimitiveFoldedMath.AddA", universe).Methods);
+            Assert.Equal(PatchabilityVerdict.SharedNativeBody, unguardedShared.Verdict);
+            Assert.Equal(SharedBodyGuardStatus.Unguarded, unguardedShared.NativeBody.SharedBodyGuard);
+
+            // 7. Unmarked .pdata leaf function vs Unity message
+            var pdataLeaf = Assert.Single(InteropInspector.Inspect("EFT.Player.UnmarkedLeafHelper", universe).Methods);
+            Assert.Equal(PatchabilityVerdict.InlinedByCallers, pdataLeaf.Verdict);
+            Assert.True(pdataLeaf.IsInlined);
+            Assert.False(pdataLeaf.NativeBody.HasPdataUnwindEntry);
+            Assert.True(pdataLeaf.NativeBody.IsPdataInlinedLeaf);
+
+            var unityMsg = Assert.Single(InteropInspector.Inspect("EFT.Player.Update", universe).Methods);
+            Assert.Equal(PatchabilityVerdict.Patchable, unityMsg.Verdict);
+            Assert.False(unityMsg.IsInlined);
+            Assert.False(unityMsg.NativeBody.IsPdataInlinedLeaf);
+
+            // 8. Generic method & reference-type generic class vs value-type-constrained generic class
+            var genericMethod = Assert.Single(InteropInspector.Inspect("EFT.Player.SpawnGeneric", universe).Methods);
+            Assert.Equal(PatchabilityVerdict.GenericSharedBody, genericMethod.Verdict);
+            Assert.True(genericMethod.IsGenericSharedBody);
+
+            var refGenericClass = Assert.Single(InteropInspector.Inspect("EFT.GenericRefRepo`1.Clear", universe).Methods);
+            Assert.Equal(PatchabilityVerdict.GenericSharedBody, refGenericClass.Verdict);
+
+            var structGenericClass = Assert.Single(InteropInspector.Inspect("EFT.GenericStructRepo`1.Clear", universe).Methods);
+            Assert.Equal(PatchabilityVerdict.Patchable, structGenericClass.Verdict);
+
+            // 9. System.String parameter shares native Il2CppString* slot with Il2CppSystem.String 'this' and Il2CppObjectBase -> PartiallyCheckable (NOT false Win64SlotGuarded!)
+            var strStaticShared = Assert.Single(InteropInspector.Inspect("EFT.PrimitiveFoldedMath.AcceptManagedString", universe).Methods);
+            Assert.Equal(PatchabilityVerdict.SharedNativeBody, strStaticShared.Verdict);
+            Assert.Equal(SharedBodyGuardStatus.PartiallyCheckable, strStaticShared.NativeBody.SharedBodyGuard);
+
+            var il2CppStrInstanceShared = Assert.Single(InteropInspector.Inspect("Il2CppSystem.String.TrimInstance", universe).Methods);
+            Assert.Equal(PatchabilityVerdict.SharedNativeBody, il2CppStrInstanceShared.Verdict);
+            Assert.Equal(SharedBodyGuardStatus.PartiallyCheckable, il2CppStrInstanceShared.NativeBody.SharedBodyGuard);
+        }
+        finally
+        {
+            if (Directory.Exists(tempRoot))
+            {
+                Directory.Delete(tempRoot, recursive: true);
+            }
+        }
+    }
+
+    [Fact]
+    public void Inspect_OneHopCallerParser_ResolvesSubHex_Ctors_ExplicitInterfaces_BracketAwareGenerics_TransitiveTraps_AndAmbiguousOverloads()
+    {
+        var tempRoot = Path.Combine(Path.GetTempPath(), $"spt_inspect_callers_{Guid.NewGuid():N}");
+        try
+        {
+            var interopDir = Path.Combine(tempRoot, "BepInEx", "interop");
+            Directory.CreateDirectory(interopDir);
+
+            var coreBytes = SyntheticAssemblyCompiler.CompileToBytes(
+                "UnityEngine.CoreModule",
+                CommonInteropAttributesAndBaseTypesSource);
+            File.WriteAllBytes(Path.Combine(interopDir, "UnityEngine.CoreModule.dll"), coreBytes);
+
+            var il2CppMscorlibBytes = SyntheticAssemblyCompiler.CompileToBytes(
+                "Il2Cppmscorlib",
+                """
+                using System;
+                namespace Il2CppSystem
+                {
+                    public class String : Il2CppSystem.Object
+                    {
+                        private static readonly IntPtr NativeMethodInfoPtr_TrimInstance = new IntPtr(1);
+                        public String(IntPtr ptr) : base(ptr) { }
+                        public void TrimInstance() { _ = NativeMethodInfoPtr_TrimInstance; }
+                    }
+                }
+                """,
+                [coreBytes]);
+            var il2CppMscorlibPath = Path.Combine(interopDir, "Il2Cppmscorlib.dll");
+            File.WriteAllBytes(il2CppMscorlibPath, il2CppMscorlibBytes);
+
+            const string acsSource = """
+                using System;
+                using Il2CppInterop.Common.Attributes;
+                using Il2CppInterop.Runtime.InteropTypes;
+                using Il2CppInterop.Runtime.InteropTypes.Arrays;
+
+                namespace Alpha
+                {
+                    public class Packet : Il2CppObjectBase { public Packet(IntPtr p) : base(p) { } }
+                }
+
+                namespace Beta
+                {
+                    public class Packet : Il2CppObjectBase { public Packet(IntPtr p) : base(p) { } }
+                }
+
+                namespace Dissonance
+                {
+                    public interface IDissonancePlayer : IIl2CppObjectBase
+                    {
+                        void Track(string channel);
+                    }
+                }
+
+                namespace EFT
+                {
+                    public class BotOwner : Il2CppObjectBase { public BotOwner(IntPtr p) : base(p) { } }
+                    public class AICorePoint : Il2CppObjectBase { public AICorePoint(IntPtr p) : base(p) { } }
+                    public interface IEasyAssets : IIl2CppObjectBase { }
+
+                    public class Turnstile : Il2CppObjectBase
+                    {
+                        private static readonly IntPtr NativeMethodInfoPtr_Ctor = new IntPtr(1);
+                        private static readonly IntPtr NativeMethodInfoPtr_Cctor = new IntPtr(2);
+
+                        static Turnstile() { _ = NativeMethodInfoPtr_Cctor; }
+                        public Turnstile(IntPtr ptr) : base(ptr) { }
+                        public Turnstile(BotOwner owner, int gateId) : base(IntPtr.Zero) { _ = NativeMethodInfoPtr_Ctor; }
+                    }
+
+                    public class InputTree : Il2CppObjectBase, Dissonance.IDissonancePlayer
+                    {
+                        private static readonly IntPtr NativeMethodInfoPtr_Track = new IntPtr(1);
+                        public InputTree(IntPtr ptr) : base(ptr) { }
+
+                        void Dissonance.IDissonancePlayer.Track(string channel) { _ = NativeMethodInfoPtr_Track; }
+                    }
+
+                    public class AudioMixerFader : Il2CppObjectBase
+                    {
+                        private static readonly IntPtr NativeMethodInfoPtr_Fade = new IntPtr(1);
+                        public AudioMixerFader(IntPtr ptr) : base(ptr) { }
+
+                        public void StartFade(string key, Il2CppSystem.Func<float, float> curve, ref bool done)
+                        {
+                            _ = NativeMethodInfoPtr_Fade;
+                        }
+                    }
+
+                    public class Octree<T> : Il2CppObjectBase
+                    {
+                        public Octree(IntPtr ptr) : base(ptr) { }
+
+                        public class Node : Il2CppObjectBase
+                        {
+                            private static readonly IntPtr NativeMethodInfoPtr_Insert = new IntPtr(1);
+                            public Node(IntPtr ptr) : base(ptr) { }
+                            public void Insert(T item, UnityEngine.Bounds bounds) { _ = NativeMethodInfoPtr_Insert; }
+                        }
+                    }
+
+                    public static class EasyAssetsExtensions
+                    {
+                        private static readonly IntPtr NativeMethodInfoPtr_TryGet = new IntPtr(1);
+                        public static bool TryGetAsset<TAsset>(IEasyAssets assets, out TAsset result, Il2CppReferenceArray<AICorePoint> points)
+                        {
+                            _ = NativeMethodInfoPtr_TryGet;
+                            result = default!;
+                            return false;
+                        }
+                    }
+
+                    public class OverloadHost : Il2CppObjectBase
+                    {
+                        private static readonly IntPtr NativeMethodInfoPtr_D1 = new IntPtr(1);
+                        private static readonly IntPtr NativeMethodInfoPtr_D2 = new IntPtr(2);
+                        private static readonly IntPtr NativeMethodInfoPtr_Run = new IntPtr(3);
+
+                        public OverloadHost(IntPtr ptr) : base(ptr) { }
+
+                        // Two genuine native overloads with identical unqualified parameter type name 'Packet'
+                        public void Dispatch(Alpha.Packet p) { _ = NativeMethodInfoPtr_D1; }
+                        public void Dispatch(Beta.Packet p) { _ = NativeMethodInfoPtr_D2; }
+
+                        // Native overload paired with synthetic [OverloadResolutionPriority(-1)] managed-delegate twin
+                        public void RunCallback(Il2CppSystem.Action cb) { _ = NativeMethodInfoPtr_Run; }
+
+                        [System.Runtime.CompilerServices.OverloadResolutionPriority(-1)]
+                        public void RunCallback(System.Action cb) { }
+                    }
+
+                    public class TransitiveChain : Il2CppObjectBase
+                    {
+                        private static readonly IntPtr NativeMethodInfoPtr_Top = new IntPtr(1);
+                        private static readonly IntPtr NativeMethodInfoPtr_Mid = new IntPtr(2);
+                        private static readonly IntPtr NativeMethodInfoPtr_SharedA = new IntPtr(3);
+                        private static readonly IntPtr NativeMethodInfoPtr_SharedB = new IntPtr(4);
+                        private static readonly IntPtr NativeMethodInfoPtr_Leaf = new IntPtr(5);
+                        private static readonly IntPtr NativeMethodInfoPtr_ForwardStub = new IntPtr(6);
+
+                        public TransitiveChain(IntPtr ptr) : base(ptr) { }
+
+                        public void TopEntryPoint() { _ = NativeMethodInfoPtr_Top; }
+
+                        [InlinedInto(new[] { "EFT.TransitiveChain.TopEntryPoint()" }, 1, 0, null)]
+                        public void MidInlinedCaller() { _ = NativeMethodInfoPtr_Mid; }
+
+                        public void SharedCallerA() { _ = NativeMethodInfoPtr_SharedA; }
+                        public void SharedCallerB() { _ = NativeMethodInfoPtr_SharedB; }
+
+                        [InlinedInto(
+                            new[]
+                            {
+                                "sub_1060F40",
+                                "EFT.Turnstile..ctor(BotOwner, Int32)",
+                                "EFT.Turnstile..cctor()",
+                                "EFT.InputTree.Dissonance.IDissonancePlayer.Track(String)",
+                                "EFT.AudioMixerFader.StartFade(String, Func`2<System.Single, System.Single>, Boolean&)",
+                                "EFT.Octree`1+Node.Insert(!0, Bounds)",
+                                "EFT.EasyAssetsExtensions.TryGetAsset(IEasyAssets, !!0&, Il2CppReferenceArray`1<EFT.AICorePoint>)",
+                                "EFT.OverloadHost.Dispatch(Packet)",
+                                "EFT.OverloadHost.RunCallback(Action)",
+                                "EFT.TransitiveChain.MidInlinedCaller()",
+                                "EFT.TransitiveChain.SharedCallerA()",
+                            },
+                            11,
+                            0,
+                            null)]
+                        public bool ComplexInlinedTarget() { _ = NativeMethodInfoPtr_Leaf; return true; }
+
+                        [InlinedInto(new string[0], 0, 0, "UnityEngine.Transform.set_parent(Transform)")]
+                        public void EngineForwardingStub() { _ = NativeMethodInfoPtr_ForwardStub; }
+                    }
+                }
+                """;
+
+            var acsPath = SyntheticAssemblyCompiler.WriteAssembly(interopDir, "Assembly-CSharp", acsSource, [coreBytes]);
+
+            int tokenSharedA;
+            int tokenSharedB;
+            using (var acsIdx = InteropAssemblyIndex.Load(acsPath))
+            {
+                var chain = acsIdx.FindType("EFT.TransitiveChain")!;
+                tokenSharedA = Assert.Single(chain.FindMethods("SharedCallerA")).MetadataToken;
+                tokenSharedB = Assert.Single(chain.FindMethods("SharedCallerB")).MetadataToken;
+            }
+
+            var dbBytes = MetadataBinaryIndexesTests.BuildSyntheticMethodAddressDb(
+                assemblies: ["Assembly-CSharp"],
+                entries:
+                [
+                    (0x5000L, tokenSharedA, 0),
+                    (0x5000L, tokenSharedB, 0),
+                ]);
+            File.WriteAllBytes(Path.Combine(interopDir, "MethodAddressToToken.db"), dbBytes);
+
+            var report = InteropInspector.Inspect("EFT.TransitiveChain.ComplexInlinedTarget", tempRoot);
+            Assert.True(report.Found);
+            Assert.Equal(InspectTargetKind.Member, report.TargetKind);
+            Assert.Equal(1, report.AmbiguousCallerCount);
+
+            var method = Assert.Single(report.Methods);
+            Assert.Equal(PatchabilityVerdict.InlinedByCallers, method.Verdict);
+            Assert.Equal(11, method.OneHopCallers.Count);
+
+            // (a) sub_<HEX>
+            var subCaller = method.OneHopCallers[0];
+            Assert.Equal(CallerResolutionStatus.NativeSubroutine, subCaller.Status);
+            Assert.False(subCaller.AmbiguousOverload);
+            Assert.Equal("0x1060F40", subCaller.NativeRva);
+            Assert.Empty(subCaller.Candidates);
+
+            // (b) ..ctor and ..cctor
+            var ctorCaller = method.OneHopCallers[1];
+            Assert.Equal(CallerResolutionStatus.Resolved, ctorCaller.Status);
+            var ctorCand = Assert.Single(ctorCaller.Candidates);
+            Assert.Equal("EFT.Turnstile", ctorCand.DeclaringType);
+            Assert.Equal(".ctor", ctorCand.MethodName);
+
+            var cctorCaller = method.OneHopCallers[2];
+            Assert.Equal(CallerResolutionStatus.Resolved, cctorCaller.Status);
+            Assert.Equal(".cctor", Assert.Single(cctorCaller.Candidates).MethodName);
+
+            // (c) Dotted explicit-interface method
+            var explicitIfaceCaller = method.OneHopCallers[3];
+            Assert.Equal(CallerResolutionStatus.Resolved, explicitIfaceCaller.Status);
+            var explicitCand = Assert.Single(explicitIfaceCaller.Candidates);
+            Assert.Equal("EFT.InputTree", explicitCand.DeclaringType);
+            Assert.Equal("Dissonance.IDissonancePlayer.Track", explicitCand.MethodName);
+
+            // (d) Bracket-aware multi-arg generic + byref + nested generic !0 + generic method !!0&
+            var faderCaller = method.OneHopCallers[4];
+            Assert.Equal(CallerResolutionStatus.Resolved, faderCaller.Status);
+            Assert.Equal("StartFade", Assert.Single(faderCaller.Candidates).MethodName);
+
+            var octreeCaller = method.OneHopCallers[5];
+            Assert.Equal(CallerResolutionStatus.Resolved, octreeCaller.Status);
+            var octreeCand = Assert.Single(octreeCaller.Candidates);
+            Assert.Equal("EFT.Octree`1+Node", octreeCand.DeclaringType);
+            Assert.Equal("Insert", octreeCand.MethodName);
+
+            var tryGetCaller = method.OneHopCallers[6];
+            Assert.Equal(CallerResolutionStatus.Resolved, tryGetCaller.Status);
+            Assert.Equal("TryGetAsset", Assert.Single(tryGetCaller.Candidates).MethodName);
+
+            // Ambiguous short parameter names ('Alpha.Packet' vs 'Beta.Packet') -> report BOTH with ambiguousOverload: true
+            var ambiguousCaller = method.OneHopCallers[7];
+            Assert.Equal(CallerResolutionStatus.AmbiguousOverload, ambiguousCaller.Status);
+            Assert.True(ambiguousCaller.AmbiguousOverload);
+            Assert.Equal(2, ambiguousCaller.Candidates.Count);
+            Assert.Contains(ambiguousCaller.Candidates, static c => c.Signature.Contains("Alpha.Packet", StringComparison.Ordinal));
+            Assert.Contains(ambiguousCaller.Candidates, static c => c.Signature.Contains("Beta.Packet", StringComparison.Ordinal));
+
+            // Synthetic [OverloadResolutionPriority(-1)] twin does NOT cause false ambiguity on native caller strings
+            var callbackCaller = method.OneHopCallers[8];
+            Assert.Equal(CallerResolutionStatus.Resolved, callbackCaller.Status);
+            Assert.False(callbackCaller.AmbiguousOverload);
+            var callbackCand = Assert.Single(callbackCaller.Candidates);
+            Assert.Contains("Il2CppSystem.Action", callbackCand.Signature, StringComparison.Ordinal);
+
+            // Transitive AOT-inlined caller & transitive shared-RVA caller flagged
+            var midCaller = method.OneHopCallers[9];
+            Assert.Equal(CallerResolutionStatus.Resolved, midCaller.Status);
+            var midCand = Assert.Single(midCaller.Candidates);
+            Assert.True(midCand.IsInlined);
+            Assert.Equal(PatchabilityVerdict.InlinedByCallers, midCand.Verdict);
+
+            var sharedCaller = method.OneHopCallers[10];
+            Assert.Equal(CallerResolutionStatus.Resolved, sharedCaller.Status);
+            var sharedCand = Assert.Single(sharedCaller.Candidates);
+            Assert.True(sharedCand.IsSharedNativeBody);
+            Assert.Equal(2, sharedCand.SharedRvaCount);
+            Assert.Equal(PatchabilityVerdict.SharedNativeBody, sharedCand.Verdict);
+
+            // ForwardsTo resolution + global engine/BCL flag
+            var forwardReport = InteropInspector.Inspect("EFT.TransitiveChain.EngineForwardingStub", tempRoot);
+            var forwardMethod = Assert.Single(forwardReport.Methods);
+            var forwardHop = Assert.Single(forwardMethod.OneHopCallers);
+            Assert.Equal(CallerRelationKind.ForwardsTo, forwardHop.Relation);
+            Assert.True(forwardHop.IsGlobalEngineOrBcl);
+            Assert.Equal(CallerResolutionStatus.Resolved, forwardHop.Status);
+            Assert.Equal("UnityEngine.Transform", Assert.Single(forwardHop.Candidates).DeclaringType);
+
+            // Parameter-filtered user query directly accepts PassSptInlineMarks caller strings
+            var filteredCtor = InteropInspector.Inspect("EFT.Turnstile..ctor(BotOwner, Int32)", tempRoot);
+            Assert.True(filteredCtor.Found);
+            var singleCtor = Assert.Single(filteredCtor.Methods);
+            Assert.Equal(".ctor", singleCtor.Name);
+            Assert.Contains("EFT.BotOwner", singleCtor.Signature, StringComparison.Ordinal);
+
+            // Missing member on existing type keeps Type populated with Found=false; missing type sets Type=null with Found=false
+            var missingMember = InteropInspector.Inspect("EFT.Turnstile.NoSuchMethod", tempRoot);
+            Assert.False(missingMember.Found);
+            Assert.Equal(InspectTargetKind.Member, missingMember.TargetKind);
+            Assert.NotNull(missingMember.Type);
+            Assert.Empty(missingMember.Methods);
+
+            var missingType = InteropInspector.Inspect("NoSuchNamespace.NoSuchType", tempRoot);
+            Assert.False(missingType.Found);
+            Assert.Equal(InspectTargetKind.NotFound, missingType.TargetKind);
+            Assert.Null(missingType.Type);
+            Assert.Empty(missingType.Methods);
+        }
+        finally
+        {
+            if (Directory.Exists(tempRoot))
+            {
+                Directory.Delete(tempRoot, recursive: true);
+            }
+        }
+    }
+}

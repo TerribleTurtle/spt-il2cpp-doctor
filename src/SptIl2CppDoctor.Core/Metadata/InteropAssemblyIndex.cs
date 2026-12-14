@@ -96,6 +96,7 @@ public sealed class IndexedType
         InteropAssemblyIndex assembly,
         TypeDefinitionHandle handle,
         string fullName,
+        string? obfuscatedName,
         TypeAttributes attributes,
         TypeSig? baseType,
         IReadOnlyList<TypeSig> interfaces,
@@ -110,6 +111,7 @@ public sealed class IndexedType
         Assembly = assembly;
         Handle = handle;
         FullName = fullName;
+        ObfuscatedName = obfuscatedName;
         Attributes = attributes;
         BaseType = baseType;
         Interfaces = interfaces;
@@ -125,12 +127,15 @@ public sealed class IndexedType
     public InteropAssemblyIndex Assembly { get; }
     public TypeDefinitionHandle Handle { get; }
     public string FullName { get; }
+    public string? ObfuscatedName { get; }
     public TypeAttributes Attributes { get; }
     public TypeSig? BaseType { get; }
     public IReadOnlyList<TypeSig> Interfaces { get; }
     public int GenericArity { get; }
     public IReadOnlyList<bool> GenericParamIsValueTypeConstrained { get; }
     public bool HasPdmMethods { get; }
+    public int FieldCount => _fieldNames.Count;
+    public int PropertyCount => _propertiesByName.Count;
     public IReadOnlyList<IndexedMethod> AllMethods => _allMethods;
 
     public bool IsInterface => (Attributes & TypeAttributes.ClassSemanticsMask) == TypeAttributes.Interface;
@@ -684,11 +689,14 @@ public sealed class InteropAssemblyIndex : IDisposable
             fieldNames.Add(_mr.GetString(fd.Name));
         }
 
+        _obfuscatedNames.TryGetValue(tdHandle, out var typeObfName);
+
         // Allocate IndexedType shell after collecting methods; use placeholder list reference populated in place
         var indexedType = new IndexedType(
             this,
             tdHandle,
             fullName,
+            typeObfName,
             td.Attributes,
             baseType,
             interfaces,
@@ -792,6 +800,7 @@ public sealed class InteropAssemblyIndex : IDisposable
                 this,
                 tdHandle,
                 fullName,
+                typeObfName,
                 td.Attributes,
                 baseType,
                 interfaces,

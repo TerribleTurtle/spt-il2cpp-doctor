@@ -2,8 +2,12 @@ using System.Text;
 using System.Text.RegularExpressions;
 using System.Xml;
 using System.Xml.Linq;
+using Microsoft.CodeAnalysis;
+using Microsoft.CodeAnalysis.CSharp;
+using Microsoft.CodeAnalysis.CSharp.Syntax;
 using SptIl2CppDoctor.Core.Metadata;
 using SptIl2CppDoctor.Core.Models;
+using DoctorSeverity = SptIl2CppDoctor.Core.Models.DiagnosticSeverity;
 
 namespace SptIl2CppDoctor.Core.Analysis;
 
@@ -58,7 +62,8 @@ public static partial class ProjectHealthAnalyzer
         bool IsTestOrBenchmarkProject = false,
         bool IsNet10ClientProject = false,
         bool IsLegacy41Manifest = false,
-        bool SuppressesBuildOutput = false);
+        bool SuppressesBuildOutput = false,
+        bool IsStandaloneExecutableUtility = false);
 
     public static DoctorReport Analyze(string targetPath, string? spt5Dir = null)
     {
@@ -178,7 +183,7 @@ public static partial class ProjectHealthAnalyzer
                 }
 
                 var discoveredProj = BuildDiscoveredProject(fullCsproj, boundary, discoveryRootDir: fullDir);
-                if (!discoveredProj.IsTestOrBenchmarkProject)
+                if (!discoveredProj.IsTestOrBenchmarkProject && !discoveredProj.IsStandaloneExecutableUtility)
                 {
                     combined.Add(discoveredProj);
                 }
@@ -249,7 +254,7 @@ public static partial class ProjectHealthAnalyzer
                 if (File.Exists(absProj) && seen.Add(absProj))
                 {
                     var proj = BuildDiscoveredProject(absProj, workspaceBoundaryDir, discoveryRootDir: slnDir);
-                    if (!proj.IsTestOrBenchmarkProject)
+                    if (!proj.IsTestOrBenchmarkProject && !proj.IsStandaloneExecutableUtility)
                     {
                         discovered.Add(proj);
                     }
@@ -268,7 +273,7 @@ public static partial class ProjectHealthAnalyzer
                 if (File.Exists(absProj) && seen.Add(absProj))
                 {
                     var proj = BuildDiscoveredProject(absProj, workspaceBoundaryDir, discoveryRootDir: slnDir);
-                    if (!proj.IsTestOrBenchmarkProject)
+                    if (!proj.IsTestOrBenchmarkProject && !proj.IsStandaloneExecutableUtility)
                     {
                         discovered.Add(proj);
                     }
@@ -303,6 +308,7 @@ public static partial class ProjectHealthAnalyzer
         var isNet10Client = false;
         var isLegacy41Manifest = false;
         var suppressesBuildOutput = false;
+        var isStandaloneExecutableUtility = false;
 
         try
         {
@@ -315,6 +321,8 @@ public static partial class ProjectHealthAnalyzer
             var hasServerRef = false;
             var hasClientRef = false;
             var hasLegacy41Refs = false;
+            var hasModEcosystemRef = false;
+            string? outputType = null;
             var tfms = new List<string>();
 
             foreach (var (_, doc) in xmlChain)
@@ -342,6 +350,14 @@ public static partial class ProjectHealthAnalyzer
                         if (!string.IsNullOrWhiteSpace(val) && !val.Contains("$(", StringComparison.Ordinal))
                         {
                             asmName = val;
+                        }
+                    }
+                    else if (local.Equals("OutputType", StringComparison.OrdinalIgnoreCase) && !HasMsBuildCondition(el))
+                    {
+                        var val = ExpandSimpleProperties(el.Value.Trim(), msbuildProps);
+                        if (!string.IsNullOrWhiteSpace(val) && !val.Contains("$(", StringComparison.Ordinal))
+                        {
+                            outputType = val;
                         }
                     }
                     else if (local.Equals("IsTestProject", StringComparison.OrdinalIgnoreCase))
@@ -413,6 +429,11 @@ public static partial class ProjectHealthAnalyzer
                         {
                             hasLegacy41Refs = true;
                         }
+
+                        if (hasServerRef || hasClientRef || hasLegacy41Refs || IsModEcosystemReferenceIdentifier(id))
+                        {
+                            hasModEcosystemRef = true;
+                        }
                     }
                     else if (local.Equals("Reference", StringComparison.OrdinalIgnoreCase))
                     {
@@ -426,6 +447,12 @@ public static partial class ProjectHealthAnalyzer
                              hint.Contains("EscapeFromTarkov_Data/Managed", StringComparison.OrdinalIgnoreCase)))
                         {
                             hasLegacy41Refs = true;
+                            hasModEcosystemRef = true;
+                        }
+
+                        if (ContainsModEcosystemPathHint(rawInc) || ContainsModEcosystemPathHint(hint))
+                        {
+                            hasModEcosystemRef = true;
                         }
 
                         foreach (var refName in ExpandReferenceIncludeNames(rawInc, customItems, msbuildProps))
@@ -449,6 +476,11 @@ public static partial class ProjectHealthAnalyzer
                             {
                                 hasLegacy41Refs = true;
                             }
+
+                            if (hasServerRef || hasClientRef || hasLegacy41Refs || IsModEcosystemReferenceIdentifier(refName))
+                            {
+                                hasModEcosystemRef = true;
+                            }
                         }
                     }
                     else if (local.Equals("ProjectReference", StringComparison.OrdinalIgnoreCase))
@@ -460,6 +492,11 @@ public static partial class ProjectHealthAnalyzer
                             if (IsIl2CppStubProjectReferenceName(refFile))
                             {
                                 hasClientRef = true;
+                                hasModEcosystemRef = true;
+                            }
+                            else if (IsModEcosystemReferenceIdentifier(refFile))
+                            {
+                                hasModEcosystemRef = true;
                             }
                         }
                     }
@@ -469,9 +506,18 @@ public static partial class ProjectHealthAnalyzer
             isDedicatedServer = (isWebSdk || hasServerRef) && !hasClientRef;
             var targetsNet10 = tfms.Any(IsNet10TargetFramework);
             var hasLegacyPreNet6Tfm = tfms.Any(IsLegacyPreNet6TargetFramework);
+            var isExecutableOutput = string.Equals(outputType, "Exe", StringComparison.OrdinalIgnoreCase) ||
+                                     string.Equals(outputType, "WinExe", StringComparison.OrdinalIgnoreCase);
+
+            isStandaloneExecutableUtility = allowTestSkip &&
+                                            !isDedicatedServer &&
+                                            !isTestOrBenchmark &&
+                                            isExecutableOutput &&
+                                            !hasModEcosystemRef;
 
             isNet10Client = !isDedicatedServer &&
                             !isTestOrBenchmark &&
+                            !isStandaloneExecutableUtility &&
                             !suppressesBuildOutput &&
                             targetsNet10 &&
                             hasClientRef &&
@@ -479,6 +525,7 @@ public static partial class ProjectHealthAnalyzer
 
             isLegacy41Manifest = !isDedicatedServer &&
                                  !isTestOrBenchmark &&
+                                 !isStandaloneExecutableUtility &&
                                  (hasLegacyPreNet6Tfm || hasLegacy41Refs);
         }
         catch (Exception ex) when (ex is IOException or XmlException)
@@ -495,7 +542,8 @@ public static partial class ProjectHealthAnalyzer
             isTestOrBenchmark,
             isNet10Client,
             isLegacy41Manifest,
-            suppressesBuildOutput);
+            suppressesBuildOutput,
+            isStandaloneExecutableUtility);
     }
 
     private static void AnalyzeSingleProject(
@@ -506,7 +554,7 @@ public static partial class ProjectHealthAnalyzer
         HashSet<string> auditedNuGetIssues,
         List<DoctorDiagnostic> diagnostics)
     {
-        if (project.IsDedicatedServerMod || project.IsTestOrBenchmarkProject)
+        if (project.IsDedicatedServerMod || project.IsTestOrBenchmarkProject || project.IsStandaloneExecutableUtility)
         {
             return;
         }
@@ -529,6 +577,7 @@ public static partial class ProjectHealthAnalyzer
         var packageRefs = new List<(string Id, string? Version, string FilePath, int? Line, int? Column)>();
         var assemblyRefs = new List<(string Name, string? HintPath, string FilePath, int? Line, int? Column, int? HintLine, int? HintColumn)>();
         var compileDirectives = new List<(string? RawInclude, string? RawExclude, string? RawRemove, string XmlDirectory)>();
+        var unconditionalDefines = new List<string> { "TRACE", "RELEASE" };
         var enableDefaultCompileItems = true;
         XDocument? csprojDoc = null;
 
@@ -568,6 +617,10 @@ public static partial class ProjectHealthAnalyzer
                     {
                         enableDefaultCompileItems = parsedDefault;
                     }
+                }
+                else if (local.Equals("DefineConstants", StringComparison.OrdinalIgnoreCase) && !HasMsBuildCondition(el))
+                {
+                    AppendUnconditionalDefineConstants(el.Value, msbuildProps, unconditionalDefines);
                 }
                 else if (local.Equals("PackageReference", StringComparison.OrdinalIgnoreCase))
                 {
@@ -624,7 +677,7 @@ public static partial class ProjectHealthAnalyzer
             hasInvalidTfm = true;
             diagnostics.Add(new DoctorDiagnostic(
                 RuleId: RuleIds.TargetFrameworkMismatch,
-                Severity: DiagnosticSeverity.Error,
+                Severity: DoctorSeverity.Error,
                 Certainty: DiagnosticCertainty.ConfirmedTrap,
                 Message: $"Project '{project.ProjectName}' does not declare <TargetFramework>net10.0</TargetFramework>.",
                 RecommendedFix: "Set <TargetFramework>net10.0</TargetFramework> in your .csproj or imported Build.props.",
@@ -650,7 +703,7 @@ public static partial class ProjectHealthAnalyzer
                 var listed = string.Join(", ", badTfms.Select(static b => b.Tfm).Distinct(StringComparer.OrdinalIgnoreCase));
                 diagnostics.Add(new DoctorDiagnostic(
                     RuleId: RuleIds.TargetFrameworkMismatch,
-                    Severity: DiagnosticSeverity.Error,
+                    Severity: DoctorSeverity.Error,
                     Certainty: DiagnosticCertainty.ConfirmedTrap,
                     Message: $"Project '{project.ProjectName}' targets '{listed}'; SPT 5.0 runs on CoreCLR 10 and requires 'net10.0'.",
                     RecommendedFix: "Replace legacy netstandard2.1/net472 TargetFramework with <TargetFramework>net10.0</TargetFramework>.",
@@ -676,7 +729,7 @@ public static partial class ProjectHealthAnalyzer
             {
                 diagnostics.Add(new DoctorDiagnostic(
                     RuleId: RuleIds.ServerPackageTrap,
-                    Severity: DiagnosticSeverity.Error,
+                    Severity: DoctorSeverity.Error,
                     Certainty: DiagnosticCertainty.ConfirmedTrap,
                     Message: $"Client project '{project.ProjectName}' references NuGet package 'SPTushonka.Reflection', which packs server-only 'SPTarkov.Reflection.dll' from nuget.org.",
                     RecommendedFix: "Replace <PackageReference Include=\"SPTushonka.Reflection\"> with <PackageReference Include=\"SPTushonka.Modules\" Version=\"5.0.0-pre.*\" /> mapped to nuget.sp-tushonka.com.",
@@ -697,7 +750,7 @@ public static partial class ProjectHealthAnalyzer
             {
                 diagnostics.Add(new DoctorDiagnostic(
                     RuleId: RuleIds.ServerPackageTrap,
-                    Severity: DiagnosticSeverity.Error,
+                    Severity: DoctorSeverity.Error,
                     Certainty: DiagnosticCertainty.ConfirmedTrap,
                     Message: $"Client project '{project.ProjectName}' references server-only package '{pkgId}'.",
                     RecommendedFix: "Remove server-only SPTarkov.* package references from client plugin projects; use 'SPTushonka.Modules' instead.",
@@ -718,7 +771,7 @@ public static partial class ProjectHealthAnalyzer
             {
                 diagnostics.Add(new DoctorDiagnostic(
                     RuleId: RuleIds.LegacyFramework,
-                    Severity: DiagnosticSeverity.Error,
+                    Severity: DoctorSeverity.Error,
                     Certainty: DiagnosticCertainty.ApiDiffHandoff,
                     Message: $"Project '{project.ProjectName}' references legacy SPT 4.1 / Mono package '{pkgId}'{(string.IsNullOrEmpty(pkgVersion) ? string.Empty : $" ({pkgVersion})")}.",
                     RecommendedFix: legacyPkgFix,
@@ -747,7 +800,7 @@ public static partial class ProjectHealthAnalyzer
             {
                 diagnostics.Add(new DoctorDiagnostic(
                     RuleId: RuleIds.ServerPackageTrap,
-                    Severity: DiagnosticSeverity.Error,
+                    Severity: DoctorSeverity.Error,
                     Certainty: DiagnosticCertainty.ConfirmedTrap,
                     Message: $"Client project '{project.ProjectName}' references server-only assembly '{refName}'.",
                     RecommendedFix: "Reference client 'SPTushonka.Modules' instead of server 'SPTarkov.*' assemblies.",
@@ -768,7 +821,7 @@ public static partial class ProjectHealthAnalyzer
             {
                 diagnostics.Add(new DoctorDiagnostic(
                     RuleId: RuleIds.LegacyFramework,
-                    Severity: DiagnosticSeverity.Error,
+                    Severity: DoctorSeverity.Error,
                     Certainty: DiagnosticCertainty.ApiDiffHandoff,
                     Message: $"Project '{project.ProjectName}' references legacy SPT 4.1 / Mono assembly '{refName}'.",
                     RecommendedFix: legacyAsmFix,
@@ -791,7 +844,7 @@ public static partial class ProjectHealthAnalyzer
             {
                 diagnostics.Add(new DoctorDiagnostic(
                     RuleId: RuleIds.LegacyFramework,
-                    Severity: DiagnosticSeverity.Error,
+                    Severity: DoctorSeverity.Error,
                     Certainty: DiagnosticCertainty.ApiDiffHandoff,
                     Message: $"Reference '{refName}' points to Mono 'EscapeFromTarkov_Data/Managed' ('{hintPath}'), which does not exist in SPT 5.0 IL2CPP.",
                     RecommendedFix: "Reference 'EscapeFromTushonka.GameLibs' from nuget.sp-tushonka.com or 'BepInEx/interop' assemblies.",
@@ -822,14 +875,17 @@ public static partial class ProjectHealthAnalyzer
             auditedNuGetIssues,
             diagnostics);
 
-        // 4. Scan XML values & C# string literals (ignoring comments and child-.csproj folders!) for com.spt.* GUIDs and SPT_Data paths
+        // 4. Scan XML values & active C# string literals (respecting DefineConstants, ignoring comments and child-.csproj folders!)
         var csFiles = CollectProjectCSharpFiles(
             project.ProjectDirectory,
             enableDefaultCompileItems,
             compileDirectives,
             workspaceBoundaryDir,
             msbuildProps);
-        ScanProjectXmlAndSourceLiterals(project, xmlChain, csFiles, diagnostics);
+        var preprocessorSymbols = BuildEffectivePreprocessorSymbols(
+            unconditionalDefines,
+            tfms.Select(static t => t.Tfm).ToArray());
+        ScanProjectXmlAndSourceLiterals(project, xmlChain, csFiles, preprocessorSymbols, diagnostics);
     }
 
     private static void AuditNuGetConfiguration(
@@ -873,7 +929,7 @@ public static partial class ProjectHealthAnalyzer
             {
                 diagnostics.Add(new DoctorDiagnostic(
                     RuleId: RuleIds.NuGetSourceMapping,
-                    Severity: DiagnosticSeverity.Warning,
+                    Severity: DoctorSeverity.Warning,
                     Certainty: DiagnosticCertainty.ConfirmedTrap,
                     Message: $"No nuget.config found for '{project.ProjectName}'; SPT 5.0 packages require 'https://{SptFeedHost}/v3/index.json' with <packageSourceMapping> to prevent nuget.bepinex.dev shadowing.",
                     RecommendedFix: "Add a nuget.config mapping BepInEx.*, Il2CppInterop.*, UnityEngine.Modules.IL2CPP, EscapeFromTushonka.*, and SPTushonka.Modules (or SPTushonka.*) to nuget.sp-tushonka.com.",
@@ -904,7 +960,7 @@ public static partial class ProjectHealthAnalyzer
             {
                 diagnostics.Add(new DoctorDiagnostic(
                     RuleId: RuleIds.NuGetSourceMapping,
-                    Severity: DiagnosticSeverity.Warning,
+                    Severity: DoctorSeverity.Warning,
                     Certainty: DiagnosticCertainty.ConfirmedTrap,
                     Message: $"nuget.config '{leafConfigPath}' does not have an active <packageSources> feed pointing to '{SptFeedHost}'.",
                     RecommendedFix: $"Add <add key=\"SP-Tushonka\" value=\"https://{SptFeedHost}/v3/index.json\" /> and map SPT 5.0 package prefixes in <packageSourceMapping>.",
@@ -928,7 +984,7 @@ public static partial class ProjectHealthAnalyzer
             {
                 diagnostics.Add(new DoctorDiagnostic(
                     RuleId: RuleIds.NuGetSourceMapping,
-                    Severity: DiagnosticSeverity.Warning,
+                    Severity: DoctorSeverity.Warning,
                     Certainty: DiagnosticCertainty.ConfirmedTrap,
                     Message: $"nuget.config '{leafConfigPath}' omits <packageSourceMapping>; higher bleeding-edge BepInEx/Il2CppInterop builds from nuget.bepinex.dev can shadow SPT 5.0 packages.",
                     RecommendedFix: "Add <packageSourceMapping> routing BepInEx.*, Il2CppInterop.*, UnityEngine.Modules.IL2CPP, EscapeFromTushonka.*, and SPTushonka.Modules (or SPTushonka.*) exclusively to SP-Tushonka.",
@@ -990,7 +1046,7 @@ public static partial class ProjectHealthAnalyzer
         {
             diagnostics.Add(new DoctorDiagnostic(
                 RuleId: RuleIds.NuGetSourceMapping,
-                Severity: DiagnosticSeverity.Warning,
+                Severity: DoctorSeverity.Warning,
                 Certainty: DiagnosticCertainty.ConfirmedTrap,
                 Message: $"nuget.config '<packageSourceMapping>' does not route [{string.Join(", ", unmappedOrShadowed)}] exclusively to '{SptFeedHost}' (unmapped or shadowed by another source pattern).",
                 RecommendedFix: "Map BepInEx.* (or BepInEx.Unity.IL2CPP), Il2CppInterop.*, UnityEngine.Modules.IL2CPP, EscapeFromTushonka.*, and SPTushonka.Modules (or SPTushonka.*) exclusively to your nuget.sp-tushonka.com source.",
@@ -1021,7 +1077,7 @@ public static partial class ProjectHealthAnalyzer
         {
             diagnostics.Add(new DoctorDiagnostic(
                 RuleId: RuleIds.PrePatchVersionGate,
-                Severity: DiagnosticSeverity.Error,
+                Severity: DoctorSeverity.Error,
                 Certainty: DiagnosticCertainty.ConfirmedTrap,
                 Message: $"PackageReference '{packageId}' omits a Version pinned to SPT {expectedSptVersion.Major}.{expectedSptVersion.Minor}; SPTushonka.PrePatch aborts game startup on Major.Minor mismatch.",
                 RecommendedFix: $"Pin Version=\"{expectedSptVersion.Major}.{expectedSptVersion.Minor}.0-pre.*\" (or \"{expectedSptVersion.Major}.{expectedSptVersion.Minor}.*\").",
@@ -1042,7 +1098,7 @@ public static partial class ProjectHealthAnalyzer
         {
             diagnostics.Add(new DoctorDiagnostic(
                 RuleId: RuleIds.PrePatchVersionGate,
-                Severity: DiagnosticSeverity.Error,
+                Severity: DoctorSeverity.Error,
                 Certainty: DiagnosticCertainty.ConfirmedTrap,
                 Message: $"PackageReference '{packageId}' Version '{versionExpr}' {failureReason}; SPTushonka.PrePatch calls Environment.Exit(1) when Major.Minor != {expectedSptVersion.Major}.{expectedSptVersion.Minor}.",
                 RecommendedFix: $"Constrain '{packageId}' to SPT {expectedSptVersion.Major}.{expectedSptVersion.Minor} (e.g., Version=\"{expectedSptVersion.Major}.{expectedSptVersion.Minor}.0-pre.*\" or \"[{expectedSptVersion.Major}.{expectedSptVersion.Minor}.0, {expectedSptVersion.Major}.{expectedSptVersion.Minor + 1}.0)\").",
@@ -1185,6 +1241,7 @@ public static partial class ProjectHealthAnalyzer
         DiscoveredProject project,
         List<(string Path, XDocument Doc)> xmlChain,
         IReadOnlyList<string> csFiles,
+        IReadOnlyCollection<string> preprocessorSymbols,
         List<DoctorDiagnostic> diagnostics)
     {
         var reportedGuids = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
@@ -1207,6 +1264,8 @@ public static partial class ProjectHealthAnalyzer
                         baseLine: attrLine,
                         baseColumn: attrCol,
                         charPositions: null,
+                        astNode: null,
+                        sptRuntimeHolePositions: null,
                         reportedGuids,
                         reportedPaths,
                         diagnostics);
@@ -1225,6 +1284,8 @@ public static partial class ProjectHealthAnalyzer
                         baseLine: textLine,
                         baseColumn: textCol,
                         charPositions: null,
+                        astNode: null,
+                        sptRuntimeHolePositions: null,
                         reportedGuids,
                         reportedPaths,
                         diagnostics);
@@ -1232,26 +1293,162 @@ public static partial class ProjectHealthAnalyzer
             }
         }
 
-        // 2. Scan C# string literals across project .cs files (skipping // and /* */ comments and child-.csproj folders)
+        // 2. Scan active C# string literals via Roslyn syntax tree (skipping inactive #if/#elif/#else regions, comments, and child-.csproj folders)
+        CSharpParseOptions? parseOptions = null;
         foreach (var csFile in csFiles)
         {
             var source = File.ReadAllText(csFile);
-            foreach (var (literal, startLine, startColumn, positions) in ExtractCSharpStringLiterals(source))
+            if (!MayContainLegacyLiteralCandidate(source))
             {
-                InspectLiteralText(
-                    project.ProjectName,
-                    csFile,
-                    sourceType: null,
-                    contextLabel: Path.GetFileName(csFile),
-                    literal,
-                    baseLine: startLine,
-                    baseColumn: startColumn,
-                    charPositions: positions,
-                    reportedGuids,
-                    reportedPaths,
-                    diagnostics);
+                continue;
+            }
+
+            parseOptions ??= new CSharpParseOptions(LanguageVersion.Preview, preprocessorSymbols: preprocessorSymbols);
+            var tree = CSharpSyntaxTree.ParseText(source, parseOptions, path: csFile);
+            var contextLabel = Path.GetFileName(csFile);
+
+            foreach (var node in tree.GetRoot().DescendantNodes())
+            {
+                if (node is LiteralExpressionSyntax literalExpr &&
+                    (literalExpr.IsKind(SyntaxKind.StringLiteralExpression) ||
+                     literalExpr.IsKind(SyntaxKind.Utf8StringLiteralExpression)))
+                {
+                    var token = literalExpr.Token;
+                    var literalText = token.ValueText;
+                    if (string.IsNullOrWhiteSpace(literalText))
+                    {
+                        continue;
+                    }
+
+                    InspectCSharpTokenLiteral(
+                        project.ProjectName,
+                        csFile,
+                        contextLabel,
+                        tree,
+                        literalExpr,
+                        token,
+                        literalText,
+                        reportedGuids,
+                        reportedPaths,
+                        diagnostics);
+                }
+                else if (node is InterpolatedStringExpressionSyntax interpExpr)
+                {
+                    InspectCSharpInterpolatedString(
+                        project.ProjectName,
+                        csFile,
+                        contextLabel,
+                        tree,
+                        interpExpr,
+                        reportedGuids,
+                        reportedPaths,
+                        diagnostics);
+                }
             }
         }
+    }
+
+    private static bool MayContainLegacyLiteralCandidate(string source) =>
+        source.Contains("com.spt.", StringComparison.OrdinalIgnoreCase) ||
+        source.Contains("com.aki.", StringComparison.OrdinalIgnoreCase) ||
+        source.Contains("spt_data", StringComparison.OrdinalIgnoreCase) ||
+        source.Contains("aki_data", StringComparison.OrdinalIgnoreCase) ||
+        source.Contains("\\u", StringComparison.OrdinalIgnoreCase) ||
+        source.Contains("\\x", StringComparison.OrdinalIgnoreCase);
+
+    private static void InspectCSharpTokenLiteral(
+        string projectName,
+        string filePath,
+        string contextLabel,
+        SyntaxTree tree,
+        LiteralExpressionSyntax literalExpr,
+        SyntaxToken token,
+        string text,
+        HashSet<string> reportedGuids,
+        HashSet<string> reportedPaths,
+        List<DoctorDiagnostic> diagnostics)
+    {
+        foreach (Match gm in LegacyGuidRegex().Matches(text))
+        {
+            var guid = gm.Groups[1].Value;
+            var (matchLine, matchCol) = ResolveStringTokenMatchProvenance(tree, token, text, gm.Groups[1].Index);
+            EmitLegacyGuidDiagnostic(projectName, filePath, sourceType: null, contextLabel, guid, matchLine, matchCol, reportedGuids, diagnostics);
+        }
+
+        foreach (Match pm in LegacyDataPathRegex().Matches(text))
+        {
+            var legacyFolder = pm.Groups[1].Value;
+            var matchIndex = pm.Groups[1].Index;
+            if (IsGuardedSptRuntimeDataPath(legacyFolder, text, matchIndex, literalExpr, sptRuntimeHolePositions: null))
+            {
+                continue;
+            }
+
+            var (matchLine, matchCol) = ResolveStringTokenMatchProvenance(tree, token, text, matchIndex);
+            EmitLegacyDataPathDiagnostic(projectName, filePath, sourceType: null, contextLabel, legacyFolder, matchLine, matchCol, reportedPaths, diagnostics);
+        }
+    }
+
+    private static void InspectCSharpInterpolatedString(
+        string projectName,
+        string filePath,
+        string contextLabel,
+        SyntaxTree tree,
+        InterpolatedStringExpressionSyntax interpExpr,
+        HashSet<string> reportedGuids,
+        HashSet<string> reportedPaths,
+        List<DoctorDiagnostic> diagnostics)
+    {
+        var sb = new StringBuilder();
+        var positions = new List<(int Line, int Column)>();
+        HashSet<int>? sptRuntimeHolePositions = null;
+
+        foreach (var part in interpExpr.Contents)
+        {
+            if (part is InterpolatedStringTextSyntax textPart)
+            {
+                var tok = textPart.TextToken;
+                var val = tok.ValueText;
+                for (var k = 0; k < val.Length; k++)
+                {
+                    sb.Append(val[k]);
+                    positions.Add(ResolveStringTokenMatchProvenance(tree, tok, val, k));
+                }
+            }
+            else if (part is InterpolationSyntax hole)
+            {
+                var holeSpan = tree.GetLineSpan(hole.Span);
+                var holeIdx = sb.Length;
+                if (ExpressionEndsWithSptRuntimeSegment(hole.Expression))
+                {
+                    sptRuntimeHolePositions ??= [];
+                    sptRuntimeHolePositions.Add(holeIdx);
+                }
+
+                sb.Append(' ');
+                positions.Add((holeSpan.StartLinePosition.Line + 1, holeSpan.StartLinePosition.Character + 1));
+            }
+        }
+
+        if (sb.Length == 0)
+        {
+            return;
+        }
+
+        InspectLiteralText(
+            projectName,
+            filePath,
+            sourceType: null,
+            contextLabel,
+            sb.ToString(),
+            baseLine: null,
+            baseColumn: null,
+            charPositions: positions,
+            astNode: interpExpr,
+            sptRuntimeHolePositions,
+            reportedGuids,
+            reportedPaths,
+            diagnostics);
     }
 
     private static void InspectLiteralText(
@@ -1263,6 +1460,8 @@ public static partial class ProjectHealthAnalyzer
         int? baseLine,
         int? baseColumn,
         IReadOnlyList<(int Line, int Column)>? charPositions,
+        ExpressionSyntax? astNode,
+        HashSet<int>? sptRuntimeHolePositions,
         HashSet<string> reportedGuids,
         HashSet<string> reportedPaths,
         List<DoctorDiagnostic> diagnostics)
@@ -1276,55 +1475,160 @@ public static partial class ProjectHealthAnalyzer
         {
             var guid = gm.Groups[1].Value;
             var (matchLine, matchCol) = ResolveMatchProvenance(text, gm.Groups[1].Index, baseLine, baseColumn, charPositions);
-            if (reportedGuids.Add($"{filePath}|{guid}"))
-            {
-                var locationNote = matchLine.HasValue ? $"line {matchLine.Value}" : contextLabel;
-                var replacement = Regex.Replace(guid, @"^com\.(?:spt|aki)\.", "com.sptushonka.", RegexOptions.IgnoreCase);
-                diagnostics.Add(new DoctorDiagnostic(
-                    RuleId: RuleIds.LegacySptGuid,
-                    Severity: DiagnosticSeverity.Warning,
-                    Certainty: DiagnosticCertainty.ConfirmedTrap,
-                    Message: $"Legacy plugin GUID literal '{guid}' found in '{Path.GetFileName(filePath)}' ({locationNote}); SPT 5.0 modules use 'com.sptushonka.*' GUIDs.",
-                    RecommendedFix: $"Update '{guid}' to '{replacement}' (and use SemVer range '>=' on versioned [BepInDependency] attributes).",
-                    AssemblyName: projectName,
-                    AssemblyPath: null,
-                    SourceType: sourceType,
-                    SourceMember: null,
-                    TargetAssembly: null,
-                    TargetType: null,
-                    TargetMember: guid,
-                    FilePath: filePath,
-                    Line: matchLine,
-                    Column: matchCol));
-            }
+            EmitLegacyGuidDiagnostic(projectName, filePath, sourceType, contextLabel, guid, matchLine, matchCol, reportedGuids, diagnostics);
         }
 
         foreach (Match pm in LegacyDataPathRegex().Matches(text))
         {
             var legacyFolder = pm.Groups[1].Value;
-            var (matchLine, matchCol) = ResolveMatchProvenance(text, pm.Groups[1].Index, baseLine, baseColumn, charPositions);
-            var lineKey = matchLine.HasValue ? $"line:{matchLine.Value}" : contextLabel;
-            if (reportedPaths.Add($"{filePath}|{lineKey}|{legacyFolder}"))
+            var matchIndex = pm.Groups[1].Index;
+            if (IsGuardedSptRuntimeDataPath(legacyFolder, text, matchIndex, astNode, sptRuntimeHolePositions))
             {
-                var locationNote = matchLine.HasValue ? $"line {matchLine.Value}" : contextLabel;
-                diagnostics.Add(new DoctorDiagnostic(
-                    RuleId: RuleIds.LegacySptDataPath,
-                    Severity: DiagnosticSeverity.Warning,
-                    Certainty: DiagnosticCertainty.ConfirmedTrap,
-                    Message: $"Legacy runtime path literal '{legacyFolder}' found in '{Path.GetFileName(filePath)}' ({locationNote}); SPT 5.0 renamed 'SPT_Data' to 'SPT_Runtime'.",
-                    RecommendedFix: $"Replace '{legacyFolder}' with 'SPT_Runtime'.",
-                    AssemblyName: projectName,
-                    AssemblyPath: null,
-                    SourceType: sourceType,
-                    SourceMember: null,
-                    TargetAssembly: null,
-                    TargetType: null,
-                    TargetMember: legacyFolder,
-                    FilePath: filePath,
-                    Line: matchLine,
-                    Column: matchCol));
+                continue;
+            }
+
+            var (matchLine, matchCol) = ResolveMatchProvenance(text, matchIndex, baseLine, baseColumn, charPositions);
+            EmitLegacyDataPathDiagnostic(projectName, filePath, sourceType, contextLabel, legacyFolder, matchLine, matchCol, reportedPaths, diagnostics);
+        }
+    }
+
+    private static void EmitLegacyGuidDiagnostic(
+        string projectName,
+        string filePath,
+        string? sourceType,
+        string contextLabel,
+        string guid,
+        int? matchLine,
+        int? matchCol,
+        HashSet<string> reportedGuids,
+        List<DoctorDiagnostic> diagnostics)
+    {
+        if (!reportedGuids.Add($"{filePath}|{guid}"))
+        {
+            return;
+        }
+
+        var locationNote = matchLine.HasValue ? $"line {matchLine.Value}" : contextLabel;
+        var replacement = Regex.Replace(guid, @"^com\.(?:spt|aki)\.", "com.sptushonka.", RegexOptions.IgnoreCase);
+        diagnostics.Add(new DoctorDiagnostic(
+            RuleId: RuleIds.LegacySptGuid,
+            Severity: DoctorSeverity.Warning,
+            Certainty: DiagnosticCertainty.ConfirmedTrap,
+            Message: $"Legacy plugin GUID literal '{guid}' found in '{Path.GetFileName(filePath)}' ({locationNote}); SPT 5.0 modules use 'com.sptushonka.*' GUIDs.",
+            RecommendedFix: $"Update '{guid}' to '{replacement}' (and use SemVer range '>=' on versioned [BepInDependency] attributes).",
+            AssemblyName: projectName,
+            AssemblyPath: null,
+            SourceType: sourceType,
+            SourceMember: null,
+            TargetAssembly: null,
+            TargetType: null,
+            TargetMember: guid,
+            FilePath: filePath,
+            Line: matchLine,
+            Column: matchCol));
+    }
+
+    private static void EmitLegacyDataPathDiagnostic(
+        string projectName,
+        string filePath,
+        string? sourceType,
+        string contextLabel,
+        string legacyFolder,
+        int? matchLine,
+        int? matchCol,
+        HashSet<string> reportedPaths,
+        List<DoctorDiagnostic> diagnostics)
+    {
+        var lineKey = matchLine.HasValue ? $"line:{matchLine.Value}" : contextLabel;
+        if (!reportedPaths.Add($"{filePath}|{lineKey}|{legacyFolder}"))
+        {
+            return;
+        }
+
+        var locationNote = matchLine.HasValue ? $"line {matchLine.Value}" : contextLabel;
+        diagnostics.Add(new DoctorDiagnostic(
+            RuleId: RuleIds.LegacySptDataPath,
+            Severity: DoctorSeverity.Warning,
+            Certainty: DiagnosticCertainty.ConfirmedTrap,
+            Message: $"Legacy runtime path literal '{legacyFolder}' found in '{Path.GetFileName(filePath)}' ({locationNote}); SPT 5.0 renamed 'SPT_Data' to 'SPT_Runtime'.",
+            RecommendedFix: $"Replace '{legacyFolder}' with 'SPT_Runtime'.",
+            AssemblyName: projectName,
+            AssemblyPath: null,
+            SourceType: sourceType,
+            SourceMember: null,
+            TargetAssembly: null,
+            TargetType: null,
+            TargetMember: legacyFolder,
+            FilePath: filePath,
+            Line: matchLine,
+            Column: matchCol));
+    }
+
+    private static (int Line, int Column) ResolveStringTokenMatchProvenance(
+        SyntaxTree tree,
+        SyntaxToken token,
+        string valueText,
+        int matchIndex)
+    {
+        var lineSpan = tree.GetLineSpan(token.Span);
+        var tokenStartLine = lineSpan.StartLinePosition.Line + 1;
+        var tokenStartCol = lineSpan.StartLinePosition.Character + 1;
+
+        var newlines = 0;
+        var lastNewlineIdx = -1;
+        var limit = Math.Min(Math.Max(0, matchIndex), valueText.Length);
+        for (var k = 0; k < limit; k++)
+        {
+            if (valueText[k] == '\n')
+            {
+                newlines++;
+                lastNewlineIdx = k;
             }
         }
+
+        if (token.IsKind(SyntaxKind.MultiLineRawStringLiteralToken) ||
+            token.IsKind(SyntaxKind.Utf8MultiLineRawStringLiteralToken))
+        {
+            var line = tokenStartLine + 1 + newlines;
+            var closingLineText = tree.GetText().Lines[lineSpan.EndLinePosition.Line].ToString();
+            var closingIndent = 0;
+            while (closingIndent < closingLineText.Length && char.IsWhiteSpace(closingLineText[closingIndent]))
+            {
+                closingIndent++;
+            }
+
+            var offsetInLine = newlines > 0 ? limit - lastNewlineIdx - 1 : limit;
+            return (line, Math.Max(1, closingIndent + 1 + offsetInLine));
+        }
+
+        if (newlines > 0)
+        {
+            return (tokenStartLine + newlines, Math.Max(1, limit - lastNewlineIdx));
+        }
+
+        var prefixLen = 0;
+        if (!token.IsKind(SyntaxKind.InterpolatedStringTextToken))
+        {
+            var raw = token.Text;
+            if (token.IsKind(SyntaxKind.SingleLineRawStringLiteralToken) ||
+                token.IsKind(SyntaxKind.Utf8SingleLineRawStringLiteralToken))
+            {
+                while (prefixLen < raw.Length && raw[prefixLen] == '"')
+                {
+                    prefixLen++;
+                }
+            }
+            else if (raw.StartsWith("@\"", StringComparison.Ordinal))
+            {
+                prefixLen = 2;
+            }
+            else if (raw.StartsWith('"'))
+            {
+                prefixLen = 1;
+            }
+        }
+
+        return (tokenStartLine, Math.Max(1, tokenStartCol + prefixLen + limit));
     }
 
     private static (int? Line, int? Column) ResolveMatchProvenance(
@@ -1364,351 +1668,520 @@ public static partial class ProjectHealthAnalyzer
         return (line, col);
     }
 
-    private sealed class InterpolatedFrame
+    private static bool IsGuardedSptRuntimeDataPath(
+        string legacyFolder,
+        string text,
+        int matchIndex,
+        ExpressionSyntax? astNode,
+        HashSet<int>? sptRuntimeHolePositions)
     {
-        private readonly StringBuilder _buffer = new();
-        private readonly List<(int Line, int Column)> _positions = [];
-
-        public InterpolatedFrame(bool isVerbatim, int quoteCount, int dollarCount, int startLine, int startColumn)
+        if (!legacyFolder.Equals("SPT_Data", StringComparison.OrdinalIgnoreCase))
         {
-            IsVerbatim = isVerbatim;
-            QuoteCount = quoteCount;
-            DollarCount = dollarCount;
-            StartLine = startLine;
-            StartColumn = startColumn;
+            return false;
         }
 
-        public bool IsVerbatim { get; }
-        public int QuoteCount { get; }
-        public int DollarCount { get; }
-        public int StartLine { get; }
-        public int StartColumn { get; }
-        public int BraceDepth { get; set; } = 1;
-        public IReadOnlyList<(int Line, int Column)> Positions => _positions;
-
-        public void Append(char ch, int line, int column)
+        if (IsImmediatelyPrecededBySptRuntimeInText(text, matchIndex))
         {
-            _buffer.Append(ch);
-            _positions.Add((line, column));
+            return true;
         }
 
-        public string BuildText() => _buffer.ToString();
-    }
-
-    private static void AdvanceChar(string source, ref int i, ref int line, ref int col)
-    {
-        var ch = source[i];
-        i++;
-        if (ch == '\n')
+        if (sptRuntimeHolePositions is not null && matchIndex > 0)
         {
-            line++;
-            col = 1;
-        }
-        else if (ch != '\r')
-        {
-            col++;
-        }
-    }
-
-    private static void AdvanceChars(string source, ref int i, int count, ref int line, ref int col)
-    {
-        var end = Math.Min(source.Length, i + count);
-        while (i < end)
-        {
-            AdvanceChar(source, ref i, ref line, ref col);
-        }
-    }
-
-    private static IEnumerable<(string Value, int StartLine, int StartColumn, IReadOnlyList<(int Line, int Column)> Positions)> ExtractCSharpStringLiterals(string source)
-    {
-        var i = 0;
-        var n = source.Length;
-        var line = 1;
-        var col = 1;
-        var interpStack = new Stack<InterpolatedFrame>();
-
-        while (i < n)
-        {
-            // When returning from a closed { ... } hole inside an interpolated string, resume scanning that string segment
-            if (interpStack.Count > 0 && interpStack.Peek().BraceDepth == 0)
+            var sepStart = matchIndex;
+            while (sepStart > 0 && text[sepStart - 1] is '/' or '\\')
             {
-                var frame = interpStack.Peek();
-                if (ContinueScanningStringSegment(source, ref i, ref line, ref col, frame))
-                {
-                    interpStack.Pop();
-                    yield return (frame.BuildText(), frame.StartLine, frame.StartColumn, frame.Positions);
-                }
-                continue;
+                sepStart--;
             }
 
-            var ch = source[i];
-            if (ch == '\n')
-            {
-                AdvanceChar(source, ref i, ref line, ref col);
-                continue;
-            }
-
-            if (interpStack.Count > 0)
-            {
-                if (ch == '{')
-                {
-                    interpStack.Peek().BraceDepth++;
-                    AdvanceChar(source, ref i, ref line, ref col);
-                    continue;
-                }
-                if (ch == '}')
-                {
-                    interpStack.Peek().BraceDepth--;
-                    AdvanceChar(source, ref i, ref line, ref col);
-                    continue;
-                }
-            }
-
-            // Single-line comment //
-            if (ch == '/' && i + 1 < n && source[i + 1] == '/')
-            {
-                AdvanceChars(source, ref i, 2, ref line, ref col);
-                while (i < n && source[i] != '\n')
-                {
-                    AdvanceChar(source, ref i, ref line, ref col);
-                }
-                continue;
-            }
-
-            // Multi-line comment /* ... */
-            if (ch == '/' && i + 1 < n && source[i + 1] == '*')
-            {
-                AdvanceChars(source, ref i, 2, ref line, ref col);
-                while (i < n && !(source[i] == '*' && i + 1 < n && source[i + 1] == '/'))
-                {
-                    AdvanceChar(source, ref i, ref line, ref col);
-                }
-                AdvanceChars(source, ref i, 2, ref line, ref col);
-                continue;
-            }
-
-            // Character literal 'x'
-            if (ch == '\'')
-            {
-                AdvanceChar(source, ref i, ref line, ref col);
-                while (i < n && source[i] != '\'' && source[i] != '\n')
-                {
-                    if (source[i] == '\\' && i + 1 < n)
-                    {
-                        AdvanceChars(source, ref i, 2, ref line, ref col);
-                        continue;
-                    }
-                    AdvanceChar(source, ref i, ref line, ref col);
-                }
-                if (i < n && source[i] == '\'')
-                {
-                    AdvanceChar(source, ref i, ref line, ref col);
-                }
-                continue;
-            }
-
-            // Detect string prefix ($, @, $@, @$, $$...) followed immediately by "
-            if (ch is '$' or '@' or '"')
-            {
-                var p = i;
-                var dollarCount = 0;
-                var isVerbatim = false;
-                while (p < n && source[p] is '$' or '@')
-                {
-                    if (source[p] == '$')
-                    {
-                        dollarCount++;
-                    }
-                    else
-                    {
-                        isVerbatim = true;
-                    }
-                    p++;
-                }
-
-                if (p < n && source[p] == '"')
-                {
-                    var startLine = line;
-                    var startCol = col;
-
-                    // C# verbatim strings (@"...", $@"...", @$"...") always open with a single '"' ("" inside is an escaped quote; @ never prefixes raw """ strings)
-                    if (isVerbatim)
-                    {
-                        AdvanceChars(source, ref i, (p + 1) - i, ref line, ref col);
-                        var verbFrame = new InterpolatedFrame(isVerbatim: true, quoteCount: 1, dollarCount, startLine, startCol)
-                        {
-                            BraceDepth = 0,
-                        };
-
-                        if (ContinueScanningStringSegment(source, ref i, ref line, ref col, verbFrame))
-                        {
-                            yield return (verbFrame.BuildText(), verbFrame.StartLine, verbFrame.StartColumn, verbFrame.Positions);
-                        }
-                        else
-                        {
-                            interpStack.Push(verbFrame);
-                        }
-                        continue;
-                    }
-
-                    var quoteCount = 0;
-                    while (p + quoteCount < n && source[p + quoteCount] == '"')
-                    {
-                        quoteCount++;
-                    }
-
-                    if (quoteCount == 2)
-                    {
-                        AdvanceChars(source, ref i, (p + 2) - i, ref line, ref col);
-                        yield return (string.Empty, startLine, startCol, Array.Empty<(int Line, int Column)>());
-                        continue;
-                    }
-
-                    var effectiveQuotes = quoteCount >= 3 ? quoteCount : 1;
-                    AdvanceChars(source, ref i, (p + effectiveQuotes) - i, ref line, ref col);
-                    var frame = new InterpolatedFrame(isVerbatim: false, effectiveQuotes, dollarCount, startLine, startCol)
-                    {
-                        BraceDepth = 0,
-                    };
-
-                    if (ContinueScanningStringSegment(source, ref i, ref line, ref col, frame))
-                    {
-                        yield return (frame.BuildText(), frame.StartLine, frame.StartColumn, frame.Positions);
-                    }
-                    else
-                    {
-                        interpStack.Push(frame);
-                    }
-                    continue;
-                }
-            }
-
-            AdvanceChar(source, ref i, ref line, ref col);
-        }
-    }
-
-    private static bool ContinueScanningStringSegment(
-        string source,
-        ref int i,
-        ref int line,
-        ref int col,
-        InterpolatedFrame frame)
-    {
-        var n = source.Length;
-        while (i < n)
-        {
-            var ch = source[i];
-
-            // Interpolation hole entry: '{' count >= DollarCount
-            if (frame.DollarCount > 0 && ch == '{')
-            {
-                var braceRun = 0;
-                while (i + braceRun < n && source[i + braceRun] == '{')
-                {
-                    braceRun++;
-                }
-
-                if (frame.QuoteCount == 1)
-                {
-                    if (braceRun == 2)
-                    {
-                        frame.Append('{', line, col);
-                        AdvanceChars(source, ref i, 2, ref line, ref col);
-                        continue;
-                    }
-
-                    frame.Append(' ', line, col);
-                    frame.BraceDepth = 1;
-                    AdvanceChar(source, ref i, ref line, ref col);
-                    return false;
-                }
-
-                if (braceRun >= frame.DollarCount && braceRun < 2 * frame.DollarCount)
-                {
-                    frame.Append(' ', line, col);
-                    frame.BraceDepth = 1;
-                    AdvanceChars(source, ref i, frame.DollarCount, ref line, ref col);
-                    return false;
-                }
-
-                for (var k = 0; k < braceRun; k++)
-                {
-                    frame.Append('{', line, col);
-                    AdvanceChar(source, ref i, ref line, ref col);
-                }
-                continue;
-            }
-
-            if (frame.QuoteCount >= 3)
-            {
-                if (ch == '"')
-                {
-                    var closeRun = 0;
-                    while (i + closeRun < n && source[i + closeRun] == '"')
-                    {
-                        closeRun++;
-                    }
-                    if (closeRun >= frame.QuoteCount)
-                    {
-                        AdvanceChars(source, ref i, closeRun, ref line, ref col);
-                        return true;
-                    }
-                    for (var k = 0; k < closeRun; k++)
-                    {
-                        frame.Append('"', line, col);
-                        AdvanceChar(source, ref i, ref line, ref col);
-                    }
-                    continue;
-                }
-
-                frame.Append(ch, line, col);
-                AdvanceChar(source, ref i, ref line, ref col);
-                continue;
-            }
-
-            if (frame.IsVerbatim)
-            {
-                if (ch == '"')
-                {
-                    if (i + 1 < n && source[i + 1] == '"')
-                    {
-                        frame.Append('"', line, col);
-                        AdvanceChars(source, ref i, 2, ref line, ref col);
-                        continue;
-                    }
-                    AdvanceChar(source, ref i, ref line, ref col);
-                    return true;
-                }
-
-                frame.Append(ch, line, col);
-                AdvanceChar(source, ref i, ref line, ref col);
-                continue;
-            }
-
-            // Regular single-line string
-            if (ch == '"')
-            {
-                AdvanceChar(source, ref i, ref line, ref col);
-                return true;
-            }
-
-            if (ch == '\n')
+            if (sepStart < matchIndex && sepStart > 0 && sptRuntimeHolePositions.Contains(sepStart - 1))
             {
                 return true;
             }
+        }
 
-            if (ch == '\\' && i + 1 < n)
+        if (astNode is not null && IsLeadingPathSegmentAt(text, matchIndex))
+        {
+            return IsPrecededBySptRuntimeInPathExpression(astNode, hasLeadingSeparator: matchIndex > 0);
+        }
+
+        return false;
+    }
+
+    private static bool IsImmediatelyPrecededBySptRuntimeInText(string text, int matchIndex)
+    {
+        if (matchIndex <= 0)
+        {
+            return false;
+        }
+
+        var end = matchIndex;
+        while (end > 0 && text[end - 1] is '/' or '\\')
+        {
+            end--;
+        }
+
+        if (end == matchIndex)
+        {
+            return false;
+        }
+
+        const string runtimeSeg = "SPT_Runtime";
+        if (end < runtimeSeg.Length)
+        {
+            return false;
+        }
+
+        var start = end - runtimeSeg.Length;
+        if (!text.AsSpan(start, runtimeSeg.Length).Equals(runtimeSeg, StringComparison.OrdinalIgnoreCase))
+        {
+            return false;
+        }
+
+        return start == 0 || text[start - 1] is '/' or '\\' or '"' or '\'' or ' ' or '\t' or '\r' or '\n';
+    }
+
+    private static bool IsLeadingPathSegmentAt(string text, int matchIndex)
+    {
+        for (var i = 0; i < matchIndex; i++)
+        {
+            if (text[i] is not ('/' or '\\'))
             {
-                frame.Append(source[i + 1], line, col);
-                AdvanceChars(source, ref i, 2, ref line, ref col);
-                continue;
+                return false;
             }
-
-            frame.Append(ch, line, col);
-            AdvanceChar(source, ref i, ref line, ref col);
         }
 
         return true;
+    }
+
+    private static bool IsPrecededBySptRuntimeInPathExpression(ExpressionSyntax node, bool hasLeadingSeparator)
+    {
+        var unwrapped = UnwrapParentheses(node);
+
+        if (FindOutermostEnclosingPathCombine(unwrapped) is { } outerCombine)
+        {
+            var segments = new List<ExpressionSyntax>();
+            FlattenPathCombineSegments(outerCombine, segments);
+            var idx = segments.IndexOf(unwrapped);
+            if (idx > 0 && ExpressionEndsWithSptRuntimeSegment(segments[idx - 1]))
+            {
+                return true;
+            }
+        }
+
+        if (FindOutermostEnclosingAddExpression(unwrapped) is { } outerAdd)
+        {
+            var terms = new List<ExpressionSyntax>();
+            FlattenAddTerms(outerAdd, terms);
+            var idx = terms.IndexOf(unwrapped);
+            if (idx > 0)
+            {
+                if (ExpressionEndsWithSptRuntimeAndTrailingSeparator(terms[idx - 1]) ||
+                    (hasLeadingSeparator && ExpressionEndsWithSptRuntimeSegment(terms[idx - 1])))
+                {
+                    return true;
+                }
+
+                if (idx > 1 &&
+                    IsDirectorySeparatorExpression(terms[idx - 1]) &&
+                    ExpressionEndsWithSptRuntimeSegment(terms[idx - 2]))
+                {
+                    return true;
+                }
+            }
+        }
+
+        return false;
+    }
+
+    private static InvocationExpressionSyntax? FindOutermostEnclosingPathCombine(ExpressionSyntax node)
+    {
+        InvocationExpressionSyntax? found = null;
+        SyntaxNode? current = node;
+
+        while (current?.Parent is { } parent)
+        {
+            if (parent is ParenthesizedExpressionSyntax)
+            {
+                current = parent;
+                continue;
+            }
+
+            if (parent is InitializerExpressionSyntax init &&
+                init.Parent is ArrayCreationExpressionSyntax or ImplicitArrayCreationExpressionSyntax &&
+                init.Parent.Parent is ArgumentSyntax arrArg &&
+                arrArg.Parent is ArgumentListSyntax { Arguments.Count: 1 } arrArgList &&
+                arrArgList.Parent is InvocationExpressionSyntax arrInv &&
+                IsPathCombineOrJoinInvocation(arrInv))
+            {
+                found = arrInv;
+                current = arrInv;
+                continue;
+            }
+
+            if (parent is ExpressionElementSyntax exprElem &&
+                exprElem.Parent is CollectionExpressionSyntax coll &&
+                coll.Parent is ArgumentSyntax collArg &&
+                collArg.Parent is ArgumentListSyntax { Arguments.Count: 1 } collArgList &&
+                collArgList.Parent is InvocationExpressionSyntax collInv &&
+                IsPathCombineOrJoinInvocation(collInv))
+            {
+                found = collInv;
+                current = collInv;
+                continue;
+            }
+
+            if (parent is ArgumentSyntax arg &&
+                arg.Parent is ArgumentListSyntax argList &&
+                argList.Parent is InvocationExpressionSyntax inv &&
+                IsPathCombineOrJoinInvocation(inv))
+            {
+                found = inv;
+                current = inv;
+                continue;
+            }
+
+            break;
+        }
+
+        return found;
+    }
+
+    private static void FlattenPathCombineSegments(ExpressionSyntax expression, List<ExpressionSyntax> segments)
+    {
+        var unwrapped = UnwrapParentheses(expression);
+        if (unwrapped is InvocationExpressionSyntax inv && IsPathCombineOrJoinInvocation(inv))
+        {
+            var args = inv.ArgumentList.Arguments;
+            if (args.Count == 1)
+            {
+                var singleArg = UnwrapParentheses(args[0].Expression);
+                if (singleArg is ArrayCreationExpressionSyntax { Initializer: { } arrInit })
+                {
+                    foreach (var item in arrInit.Expressions)
+                    {
+                        FlattenPathCombineSegments(item, segments);
+                    }
+                    return;
+                }
+
+                if (singleArg is ImplicitArrayCreationExpressionSyntax { Initializer: { } impInit })
+                {
+                    foreach (var item in impInit.Expressions)
+                    {
+                        FlattenPathCombineSegments(item, segments);
+                    }
+                    return;
+                }
+
+                if (singleArg is CollectionExpressionSyntax coll)
+                {
+                    foreach (var elem in coll.Elements)
+                    {
+                        if (elem is ExpressionElementSyntax exprElem)
+                        {
+                            FlattenPathCombineSegments(exprElem.Expression, segments);
+                        }
+                    }
+                    return;
+                }
+            }
+
+            foreach (var arg in args)
+            {
+                FlattenPathCombineSegments(arg.Expression, segments);
+            }
+            return;
+        }
+
+        segments.Add(unwrapped);
+    }
+
+    private static bool IsPathCombineOrJoinInvocation(InvocationExpressionSyntax invocation)
+    {
+        if (invocation.Expression is not MemberAccessExpressionSyntax memberAccess)
+        {
+            return false;
+        }
+
+        var methodName = memberAccess.Name.Identifier.ValueText;
+        if (methodName is not ("Combine" or "Join" or "TryJoin"))
+        {
+            return false;
+        }
+
+        var receiverText = memberAccess.Expression.ToString();
+        return receiverText is "Path" or "System.IO.Path" or "global::System.IO.Path";
+    }
+
+    private static BinaryExpressionSyntax? FindOutermostEnclosingAddExpression(ExpressionSyntax node)
+    {
+        BinaryExpressionSyntax? found = null;
+        SyntaxNode? current = node;
+        while (current?.Parent is { } parent)
+        {
+            if (parent is ParenthesizedExpressionSyntax)
+            {
+                current = parent;
+                continue;
+            }
+
+            if (parent is BinaryExpressionSyntax bin && bin.IsKind(SyntaxKind.AddExpression))
+            {
+                found = bin;
+                current = bin;
+                continue;
+            }
+
+            break;
+        }
+
+        return found;
+    }
+
+    private static void FlattenAddTerms(ExpressionSyntax expression, List<ExpressionSyntax> terms)
+    {
+        var unwrapped = UnwrapParentheses(expression);
+        if (unwrapped is BinaryExpressionSyntax bin && bin.IsKind(SyntaxKind.AddExpression))
+        {
+            FlattenAddTerms(bin.Left, terms);
+            FlattenAddTerms(bin.Right, terms);
+            return;
+        }
+
+        terms.Add(unwrapped);
+    }
+
+    private static bool ExpressionEndsWithSptRuntimeSegment(ExpressionSyntax expression, int depth = 0)
+    {
+        var unwrapped = UnwrapParentheses(expression);
+        if (TryExtractTrailingLiteralSegment(unwrapped, out var rawText))
+        {
+            var trimmed = rawText.TrimEnd('/', '\\');
+            return EndsWithPathSegment(trimmed, "SPT_Runtime");
+        }
+
+        if (unwrapped is InvocationExpressionSyntax inv && IsPathCombineOrJoinInvocation(inv))
+        {
+            var inner = new List<ExpressionSyntax>();
+            FlattenPathCombineSegments(inv, inner);
+            return inner.Count > 0 && ExpressionEndsWithSptRuntimeSegment(inner[^1], depth + 1);
+        }
+
+        if (depth == 0 && unwrapped is IdentifierNameSyntax ident &&
+            TryResolveSingleAssignedInitializer(ident, out var initializerExpr))
+        {
+            return ExpressionEndsWithSptRuntimeSegment(initializerExpr, depth: 1);
+        }
+
+        return false;
+    }
+
+    private static bool ExpressionEndsWithSptRuntimeAndTrailingSeparator(ExpressionSyntax expression)
+    {
+        var unwrapped = UnwrapParentheses(expression);
+        if (!TryExtractTrailingLiteralSegment(unwrapped, out var rawText) ||
+            rawText.Length == 0 ||
+            rawText[^1] is not ('/' or '\\'))
+        {
+            return false;
+        }
+
+        return EndsWithPathSegment(rawText.TrimEnd('/', '\\'), "SPT_Runtime");
+    }
+
+    private static bool IsDirectorySeparatorExpression(ExpressionSyntax expression)
+    {
+        var unwrapped = UnwrapParentheses(expression);
+        if (unwrapped is LiteralExpressionSyntax lit)
+        {
+            if (lit.IsKind(SyntaxKind.StringLiteralExpression) || lit.IsKind(SyntaxKind.Utf8StringLiteralExpression))
+            {
+                return lit.Token.ValueText is "/" or "\\";
+            }
+
+            if (lit.IsKind(SyntaxKind.CharacterLiteralExpression) && lit.Token.Value is char ch)
+            {
+                return ch is '/' or '\\';
+            }
+        }
+
+        if (unwrapped is MemberAccessExpressionSyntax ma &&
+            ma.Name.Identifier.ValueText is "DirectorySeparatorChar" or "AltDirectorySeparatorChar")
+        {
+            var recv = ma.Expression.ToString();
+            return recv is "Path" or "System.IO.Path" or "global::System.IO.Path";
+        }
+
+        return false;
+    }
+
+    private static bool TryExtractTrailingLiteralSegment(ExpressionSyntax expression, out string text)
+    {
+        if (expression is LiteralExpressionSyntax lit &&
+            (lit.IsKind(SyntaxKind.StringLiteralExpression) || lit.IsKind(SyntaxKind.Utf8StringLiteralExpression)))
+        {
+            text = lit.Token.ValueText;
+            return true;
+        }
+
+        if (expression is InterpolatedStringExpressionSyntax interp &&
+            interp.Contents.Count > 0 &&
+            interp.Contents[^1] is InterpolatedStringTextSyntax lastText)
+        {
+            text = interp.Contents.Count == 1
+                ? lastText.TextToken.ValueText
+                : " " + lastText.TextToken.ValueText;
+            return true;
+        }
+
+        text = string.Empty;
+        return false;
+    }
+
+    private static bool EndsWithPathSegment(string trimmedPath, string expectedSegment)
+    {
+        if (trimmedPath.Length < expectedSegment.Length ||
+            !trimmedPath.EndsWith(expectedSegment, StringComparison.OrdinalIgnoreCase))
+        {
+            return false;
+        }
+
+        var boundaryIdx = trimmedPath.Length - expectedSegment.Length;
+        return boundaryIdx == 0 || trimmedPath[boundaryIdx - 1] is '/' or '\\';
+    }
+
+    private static bool TryResolveSingleAssignedInitializer(
+        IdentifierNameSyntax identifier,
+        out ExpressionSyntax initializer)
+    {
+        initializer = null!;
+        var targetName = identifier.Identifier.ValueText;
+        if (string.IsNullOrWhiteSpace(targetName))
+        {
+            return false;
+        }
+
+        var enclosingCallable = identifier.Ancestors().FirstOrDefault(static n =>
+            n is BaseMethodDeclarationSyntax or LocalFunctionStatementSyntax or AccessorDeclarationSyntax);
+        if (enclosingCallable is not null)
+        {
+            var matchingLocals = enclosingCallable.DescendantNodes()
+                .OfType<LocalDeclarationStatementSyntax>()
+                .SelectMany(static l => l.Declaration.Variables)
+                .Where(v => string.Equals(v.Identifier.ValueText, targetName, StringComparison.Ordinal))
+                .ToArray();
+
+            if (matchingLocals.Length == 1 &&
+                matchingLocals[0].Initializer?.Value is { } localInit &&
+                localInit.Span.End < identifier.SpanStart)
+            {
+                var reassigned = enclosingCallable.DescendantNodes().Any(n =>
+                    (n is AssignmentExpressionSyntax assign &&
+                     assign.Left is IdentifierNameSyntax lhs &&
+                     string.Equals(lhs.Identifier.ValueText, targetName, StringComparison.Ordinal)) ||
+                    (n is ArgumentSyntax { RefKindKeyword.RawKind: not 0 } refArg &&
+                     refArg.Expression is IdentifierNameSyntax refId &&
+                     string.Equals(refId.Identifier.ValueText, targetName, StringComparison.Ordinal)));
+
+                if (!reassigned)
+                {
+                    initializer = localInit;
+                    return true;
+                }
+            }
+        }
+
+        var enclosingType = identifier.Ancestors().OfType<TypeDeclarationSyntax>().FirstOrDefault();
+        if (enclosingType is not null)
+        {
+            var matchingConstOrReadonlyFields = enclosingType.Members
+                .OfType<FieldDeclarationSyntax>()
+                .Where(static f =>
+                    f.Modifiers.Any(static m => m.IsKind(SyntaxKind.ConstKeyword)) ||
+                    (f.Modifiers.Any(static m => m.IsKind(SyntaxKind.StaticKeyword)) &&
+                     f.Modifiers.Any(static m => m.IsKind(SyntaxKind.ReadOnlyKeyword))))
+                .SelectMany(static f => f.Declaration.Variables)
+                .Where(v => string.Equals(v.Identifier.ValueText, targetName, StringComparison.Ordinal))
+                .ToArray();
+
+            if (matchingConstOrReadonlyFields.Length == 1 &&
+                matchingConstOrReadonlyFields[0].Initializer?.Value is { } fieldInit)
+            {
+                initializer = fieldInit;
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    private static ExpressionSyntax UnwrapParentheses(ExpressionSyntax expression)
+    {
+        var cur = expression;
+        while (cur is ParenthesizedExpressionSyntax paren)
+        {
+            cur = paren.Expression;
+        }
+        return cur;
+    }
+
+    internal static void AppendUnconditionalDefineConstants(
+        string rawDefineValue,
+        Dictionary<string, string> msbuildProps,
+        List<string> unconditionalDefines)
+    {
+        var currentJoined = string.Join(";", unconditionalDefines);
+        var withSelfExpanded = rawDefineValue.Replace("$(DefineConstants)", currentJoined, StringComparison.OrdinalIgnoreCase);
+        var expanded = ExpandSimpleProperties(withSelfExpanded, msbuildProps);
+        foreach (var sym in expanded.Split([';', ',', ' ', '\t', '\r', '\n'], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+        {
+            if (SyntaxFacts.IsValidIdentifier(sym) &&
+                !unconditionalDefines.Contains(sym, StringComparer.Ordinal))
+            {
+                unconditionalDefines.Add(sym);
+            }
+        }
+    }
+
+    internal static HashSet<string> BuildEffectivePreprocessorSymbols(
+        IEnumerable<string> unconditionalDefines,
+        IReadOnlyList<string> tfms)
+    {
+        var symbols = new HashSet<string>(unconditionalDefines, StringComparer.Ordinal);
+        if (tfms.Count > 0 && tfms.All(IsNet10TargetFramework))
+        {
+            symbols.Add("NET");
+            symbols.Add("NETCOREAPP");
+            symbols.Add("NET5_0_OR_GREATER");
+            symbols.Add("NET6_0_OR_GREATER");
+            symbols.Add("NET7_0_OR_GREATER");
+            symbols.Add("NET8_0_OR_GREATER");
+            symbols.Add("NET9_0_OR_GREATER");
+            symbols.Add("NET10_0_OR_GREATER");
+            symbols.Add("NET10_0");
+        }
+        else if (tfms.Count > 0 && tfms.All(static t => t.Equals("netstandard2.1", StringComparison.OrdinalIgnoreCase)))
+        {
+            symbols.Add("NETSTANDARD");
+            symbols.Add("NETSTANDARD2_0_OR_GREATER");
+            symbols.Add("NETSTANDARD2_1_OR_GREATER");
+            symbols.Add("NETSTANDARD2_1");
+        }
+
+        return symbols;
+    }
+
+    internal static bool HasMsBuildCondition(XElement element)
+    {
+        for (var cur = element; cur is not null; cur = cur.Parent)
+        {
+            if (GetAttributeOrdinalIgnoreCase(cur, "Condition") is not null)
+            {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     private sealed class MergedNuGetConfig
@@ -2662,6 +3135,33 @@ public static partial class ProjectHealthAnalyzer
         IsDefiniteClientPackageReference(shortAsmName) ||
         (shortAsmName.StartsWith("SPTushonka.", StringComparison.OrdinalIgnoreCase) &&
          !IsServerPackageOrReference(shortAsmName));
+
+    private static bool IsModEcosystemReferenceIdentifier(string id) =>
+        IsDefiniteClientPackageReference(id) ||
+        IsServerPackageOrReference(id) ||
+        LegacySptPackageOrAssemblyNames.Contains(id) ||
+        id.StartsWith("SPTushonka.", StringComparison.OrdinalIgnoreCase) ||
+        id.StartsWith("SPTarkov.", StringComparison.OrdinalIgnoreCase) ||
+        id.StartsWith("SPT.", StringComparison.OrdinalIgnoreCase) ||
+        id.StartsWith("spt-", StringComparison.OrdinalIgnoreCase) ||
+        id.StartsWith("Aki.", StringComparison.OrdinalIgnoreCase) ||
+        id.Equals("0Harmony", StringComparison.OrdinalIgnoreCase) ||
+        id.StartsWith("HarmonyX", StringComparison.OrdinalIgnoreCase) ||
+        id.StartsWith("Lib.Harmony", StringComparison.OrdinalIgnoreCase) ||
+        id.StartsWith("Unity.", StringComparison.OrdinalIgnoreCase) ||
+        id.StartsWith("Il2Cpp", StringComparison.OrdinalIgnoreCase) ||
+        id.StartsWith("Comfort", StringComparison.OrdinalIgnoreCase) ||
+        id.Equals("DissonanceVoip", StringComparison.OrdinalIgnoreCase);
+
+    private static bool ContainsModEcosystemPathHint(string? rawValue) =>
+        !string.IsNullOrWhiteSpace(rawValue) &&
+        (rawValue.Contains("BepInEx", StringComparison.OrdinalIgnoreCase) ||
+         rawValue.Contains("EscapeFromTarkov", StringComparison.OrdinalIgnoreCase) ||
+         rawValue.Contains("SPTushonka", StringComparison.OrdinalIgnoreCase) ||
+         rawValue.Contains("Il2CppInterop", StringComparison.OrdinalIgnoreCase) ||
+         rawValue.Contains("0Harmony", StringComparison.OrdinalIgnoreCase) ||
+         rawValue.Contains("HarmonyX", StringComparison.OrdinalIgnoreCase) ||
+         rawValue.Contains("UnityEngine", StringComparison.OrdinalIgnoreCase));
 
     private static bool IsLegacyPackageReference(string pkgId, string? version, out string fix)
     {

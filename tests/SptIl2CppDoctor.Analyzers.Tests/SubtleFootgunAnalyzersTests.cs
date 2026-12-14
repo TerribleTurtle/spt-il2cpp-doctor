@@ -976,6 +976,200 @@ public sealed class SubtleFootgunAnalyzersTests
     }
 
     [Fact]
+    public async Task Sptil015_BL27_RefLocalSkip_PreBreakLoopAlias_AndSwitchExpressionFlow()
+    {
+        const string source = """
+            using System;
+            using System.Collections.Generic;
+            using EFT;
+
+            namespace SampleMod;
+
+            public static class Bl27FlowPrecisionCases
+            {
+                // --- ZERO-FP CLEAN CASES ---
+
+                public static void RefLocalInPlaceMutationClean(MongoID[] arr)
+                {
+                    ref var x = ref arr[0];
+                    x._counter++;
+
+                    ref var rebound = ref arr[0];
+                    rebound = ref arr[1];
+                    rebound._counter += 2;
+                }
+
+                public static void GuardBreakSkipsFallthroughMutationClean(MongoID src, List<MongoID> list, bool stop)
+                {
+                    for (var i = 0; i < list.Count; i++)
+                    {
+                        var copy = src;
+                        if (stop)
+                        {
+                            break;
+                        }
+                        else
+                        {
+                            copy = copy.Clone();
+                        }
+
+                        copy._counter = 1;
+                    }
+                }
+
+                public static void BreakAliasDoesNotPolluteLoopBackEdgeClean(List<MongoID> list, bool done)
+                {
+                    var x = new MongoID(1, 2, "fresh");
+                    for (var i = 0; i < list.Count; i++)
+                    {
+                        x._counter = (ulong)i;
+                        if (done)
+                        {
+                            x = list[i];
+                            break;
+                        }
+                    }
+                }
+
+                public static void SwitchExpressionAllFreshOrThrowClean(MongoID src, int mode)
+                {
+                    var cleanSwitch = mode switch
+                    {
+                        0 => src.Clone(),
+                        1 => new MongoID(1, 2, "fresh"),
+                        _ => throw new InvalidOperationException(),
+                    };
+
+                    cleanSwitch._counter = 3;
+                }
+
+                // --- TRUE-POSITIVE CASES (must each report SPTIL015) ---
+
+                public static void ValueCopyFromRefLocalStillWarns(MongoID[] arr)
+                {
+                    ref var r = ref arr[0];
+                    var copyFromRef = r;
+                    copyFromRef._counter++;
+                }
+
+                public static void PreBreakForLoopAliasSurvivesToPostLoopMutation(List<MongoID> list, bool match)
+                {
+                    var forBreakFound = new MongoID(1, 2, "fresh");
+                    for (var i = 0; i < list.Count; i++)
+                    {
+                        if (match)
+                        {
+                            forBreakFound = list[i];
+                            break;
+                        }
+                    }
+
+                    forBreakFound._counter = 10;
+                }
+
+                public static void PreBreakForEachLoopAliasSurvivesToPostLoopMutation(List<MongoID> list, bool match)
+                {
+                    var forEachBreakFound = new MongoID(1, 2, "fresh");
+                    foreach (var item in list)
+                    {
+                        if (match)
+                        {
+                            forEachBreakFound = item;
+                            break;
+                        }
+                    }
+
+                    forEachBreakFound._counter = 20;
+                }
+
+                public static void PreBreakWhileLoopAliasSurvivesToPostLoopMutation(List<MongoID> list, bool match)
+                {
+                    var whileBreakFound = new MongoID(1, 2, "fresh");
+                    var i = 0;
+                    while (i < list.Count)
+                    {
+                        if (match)
+                        {
+                            whileBreakFound = list[i];
+                            break;
+                        }
+
+                        i++;
+                    }
+
+                    whileBreakFound._counter = 30;
+                }
+
+                public static void PreContinueLoopAliasSurvivesToNextIteration(List<MongoID> list, bool take)
+                {
+                    var continueCarried = new MongoID(1, 2, "fresh");
+                    for (var i = 0; i < list.Count; i++)
+                    {
+                        if (i > 0)
+                        {
+                            continueCarried._counter = 40;
+                        }
+
+                        if (take)
+                        {
+                            continueCarried = list[i];
+                            continue;
+                        }
+                    }
+                }
+
+                public static void SwitchExpressionAliasedArmPropagates(MongoID src, int mode)
+                {
+                    var switchArmCopy = mode switch
+                    {
+                        0 => src.Clone(),
+                        1 => src,
+                        _ => new MongoID(1, 2, "fresh"),
+                    };
+
+                    switchArmCopy._counter = 50;
+                }
+
+                public static void SwitchExpressionSideEffectingArmPreservesAlias(MongoID src, int mode)
+                {
+                    var switchEffectCopy = new MongoID(1, 2, "fresh");
+                    _ = mode switch
+                    {
+                        0 => (switchEffectCopy = src)._counter,
+                        _ => (switchEffectCopy = new MongoID(1, 2, "other"))._counter,
+                    };
+
+                    switchEffectCopy._counter = 60;
+                }
+            }
+            """;
+
+        var compilation = AnalyzerTestHarness.CreateModCompilation(
+            source,
+            includeBepInExIl2Cpp: true,
+            extraReferences: [SyntheticWave4DInteropReference.Value]);
+
+        var diagnostics = await AnalyzerTestHarness.RunAnalyzersAsync(
+            compilation,
+            [new Il2CppValueTypeMutationAnalyzer()]);
+
+        Assert.All(diagnostics, static d => Assert.Equal("SPTIL015", d.Id));
+        Assert.DoesNotContain(diagnostics, static d => d.GetMessage(CultureInfo.InvariantCulture).Contains("'x'", StringComparison.Ordinal));
+        Assert.DoesNotContain(diagnostics, static d => d.GetMessage(CultureInfo.InvariantCulture).Contains("'rebound'", StringComparison.Ordinal));
+        Assert.DoesNotContain(diagnostics, static d => d.GetMessage(CultureInfo.InvariantCulture).Contains("'copy'", StringComparison.Ordinal));
+        Assert.DoesNotContain(diagnostics, static d => d.GetMessage(CultureInfo.InvariantCulture).Contains("'cleanSwitch'", StringComparison.Ordinal));
+
+        Assert.Contains(diagnostics, static d => d.GetMessage(CultureInfo.InvariantCulture).Contains("'copyFromRef'", StringComparison.Ordinal));
+        Assert.Contains(diagnostics, static d => d.GetMessage(CultureInfo.InvariantCulture).Contains("'forBreakFound'", StringComparison.Ordinal));
+        Assert.Contains(diagnostics, static d => d.GetMessage(CultureInfo.InvariantCulture).Contains("'forEachBreakFound'", StringComparison.Ordinal));
+        Assert.Contains(diagnostics, static d => d.GetMessage(CultureInfo.InvariantCulture).Contains("'whileBreakFound'", StringComparison.Ordinal));
+        Assert.Contains(diagnostics, static d => d.GetMessage(CultureInfo.InvariantCulture).Contains("'continueCarried'", StringComparison.Ordinal));
+        Assert.Contains(diagnostics, static d => d.GetMessage(CultureInfo.InvariantCulture).Contains("'switchArmCopy'", StringComparison.Ordinal));
+        Assert.Contains(diagnostics, static d => d.GetMessage(CultureInfo.InvariantCulture).Contains("'switchEffectCopy'", StringComparison.Ordinal));
+        Assert.Equal(7, diagnostics.Length);
+    }
+
+    [Fact]
     public async Task Sptil016_DifferentialFikaSendItemsPayload_f34715a2ParentReportsWarnings_AndFixedCommitIsClean()
     {
         // Exact Fika-Plugin f34715a2~1 SendItemsPayload : CommandWithOwner before fix

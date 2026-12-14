@@ -22,3 +22,5 @@ SPTIL014 | RuntimeFootgun | Warning | AddDisposableAnalyzer
 SPTIL015 | RuntimeFootgun | Warning | Il2CppValueTypeMutationAnalyzer
 SPTIL016 | Serialization | Warning | NativeJsonModelAnalyzer
 SPTIL017 | ClassInjection | Error | ClassInjectionAnalyzer
+SPTIL018 | Serialization | Error | ManagedJsonOnIl2CppAnalyzer
+SPTIL019 | Threading | Warning | Il2CppThreadScopeAnalyzer

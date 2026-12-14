@@ -1,5 +1,7 @@
 using System.Globalization;
+using System.Text;
 using Microsoft.CodeAnalysis;
+using Microsoft.CodeAnalysis.CSharp;
 using SptIl2CppDoctor.Analyzers.Tests.TestHelpers;
 using Xunit;
 
@@ -47,6 +49,11 @@ public sealed class HarmonyPatchSafetyAnalyzerTests
                 public PlayerOwner(IntPtr ptr) : base(ptr) { }
             }
 
+            internal class InternalPayload : Il2CppSystem.Object
+            {
+                public InternalPayload(IntPtr ptr) : base(ptr) { }
+            }
+
             public class BaseLocalGame<TPlayerOwner> : Il2CppObjectBase
             {
                 public class NestedRaidToken : Il2CppObjectBase
@@ -54,16 +61,23 @@ public sealed class HarmonyPatchSafetyAnalyzerTests
                     public NestedRaidToken(IntPtr ptr) : base(ptr) { }
                 }
 
+                public class NestedBox<TItem> : Il2CppObjectBase
+                {
+                    public NestedBox(IntPtr ptr) : base(ptr) { }
+                }
+
                 private static readonly IntPtr NativeMethodInfoPtr_SpawnLoot = new IntPtr(10);
                 private static readonly IntPtr NativeMethodInfoPtr_PrivateTick = new IntPtr(11);
                 private static readonly IntPtr NativeMethodInfoPtr_AcceptToken = new IntPtr(14);
                 private static readonly IntPtr NativeMethodInfoPtr_PrivateAcceptToken = new IntPtr(15);
+                private static readonly IntPtr NativeMethodInfoPtr_AcceptGenericNested = new IntPtr(16);
                 public BaseLocalGame(IntPtr ptr) : base(ptr) { }
 
                 public void SpawnLoot() { _ = NativeMethodInfoPtr_SpawnLoot; }
                 private void PrivateTick(TPlayerOwner owner) { _ = NativeMethodInfoPtr_PrivateTick; }
                 public void AcceptToken(NestedRaidToken token) { _ = NativeMethodInfoPtr_AcceptToken; }
                 private void PrivateAcceptToken(NestedRaidToken token, TPlayerOwner owner) { _ = NativeMethodInfoPtr_PrivateAcceptToken; }
+                public void AcceptGenericNested<TItem>(NestedBox<TItem> box) { _ = NativeMethodInfoPtr_AcceptGenericNested; }
             }
 
             public class StructGenericBox<TVal> : Il2CppObjectBase where TVal : struct
@@ -167,6 +181,22 @@ public sealed class HarmonyPatchSafetyAnalyzerTests
 
                 [ObfuscatedName("<Awake>b__22_2")]
                 public void _Awake_b__22_2() { }
+
+                private class PrivatePayload : Il2CppSystem.Object
+                {
+                    public PrivatePayload(IntPtr ptr) : base(ptr) { }
+                }
+
+                private class PrivateInterfacePayload : Il2CppObjectBase, IPlayer
+                {
+                    public PrivateInterfacePayload(IntPtr ptr) : base(ptr) { }
+                    public string ProfileId => string.Empty;
+                }
+
+                private void PrivateHandlePayload(PrivatePayload payload) { _ = NativeMethodInfoPtr_CleanMethod; }
+                private void PrivateHandleInterfacePayload(PrivateInterfacePayload payload) { _ = NativeMethodInfoPtr_CleanMethod; }
+                private void PrivateHandlePayloadList(Il2CppSystem.Collections.Generic.List<PrivatePayload> payloads) { _ = NativeMethodInfoPtr_CleanMethod; }
+                private void PrivateHandleInternalPayload(InternalPayload payload) { _ = NativeMethodInfoPtr_CleanMethod; }
 
                 public static T Create<T>(int id)
                 {
@@ -1216,5 +1246,428 @@ public sealed class HarmonyPatchSafetyAnalyzerTests
         var sptil006 = diagnostics.Where(static d => d.Id == "SPTIL006").ToArray();
         Assert.Single(sptil006);
         Assert.Contains("MismatchedNestedInGenericPatch", sptil006[0].GetMessage(CultureInfo.InvariantCulture));
+    }
+
+    [Fact]
+    public async Task Sptil006_BL28_UnboundPrivateProbeParams_ContainingTypeGenerics_AndMixedHarmonyPatchScopes()
+    {
+        const string source = """
+            using System;
+            using System.Collections.Generic;
+            using System.Linq;
+            using System.Reflection;
+            using EFT;
+            using HarmonyLib;
+            using Il2CppInterop.Runtime.InteropTypes;
+            using SPTushonka.Reflection.Patching;
+
+            namespace SampleMod;
+
+            // --- (a) Unbound private-probe parameter types: valid base/interface params must produce 0 SPTIL006 ---
+
+            public sealed class ValidPrivatePayloadBaseParamPatch : ModulePatch
+            {
+                protected override MethodBase? GetTargetMethod() =>
+                    AccessTools.Method(typeof(GameWorld), "PrivateHandlePayload");
+
+                [PatchPrefix]
+                private static void Prefix(Il2CppObjectBase __0) { }
+
+                [PatchPostfix]
+                private static void Postfix(Il2CppSystem.Object __0) { }
+            }
+
+            public sealed class ValidPrivateInterfacePayloadParamPatch : ModulePatch
+            {
+                protected override MethodBase? GetTargetMethod() =>
+                    AccessTools.Method(typeof(GameWorld), "PrivateHandleInterfacePayload");
+
+                [PatchPrefix]
+                private static void Prefix(IPlayer __0) { }
+
+                [PatchPostfix]
+                private static void Postfix(IIl2CppObjectBase __0) { }
+            }
+
+            public sealed class ValidPrivatePayloadListParamPatch : ModulePatch
+            {
+                protected override MethodBase? GetTargetMethod() =>
+                    AccessTools.Method(typeof(GameWorld), "PrivateHandlePayloadList");
+
+                [PatchPrefix]
+                private static void Prefix(Il2CppObjectBase __0) { }
+
+                [PatchPostfix]
+                private static void Postfix(IEnumerable<Il2CppObjectBase> __0) { }
+            }
+
+            public sealed class ValidPrivateInternalPayloadParamPatch : ModulePatch
+            {
+                protected override MethodBase? GetTargetMethod() =>
+                    AccessTools.Method(typeof(GameWorld), "PrivateHandleInternalPayload");
+
+                [PatchPrefix]
+                private static void Prefix(Il2CppObjectBase __0) { }
+
+                [PatchPostfix]
+                private static void Postfix(Il2CppSystem.Object __0) { }
+            }
+
+            // Unbound private-probe parameter mismatches must STILL report SPTIL006
+            public sealed class BadPrivatePayloadSystemExceptionPatch : ModulePatch
+            {
+                protected override MethodBase? GetTargetMethod() =>
+                    AccessTools.Method(typeof(GameWorld), "PrivateHandlePayload");
+
+                [PatchPrefix]
+                private static void Prefix(Exception __0) { }
+            }
+
+            public sealed class BadPrivatePayloadUnrelatedSiblingPatch : ModulePatch
+            {
+                protected override MethodBase? GetTargetMethod() =>
+                    AccessTools.Method(typeof(GameWorld), "PrivateHandlePayload");
+
+                [PatchPrefix]
+                private static void Prefix(PlayerOwner __0) { }
+            }
+
+            // --- (b) ContainingType generics: BaseLocalGame<T>.Nested must match cleanly without SPTIL006 FP ---
+
+            public sealed class ValidUnboundGenericNestedTokenPatch : ModulePatch
+            {
+                protected override MethodBase? GetTargetMethod() =>
+                    typeof(BaseLocalGame<>).GetMethod("AcceptToken");
+
+                [PatchPrefix]
+                private static void Prefix(BaseLocalGame<PlayerOwner>.NestedRaidToken token) { }
+            }
+
+            public sealed class ValidUnboundGenericPrivateNestedTokenPatch : ModulePatch
+            {
+                protected override MethodBase? GetTargetMethod() =>
+                    typeof(BaseLocalGame<>).GetMethod("PrivateAcceptToken");
+
+                [PatchPrefix]
+                private static void Prefix(BaseLocalGame<PlayerOwner>.NestedRaidToken token, PlayerOwner owner) { }
+            }
+
+            // Mismatched outer ContainingType arg inside generic nested method must STILL report SPTIL006
+            public sealed class BadOuterTypeArgNestedGenericPatch : ModulePatch
+            {
+                protected override MethodBase? GetTargetMethod() =>
+                    typeof(BaseLocalGame<PlayerOwner>).GetMethod("AcceptGenericNested");
+
+                [PatchPrefix]
+                private static void Prefix(BaseLocalGame<string>.NestedBox<int> box) { }
+            }
+
+            // --- (c) Mixed class-level and method-level [HarmonyPatch] scopes ---
+
+            [HarmonyPatch(typeof(GameWorld), nameof(GameWorld.HandleError))]
+            public static class MixedScopeHarmonyPatchWithBothDiagnostics
+            {
+                // Class-level handler targeting GameWorld.HandleError -> must report SPTIL006
+                [HarmonyPrefix]
+                public static void Prefix(Exception error) { }
+
+                // Method-level override targeting GameWorld.InRaid getter -> must report SPTIL008
+                [HarmonyPatch(nameof(GameWorld.InRaid), MethodType.Getter)]
+                [HarmonyPostfix]
+                public static void InRaidPostfix(ref bool __result) { }
+            }
+
+            [HarmonyPatch(typeof(GameWorld), nameof(GameWorld.HandleError))]
+            public static class MixedScopeCleanHarmonyPatch
+            {
+                [HarmonyPrefix]
+                public static void Prefix(Il2CppSystem.Exception error) { }
+
+                [HarmonyPatch(nameof(GameWorld.CleanMethod))]
+                [HarmonyPostfix]
+                public static void CleanPostfix(int count) { }
+            }
+
+            [HarmonyReversePatch]
+            [HarmonyPatch(typeof(GameWorld), nameof(GameWorld.CleanMethod))]
+            public static class MixedScopeReversePatchSingleSptil004
+            {
+                [HarmonyPrefix]
+                public static void Prefix(int count) { }
+
+                [HarmonyPatch(nameof(GameWorld.HandleError))]
+                [HarmonyPostfix]
+                public static void ErrorPostfix(Il2CppSystem.Exception error) { }
+            }
+            """;
+
+        var compilation = AnalyzerTestHarness.CreateModCompilation(
+            source,
+            includeBepInExIl2Cpp: true,
+            extraReferences: [FullInteropRef.Value]);
+
+        var diagnostics = await AnalyzerTestHarness.RunAnalyzersAsync(
+            compilation,
+            [new HarmonyPatchSafetyAnalyzer()]);
+
+        var sptil004 = diagnostics.Where(static d => d.Id == "SPTIL004").ToArray();
+        var sptil006 = diagnostics.Where(static d => d.Id == "SPTIL006").ToArray();
+        var sptil008 = diagnostics.Where(static d => d.Id == "SPTIL008").ToArray();
+
+        // Single class-level SPTIL004 on MixedScopeReversePatchSingleSptil004 (no duplicate!)
+        Assert.Single(sptil004);
+        Assert.Contains("MixedScopeReversePatchSingleSptil004", sptil004[0].GetMessage(CultureInfo.InvariantCulture));
+
+        // Exactly 4 SPTIL006 errors (2 bad private payload, 1 bad outer generic arg, 1 mixed-scope class-level Prefix)
+        Assert.Equal(4, sptil006.Length);
+        Assert.Contains(sptil006, static d => d.GetMessage(CultureInfo.InvariantCulture).Contains("BadPrivatePayloadSystemExceptionPatch", StringComparison.Ordinal));
+        Assert.Contains(sptil006, static d => d.GetMessage(CultureInfo.InvariantCulture).Contains("BadPrivatePayloadUnrelatedSiblingPatch", StringComparison.Ordinal));
+        Assert.Contains(sptil006, static d => d.GetMessage(CultureInfo.InvariantCulture).Contains("BadOuterTypeArgNestedGenericPatch", StringComparison.Ordinal));
+        Assert.Contains(sptil006, static d => d.GetMessage(CultureInfo.InvariantCulture).Contains("MixedScopeHarmonyPatchWithBothDiagnostics", StringComparison.Ordinal));
+
+        // Zero FPs on clean private-probe, unbound nested generic, and clean mixed-scope classes
+        foreach (var cleanName in new[]
+        {
+            "ValidPrivatePayloadBaseParamPatch",
+            "ValidPrivateInterfacePayloadParamPatch",
+            "ValidPrivatePayloadListParamPatch",
+            "ValidUnboundGenericNestedTokenPatch",
+            "ValidUnboundGenericPrivateNestedTokenPatch",
+            "MixedScopeCleanHarmonyPatch",
+        })
+        {
+            Assert.DoesNotContain(
+                sptil006,
+                d => d.GetMessage(CultureInfo.InvariantCulture).Contains(cleanName, StringComparison.Ordinal));
+        }
+
+        // Method-level sibling in MixedScopeHarmonyPatchWithBothDiagnostics still fires SPTIL008
+        Assert.Single(sptil008);
+        Assert.Contains("InRaid", sptil008[0].GetMessage(CultureInfo.InvariantCulture));
+    }
+
+    [Fact]
+    public async Task Sptil006_BL28_TrulyUnboundPrivateProbeMetadataTypes_AllowCompatibleBasesInterfacesAndCovariance_AndRejectMismatches()
+    {
+        // Emit a valid ECMA-335 interop assembly whose TypeDef MetadataName contains a literal '.' ("Dotted.Payload"),
+        // which Roslyn's GetTypeByMetadataName cannot rebind into mainCompilation while privateProbe resolves it on private methods.
+        const string dottedInteropSource = """
+            using System;
+            using EFT;
+            using Il2CppInterop.Runtime.InteropTypes;
+
+            namespace EFT
+            {
+                public class Dotted_Payload : Il2CppSystem.Object, IPlayer
+                {
+                    public Dotted_Payload(IntPtr ptr) : base(ptr) { }
+                    public string ProfileId => string.Empty;
+                }
+
+                public class DottedHost : Il2CppObjectBase
+                {
+                    private static readonly IntPtr NativeMethodInfoPtr_Stub = new IntPtr(1);
+                    public DottedHost(IntPtr ptr) : base(ptr) { }
+
+                    private void HandleSingle(Dotted_Payload payload) { _ = NativeMethodInfoPtr_Stub; }
+                    private void HandleList(Il2CppSystem.Collections.Generic.List<Dotted_Payload> payloads) { _ = NativeMethodInfoPtr_Stub; }
+                    private void HandleArray(Dotted_Payload[] payloads) { _ = NativeMethodInfoPtr_Stub; }
+                    private void HandleEnumerable(System.Collections.Generic.IEnumerable<Dotted_Payload> payloads) { _ = NativeMethodInfoPtr_Stub; }
+                    private void HandleGrouping(System.Linq.IGrouping<int, Dotted_Payload> grouping) { _ = NativeMethodInfoPtr_Stub; }
+                }
+            }
+            """;
+
+        var baseRefs = AnalyzerTestHarness.CreateModCompilation(
+            string.Empty,
+            includeBepInExIl2Cpp: true,
+            extraReferences: [FullInteropRef.Value]).References;
+
+        var stubCompilation = CSharpCompilation.Create(
+            assemblyName: "Assembly-CSharp-Dotted",
+            syntaxTrees: [CSharpSyntaxTree.ParseText(dottedInteropSource, new CSharpParseOptions(LanguageVersion.Preview))],
+            references: baseRefs,
+            options: new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary));
+
+        using var peStream = new MemoryStream();
+        var emitResult = stubCompilation.Emit(peStream);
+        Assert.True(emitResult.Success, string.Join(Environment.NewLine, emitResult.Diagnostics));
+
+        var peBytes = peStream.ToArray();
+        var replaced = ReplaceAsciiTokenInPlace(peBytes, "Dotted_Payload", "Dotted.Payload");
+        Assert.True(replaced > 0, "Expected to patch Dotted_Payload metadata name to Dotted.Payload.");
+        var dottedRef = MetadataReference.CreateFromImage(peBytes);
+
+        const string modSource = """
+            using System;
+            using System.Collections.Generic;
+            using System.Linq;
+            using System.Reflection;
+            using EFT;
+            using HarmonyLib;
+            using Il2CppInterop.Runtime.InteropTypes;
+            using SPTushonka.Reflection.Patching;
+
+            namespace SampleMod;
+
+            // --- VALID COMPATIBLE PATCHES ON UNBOUND PROBE TYPE (must produce 0 SPTIL006) ---
+
+            public sealed class ValidUnboundSingleBaseAndInterfacePatch : ModulePatch
+            {
+                protected override MethodBase? GetTargetMethod() =>
+                    AccessTools.Method(typeof(DottedHost), "HandleSingle");
+
+                [PatchPrefix]
+                private static void Prefix(Il2CppObjectBase __0) { }
+
+                [PatchPostfix]
+                private static void Postfix(Il2CppSystem.Object __0) { }
+
+                [PatchFinalizer]
+                private static Exception? Finalizer(IPlayer __0, Exception __exception) => __exception;
+            }
+
+            public sealed class ValidUnboundListBaseAndCovariantEnumerablePatch : ModulePatch
+            {
+                protected override MethodBase? GetTargetMethod() =>
+                    AccessTools.Method(typeof(DottedHost), "HandleList");
+
+                [PatchPrefix]
+                private static void Prefix(Il2CppObjectBase __0) { }
+
+                [PatchPostfix]
+                private static void Postfix(IEnumerable<Il2CppObjectBase> __0) { }
+            }
+
+            public sealed class ValidUnboundArrayCovariancePatch : ModulePatch
+            {
+                protected override MethodBase? GetTargetMethod() =>
+                    AccessTools.Method(typeof(DottedHost), "HandleArray");
+
+                [PatchPrefix]
+                private static void Prefix(Il2CppObjectBase[] __0) { }
+
+                [PatchPostfix]
+                private static void Postfix(IEnumerable<IPlayer> __0) { }
+            }
+
+            public sealed class ValidUnboundDirectInterfaceAndValueArgGroupingPatch : ModulePatch
+            {
+                protected override MethodBase? GetTargetMethod() =>
+                    AccessTools.Method(typeof(DottedHost), "HandleEnumerable");
+
+                [PatchPrefix]
+                private static void Prefix(IEnumerable<Il2CppObjectBase> __0) { }
+
+                [PatchPostfix]
+                private static void Postfix(IEnumerable<IPlayer> __0) { }
+            }
+
+            public sealed class ValidUnboundGroupingWithIdenticalValueTypeArgPatch : ModulePatch
+            {
+                protected override MethodBase? GetTargetMethod() =>
+                    AccessTools.Method(typeof(DottedHost), "HandleGrouping");
+
+                [PatchPrefix]
+                private static void Prefix(IGrouping<int, Il2CppObjectBase> __0) { }
+            }
+
+            // --- MISMATCHED PATCHES ON UNBOUND PROBE TYPE (must each report SPTIL006) ---
+
+            public sealed class BadUnboundSingleExceptionPatch : ModulePatch
+            {
+                protected override MethodBase? GetTargetMethod() =>
+                    AccessTools.Method(typeof(DottedHost), "HandleSingle");
+
+                [PatchPrefix]
+                private static void Prefix(Exception __0) { }
+            }
+
+            public sealed class BadUnboundSingleSiblingPatch : ModulePatch
+            {
+                protected override MethodBase? GetTargetMethod() =>
+                    AccessTools.Method(typeof(DottedHost), "HandleSingle");
+
+                [PatchPrefix]
+                private static void Prefix(PlayerOwner __0) { }
+            }
+
+            public sealed class BadUnboundInvariantListPatch : ModulePatch
+            {
+                protected override MethodBase? GetTargetMethod() =>
+                    AccessTools.Method(typeof(DottedHost), "HandleList");
+
+                [PatchPrefix]
+                private static void Prefix(IList<Il2CppObjectBase> __0) { }
+            }
+
+            public sealed class BadUnboundArraySiblingPatch : ModulePatch
+            {
+                protected override MethodBase? GetTargetMethod() =>
+                    AccessTools.Method(typeof(DottedHost), "HandleArray");
+
+                [PatchPrefix]
+                private static void Prefix(PlayerOwner[] __0) { }
+            }
+
+            public sealed class BadUnboundGroupingDifferentValueTypeArgPatch : ModulePatch
+            {
+                protected override MethodBase? GetTargetMethod() =>
+                    AccessTools.Method(typeof(DottedHost), "HandleGrouping");
+
+                [PatchPrefix]
+                private static void Prefix(IGrouping<long, Il2CppObjectBase> __0) { }
+            }
+            """;
+
+        var compilation = AnalyzerTestHarness.CreateModCompilation(
+            modSource,
+            includeBepInExIl2Cpp: true,
+            extraReferences: [FullInteropRef.Value, dottedRef]);
+
+        // Prove non-tautologically that mainCompilation cannot bind EFT.Dotted.Payload via GetTypeByMetadataName
+        Assert.Null(compilation.GetTypeByMetadataName("EFT.Dotted.Payload"));
+
+        var diagnostics = await AnalyzerTestHarness.RunAnalyzersAsync(
+            compilation,
+            [new HarmonyPatchSafetyAnalyzer()]);
+
+        Assert.All(diagnostics, static d => Assert.Equal("SPTIL006", d.Id));
+        Assert.Equal(5, diagnostics.Length);
+        Assert.Contains(diagnostics, static d => d.GetMessage(CultureInfo.InvariantCulture).Contains("BadUnboundSingleExceptionPatch", StringComparison.Ordinal));
+        Assert.Contains(diagnostics, static d => d.GetMessage(CultureInfo.InvariantCulture).Contains("BadUnboundSingleSiblingPatch", StringComparison.Ordinal));
+        Assert.Contains(diagnostics, static d => d.GetMessage(CultureInfo.InvariantCulture).Contains("BadUnboundInvariantListPatch", StringComparison.Ordinal));
+        Assert.Contains(diagnostics, static d => d.GetMessage(CultureInfo.InvariantCulture).Contains("BadUnboundArraySiblingPatch", StringComparison.Ordinal));
+        Assert.Contains(diagnostics, static d => d.GetMessage(CultureInfo.InvariantCulture).Contains("BadUnboundGroupingDifferentValueTypeArgPatch", StringComparison.Ordinal));
+    }
+
+    private static int ReplaceAsciiTokenInPlace(byte[] buffer, string search, string replacement)
+    {
+        var needle = Encoding.ASCII.GetBytes(search);
+        var subst = Encoding.ASCII.GetBytes(replacement);
+        Assert.Equal(needle.Length, subst.Length);
+
+        var count = 0;
+        for (var i = 0; i <= buffer.Length - needle.Length; i++)
+        {
+            var match = true;
+            for (var j = 0; j < needle.Length; j++)
+            {
+                if (buffer[i + j] != needle[j])
+                {
+                    match = false;
+                    break;
+                }
+            }
+
+            if (match)
+            {
+                Buffer.BlockCopy(subst, 0, buffer, i, subst.Length);
+                count++;
+                i += needle.Length - 1;
+            }
+        }
+
+        return count;
     }
 }

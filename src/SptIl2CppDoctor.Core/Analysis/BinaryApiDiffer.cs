@@ -41,7 +41,10 @@ public static class BinaryApiDiffer
         "MemberwiseClone",
     };
 
-    public static DoctorReport Analyze(IReadOnlyList<string> assemblyPaths, string spt5Dir)
+    public static DoctorReport Analyze(
+        IReadOnlyList<string> assemblyPaths,
+        string spt5Dir,
+        string? spt4Dir = null)
     {
         ArgumentNullException.ThrowIfNull(assemblyPaths);
         ArgumentException.ThrowIfNullOrWhiteSpace(spt5Dir);
@@ -56,6 +59,31 @@ public static class BinaryApiDiffer
         using var universe = InteropUniverse.Open(spt5Dir, extraDirs, loadNativeMaps: false);
         var diagnostics = new List<DoctorDiagnostic>();
 
+        foreach (var dllPath in assemblyPaths)
+        {
+            using var modAsm = InteropAssemblyIndex.Load(dllPath);
+            AnalyzeSingleAssembly(modAsm, universe, diagnostics);
+        }
+
+        if (!string.IsNullOrWhiteSpace(spt4Dir))
+        {
+            SymbolAnchorMapper.EnrichDiagnostics(diagnostics, universe, spt4Dir);
+        }
+
+        return new DoctorReport(
+            Command: "diff-api",
+            ScannedAssemblies: assemblyPaths,
+            Capabilities: universe.Capabilities,
+            PatchResolution: null,
+            Diagnostics: diagnostics);
+    }
+
+    internal static DoctorReport Analyze(IReadOnlyList<string> assemblyPaths, InteropUniverse universe)
+    {
+        ArgumentNullException.ThrowIfNull(assemblyPaths);
+        ArgumentNullException.ThrowIfNull(universe);
+
+        var diagnostics = new List<DoctorDiagnostic>();
         foreach (var dllPath in assemblyPaths)
         {
             using var modAsm = InteropAssemblyIndex.Load(dllPath);

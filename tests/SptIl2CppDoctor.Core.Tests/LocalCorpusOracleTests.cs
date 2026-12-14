@@ -400,6 +400,144 @@ public sealed class LocalCorpusOracleTests
         Assert.Equal(3, afkAmbiguous.Candidates.Count);
     }
 
+    [Fact]
+    public void LocalSpt50Corpus_InspectGroundTruth_MongoId_InRaid_ForwardsTo_StartCoroutine_AndObfuscatedType()
+    {
+        var spt5Dir = ResolveOptionalSpt5Dir();
+        if (spt5Dir is null)
+        {
+            return;
+        }
+
+        using var universe = InteropUniverse.Open(spt5Dir);
+
+        // 1. EFT.MongoID non-blittable Il2CppSystem.ValueType box wrapper
+        var mongo = InteropInspector.Inspect("EFT.MongoID", universe);
+        Assert.True(mongo.Found);
+        Assert.Equal(InspectTargetKind.Type, mongo.TargetKind);
+        Assert.NotNull(mongo.Type);
+        Assert.Equal(AssemblyOriginTier.Interop, mongo.Type.OriginTier);
+        Assert.True(mongo.Type.IsIl2CppObjectBase);
+        Assert.True(mongo.Type.IsNonBlittableValueTypeBox);
+        Assert.False(mongo.Type.IsBlittableClrValueType);
+        Assert.True(mongo.Type.HasCloneMethod);
+        Assert.Contains("Il2CppSystem.ValueType", mongo.Type.BaseChain);
+
+        // 2. EFT.AbstractGame.get_InRaid (and property EFT.AbstractGame.InRaid) AOT-inlined with 1-hop caller resolution
+        var inRaid = InteropInspector.Inspect("EFT.AbstractGame.get_InRaid", universe);
+        Assert.True(inRaid.Found);
+        var inRaidMethod = Assert.Single(inRaid.Methods);
+        Assert.Equal(PatchabilityVerdict.InlinedByCallers, inRaidMethod.Verdict);
+        Assert.NotNull(inRaidMethod.InlinedInto);
+        Assert.True(inRaidMethod.InlinedInto.Count > 0);
+        Assert.NotEmpty(inRaidMethod.OneHopCallers);
+        Assert.Contains(inRaidMethod.OneHopCallers, static c => c.Status is CallerResolutionStatus.Resolved or CallerResolutionStatus.AmbiguousOverload);
+
+        var inRaidProp = InteropInspector.Inspect("EFT.AbstractGame.InRaid", universe);
+        Assert.True(inRaidProp.Found);
+        Assert.Contains(inRaidProp.Methods, static m => m.Name == "get_InRaid");
+
+        // 3. ForwardsTo ground truth: EFT.Vehicle.BTRSide.RemovePassenger has 2 overloads (EFT.Player -> inlined ForwardsTo
+        //    UnityEngine.Transform.set_parent(Transform); ObservedPlayerView -> Patchable), and EFT.GameWorld.GrenadeDestroyEvent -> EFT.GameWorld.UnregisterGrenade(Throwable)
+        var removePassengerAll = InteropInspector.Inspect("EFT.Vehicle.BTRSide.RemovePassenger", universe).Methods;
+        Assert.Equal(2, removePassengerAll.Count);
+        Assert.Contains(removePassengerAll, static m => m.Verdict == PatchabilityVerdict.Patchable);
+
+        var removePassengerPlayer = Assert.Single(InteropInspector.Inspect("EFT.Vehicle.BTRSide.RemovePassenger(Player)", universe).Methods);
+        Assert.Equal(PatchabilityVerdict.InlinedByCallers, removePassengerPlayer.Verdict);
+        var btrForward = Assert.Single(removePassengerPlayer.OneHopCallers, static c => c.Relation == CallerRelationKind.ForwardsTo);
+        Assert.True(btrForward.IsGlobalEngineOrBcl);
+        Assert.Equal(CallerResolutionStatus.Resolved, btrForward.Status);
+
+        var grenadeDestroy = Assert.Single(InteropInspector.Inspect("EFT.GameWorld.GrenadeDestroyEvent", universe).Methods);
+        Assert.Equal(PatchabilityVerdict.InlinedByCallers, grenadeDestroy.Verdict);
+        var grenadeForward = Assert.Single(grenadeDestroy.OneHopCallers, static c => c.Relation == CallerRelationKind.ForwardsTo);
+        Assert.False(grenadeForward.IsGlobalEngineOrBcl);
+        Assert.Equal(CallerResolutionStatus.Resolved, grenadeForward.Status);
+        Assert.Equal("UnregisterGrenade", Assert.Single(grenadeForward.Candidates).MethodName);
+
+        // 4. UnityEngine.MonoBehaviour.StartCoroutine surfaces both native and [OverloadResolutionPriority(-1)] overloads
+        var startCoroutines = InteropInspector.Inspect("UnityEngine.MonoBehaviour.StartCoroutine", universe).Methods;
+        Assert.Contains(startCoroutines, static m => m.HasNegativeOverloadPriority && m.Verdict == PatchabilityVerdict.UnpatchableSyntheticOverload);
+        Assert.Contains(startCoroutines, static m => !m.HasNegativeOverloadPriority && m.BackingKind == Il2CppBackingKind.NativeMethod);
+
+        // 5. Real type-level [ObfuscatedName] in Assembly-CSharp.dll
+        var acs = universe.TryGetAssembly("Assembly-CSharp");
+        Assert.NotNull(acs);
+        string? sampleObfTypeName = null;
+        foreach (var typeName in acs.AllTypeFullNames)
+        {
+            var t = acs.FindType(typeName);
+            if (t?.ObfuscatedName is { Length: > 0 })
+            {
+                sampleObfTypeName = t.FullName;
+                break;
+            }
+        }
+
+        Assert.False(string.IsNullOrWhiteSpace(sampleObfTypeName), "Expected at least one type carrying [ObfuscatedName] in SPT 5.0 Assembly-CSharp.dll.");
+        var obfInspect = InteropInspector.Inspect(sampleObfTypeName!, universe);
+        Assert.True(obfInspect.Found);
+        Assert.NotNull(obfInspect.Type);
+        Assert.False(string.IsNullOrWhiteSpace(obfInspect.Type.ObfuscatedName));
+
+        // 6. Sweep 200 real [InlinedInto] methods across Assembly-CSharp.dll to verify 1-hop PassSptInlineMarks.Describe resolution
+        var checkedInlinedMethods = 0;
+        var resolvedHops = 0;
+        var unresolvedHops = new List<string>();
+
+        foreach (var typeName in acs.AllTypeFullNames)
+        {
+            if (checkedInlinedMethods >= 200)
+            {
+                break;
+            }
+
+            var t = acs.FindType(typeName);
+            if (t is null)
+            {
+                continue;
+            }
+
+            foreach (var m in t.AllMethods)
+            {
+                if (m.InlinedInto is not { Callers.Count: > 0 })
+                {
+                    continue;
+                }
+
+                var inspected = InteropInspector.Inspect($"[Assembly-CSharp]{t.FullName}.{m.Name}", universe);
+                Assert.True(inspected.Found);
+                foreach (var hop in inspected.Methods.SelectMany(static x => x.OneHopCallers))
+                {
+                    if (hop.Status == CallerResolutionStatus.Unresolved)
+                    {
+                        unresolvedHops.Add($"{t.FullName}.{m.Name} -> {hop.RawDescription} ({hop.Notes})");
+                    }
+                    else
+                    {
+                        resolvedHops++;
+                    }
+                }
+
+                checkedInlinedMethods++;
+                if (checkedInlinedMethods >= 200)
+                {
+                    break;
+                }
+            }
+        }
+
+        _output.WriteLine($"Live 1-hop caller sweep: checked={checkedInlinedMethods} methods, resolvedHops={resolvedHops}, unresolvedHops={unresolvedHops.Count}");
+        foreach (var miss in unresolvedHops.Take(10))
+        {
+            _output.WriteLine($"  Unresolved hop: {miss}");
+        }
+
+        Assert.Equal(200, checkedInlinedMethods);
+        Assert.Empty(unresolvedHops);
+    }
+
     private static string? ResolveOptionalSpt4Dir()
     {
         if (string.Equals(Environment.GetEnvironmentVariable("SPT_DOCTOR_SKIP_LOCAL_CORPUS"), "1", StringComparison.Ordinal))

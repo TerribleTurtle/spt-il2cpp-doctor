@@ -1,0 +1,644 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://raw.githubusercontent.com/TerribleTurtle/spt-il2cpp-doctor/main/schemas/inspect.v1.schema.json",
+  "title": "spt-il2cpp-doctor Interop Inspect Report (v1)",
+  "description": "Read-only offline SPT 5.0 InteropUniverse type, method, native RVA, SharedBodyGuard, .pdata, and 1-hop [InlinedInto] caller report emitted by spt-il2cpp-doctor inspect (--format json).",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schemaVersion",
+    "toolVersion",
+    "command",
+    "query",
+    "found",
+    "targetKind",
+    "capabilities",
+    "summary",
+    "type",
+    "methods",
+    "notes"
+  ],
+  "properties": {
+    "schemaVersion": {
+      "type": "integer",
+      "const": 1,
+      "description": "Integer report contract version."
+    },
+    "toolVersion": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Semantic version of spt-il2cpp-doctor that produced this report."
+    },
+    "command": {
+      "type": "string",
+      "const": "inspect"
+    },
+    "query": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Input type or member query."
+    },
+    "found": {
+      "type": "boolean",
+      "description": "True when the requested type or member resolved in loaded SPT 5.0 assemblies."
+    },
+    "targetKind": {
+      "type": "string",
+      "enum": [
+        "NotFound",
+        "Type",
+        "Member"
+      ]
+    },
+    "capabilities": {
+      "$ref": "#/$defs/scanCapabilities"
+    },
+    "summary": {
+      "$ref": "#/$defs/inspectSummary"
+    },
+    "type": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/inspectedType"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "methods": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/inspectedMethod"
+      }
+    },
+    "notes": {
+      "type": "string"
+    }
+  },
+  "$defs": {
+    "scanCapabilities": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "interopAssembliesLoaded",
+        "referenceStubsOnly",
+        "methodAddressDbLoaded",
+        "pdataLoaded"
+      ],
+      "properties": {
+        "interopAssembliesLoaded": {
+          "type": "boolean"
+        },
+        "referenceStubsOnly": {
+          "type": "boolean"
+        },
+        "methodAddressDbLoaded": {
+          "type": "boolean"
+        },
+        "pdataLoaded": {
+          "type": "boolean"
+        }
+      }
+    },
+    "inspectSummary": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "totalMethods",
+        "patchableCount",
+        "inlinedCount",
+        "sharedNativeBodyCount",
+        "genericSharedBodyCount",
+        "unpatchableCount",
+        "oneHopCallerCount",
+        "ambiguousCallerCount"
+      ],
+      "properties": {
+        "totalMethods": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "patchableCount": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "inlinedCount": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "sharedNativeBodyCount": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "genericSharedBodyCount": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "unpatchableCount": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "oneHopCallerCount": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "ambiguousCallerCount": {
+          "type": "integer",
+          "minimum": 0
+        }
+      }
+    },
+    "inspectedType": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "assemblyName",
+        "assemblyPath",
+        "originTier",
+        "isReferenceAssembly",
+        "fullName",
+        "metadataToken",
+        "typeKind",
+        "isAbstract",
+        "isSealed",
+        "genericArity",
+        "obfuscatedName",
+        "baseChain",
+        "interfaces",
+        "isIl2CppObjectBase",
+        "isNonBlittableValueTypeBox",
+        "isBlittableClrValueType",
+        "hasCloneMethod",
+        "fieldCount",
+        "propertyCount",
+        "methodCount"
+      ],
+      "properties": {
+        "assemblyName": {
+          "type": "string",
+          "minLength": 1
+        },
+        "assemblyPath": {
+          "type": "string",
+          "minLength": 1
+        },
+        "originTier": {
+          "type": "string",
+          "enum": [
+            "ExtraOrPlugin",
+            "BepInExCore",
+            "Interop"
+          ]
+        },
+        "isReferenceAssembly": {
+          "type": "boolean"
+        },
+        "fullName": {
+          "type": "string",
+          "minLength": 1
+        },
+        "metadataToken": {
+          "type": "string",
+          "minLength": 1
+        },
+        "typeKind": {
+          "type": "string",
+          "enum": [
+            "Class",
+            "StaticClass",
+            "Interface",
+            "Struct",
+            "Enum",
+            "Delegate"
+          ]
+        },
+        "isAbstract": {
+          "type": "boolean"
+        },
+        "isSealed": {
+          "type": "boolean"
+        },
+        "genericArity": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "obfuscatedName": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "baseChain": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "interfaces": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "isIl2CppObjectBase": {
+          "type": "boolean"
+        },
+        "isNonBlittableValueTypeBox": {
+          "type": "boolean"
+        },
+        "isBlittableClrValueType": {
+          "type": "boolean"
+        },
+        "hasCloneMethod": {
+          "type": "boolean"
+        },
+        "fieldCount": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "propertyCount": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "methodCount": {
+          "type": "integer",
+          "minimum": 0
+        }
+      }
+    },
+    "inspectedMethod": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "name",
+        "signature",
+        "metadataToken",
+        "obfuscatedName",
+        "isStatic",
+        "isVirtual",
+        "isAbstract",
+        "isConstructor",
+        "genericArity",
+        "backingKind",
+        "hasNegativeOverloadPriority",
+        "callerCount",
+        "inlinedInto",
+        "nativeBody",
+        "isInlined",
+        "isSharedNativeBody",
+        "isGenericSharedBody",
+        "verdict",
+        "patchNotes",
+        "oneHopCallers"
+      ],
+      "properties": {
+        "name": {
+          "type": "string",
+          "minLength": 1
+        },
+        "signature": {
+          "type": "string",
+          "minLength": 1
+        },
+        "metadataToken": {
+          "type": "string",
+          "minLength": 1
+        },
+        "obfuscatedName": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "isStatic": {
+          "type": "boolean"
+        },
+        "isVirtual": {
+          "type": "boolean"
+        },
+        "isAbstract": {
+          "type": "boolean"
+        },
+        "isConstructor": {
+          "type": "boolean"
+        },
+        "genericArity": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "backingKind": {
+          "$ref": "#/$defs/il2CppBackingKind"
+        },
+        "hasNegativeOverloadPriority": {
+          "type": "boolean"
+        },
+        "callerCount": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 0
+        },
+        "inlinedInto": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/inspectedInlinedInto"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "nativeBody": {
+          "$ref": "#/$defs/inspectedNativeBody"
+        },
+        "isInlined": {
+          "type": "boolean"
+        },
+        "isSharedNativeBody": {
+          "type": "boolean"
+        },
+        "isGenericSharedBody": {
+          "type": "boolean"
+        },
+        "verdict": {
+          "$ref": "#/$defs/patchabilityVerdict"
+        },
+        "patchNotes": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "oneHopCallers": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/inspectedCallerResolution"
+          }
+        }
+      }
+    },
+    "inspectedInlinedInto": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "count",
+        "directCalls",
+        "callers",
+        "forwardsTo"
+      ],
+      "properties": {
+        "count": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "directCalls": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "callers": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "forwardsTo": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      }
+    },
+    "inspectedNativeBody": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "rva",
+        "sharedRvaCount",
+        "sharers",
+        "sharedBodyGuard",
+        "hasPdataUnwindEntry",
+        "isPdataInlinedLeaf"
+      ],
+      "properties": {
+        "rva": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "sharedRvaCount": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "sharers": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "sharedBodyGuard": {
+          "$ref": "#/$defs/sharedBodyGuardStatus"
+        },
+        "hasPdataUnwindEntry": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "isPdataInlinedLeaf": {
+          "type": "boolean"
+        }
+      }
+    },
+    "inspectedCallerResolution": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "rawDescription",
+        "relation",
+        "status",
+        "ambiguousOverload",
+        "isGlobalEngineOrBcl",
+        "nativeRva",
+        "candidates",
+        "notes"
+      ],
+      "properties": {
+        "rawDescription": {
+          "type": "string",
+          "minLength": 1
+        },
+        "relation": {
+          "type": "string",
+          "enum": [
+            "InlinedCaller",
+            "ForwardsTo"
+          ]
+        },
+        "status": {
+          "type": "string",
+          "enum": [
+            "Resolved",
+            "AmbiguousOverload",
+            "NativeSubroutine",
+            "Unresolved"
+          ]
+        },
+        "ambiguousOverload": {
+          "type": "boolean"
+        },
+        "isGlobalEngineOrBcl": {
+          "type": "boolean"
+        },
+        "nativeRva": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "candidates": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/inspectedCallerCandidate"
+          }
+        },
+        "notes": {
+          "type": "string"
+        }
+      }
+    },
+    "inspectedCallerCandidate": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "assemblyName",
+        "declaringType",
+        "methodName",
+        "signature",
+        "metadataToken",
+        "backingKind",
+        "nativeRva",
+        "sharedRvaCount",
+        "sharedBodyGuard",
+        "callerCount",
+        "isInlined",
+        "inlinedCallerCount",
+        "directCalls",
+        "isPdataInlinedLeaf",
+        "isSharedNativeBody",
+        "isGenericSharedBody",
+        "verdict"
+      ],
+      "properties": {
+        "assemblyName": {
+          "type": "string",
+          "minLength": 1
+        },
+        "declaringType": {
+          "type": "string",
+          "minLength": 1
+        },
+        "methodName": {
+          "type": "string",
+          "minLength": 1
+        },
+        "signature": {
+          "type": "string",
+          "minLength": 1
+        },
+        "metadataToken": {
+          "type": "string",
+          "minLength": 1
+        },
+        "backingKind": {
+          "$ref": "#/$defs/il2CppBackingKind"
+        },
+        "nativeRva": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "sharedRvaCount": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "sharedBodyGuard": {
+          "$ref": "#/$defs/sharedBodyGuardStatus"
+        },
+        "callerCount": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 0
+        },
+        "isInlined": {
+          "type": "boolean"
+        },
+        "inlinedCallerCount": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "directCalls": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 0
+        },
+        "isPdataInlinedLeaf": {
+          "type": "boolean"
+        },
+        "isSharedNativeBody": {
+          "type": "boolean"
+        },
+        "isGenericSharedBody": {
+          "type": "boolean"
+        },
+        "verdict": {
+          "$ref": "#/$defs/patchabilityVerdict"
+        }
+      }
+    },
+    "il2CppBackingKind": {
+      "type": "string",
+      "enum": [
+        "Unknown",
+        "NativeMethod",
+        "NativeInterfaceMethod",
+        "FieldAccessor",
+        "ManagedOrUnstripped"
+      ]
+    },
+    "sharedBodyGuardStatus": {
+      "type": "string",
+      "enum": [
+        "NotApplicable",
+        "NotShared",
+        "Win64SlotGuarded",
+        "PartiallyCheckable",
+        "Unguarded"
+      ]
+    },
+    "patchabilityVerdict": {
+      "type": "string",
+      "enum": [
+        "Patchable",
+        "InlinedByCallers",
+        "SharedNativeBody",
+        "GenericSharedBody",
+        "UnpatchableFieldAccessor",
+        "UnpatchableSyntheticOverload",
+        "UnpatchableAbstractOrNoBody",
+        "ManagedWrapperOrUnstripped",
+        "ReferenceStubUnknown"
+      ]
+    }
+  }
+}

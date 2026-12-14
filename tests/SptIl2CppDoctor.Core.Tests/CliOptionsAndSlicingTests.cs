@@ -72,6 +72,9 @@ public sealed class CliOptionsAndSlicingTests
             ["scan", "./Mod.csproj", "--certainty", "BogusTier"],
             ["scan", "./Mod.csproj", "--rule", "NOT_A_REAL_RULE"],
             ["scan", "./Mod.csproj", "--spt4-dir", "C:\\spt4"],
+            ["check-patches", "./Mod.dll", "--spt4-dir", "C:\\spt4"],
+            ["check-project", "./Mod.csproj", "--spt4-dir", "C:\\spt4"],
+            ["explain", "--spt4-dir", "C:\\spt4"],
             ["map-symbols", "EFT.LocalGame.smethod_8", "--spt4-dir", "C:\\a", "--spt5-dir", "C:\\b", "--certainty", "ConfirmedTrap"],
             ["map-symbols", "EFT.LocalGame.smethod_8", "--spt4-dir", "C:\\a", "--spt5-dir", "C:\\b", "--rule", "SPTIL008"],
             ["map-symbols", "EFT.LocalGame.smethod_8", "--spt4-dir", "C:\\a", "--spt5-dir", "C:\\b", "--limit", "5"],
@@ -95,6 +98,231 @@ public sealed class CliOptionsAndSlicingTests
             Assert.True(code == 2, $"Expected exit 2 for [{string.Join(' ', badArgs)}], got {code}.");
             Assert.Empty(stdout.ToString());
             Assert.NotEmpty(stderr.ToString());
+        }
+
+        // 5. --spt4-dir accepted on scan, check-patches, and diff-api; documented on their --help and omitted on check-project --help
+        foreach (var cmd in new[] { "scan", "check-patches", "diff-api" })
+        {
+            var parsed = CliOptionsParser.Parse([cmd, "./Mod.dll", "--spt5-dir", "C:\\spt5", "--spt4-dir", "C:\\spt4"], static _ => null);
+            var analyze = Assert.IsType<AnalyzeCliCommand>(parsed);
+            Assert.Equal("C:\\spt4", analyze.Spt4Dir);
+            Assert.True(analyze.IsExplicitSpt4Dir);
+
+            using var outHelp = new StringWriter();
+            using var errHelp = new StringWriter();
+            Assert.Equal(0, CliRunner.Run([cmd, "--help"], outHelp, errHelp, getEnvironmentVariable: static _ => null));
+            Assert.Contains("--spt4-dir", outHelp.ToString(), StringComparison.Ordinal);
+        }
+
+        using (var outProjHelp = new StringWriter())
+        using (var errProjHelp = new StringWriter())
+        {
+            Assert.Equal(0, CliRunner.Run(["check-project", "--help"], outProjHelp, errProjHelp, getEnvironmentVariable: static _ => null));
+            Assert.DoesNotContain("--spt4-dir", outProjHelp.ToString(), StringComparison.Ordinal);
+        }
+    }
+
+    [Fact]
+    public void InlineSpt4Dir_EnvFallbackGatedOnSpt5_LazyOpenOnCleanMods_AndOverlapGuarded()
+    {
+        var tempRoot = Path.Combine(Path.GetTempPath(), $"spt_wave13_cli_{Guid.NewGuid():N}");
+        try
+        {
+            var spt4Dir = Path.Combine(tempRoot, "spt4");
+            var spt5Dir = Path.Combine(tempRoot, "spt5");
+            var spt5Interop = Path.Combine(spt5Dir, "BepInEx", "interop");
+            var modDir = Path.Combine(tempRoot, "mod");
+            Directory.CreateDirectory(spt4Dir);
+            Directory.CreateDirectory(spt5Interop);
+            Directory.CreateDirectory(modDir);
+
+            SyntheticAssemblyCompiler.WriteAssembly(spt4Dir, "Assembly-CSharp", "namespace EFT { public class LocalGame { public void Start() { } } }");
+            SyntheticAssemblyCompiler.WriteAssembly(spt5Interop, "Assembly-CSharp", "namespace EFT { public class LocalGame { public void Start() { } } }");
+            var cleanModDll = SyntheticAssemblyCompiler.WriteAssembly(
+                modDir,
+                "Clean50Mod",
+                "namespace Clean50Mod { public sealed class Ok { public int Run() => 1; } }");
+
+            var spt4OnlyEnv = new Dictionary<string, string?>(StringComparer.OrdinalIgnoreCase)
+            {
+                ["SPT4_DIR"] = spt4Dir,
+            };
+            var bothEnv = new Dictionary<string, string?>(StringComparer.OrdinalIgnoreCase)
+            {
+                ["SPT4_DIR"] = spt4Dir,
+                ["SPT5_DIR"] = spt5Dir,
+            };
+            var brokenSpt4Env = new Dictionary<string, string?>(StringComparer.OrdinalIgnoreCase)
+            {
+                ["SPT4_DIR"] = Path.Combine(tempRoot, "missing_spt4_env"),
+                ["SPT5_DIR"] = spt5Dir,
+            };
+
+            // 1. $env:SPT4_DIR is NOT picked up when --spt5-dir / $env:SPT5_DIR is inactive
+            var noSpt5 = Assert.IsType<AnalyzeCliCommand>(
+                CliOptionsParser.Parse(["scan", cleanModDll], key => spt4OnlyEnv.GetValueOrDefault(key)));
+            Assert.Null(noSpt5.Spt5Dir);
+            Assert.Null(noSpt5.Spt4Dir);
+
+            // 1b. Explicit --spt4-dir without --spt5-dir or $env:SPT5_DIR fails loudly (exit 2), while explicit --spt4-dir with $env:SPT5_DIR succeeds
+            var spt5OnlyEnv = new Dictionary<string, string?>(StringComparer.OrdinalIgnoreCase)
+            {
+                ["SPT5_DIR"] = spt5Dir,
+            };
+            foreach (var cmd in new[] { "scan", "check-patches" })
+            {
+                using var stdout = new StringWriter();
+                using var stderr = new StringWriter();
+                var exit = CliRunner.Run(
+                    [cmd, cleanModDll, "--spt4-dir", spt4Dir],
+                    stdout,
+                    stderr,
+                    getEnvironmentVariable: static _ => null);
+                Assert.Equal(2, exit);
+                Assert.Empty(stdout.ToString());
+                Assert.Contains("--spt5-dir", stderr.ToString(), StringComparison.Ordinal);
+
+                var parsedWithEnvSpt5 = Assert.IsType<AnalyzeCliCommand>(
+                    CliOptionsParser.Parse([cmd, cleanModDll, "--spt4-dir", spt4Dir], key => spt5OnlyEnv.GetValueOrDefault(key)));
+                Assert.Equal(spt5Dir, parsedWithEnvSpt5.Spt5Dir);
+                Assert.Equal(spt4Dir, parsedWithEnvSpt5.Spt4Dir);
+                Assert.True(parsedWithEnvSpt5.IsExplicitSpt4Dir);
+            }
+
+            // 2. $env:SPT4_DIR IS picked up on scan/check-patches/diff-api when --spt5-dir is active, and ignored on check-project
+            foreach (var cmd in new[] { "scan", "check-patches", "diff-api" })
+            {
+                var withEnv = Assert.IsType<AnalyzeCliCommand>(
+                    CliOptionsParser.Parse([cmd, cleanModDll], key => bothEnv.GetValueOrDefault(key)));
+                Assert.Equal(spt5Dir, withEnv.Spt5Dir);
+                Assert.Equal(spt4Dir, withEnv.Spt4Dir);
+                Assert.False(withEnv.IsExplicitSpt4Dir);
+            }
+
+            var projWithEnv = Assert.IsType<AnalyzeCliCommand>(
+                CliOptionsParser.Parse(["check-project", cleanModDll], key => bothEnv.GetValueOrDefault(key)));
+            Assert.Equal(spt5Dir, projWithEnv.Spt5Dir);
+            Assert.Null(projWithEnv.Spt4Dir);
+
+            // 3. Explicit --spt4-dir to nonexistent directory fails loudly (exit 2)
+            foreach (var cmd in new[] { "scan", "check-patches", "diff-api" })
+            {
+                using var stdout = new StringWriter();
+                using var stderr = new StringWriter();
+                var exit = CliRunner.Run(
+                    [cmd, cleanModDll, "--spt5-dir", spt5Dir, "--spt4-dir", Path.Combine(tempRoot, "missing_explicit_spt4")],
+                    stdout,
+                    stderr,
+                    getEnvironmentVariable: static _ => null);
+                Assert.Equal(2, exit);
+                Assert.Contains("--spt4-dir", stderr.ToString(), StringComparison.Ordinal);
+            }
+
+            // 4. Implicit broken $env:SPT4_DIR does NOT break scan/check-patches/diff-api (neither clean mods nor mods with numbered misses!)
+            foreach (var cmd in new[] { "scan", "check-patches", "diff-api" })
+            {
+                using var stdout = new StringWriter();
+                using var stderr = new StringWriter();
+                var exit = CliRunner.Run(
+                    [cmd, cleanModDll, "--format", "json"],
+                    stdout,
+                    stderr,
+                    key => brokenSpt4Env.GetValueOrDefault(key));
+                Assert.Equal(0, exit);
+                Assert.Empty(stderr.ToString());
+            }
+
+            var oldAcsBytes = SyntheticAssemblyCompiler.CompileToBytes(
+                "Assembly-CSharp",
+                "namespace EFT { public class LocalGame { public void Start() { } public void method_7(int x) { } } }");
+            var harmonyBytes = SyntheticAssemblyCompiler.CompileToBytes(
+                "0Harmony",
+                """
+                using System;
+                namespace HarmonyLib
+                {
+                    [AttributeUsage(AttributeTargets.Class)]
+                    public sealed class HarmonyPatch : Attribute { public HarmonyPatch(Type t, string m) { } }
+                    [AttributeUsage(AttributeTargets.Method)]
+                    public sealed class HarmonyPrefix : Attribute { }
+                }
+                """);
+            var numberedMissModDll = SyntheticAssemblyCompiler.WriteAssembly(
+                modDir,
+                "NumberedMissMod",
+                """
+                using EFT;
+                using HarmonyLib;
+                namespace NumberedMissMod;
+
+                [HarmonyPatch(typeof(LocalGame), "method_7")]
+                public static class PatchMethod7
+                {
+                    [HarmonyPrefix]
+                    public static void Prefix(LocalGame g) => g.method_7(1);
+                }
+                """,
+                [oldAcsBytes, harmonyBytes]);
+
+            foreach (var cmd in new[] { "scan", "check-patches", "diff-api" })
+            {
+                using var stdout = new StringWriter();
+                using var stderr = new StringWriter();
+                var exit = CliRunner.Run(
+                    [cmd, numberedMissModDll, "--format", "json"],
+                    stdout,
+                    stderr,
+                    key => brokenSpt4Env.GetValueOrDefault(key));
+                Assert.Equal(1, exit);
+                Assert.Empty(stderr.ToString());
+                using var doc = JsonDocument.Parse(stdout.ToString());
+                var diags = doc.RootElement.GetProperty("diagnostics").EnumerateArray().ToArray();
+                Assert.Contains(diags, d => d.GetProperty("targetMember").GetString() == "method_7");
+                Assert.All(diags, d =>
+                {
+                    var fix = d.GetProperty("recommendedFix").GetString() ?? string.Empty;
+                    Assert.DoesNotContain("Likely SPT 5.0 match", fix, StringComparison.Ordinal);
+                });
+            }
+
+            // 5. EnsureOutputDoesNotOverlapInput blocks -o and --sarif inside explicit --spt4-dir on scan/check-patches/diff-api
+            foreach (var cmd in new[] { "scan", "check-patches", "diff-api" })
+            {
+                var badOut = Path.Combine(spt4Dir, $"{cmd}-report.md");
+                using (var stdout = new StringWriter())
+                using (var stderr = new StringWriter())
+                {
+                    var exit = CliRunner.Run(
+                        [cmd, cleanModDll, "--spt5-dir", spt5Dir, "--spt4-dir", spt4Dir, "-o", badOut],
+                        stdout,
+                        stderr,
+                        getEnvironmentVariable: static _ => null);
+                    Assert.Equal(2, exit);
+                    Assert.Contains("--spt4-dir", stderr.ToString(), StringComparison.Ordinal);
+                    Assert.False(File.Exists(badOut));
+                }
+
+                var badSarif = Path.Combine(spt4Dir, $"{cmd}-out.sarif");
+                using (var stdout = new StringWriter())
+                using (var stderr = new StringWriter())
+                {
+                    var exit = CliRunner.Run(
+                        [cmd, cleanModDll, "--spt5-dir", spt5Dir, "--spt4-dir", spt4Dir, "--sarif", badSarif],
+                        stdout,
+                        stderr,
+                        getEnvironmentVariable: static _ => null);
+                    Assert.Equal(2, exit);
+                    Assert.Contains("--spt4-dir", stderr.ToString(), StringComparison.Ordinal);
+                    Assert.False(File.Exists(badSarif));
+                }
+            }
+        }
+        finally
+        {
+            if (Directory.Exists(tempRoot))
+            {
+                Directory.Delete(tempRoot, recursive: true);
+            }
         }
     }
 
@@ -780,7 +1008,7 @@ public sealed class CliOptionsAndSlicingTests
     }
 
     [Fact]
-    public void ExplainCommand_ListsAll32Rules_ExplainsSingleRuleCaseInsensitively_AndRejectsUnknownRuleId()
+    public void ExplainCommand_ListsAll34Rules_ExplainsSingleRuleCaseInsensitively_AndRejectsUnknownRuleId()
     {
         // 1. explain (all rules) in JSON and Text
         using (var outAllJson = new StringWriter())
@@ -793,9 +1021,9 @@ public sealed class CliOptionsAndSlicingTests
             using var doc = JsonDocument.Parse(outAllJson.ToString());
             Assert.Equal(SchemaConstants.CurrentSchemaVersion, doc.RootElement.GetProperty("schemaVersion").GetInt32());
             Assert.Equal("explain", doc.RootElement.GetProperty("command").GetString());
-            Assert.Equal(32, doc.RootElement.GetProperty("totalRules").GetInt32());
+            Assert.Equal(34, doc.RootElement.GetProperty("totalRules").GetInt32());
             var rules = doc.RootElement.GetProperty("rules").EnumerateArray().ToArray();
-            Assert.Equal(32, rules.Length);
+            Assert.Equal(34, rules.Length);
             Assert.All(rules, static r =>
             {
                 Assert.False(string.IsNullOrWhiteSpace(r.GetProperty("id").GetString()));
@@ -811,6 +1039,8 @@ public sealed class CliOptionsAndSlicingTests
             Assert.Equal(0, exit);
             Assert.Contains("SPTIL001", outAllText.ToString(), StringComparison.Ordinal);
             Assert.Contains("SPTIL017", outAllText.ToString(), StringComparison.Ordinal);
+            Assert.Contains("SPTIL018", outAllText.ToString(), StringComparison.Ordinal);
+            Assert.Contains("SPTIL019", outAllText.ToString(), StringComparison.Ordinal);
             Assert.Contains("TARGET_FRAMEWORK_MISMATCH", outAllText.ToString(), StringComparison.Ordinal);
         }
 
@@ -944,6 +1174,175 @@ public sealed class CliOptionsAndSlicingTests
                     getEnvironmentVariable: static _ => null);
                 Assert.Equal(2, exit);
                 Assert.False(File.Exists(sneakyInsideRepo));
+            }
+        }
+        finally
+        {
+            if (Directory.Exists(tempRoot))
+            {
+                Directory.Delete(tempRoot, recursive: true);
+            }
+        }
+    }
+
+    [Fact]
+    public void InspectCommand_CliParsing_EnvFallback_TextAndJsonOutput_UnsupportedFlags_AndOutputOverlapGuards()
+    {
+        // 1. inspect --help and help inspect
+        using (var outHelpFlag = new StringWriter())
+        using (var errHelpFlag = new StringWriter())
+        using (var outHelpCmd = new StringWriter())
+        using (var errHelpCmd = new StringWriter())
+        {
+            Assert.Equal(0, CliRunner.Run(["inspect", "--help"], outHelpFlag, errHelpFlag, getEnvironmentVariable: static _ => null));
+            Assert.Empty(errHelpFlag.ToString());
+            Assert.Contains("inspect", outHelpFlag.ToString(), StringComparison.Ordinal);
+            Assert.Contains("Exit codes:", outHelpFlag.ToString(), StringComparison.Ordinal);
+
+            Assert.Equal(0, CliRunner.Run(["help", "inspect"], outHelpCmd, errHelpCmd, getEnvironmentVariable: static _ => null));
+            Assert.Empty(errHelpCmd.ToString());
+            Assert.Equal(outHelpFlag.ToString(), outHelpCmd.ToString());
+        }
+
+        // 2. Unsupported flags & missing required args exit 2
+        string[][] invalidInvocations =
+        [
+            ["inspect"],
+            ["inspect", "EFT.Player"],
+            ["inspect", "EFT.Player", "ExtraArg", "--spt5-dir", "C:\\spt5"],
+            ["inspect", "EFT.Player", "--spt5-dir", "C:\\spt5", "--spt4-dir", "C:\\spt4"],
+            ["inspect", "EFT.Player", "--spt5-dir", "C:\\spt5", "--certainty", "ConfirmedTrap"],
+            ["inspect", "EFT.Player", "--spt5-dir", "C:\\spt5", "--rule", "SPTIL008"],
+            ["inspect", "EFT.Player", "--spt5-dir", "C:\\spt5", "--limit", "5"],
+            ["inspect", "EFT.Player", "--spt5-dir", "C:\\spt5", "--sarif", "out.sarif"],
+            ["inspect", "EFT.Player", "--spt5-dir", "C:\\spt5", "--full"],
+            ["inspect", "EFT.Player", "--spt5-dir", "C:\\spt5", "--fail-on", "error"],
+            ["inspect", "EFT.Player", "--spt5-dir", "C:\\spt5", "--format", "markdown"],
+            ["inspect", "EFT.Player", "--spt5-dir", "C:\\spt5", "--format", "sarif"],
+            ["inspect", "EFT.Player", "--spt5-dir", "C:\\spt5", "-o", "out.md"],
+            ["inspect", "EFT.Player", "--spt5-dir", "C:\\spt5", "-o", "out.sarif"],
+        ];
+
+        foreach (var badArgs in invalidInvocations)
+        {
+            using var stdout = new StringWriter();
+            using var stderr = new StringWriter();
+            var code = CliRunner.Run(badArgs, stdout, stderr, getEnvironmentVariable: static _ => null);
+            Assert.True(code == 2, $"Expected exit 2 for [{string.Join(' ', badArgs)}], got {code}.");
+            Assert.Empty(stdout.ToString());
+            Assert.NotEmpty(stderr.ToString());
+        }
+
+        // 3. Format inference from -o .json / .txt, $env:SPT5_DIR fallback (ignoring stale $env:SPT4_DIR), and -o overlap guards
+        var tempRoot = Path.Combine(Path.GetTempPath(), $"spt_wave14_cli_{Guid.NewGuid():N}");
+        try
+        {
+            var spt5Dir = Path.Combine(tempRoot, "spt5");
+            var spt5Interop = Path.Combine(spt5Dir, "BepInEx", "interop");
+            var spt4ProtectedDir = Path.Combine(tempRoot, "spt4_env");
+            var reportsDir = Path.Combine(tempRoot, "reports");
+            Directory.CreateDirectory(spt5Interop);
+            Directory.CreateDirectory(spt4ProtectedDir);
+            Directory.CreateDirectory(reportsDir);
+
+            SyntheticAssemblyCompiler.WriteAssembly(
+                spt5Interop,
+                "Assembly-CSharp",
+                """
+                using System;
+                namespace Il2CppInterop.Common.Attributes
+                {
+                    [AttributeUsage(AttributeTargets.Method)]
+                    public sealed class InlinedIntoAttribute : Attribute
+                    {
+                        public InlinedIntoAttribute(string[] callers, int count, int directCalls, string? forwardsTo) { }
+                    }
+                }
+                namespace Il2CppInterop.Runtime.InteropTypes
+                {
+                    public class Il2CppObjectBase { public Il2CppObjectBase(IntPtr p) { } }
+                }
+                namespace EFT
+                {
+                    using Il2CppInterop.Common.Attributes;
+                    using Il2CppInterop.Runtime.InteropTypes;
+                    public class AbstractGame : Il2CppObjectBase
+                    {
+                        private static readonly IntPtr NativeMethodInfoPtr_InRaid = new IntPtr(1);
+                        private static readonly IntPtr NativeMethodInfoPtr_Stop = new IntPtr(2);
+                        public AbstractGame(IntPtr p) : base(p) { }
+                        public void Stop(Il2CppSystem.Func<float, float> fn) { _ = NativeMethodInfoPtr_Stop; }
+                        [InlinedInto(new[] { "EFT.AbstractGame.Stop(Func`2<System.Single, System.Single>)" }, 1, 0, null)]
+                        public bool get_InRaid() { _ = NativeMethodInfoPtr_InRaid; return true; }
+                    }
+                }
+                namespace Il2CppSystem
+                {
+                    public class Func<T, TResult> : Il2CppInterop.Runtime.InteropTypes.Il2CppObjectBase
+                    {
+                        public Func(IntPtr p) : base(p) { }
+                    }
+                }
+                """);
+
+            Func<string, string?> envWithBrokenSpt4 = key =>
+                string.Equals(key, "SPT5_DIR", StringComparison.OrdinalIgnoreCase) ? spt5Dir :
+                string.Equals(key, "SPT4_DIR", StringComparison.OrdinalIgnoreCase) ? Path.Combine(tempRoot, "nonexistent_spt4") :
+                null;
+
+            // Succeeds via $env:SPT5_DIR even when $env:SPT4_DIR points to a nonexistent path
+            using (var stdout = new StringWriter())
+            using (var stderr = new StringWriter())
+            {
+                var exit = CliRunner.Run(["inspect", "EFT.AbstractGame.get_InRaid", "--format", "json"], stdout, stderr, envWithBrokenSpt4);
+                Assert.Equal(0, exit);
+                Assert.Empty(stderr.ToString());
+                using var doc = JsonDocument.Parse(stdout.ToString());
+                Assert.Equal("inspect", doc.RootElement.GetProperty("command").GetString());
+                Assert.True(doc.RootElement.GetProperty("found").GetBoolean());
+            }
+
+            // Guarded -o works cleanly even when <TypeOrMember> contains '<', '>', '`', and '()' characters!
+            var jsonOut = Path.Combine(reportsDir, "inspect-stop.json");
+            using (var stdout = new StringWriter())
+            using (var stderr = new StringWriter())
+            {
+                var exit = CliRunner.Run(
+                    ["inspect", "EFT.AbstractGame.Stop(Func`2<System.Single, System.Single>)", "--spt5-dir", spt5Dir, "-o", jsonOut],
+                    stdout,
+                    stderr,
+                    getEnvironmentVariable: static _ => null);
+                Assert.Equal(0, exit);
+                Assert.Empty(stderr.ToString());
+                Assert.Contains("Wrote JSON inspect report", stdout.ToString(), StringComparison.Ordinal);
+                Assert.True(File.Exists(jsonOut));
+                using var doc = JsonDocument.Parse(File.ReadAllText(jsonOut));
+                Assert.Equal("Stop", doc.RootElement.GetProperty("methods")[0].GetProperty("name").GetString());
+            }
+
+            // Guarded -o rejects writing into --spt5-dir, $env:SPT5_DIR, $env:SPT4_DIR, or protected .cs / .dll paths
+            Func<string, string?> envProtected = key =>
+                string.Equals(key, "SPT5_DIR", StringComparison.OrdinalIgnoreCase) ? spt5Dir :
+                string.Equals(key, "SPT4_DIR", StringComparison.OrdinalIgnoreCase) ? spt4ProtectedDir :
+                null;
+
+            string[][] blockedOutputs =
+            [
+                ["inspect", "EFT.AbstractGame", "-o", Path.Combine(spt5Dir, "inside-spt5.json")],
+                ["inspect", "EFT.AbstractGame", "-o", Path.Combine(spt4ProtectedDir, "inside-spt4.json")],
+                ["inspect", "EFT.AbstractGame", "-o", Path.Combine(reportsDir, "Bad.cs")],
+                ["inspect", "EFT.AbstractGame", "-o", Path.Combine(reportsDir, "Bad.dll")],
+                ["inspect", "EFT.AbstractGame", "--spt5-dir", Path.Combine(tempRoot, "missing_spt5")],
+            ];
+
+            foreach (var bad in blockedOutputs)
+            {
+                using var stdout = new StringWriter();
+                using var stderr = new StringWriter();
+                var exit = CliRunner.Run(bad, stdout, stderr, envProtected);
+                Assert.Equal(2, exit);
+                Assert.Empty(stdout.ToString());
+                Assert.NotEmpty(stderr.ToString());
             }
         }
         finally

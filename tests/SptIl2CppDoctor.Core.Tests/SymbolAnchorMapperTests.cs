@@ -466,4 +466,252 @@ public sealed class SymbolAnchorMapperTests
             }
         }
     }
+
+    [Fact]
+    public void PerTypeSpineMemoization_BuildsSpineOncePerType_AndMatchesSingleQueryOutput()
+    {
+        var tempRoot = Path.Combine(Path.GetTempPath(), $"spt_sym_memo_{Guid.NewGuid():N}");
+        try
+        {
+            var spt4Dir = Path.Combine(tempRoot, "spt4");
+            var spt5Dir = Path.Combine(tempRoot, "spt5");
+            Directory.CreateDirectory(spt4Dir);
+            Directory.CreateDirectory(spt5Dir);
+
+            const string src4 = """
+                namespace EFT
+                {
+                    public class MemoHost
+                    {
+                        public void Start() { }
+                        public int method_0(string key) => 0;
+                        public static bool smethod_1(int a, float b) => true;
+                        public virtual void vmethod_2(string tag) { }
+                        public void Middle() { }
+                        public int method_3(int id) => id;
+                        public void Stop() { }
+                    }
+                }
+                """;
+
+            const string src5 = """
+                namespace EFT
+                {
+                    public class MemoHost
+                    {
+                        public void Start() { }
+                        public int LookupKey(string key) => 0;
+                        public static bool CheckBounds(int a, float b) => true;
+                        public virtual void OnTagged(string tag) { }
+                        public void Middle() { }
+                        public int ResolveId(int id) => id;
+                        public void Stop() { }
+                    }
+                }
+                """;
+
+            SyntheticAssemblyCompiler.WriteAssembly(spt4Dir, "Assembly-CSharp", src4);
+            SyntheticAssemblyCompiler.WriteAssembly(spt5Dir, "Assembly-CSharp", src5);
+
+            using var universe4 = SptIl2CppDoctor.Core.Metadata.InteropUniverse.OpenSpt4(spt4Dir);
+            using var universe5 = SptIl2CppDoctor.Core.Metadata.InteropUniverse.Open(spt5Dir, loadNativeMaps: false);
+            var cache = new SymbolAnchorMapper.AnchorMemoCache();
+
+            var wholeReport = SymbolAnchorMapper.Map("EFT.MemoHost", universe4, universe5, cache);
+            Assert.Equal(4, wholeReport.Entries.Count);
+            Assert.Equal(1, cache.SpineBuildCount);
+
+            foreach (var entry in wholeReport.Entries)
+            {
+                var singleReport = SymbolAnchorMapper.Map($"EFT.MemoHost.{entry.SourceMethod}", spt4Dir, spt5Dir);
+                var single = Assert.Single(singleReport.Entries);
+                Assert.Equal(single.Confidence, entry.Confidence);
+                Assert.Equal(single.BestMatch?.TargetMethod, entry.BestMatch?.TargetMethod);
+                Assert.Equal(single.LeftNeighborAnchor, entry.LeftNeighborAnchor);
+                Assert.Equal(single.RightNeighborAnchor, entry.RightNeighborAnchor);
+                Assert.Equal(single.SharedAnchorCount, entry.SharedAnchorCount);
+            }
+        }
+        finally
+        {
+            if (Directory.Exists(tempRoot))
+            {
+                Directory.Delete(tempRoot, recursive: true);
+            }
+        }
+    }
+
+    [Fact]
+    public void EnrichDiagnostics_EnrichesNumberedMissesAcrossBands_LeavesNonNumberedUnchanged_AndOpensSpt4Lazily()
+    {
+        var tempRoot = Path.Combine(Path.GetTempPath(), $"spt_sym_enrich_{Guid.NewGuid():N}");
+        try
+        {
+            var spt4Managed = Path.Combine(tempRoot, "spt4", "EscapeFromTarkov_Data", "Managed");
+            var spt5Interop = Path.Combine(tempRoot, "spt5", "BepInEx", "interop");
+            Directory.CreateDirectory(spt4Managed);
+            Directory.CreateDirectory(spt5Interop);
+
+            const string src4 = """
+                namespace EFT
+                {
+                    public class EnrichHost
+                    {
+                        public void AnchorStart() { }
+                        public static int smethod_8(bool flag, string name) => 0;
+                        public void AnchorMid1() { }
+                        public virtual void vmethod_0(int slot) { }
+                        public void AnchorMid2() { }
+                        public int method_1(bool legacyMode, int a, int b) => a + b;
+                        public void AnchorMid3() { }
+                        public void method_2(int x) { }
+                        public void AnchorMid4() { }
+                        public void method_9(string removed) { }
+                        public void AnchorEnd() { }
+                    }
+                }
+                """;
+
+            const string src5 = """
+                using System;
+                namespace Il2CppInterop.Common.Attributes
+                {
+                    [AttributeUsage(AttributeTargets.Method)]
+                    public sealed class InlinedIntoAttribute : Attribute
+                    {
+                        public InlinedIntoAttribute(string[] callers, int count, int directCalls, string? forwardsTo) { }
+                    }
+                }
+                namespace EFT
+                {
+                    using Il2CppInterop.Common.Attributes;
+                    public enum ENewMode { A, B }
+                    public class EnrichHost
+                    {
+                        private static readonly IntPtr NativeMethodInfoPtr_Stub = new IntPtr(1);
+                        public void AnchorStart() { _ = NativeMethodInfoPtr_Stub; }
+                        public static int ComputeBossWaves(bool flag, string name) { _ = NativeMethodInfoPtr_Stub; return 0; }
+                        public void AnchorMid1() { _ = NativeMethodInfoPtr_Stub; }
+                        [InlinedInto(new[] { "EFT.EnrichHost.AnchorMid1()" }, 1, 0, null)]
+                        public virtual void InlinedSlotHook(int slot) { _ = NativeMethodInfoPtr_Stub; }
+                        public void AnchorMid2() { _ = NativeMethodInfoPtr_Stub; }
+                        public int DriftedCandidateA(ENewMode mode, int a, int b) { _ = NativeMethodInfoPtr_Stub; return a + b; }
+                        public int DriftedCandidateB(ENewMode mode, int a, int b, string extra) { _ = NativeMethodInfoPtr_Stub; return a; }
+                        public void AnchorMid3() { _ = NativeMethodInfoPtr_Stub; }
+                        public void TiedCandidateOne(int x) { _ = NativeMethodInfoPtr_Stub; }
+                        public void TiedCandidateTwo(int x) { _ = NativeMethodInfoPtr_Stub; }
+                        public void AnchorMid4() { _ = NativeMethodInfoPtr_Stub; }
+                        public void AnchorEnd() { _ = NativeMethodInfoPtr_Stub; }
+                    }
+                }
+                """;
+
+            SyntheticAssemblyCompiler.WriteAssembly(spt4Managed, "Assembly-CSharp", src4);
+            SyntheticAssemblyCompiler.WriteAssembly(spt5Interop, "Assembly-CSharp", src5);
+
+            var spt4Root = Path.Combine(tempRoot, "spt4");
+            var spt5Root = Path.Combine(tempRoot, "spt5");
+            using var universe5 = SptIl2CppDoctor.Core.Metadata.InteropUniverse.Open(spt5Root, loadNativeMaps: false);
+
+            // 1. Lazy OpenSpt4: zero numbered misses must NEVER touch spt4Dir (even a nonexistent path!)
+            var nonNumberedOnly = new List<DoctorDiagnostic>
+            {
+                new(
+                    RuleId: RuleIds.MissingMember,
+                    Severity: DiagnosticSeverity.Error,
+                    Certainty: DiagnosticCertainty.ApiDiffHandoff,
+                    Message: "Method 'EFT.EnrichHost.NamedGone' (0 parameter(s)) no longer exists in SPT 5.0.",
+                    RecommendedFix: "Original non-numbered fix.",
+                    AssemblyName: "Mod",
+                    AssemblyPath: "Mod.dll",
+                    SourceType: null,
+                    SourceMember: null,
+                    TargetAssembly: "Assembly-CSharp",
+                    TargetType: "EFT.EnrichHost",
+                    TargetMember: "NamedGone"),
+                new(
+                    RuleId: RuleIds.MissingMember,
+                    Severity: DiagnosticSeverity.Error,
+                    Certainty: DiagnosticCertainty.ApiDiffHandoff,
+                    Message: "Field or property 'EFT.EnrichHost.method_1' no longer exists in SPT 5.0.",
+                    RecommendedFix: "Original field fix.",
+                    AssemblyName: "Mod",
+                    AssemblyPath: "Mod.dll",
+                    SourceType: null,
+                    SourceMember: null,
+                    TargetAssembly: "Assembly-CSharp",
+                    TargetType: "EFT.EnrichHost",
+                    TargetMember: "method_1"),
+            };
+
+            SymbolAnchorMapper.EnrichDiagnostics(nonNumberedOnly, universe5, Path.Combine(tempRoot, "missing_spt4_never_opened"));
+            Assert.Equal("Original non-numbered fix.", nonNumberedOnly[0].RecommendedFix);
+            Assert.Equal("Original field fix.", nonNumberedOnly[1].RecommendedFix);
+
+            // 2. Mixed numbered + non-numbered diagnostics across High, High+[InlinedInto], Medium, Ambiguous, Unmatched, CG_*, and Named
+            var mixed = new List<DoctorDiagnostic>
+            {
+                new(RuleIds.MissingTarget, DiagnosticSeverity.Error, DiagnosticCertainty.ConfirmedTrap,
+                    "Missing smethod_8", "Base target fix.", "Mod", "Mod.dll", "Mod.P1", "GetTargetMethod",
+                    "Assembly-CSharp", "EFT.EnrichHost", "smethod_8"),
+                new(RuleIds.MissingTarget, DiagnosticSeverity.Error, DiagnosticCertainty.ConfirmedTrap,
+                    "Missing vmethod_0", "Base inlined fix.", "Mod", "Mod.dll", "Mod.P2", "GetTargetMethod",
+                    "Assembly-CSharp", "EFT.EnrichHost", "vmethod_0"),
+                new(RuleIds.MissingMember, DiagnosticSeverity.Error, DiagnosticCertainty.ApiDiffHandoff,
+                    "Method 'EFT.EnrichHost.method_1' (3 parameter(s)) no longer exists in SPT 5.0.", "Base medium fix.", "Mod", "Mod.dll", null, null,
+                    "Assembly-CSharp", "EFT.EnrichHost", "method_1"),
+                new(RuleIds.MissingMember, DiagnosticSeverity.Error, DiagnosticCertainty.ApiDiffHandoff,
+                    "Method 'EFT.EnrichHost.method_2' (1 parameter(s)) no longer exists in SPT 5.0.", "Base ambiguous fix.", "Mod", "Mod.dll", null, null,
+                    "Assembly-CSharp", "EFT.EnrichHost", "method_2"),
+                new(RuleIds.MissingMember, DiagnosticSeverity.Error, DiagnosticCertainty.ApiDiffHandoff,
+                    "Method 'EFT.EnrichHost.method_9' (1 parameter(s)) no longer exists in SPT 5.0.", "Base unmatched fix.", "Mod", "Mod.dll", null, null,
+                    "Assembly-CSharp", "EFT.EnrichHost", "method_9"),
+                new(RuleIds.MissingTarget, DiagnosticSeverity.Error, DiagnosticCertainty.ConfirmedTrap,
+                    "Missing CG_closure", "Base closure fix.", "Mod", "Mod.dll", "Mod.P3", "GetTargetMethod",
+                    "Assembly-CSharp", "EFT.EnrichHost", "CG_ClosureMethod"),
+                new(RuleIds.MissingMember, DiagnosticSeverity.Error, DiagnosticCertainty.ApiDiffHandoff,
+                    "Method 'EFT.EnrichHost.NamedRemoved' (0 parameter(s)) no longer exists in SPT 5.0.", "Base named fix.", "Mod", "Mod.dll", null, null,
+                    "Assembly-CSharp", "EFT.EnrichHost", "NamedRemoved"),
+            };
+
+            SymbolAnchorMapper.EnrichDiagnostics(mixed, universe5, spt4Root);
+
+            // High match
+            Assert.Contains("Base target fix.", mixed[0].RecommendedFix, StringComparison.Ordinal);
+            Assert.Contains("High", mixed[0].RecommendedFix, StringComparison.Ordinal);
+            Assert.Contains("ComputeBossWaves", mixed[0].RecommendedFix, StringComparison.Ordinal);
+
+            // High match carrying [InlinedInto]
+            Assert.Contains("InlinedSlotHook", mixed[1].RecommendedFix, StringComparison.Ordinal);
+            Assert.Contains("[InlinedInto]", mixed[1].RecommendedFix, StringComparison.Ordinal);
+
+            // Medium match
+            Assert.Contains("Base medium fix.", mixed[2].RecommendedFix, StringComparison.Ordinal);
+            Assert.Contains("Medium", mixed[2].RecommendedFix, StringComparison.Ordinal);
+            Assert.Contains("DriftedCandidateA", mixed[2].RecommendedFix, StringComparison.Ordinal);
+
+            // Ambiguous match (lists both tied candidates, never claims High)
+            Assert.Contains("Base ambiguous fix.", mixed[3].RecommendedFix, StringComparison.Ordinal);
+            Assert.Contains("Ambiguous", mixed[3].RecommendedFix, StringComparison.Ordinal);
+            Assert.Contains("TiedCandidateOne", mixed[3].RecommendedFix, StringComparison.Ordinal);
+            Assert.Contains("TiedCandidateTwo", mixed[3].RecommendedFix, StringComparison.Ordinal);
+
+            // Unmatched, CG_*, and non-numbered remain completely untouched
+            Assert.Equal("Base unmatched fix.", mixed[4].RecommendedFix);
+            Assert.Equal("Base closure fix.", mixed[5].RecommendedFix);
+            Assert.Equal("Base named fix.", mixed[6].RecommendedFix);
+
+            // Idempotency: re-running EnrichDiagnostics must not duplicate suffixes
+            var snapshotHigh = mixed[0].RecommendedFix;
+            SymbolAnchorMapper.EnrichDiagnostics(mixed, universe5, spt4Root);
+            Assert.Equal(snapshotHigh, mixed[0].RecommendedFix);
+        }
+        finally
+        {
+            if (Directory.Exists(tempRoot))
+            {
+                Directory.Delete(tempRoot, recursive: true);
+            }
+        }
+    }
 }

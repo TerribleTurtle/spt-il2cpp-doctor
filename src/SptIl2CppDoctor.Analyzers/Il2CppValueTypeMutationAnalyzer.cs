@@ -41,10 +41,11 @@ public sealed class Il2CppValueTypeMutationAnalyzer : DiagnosticAnalyzer
 
         var state = new FlowState();
         var reportedSymbols = new HashSet<ISymbol>(SymbolEqualityComparer.Default);
+        var branchStates = new BranchStateTracker();
 
         foreach (var block in context.OperationBlocks)
         {
-            WalkOperation(block, context, state, reportedSymbols);
+            WalkOperation(block, context, state, reportedSymbols, branchStates);
         }
     }
 
@@ -52,7 +53,8 @@ public sealed class Il2CppValueTypeMutationAnalyzer : DiagnosticAnalyzer
         IOperation? operation,
         OperationBlockAnalysisContext context,
         FlowState state,
-        HashSet<ISymbol> reportedSymbols)
+        HashSet<ISymbol> reportedSymbols,
+        BranchStateTracker branchStates)
     {
         if (operation is null)
         {
@@ -64,31 +66,31 @@ public sealed class Il2CppValueTypeMutationAnalyzer : DiagnosticAnalyzer
         switch (operation)
         {
             case IAnonymousFunctionOperation anonymousFn:
-                WalkOperation(anonymousFn.Body, context, state.Clone(), reportedSymbols);
+                WalkOperation(anonymousFn.Body, context, state.Clone(), reportedSymbols, new BranchStateTracker());
                 return;
 
             case ILocalFunctionOperation localFn:
-                WalkOperation(localFn.Body, context, state.Clone(), reportedSymbols);
+                WalkOperation(localFn.Body, context, state.Clone(), reportedSymbols, new BranchStateTracker());
                 return;
 
             case IVariableDeclaratorOperation declarator:
-                HandleVariableDeclarator(declarator, context, state, reportedSymbols);
+                HandleVariableDeclarator(declarator, context, state, reportedSymbols, branchStates);
                 return;
 
             case ISimpleAssignmentOperation simpleAssign:
-                HandleAssignment(simpleAssign, simpleAssign.Target, simpleAssign.Value, isCompound: false, simpleAssign.Syntax.GetLocation(), context, state, reportedSymbols);
+                HandleAssignment(simpleAssign, simpleAssign.Target, simpleAssign.Value, isCompound: false, simpleAssign.Syntax.GetLocation(), context, state, reportedSymbols, branchStates);
                 return;
 
             case ICompoundAssignmentOperation compoundAssign:
-                HandleAssignment(assignmentOp: null, compoundAssign.Target, compoundAssign.Value, isCompound: true, compoundAssign.Syntax.GetLocation(), context, state, reportedSymbols);
+                HandleAssignment(assignmentOp: null, compoundAssign.Target, compoundAssign.Value, isCompound: true, compoundAssign.Syntax.GetLocation(), context, state, reportedSymbols, branchStates);
                 return;
 
             case ICoalesceAssignmentOperation coalesceAssign:
-                HandleCoalesceAssignment(coalesceAssign, context, state, reportedSymbols);
+                HandleCoalesceAssignment(coalesceAssign, context, state, reportedSymbols, branchStates);
                 return;
 
             case IIncrementOrDecrementOperation incOrDec:
-                WalkOperation(incOrDec.Target, context, state, reportedSymbols);
+                WalkOperation(incOrDec.Target, context, state, reportedSymbols, branchStates);
                 if (TryGetMutatedWrapperRoot(incOrDec.Target, out var incRoot, out var incMember))
                 {
                     CheckAndReportMutation(context, state, reportedSymbols, incRoot, incMember, incOrDec.Syntax.GetLocation());
@@ -96,37 +98,56 @@ public sealed class Il2CppValueTypeMutationAnalyzer : DiagnosticAnalyzer
                 return;
 
             case IInvocationOperation invocation:
-                HandleInvocation(invocation, context, state, reportedSymbols);
+                HandleInvocation(invocation, context, state, reportedSymbols, branchStates);
                 return;
 
             case IConditionalOperation conditional:
-                HandleConditional(conditional, context, state, reportedSymbols);
+                HandleConditional(conditional, context, state, reportedSymbols, branchStates);
                 return;
 
             case ISwitchOperation switchOp:
-                HandleSwitch(switchOp, context, state, reportedSymbols);
+                HandleSwitch(switchOp, context, state, reportedSymbols, branchStates);
+                return;
+
+            case ISwitchExpressionOperation switchExpr:
+                HandleSwitchExpression(switchExpr, context, state, reportedSymbols, branchStates);
                 return;
 
             case IWhileLoopOperation whileLoop:
-                HandleWhileLoop(whileLoop, context, state, reportedSymbols);
+                HandleWhileLoop(whileLoop, context, state, reportedSymbols, branchStates);
                 return;
 
             case IForLoopOperation forLoop:
-                HandleForLoop(forLoop, context, state, reportedSymbols);
+                HandleForLoop(forLoop, context, state, reportedSymbols, branchStates);
                 return;
 
             case IForEachLoopOperation forEachLoop:
-                HandleForEachLoop(forEachLoop, context, state, reportedSymbols);
+                HandleForEachLoop(forEachLoop, context, state, reportedSymbols, branchStates);
                 return;
 
             case ITryOperation tryOp:
-                HandleTry(tryOp, context, state, reportedSymbols);
+                HandleTry(tryOp, context, state, reportedSymbols, branchStates);
+                return;
+
+            case IBranchOperation branchOp:
+                if (branchOp.Target is { } branchTarget)
+                {
+                    branchStates.Record(branchTarget, state);
+                }
+                return;
+
+            case ILabeledOperation labeledOp:
+                if (branchStates.TryTake(labeledOp.Label, out var jumpedState))
+                {
+                    state.MergeFrom(jumpedState);
+                }
+                WalkOperation(labeledOp.Operation, context, state, reportedSymbols, branchStates);
                 return;
         }
 
         foreach (var child in operation.ChildOperations)
         {
-            WalkOperation(child, context, state, reportedSymbols);
+            WalkOperation(child, context, state, reportedSymbols, branchStates);
         }
     }
 
@@ -134,16 +155,17 @@ public sealed class Il2CppValueTypeMutationAnalyzer : DiagnosticAnalyzer
         IVariableDeclaratorOperation declarator,
         OperationBlockAnalysisContext context,
         FlowState state,
-        HashSet<ISymbol> reportedSymbols)
+        HashSet<ISymbol> reportedSymbols,
+        BranchStateTracker branchStates)
     {
         var initializerValue = declarator.Initializer?.Value;
         if (initializerValue is not null)
         {
-            WalkOperation(initializerValue, context, state, reportedSymbols);
+            WalkOperation(initializerValue, context, state, reportedSymbols, branchStates);
         }
 
         var local = declarator.Symbol;
-        if (!Il2CppSymbols.IsNonBlittableIl2CppStructWrapper(local.Type))
+        if (local.IsRef || !Il2CppSymbols.IsNonBlittableIl2CppStructWrapper(local.Type))
         {
             return;
         }
@@ -183,25 +205,38 @@ public sealed class Il2CppValueTypeMutationAnalyzer : DiagnosticAnalyzer
         Location location,
         OperationBlockAnalysisContext context,
         FlowState state,
-        HashSet<ISymbol> reportedSymbols)
+        HashSet<ISymbol> reportedSymbols,
+        BranchStateTracker branchStates)
     {
         if (!isCompound &&
             assignmentOp is not null &&
             state.TryConsumePendingWriteBack(assignmentOp, out var writtenBackLocal, out var postWriteBackAlias))
         {
-            WalkOperation(value, context, state, reportedSymbols);
-            WalkOperation(target, context, state, reportedSymbols);
+            WalkOperation(value, context, state, reportedSymbols, branchStates);
+            WalkOperation(target, context, state, reportedSymbols, branchStates);
             state.SetAliased(writtenBackLocal, postWriteBackAlias);
             return;
         }
 
-        WalkOperation(value, context, state, reportedSymbols);
+        WalkOperation(value, context, state, reportedSymbols, branchStates);
+
+        if (!isCompound && assignmentOp is { IsRef: true })
+        {
+            if (TryGetTrackedVariableSlot(target, out var refSlot, out _, out _))
+            {
+                state.DetachPeersReferencing(refSlot);
+                state.DetachPendingWriteBacksFor(refSlot);
+                state.ClearSlot(refSlot);
+            }
+
+            return;
+        }
 
         if (!isCompound && TryGetTrackedVariableSlot(target, out var slotSymbol, out var slotName, out var slotType))
         {
             if (target is IFieldReferenceOperation { Instance: not null } fieldTarget)
             {
-                WalkOperation(fieldTarget.Instance, context, state, reportedSymbols);
+                WalkOperation(fieldTarget.Instance, context, state, reportedSymbols, branchStates);
             }
 
             state.DetachPeersReferencing(slotSymbol);
@@ -212,7 +247,7 @@ public sealed class Il2CppValueTypeMutationAnalyzer : DiagnosticAnalyzer
                 var resolvedSourceOp = ResolveEffectiveSourceOperation(value, state);
                 var aliasInfo = new AliasInfo(slotName, sourceLabel, slotType, peerSymbol, externalShared, resolvedSourceOp);
                 if (assignmentOp is not null &&
-                    slotSymbol is ILocalSymbol assignedLocal &&
+                    slotSymbol is ILocalSymbol { IsRef: false } assignedLocal &&
                     TryRegisterStraightLineCopyMutateWriteBack(assignmentOp, assignedLocal, value, aliasInfo, state))
                 {
                     state.SetFresh(slotSymbol);
@@ -229,7 +264,7 @@ public sealed class Il2CppValueTypeMutationAnalyzer : DiagnosticAnalyzer
             return;
         }
 
-        WalkOperation(target, context, state, reportedSymbols);
+        WalkOperation(target, context, state, reportedSymbols, branchStates);
 
         if (TryGetMutatedWrapperRoot(target, out var mutatedRoot, out var memberName))
         {
@@ -241,15 +276,16 @@ public sealed class Il2CppValueTypeMutationAnalyzer : DiagnosticAnalyzer
         ICoalesceAssignmentOperation coalesceAssign,
         OperationBlockAnalysisContext context,
         FlowState state,
-        HashSet<ISymbol> reportedSymbols)
+        HashSet<ISymbol> reportedSymbols,
+        BranchStateTracker branchStates)
     {
-        WalkOperation(coalesceAssign.Value, context, state, reportedSymbols);
+        WalkOperation(coalesceAssign.Value, context, state, reportedSymbols, branchStates);
 
         if (TryGetTrackedVariableSlot(coalesceAssign.Target, out var slotSymbol, out _, out _))
         {
             if (coalesceAssign.Target is IFieldReferenceOperation { Instance: not null } fieldTarget)
             {
-                WalkOperation(fieldTarget.Instance, context, state, reportedSymbols);
+                WalkOperation(fieldTarget.Instance, context, state, reportedSymbols, branchStates);
             }
 
             if (UnwrapWrapperConversions(coalesceAssign.Value) is IObjectCreationOperation)
@@ -260,7 +296,7 @@ public sealed class Il2CppValueTypeMutationAnalyzer : DiagnosticAnalyzer
             return;
         }
 
-        WalkOperation(coalesceAssign.Target, context, state, reportedSymbols);
+        WalkOperation(coalesceAssign.Target, context, state, reportedSymbols, branchStates);
         if (TryGetMutatedWrapperRoot(coalesceAssign.Target, out var mutatedRoot, out var memberName))
         {
             CheckAndReportMutation(context, state, reportedSymbols, mutatedRoot, memberName, coalesceAssign.Syntax.GetLocation());
@@ -271,9 +307,10 @@ public sealed class Il2CppValueTypeMutationAnalyzer : DiagnosticAnalyzer
         IInvocationOperation invocation,
         OperationBlockAnalysisContext context,
         FlowState state,
-        HashSet<ISymbol> reportedSymbols)
+        HashSet<ISymbol> reportedSymbols,
+        BranchStateTracker branchStates)
     {
-        WalkOperation(invocation.Instance, context, state, reportedSymbols);
+        WalkOperation(invocation.Instance, context, state, reportedSymbols, branchStates);
 
         foreach (var argument in invocation.Arguments)
         {
@@ -286,7 +323,7 @@ public sealed class Il2CppValueTypeMutationAnalyzer : DiagnosticAnalyzer
                 continue;
             }
 
-            WalkOperation(argument.Value, context, state, reportedSymbols);
+            WalkOperation(argument.Value, context, state, reportedSymbols, branchStates);
 
             if (refKind is RefKind.Ref or RefKind.Out &&
                 TryGetMutatedWrapperRoot(argument.Value, out var refMutatedRoot, out var refMemberName))
@@ -308,17 +345,18 @@ public sealed class Il2CppValueTypeMutationAnalyzer : DiagnosticAnalyzer
         IConditionalOperation conditional,
         OperationBlockAnalysisContext context,
         FlowState state,
-        HashSet<ISymbol> reportedSymbols)
+        HashSet<ISymbol> reportedSymbols,
+        BranchStateTracker branchStates)
     {
-        WalkOperation(conditional.Condition, context, state, reportedSymbols);
+        WalkOperation(conditional.Condition, context, state, reportedSymbols, branchStates);
 
         var trueState = state.Clone();
         var falseState = state.Clone();
 
-        WalkOperation(conditional.WhenTrue, context, trueState, reportedSymbols);
+        WalkOperation(conditional.WhenTrue, context, trueState, reportedSymbols, branchStates);
         if (conditional.WhenFalse is not null)
         {
-            WalkOperation(conditional.WhenFalse, context, falseState, reportedSymbols);
+            WalkOperation(conditional.WhenFalse, context, falseState, reportedSymbols, branchStates);
         }
 
         var trueExits = EndsWithDefiniteJump(conditional.WhenTrue);
@@ -348,9 +386,10 @@ public sealed class Il2CppValueTypeMutationAnalyzer : DiagnosticAnalyzer
         ISwitchOperation switchOp,
         OperationBlockAnalysisContext context,
         FlowState state,
-        HashSet<ISymbol> reportedSymbols)
+        HashSet<ISymbol> reportedSymbols,
+        BranchStateTracker branchStates)
     {
-        WalkOperation(switchOp.Value, context, state, reportedSymbols);
+        WalkOperation(switchOp.Value, context, state, reportedSymbols, branchStates);
 
         var entryState = state.Clone();
         FlowState? merged = null;
@@ -369,10 +408,10 @@ public sealed class Il2CppValueTypeMutationAnalyzer : DiagnosticAnalyzer
             var caseState = entryState.Clone();
             foreach (var bodyOp in switchCase.Body)
             {
-                WalkOperation(bodyOp, context, caseState, reportedSymbols);
+                WalkOperation(bodyOp, context, caseState, reportedSymbols, branchStates);
             }
 
-            if (!CaseEndsWithReturnOrThrow(switchCase.Body))
+            if (!CaseExitsWithoutReachingSwitchEnd(switchCase.Body, switchOp.ExitLabel))
             {
                 if (merged is null)
                 {
@@ -382,6 +421,18 @@ public sealed class Il2CppValueTypeMutationAnalyzer : DiagnosticAnalyzer
                 {
                     merged.MergeFrom(caseState);
                 }
+            }
+        }
+
+        if (branchStates.TryTake(switchOp.ExitLabel, out var switchBreakState))
+        {
+            if (merged is null)
+            {
+                merged = switchBreakState;
+            }
+            else
+            {
+                merged.MergeFrom(switchBreakState);
             }
         }
 
@@ -403,95 +454,327 @@ public sealed class Il2CppValueTypeMutationAnalyzer : DiagnosticAnalyzer
         }
     }
 
+    private static void HandleSwitchExpression(
+        ISwitchExpressionOperation switchExpr,
+        OperationBlockAnalysisContext context,
+        FlowState state,
+        HashSet<ISymbol> reportedSymbols,
+        BranchStateTracker branchStates)
+    {
+        WalkOperation(switchExpr.Value, context, state, reportedSymbols, branchStates);
+
+        var entryState = state.Clone();
+        FlowState? merged = null;
+
+        foreach (var arm in switchExpr.Arms)
+        {
+            var armState = entryState.Clone();
+            WalkOperation(arm.Pattern, context, armState, reportedSymbols, branchStates);
+            if (arm.Guard is not null)
+            {
+                WalkOperation(arm.Guard, context, armState, reportedSymbols, branchStates);
+            }
+
+            WalkOperation(arm.Value, context, armState, reportedSymbols, branchStates);
+
+            if (!IsDefiniteThrowExpression(arm.Value))
+            {
+                if (merged is null)
+                {
+                    merged = armState;
+                }
+                else
+                {
+                    merged.MergeFrom(armState);
+                }
+            }
+        }
+
+        if (merged is not null)
+        {
+            state.ReplaceWith(merged);
+        }
+    }
+
     private static void HandleWhileLoop(
         IWhileLoopOperation whileLoop,
         OperationBlockAnalysisContext context,
         FlowState state,
-        HashSet<ISymbol> reportedSymbols)
+        HashSet<ISymbol> reportedSymbols,
+        BranchStateTracker branchStates)
     {
         var entryState = state.Clone();
+        var bodyFallsThrough = !EndsWithDefiniteJump(whileLoop.Body);
 
         if (whileLoop.ConditionIsTop)
         {
-            WalkOperation(whileLoop.Condition, context, state, reportedSymbols);
+            WalkOperation(whileLoop.Condition, context, state, reportedSymbols, branchStates);
         }
 
-        WalkOperation(whileLoop.Body, context, state, reportedSymbols);
+        WalkOperation(whileLoop.Body, context, state, reportedSymbols, branchStates);
+        branchStates.TryTake(whileLoop.ExitLabel, out var pass1Exit);
+        branchStates.TryTake(whileLoop.ContinueLabel, out var pass1Continue);
 
-        if (!whileLoop.ConditionIsTop)
+        var pass1ReachesBackEdge = bodyFallsThrough || pass1Continue is not null;
+        if (pass1ReachesBackEdge)
         {
-            WalkOperation(whileLoop.Condition, context, state, reportedSymbols);
+            if (pass1Continue is not null)
+            {
+                if (bodyFallsThrough)
+                {
+                    state.MergeFrom(pass1Continue);
+                }
+                else
+                {
+                    state.ReplaceWith(pass1Continue);
+                }
+            }
+
+            if (!whileLoop.ConditionIsTop)
+            {
+                WalkOperation(whileLoop.Condition, context, state, reportedSymbols, branchStates);
+            }
         }
 
-        // Second pass over loop body to catch back-edge uncloned aliases mutated on iteration >= 2
-        var secondPassState = entryState.Clone();
-        secondPassState.MergeFrom(state);
-        if (whileLoop.ConditionIsTop)
+        FlowState? pass2Exit = null;
+        FlowState? postLoop = null;
+        if (pass1ReachesBackEdge)
         {
-            WalkOperation(whileLoop.Condition, context, secondPassState, reportedSymbols);
-        }
+            // Second pass over loop body to catch back-edge uncloned aliases mutated on iteration >= 2
+            var secondPassState = entryState.Clone();
+            secondPassState.MergeFrom(state);
+            if (whileLoop.ConditionIsTop)
+            {
+                WalkOperation(whileLoop.Condition, context, secondPassState, reportedSymbols, branchStates);
+            }
 
-        WalkOperation(whileLoop.Body, context, secondPassState, reportedSymbols);
-        if (!whileLoop.ConditionIsTop)
+            WalkOperation(whileLoop.Body, context, secondPassState, reportedSymbols, branchStates);
+            branchStates.TryTake(whileLoop.ExitLabel, out pass2Exit);
+            branchStates.TryTake(whileLoop.ContinueLabel, out var pass2Continue);
+
+            if (pass2Continue is not null)
+            {
+                if (bodyFallsThrough)
+                {
+                    secondPassState.MergeFrom(pass2Continue);
+                }
+                else
+                {
+                    secondPassState.ReplaceWith(pass2Continue);
+                }
+            }
+
+            if (!whileLoop.ConditionIsTop && (bodyFallsThrough || pass2Continue is not null))
+            {
+                WalkOperation(whileLoop.Condition, context, secondPassState, reportedSymbols, branchStates);
+            }
+
+            postLoop = secondPassState;
+            if (whileLoop.ConditionIsTop)
+            {
+                postLoop.MergeFrom(entryState);
+            }
+        }
+        else if (whileLoop.ConditionIsTop)
         {
-            WalkOperation(whileLoop.Condition, context, secondPassState, reportedSymbols);
+            postLoop = entryState.Clone();
         }
 
-        secondPassState.MergeFrom(entryState);
-        state.ReplaceWith(secondPassState);
+        if (pass1Exit is not null)
+        {
+            if (postLoop is null)
+            {
+                postLoop = pass1Exit;
+            }
+            else
+            {
+                postLoop.MergeFrom(pass1Exit);
+            }
+        }
+
+        if (pass2Exit is not null)
+        {
+            if (postLoop is null)
+            {
+                postLoop = pass2Exit;
+            }
+            else
+            {
+                postLoop.MergeFrom(pass2Exit);
+            }
+        }
+
+        if (postLoop is not null)
+        {
+            state.ReplaceWith(postLoop);
+        }
     }
 
     private static void HandleForLoop(
         IForLoopOperation forLoop,
         OperationBlockAnalysisContext context,
         FlowState state,
-        HashSet<ISymbol> reportedSymbols)
+        HashSet<ISymbol> reportedSymbols,
+        BranchStateTracker branchStates)
     {
         foreach (var beforeOp in forLoop.Before)
         {
-            WalkOperation(beforeOp, context, state, reportedSymbols);
+            WalkOperation(beforeOp, context, state, reportedSymbols, branchStates);
         }
 
         var entryState = state.Clone();
-        WalkOperation(forLoop.Condition, context, state, reportedSymbols);
-        WalkOperation(forLoop.Body, context, state, reportedSymbols);
-        foreach (var atEndOp in forLoop.AtLoopBottom)
+        var bodyFallsThrough = !EndsWithDefiniteJump(forLoop.Body);
+
+        WalkOperation(forLoop.Condition, context, state, reportedSymbols, branchStates);
+        WalkOperation(forLoop.Body, context, state, reportedSymbols, branchStates);
+        branchStates.TryTake(forLoop.ExitLabel, out var pass1Exit);
+        branchStates.TryTake(forLoop.ContinueLabel, out var pass1Continue);
+
+        var pass1ReachesBackEdge = bodyFallsThrough || pass1Continue is not null;
+        if (pass1ReachesBackEdge)
         {
-            WalkOperation(atEndOp, context, state, reportedSymbols);
+            if (pass1Continue is not null)
+            {
+                if (bodyFallsThrough)
+                {
+                    state.MergeFrom(pass1Continue);
+                }
+                else
+                {
+                    state.ReplaceWith(pass1Continue);
+                }
+            }
+
+            foreach (var atEndOp in forLoop.AtLoopBottom)
+            {
+                WalkOperation(atEndOp, context, state, reportedSymbols, branchStates);
+            }
         }
 
-        var secondPassState = entryState.Clone();
-        secondPassState.MergeFrom(state);
-        WalkOperation(forLoop.Condition, context, secondPassState, reportedSymbols);
-        WalkOperation(forLoop.Body, context, secondPassState, reportedSymbols);
-        foreach (var atEndOp in forLoop.AtLoopBottom)
+        FlowState? pass2Exit = null;
+        FlowState postLoop;
+        if (pass1ReachesBackEdge)
         {
-            WalkOperation(atEndOp, context, secondPassState, reportedSymbols);
+            var secondPassState = entryState.Clone();
+            secondPassState.MergeFrom(state);
+            WalkOperation(forLoop.Condition, context, secondPassState, reportedSymbols, branchStates);
+            WalkOperation(forLoop.Body, context, secondPassState, reportedSymbols, branchStates);
+            branchStates.TryTake(forLoop.ExitLabel, out pass2Exit);
+            branchStates.TryTake(forLoop.ContinueLabel, out var pass2Continue);
+
+            if (pass2Continue is not null)
+            {
+                if (bodyFallsThrough)
+                {
+                    secondPassState.MergeFrom(pass2Continue);
+                }
+                else
+                {
+                    secondPassState.ReplaceWith(pass2Continue);
+                }
+            }
+
+            if (bodyFallsThrough || pass2Continue is not null)
+            {
+                foreach (var atEndOp in forLoop.AtLoopBottom)
+                {
+                    WalkOperation(atEndOp, context, secondPassState, reportedSymbols, branchStates);
+                }
+            }
+
+            postLoop = secondPassState;
+            postLoop.MergeFrom(entryState);
+        }
+        else
+        {
+            postLoop = entryState.Clone();
         }
 
-        secondPassState.MergeFrom(entryState);
-        state.ReplaceWith(secondPassState);
+        if (pass1Exit is not null)
+        {
+            postLoop.MergeFrom(pass1Exit);
+        }
+
+        if (pass2Exit is not null)
+        {
+            postLoop.MergeFrom(pass2Exit);
+        }
+
+        state.ReplaceWith(postLoop);
     }
 
     private static void HandleForEachLoop(
         IForEachLoopOperation forEachLoop,
         OperationBlockAnalysisContext context,
         FlowState state,
-        HashSet<ISymbol> reportedSymbols)
+        HashSet<ISymbol> reportedSymbols,
+        BranchStateTracker branchStates)
     {
-        WalkOperation(forEachLoop.Collection, context, state, reportedSymbols);
+        WalkOperation(forEachLoop.Collection, context, state, reportedSymbols, branchStates);
 
         var entryState = state.Clone();
+        var bodyFallsThrough = !EndsWithDefiniteJump(forEachLoop.Body);
+
         BindForEachLoopControlVariable(forEachLoop, context.Compilation, state);
-        WalkOperation(forEachLoop.Body, context, state, reportedSymbols);
+        WalkOperation(forEachLoop.Body, context, state, reportedSymbols, branchStates);
+        branchStates.TryTake(forEachLoop.ExitLabel, out var pass1Exit);
+        branchStates.TryTake(forEachLoop.ContinueLabel, out var pass1Continue);
 
-        var secondPassState = entryState.Clone();
-        secondPassState.MergeFrom(state);
-        BindForEachLoopControlVariable(forEachLoop, context.Compilation, secondPassState);
-        WalkOperation(forEachLoop.Body, context, secondPassState, reportedSymbols);
+        var pass1ReachesBackEdge = bodyFallsThrough || pass1Continue is not null;
+        if (pass1ReachesBackEdge && pass1Continue is not null)
+        {
+            if (bodyFallsThrough)
+            {
+                state.MergeFrom(pass1Continue);
+            }
+            else
+            {
+                state.ReplaceWith(pass1Continue);
+            }
+        }
 
-        secondPassState.MergeFrom(entryState);
-        state.ReplaceWith(secondPassState);
+        FlowState? pass2Exit = null;
+        FlowState postLoop;
+        if (pass1ReachesBackEdge)
+        {
+            var secondPassState = entryState.Clone();
+            secondPassState.MergeFrom(state);
+            BindForEachLoopControlVariable(forEachLoop, context.Compilation, secondPassState);
+            WalkOperation(forEachLoop.Body, context, secondPassState, reportedSymbols, branchStates);
+            branchStates.TryTake(forEachLoop.ExitLabel, out pass2Exit);
+            branchStates.TryTake(forEachLoop.ContinueLabel, out var pass2Continue);
+
+            if (pass2Continue is not null)
+            {
+                if (bodyFallsThrough)
+                {
+                    secondPassState.MergeFrom(pass2Continue);
+                }
+                else
+                {
+                    secondPassState.ReplaceWith(pass2Continue);
+                }
+            }
+
+            postLoop = secondPassState;
+            postLoop.MergeFrom(entryState);
+        }
+        else
+        {
+            postLoop = entryState.Clone();
+        }
+
+        if (pass1Exit is not null)
+        {
+            postLoop.MergeFrom(pass1Exit);
+        }
+
+        if (pass2Exit is not null)
+        {
+            postLoop.MergeFrom(pass2Exit);
+        }
+
+        state.ReplaceWith(postLoop);
     }
 
     private static void BindForEachLoopControlVariable(
@@ -499,7 +782,7 @@ public sealed class Il2CppValueTypeMutationAnalyzer : DiagnosticAnalyzer
         Compilation compilation,
         FlowState state)
     {
-        if (forEachLoop.LoopControlVariable is IVariableDeclaratorOperation { Symbol: var loopLocal } &&
+        if (forEachLoop.LoopControlVariable is IVariableDeclaratorOperation { Symbol: { IsRef: false } loopLocal } &&
             Il2CppSymbols.IsNonBlittableIl2CppStructWrapper(loopLocal.Type))
         {
             if (IsManagedCollectionExpression(forEachLoop.Collection.Type, compilation))
@@ -517,10 +800,11 @@ public sealed class Il2CppValueTypeMutationAnalyzer : DiagnosticAnalyzer
         ITryOperation tryOp,
         OperationBlockAnalysisContext context,
         FlowState state,
-        HashSet<ISymbol> reportedSymbols)
+        HashSet<ISymbol> reportedSymbols,
+        BranchStateTracker branchStates)
     {
         var entryState = state.Clone();
-        WalkOperation(tryOp.Body, context, state, reportedSymbols);
+        WalkOperation(tryOp.Body, context, state, reportedSymbols, branchStates);
         var postTry = state.Clone();
 
         var beforeFinally = postTry.Clone();
@@ -528,7 +812,7 @@ public sealed class Il2CppValueTypeMutationAnalyzer : DiagnosticAnalyzer
         {
             var catchState = entryState.Clone();
             catchState.MergeFrom(postTry);
-            WalkOperation(catchClause, context, catchState, reportedSymbols);
+            WalkOperation(catchClause, context, catchState, reportedSymbols, branchStates);
             if (!EndsWithDefiniteJump(catchClause.Handler))
             {
                 beforeFinally.MergeFrom(catchState);
@@ -537,7 +821,7 @@ public sealed class Il2CppValueTypeMutationAnalyzer : DiagnosticAnalyzer
 
         if (tryOp.Finally is not null)
         {
-            WalkOperation(tryOp.Finally, context, beforeFinally, reportedSymbols);
+            WalkOperation(tryOp.Finally, context, beforeFinally, reportedSymbols, branchStates);
         }
 
         state.ReplaceWith(beforeFinally);
@@ -655,6 +939,16 @@ public sealed class Il2CppValueTypeMutationAnalyzer : DiagnosticAnalyzer
                 }
                 return ternary.WhenFalse is not null &&
                        TryClassifyAliasedSource(ternary.WhenFalse, compilation, state, out peerSymbol, out sourceLabel, out externalOrSharedOrigin);
+
+            case ISwitchExpressionOperation switchExpr:
+                foreach (var arm in switchExpr.Arms)
+                {
+                    if (TryClassifyAliasedSource(arm.Value, compilation, state, out peerSymbol, out sourceLabel, out externalOrSharedOrigin))
+                    {
+                        return true;
+                    }
+                }
+                return false;
 
             default:
                 return false;
@@ -1590,8 +1884,48 @@ public sealed class Il2CppValueTypeMutationAnalyzer : DiagnosticAnalyzer
             IReturnOperation or IThrowOperation or IBranchOperation => true,
             IExpressionStatementOperation { Operation: IThrowOperation } => true,
             IBlockOperation block => BlockEndsWithDefiniteJump(block.Operations),
+            IConditionalOperation cond => cond.WhenFalse is not null &&
+                                          EndsWithDefiniteJump(cond.WhenTrue) &&
+                                          EndsWithDefiniteJump(cond.WhenFalse),
+            IUsingOperation usingOp => EndsWithDefiniteJump(usingOp.Body),
+            ILockOperation lockOp => EndsWithDefiniteJump(lockOp.Body),
+            ITryOperation tryOp => TryEndsWithDefiniteJump(tryOp),
             _ => false,
         };
+    }
+
+    private static bool TryEndsWithDefiniteJump(ITryOperation tryOp)
+    {
+        if (tryOp.Finally is not null && EndsWithDefiniteJump(tryOp.Finally))
+        {
+            return true;
+        }
+
+        if (!EndsWithDefiniteJump(tryOp.Body))
+        {
+            return false;
+        }
+
+        foreach (var catchClause in tryOp.Catches)
+        {
+            if (!EndsWithDefiniteJump(catchClause.Handler))
+            {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
+    private static bool IsDefiniteThrowExpression(IOperation? operation)
+    {
+        var current = operation;
+        while (current is IConversionOperation conv)
+        {
+            current = conv.Operand;
+        }
+
+        return current is IThrowOperation;
     }
 
     private static bool BlockEndsWithDefiniteJump(ImmutableArray<IOperation> operations)
@@ -1607,7 +1941,7 @@ public sealed class Il2CppValueTypeMutationAnalyzer : DiagnosticAnalyzer
             : EndsWithDefiniteJump(last);
     }
 
-    private static bool CaseEndsWithReturnOrThrow(ImmutableArray<IOperation> operations)
+    private static bool CaseExitsWithoutReachingSwitchEnd(ImmutableArray<IOperation> operations, ILabelSymbol? switchExitLabel)
     {
         for (var i = operations.Length - 1; i >= 0; i--)
         {
@@ -1618,8 +1952,17 @@ public sealed class Il2CppValueTypeMutationAnalyzer : DiagnosticAnalyzer
                 return true;
             }
 
-            if (current is IBranchOperation)
+            if (current is IBranchOperation branchOp)
             {
+                if (branchOp.BranchKind == BranchKind.Continue ||
+                    (branchOp.BranchKind == BranchKind.Break &&
+                     switchExitLabel is not null &&
+                     branchOp.Target is not null &&
+                     !SymbolEqualityComparer.Default.Equals(branchOp.Target, switchExitLabel)))
+                {
+                    return true;
+                }
+
                 continue;
             }
 
@@ -1932,6 +2275,12 @@ public sealed class Il2CppValueTypeMutationAnalyzer : DiagnosticAnalyzer
             _ownedFresh.Add(slot);
         }
 
+        public void ClearSlot(ISymbol slot)
+        {
+            _aliases.Remove(slot);
+            _ownedFresh.Remove(slot);
+        }
+
         public bool IsOwnedFresh(ISymbol slot)
         {
             if (!_ownedFresh.Contains(slot))
@@ -2158,6 +2507,36 @@ public sealed class Il2CppValueTypeMutationAnalyzer : DiagnosticAnalyzer
             {
                 _pendingWriteBacks[kvp.Key] = kvp.Value;
             }
+        }
+    }
+
+    private sealed class BranchStateTracker
+    {
+        private readonly Dictionary<ILabelSymbol, FlowState> _byLabel = new(SymbolEqualityComparer.Default);
+
+        public void Record(ILabelSymbol label, FlowState state)
+        {
+            if (_byLabel.TryGetValue(label, out var existing))
+            {
+                existing.MergeFrom(state);
+            }
+            else
+            {
+                _byLabel[label] = state.Clone();
+            }
+        }
+
+        public bool TryTake(ILabelSymbol? label, out FlowState taken)
+        {
+            if (label is not null && _byLabel.TryGetValue(label, out var existing))
+            {
+                _byLabel.Remove(label);
+                taken = existing;
+                return true;
+            }
+
+            taken = null!;
+            return false;
         }
     }
 
