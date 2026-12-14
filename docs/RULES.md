@@ -699,7 +699,7 @@ protected override MethodBase GetTargetMethod() =>
 ### UNRESOLVED_DYNAMIC_TARGET
 **Dynamic `GetTargetMethod()` body cannot be resolved statically**
 - **Category:** `Patching` · **Severity:** `Info` · **Certainty:** `ManualCheck` · **Engine:** `Engine A (Compiled DLL)`
-- **Trigger:** `GetTargetMethod()` computes its `MethodBase` via runtime-only state (config values, arbitrary delegates, or unsupported dynamic reflection) beyond Engine A's static IL / LINQ predicate evaluator.
+- **Trigger:** `GetTargetMethod()`, `[HarmonyTargetMethod]`, or multi-target `[HarmonyTargetMethods]` / `TargetMethods()` computes target methods via runtime-only state (config values, arbitrary delegates, or unsupported dynamic reflection) beyond Engine A's static IL / LINQ predicate evaluator.
 - **Why it matters in SPT 5.0 IL2CPP:** Static analysis refuses to guess dynamic targets to preserve zero false positives. Confirm at SPT 5.0 startup that `BepInEx/LogOutput.log` shows clean patch registration with zero `[Warning:Il2CppInterop]` inlining or shared-RVA warnings.
 
 **Before (dynamic runtime lookup):**

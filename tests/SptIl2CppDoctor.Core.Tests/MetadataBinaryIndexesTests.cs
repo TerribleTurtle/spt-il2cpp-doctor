@@ -1,6 +1,7 @@
 using System.Buffers.Binary;
 using System.Text;
 using SptIl2CppDoctor.Core.Metadata;
+using SptIl2CppDoctor.Core.Tests.TestHelpers;
 using Xunit;
 
 namespace SptIl2CppDoctor.Core.Tests;
@@ -86,6 +87,95 @@ public sealed class MetadataBinaryIndexesTests
         Assert.False(pdata.Contains(0x3000L));
         Assert.False(pdata.Contains(0L));
         Assert.False(pdata.Contains(-1L));
+    }
+
+    [Fact]
+    public void InteropUniverse_Open_DegradesMethodAddressDbCapability_WhenDbIsCorruptOrUnsupportedVersion()
+    {
+        var tempRoot = Path.Combine(Path.GetTempPath(), $"spt_universe_db_{Guid.NewGuid():N}");
+        try
+        {
+            var interopDir = Path.Combine(tempRoot, "BepInEx", "interop");
+            Directory.CreateDirectory(interopDir);
+
+            var interopBytes = SyntheticAssemblyCompiler.CompileToBytes("Assembly-CSharp", "namespace EFT { public class Stub { } }");
+            File.WriteAllBytes(Path.Combine(interopDir, "Assembly-CSharp.dll"), interopBytes);
+
+            var validPdataBytes = BuildSyntheticPe64WithPdata([(0x1000u, 0x1040u, 0x3000u)]);
+            File.WriteAllBytes(Path.Combine(tempRoot, "GameAssembly.dll"), validPdataBytes);
+
+            // 1. Corrupt / truncated MethodAddressToToken.db
+            var dbPath = Path.Combine(interopDir, "MethodAddressToToken.db");
+            File.WriteAllBytes(dbPath, [0x01, 0x02, 0x03, 0x04]);
+
+            using (var universeCorrupt = InteropUniverse.Open(tempRoot))
+            {
+                Assert.True(universeCorrupt.Capabilities.InteropAssembliesLoaded);
+                Assert.False(universeCorrupt.Capabilities.MethodAddressDbLoaded);
+                Assert.Null(universeCorrupt.MethodAddressDb);
+                Assert.True(universeCorrupt.Capabilities.PdataLoaded);
+                Assert.True(universeCorrupt.PdataIndex.IsAvailable);
+            }
+
+            // 2. Unsupported future format version (v99) MethodAddressToToken.db
+            var futureVersionDb = new byte[32];
+            BinaryPrimitives.WriteInt32LittleEndian(futureVersionDb.AsSpan(0, 4), MethodAddressDb.ExpectedMagic);
+            BinaryPrimitives.WriteInt32LittleEndian(futureVersionDb.AsSpan(4, 4), 99);
+            File.WriteAllBytes(dbPath, futureVersionDb);
+
+            using (var universeFuture = InteropUniverse.Open(tempRoot))
+            {
+                Assert.True(universeFuture.Capabilities.InteropAssembliesLoaded);
+                Assert.False(universeFuture.Capabilities.MethodAddressDbLoaded);
+                Assert.Null(universeFuture.MethodAddressDb);
+                Assert.True(universeFuture.Capabilities.PdataLoaded);
+                Assert.True(universeFuture.PdataIndex.IsAvailable);
+            }
+        }
+        finally
+        {
+            if (Directory.Exists(tempRoot))
+            {
+                Directory.Delete(tempRoot, recursive: true);
+            }
+        }
+    }
+
+    [Fact]
+    public void InteropUniverse_Open_DegradesPdataCapability_WhenGameAssemblyIsCorruptOrUnreadable()
+    {
+        var tempRoot = Path.Combine(Path.GetTempPath(), $"spt_universe_pdata_{Guid.NewGuid():N}");
+        try
+        {
+            var interopDir = Path.Combine(tempRoot, "BepInEx", "interop");
+            Directory.CreateDirectory(interopDir);
+
+            var interopBytes = SyntheticAssemblyCompiler.CompileToBytes("Assembly-CSharp", "namespace EFT { public class Stub { } }");
+            File.WriteAllBytes(Path.Combine(interopDir, "Assembly-CSharp.dll"), interopBytes);
+
+            var validDbBytes = BuildSyntheticMethodAddressDb(
+                ["Assembly-CSharp, Version=0.0.0.0, Culture=neutral, PublicKeyToken=null"],
+                [(0x1000L, 0x06000001, 0)]);
+            File.WriteAllBytes(Path.Combine(interopDir, "MethodAddressToToken.db"), validDbBytes);
+
+            // Corrupt non-PE GameAssembly.dll must degrade PdataLoaded = false while keeping MethodAddressDbLoaded = true
+            var gameAssemblyPath = Path.Combine(tempRoot, "GameAssembly.dll");
+            File.WriteAllBytes(gameAssemblyPath, Encoding.ASCII.GetBytes("NOT_A_VALID_PE_IMAGE"));
+
+            using var universe = InteropUniverse.Open(tempRoot);
+            Assert.True(universe.Capabilities.InteropAssembliesLoaded);
+            Assert.True(universe.Capabilities.MethodAddressDbLoaded);
+            Assert.NotNull(universe.MethodAddressDb);
+            Assert.False(universe.Capabilities.PdataLoaded);
+            Assert.False(universe.PdataIndex.IsAvailable);
+        }
+        finally
+        {
+            if (Directory.Exists(tempRoot))
+            {
+                Directory.Delete(tempRoot, recursive: true);
+            }
+        }
     }
 
     internal static byte[] BuildSyntheticMethodAddressDb(

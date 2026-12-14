@@ -40,8 +40,9 @@ public sealed class Il2CppFieldReflectionAnalyzerTests
             {
                 private static readonly IntPtr NativeClassPtr = new IntPtr(1);
                 public const int BaseVersion = 5;
+                private const string BaseInternalTag = "base-screen";
 
-                public BaseScreen(IntPtr ptr) : base(ptr) { _ = NativeClassPtr; }
+                public BaseScreen(IntPtr ptr) : base(ptr) { _ = NativeClassPtr; _ = BaseInternalTag; }
             }
         }
 
@@ -81,6 +82,15 @@ public sealed class Il2CppFieldReflectionAnalyzerTests
                 {
                     _ = NativeMethodInfoPtr_Awake;
                     _ = InternalTag;
+                }
+
+                [OriginalName("Assembly-CSharp.dll", "EFT.UI", "SlotView")]
+                public class SlotView : Il2CppSystem.Object
+                {
+                    private static readonly IntPtr NativeClassPtr = new IntPtr(20);
+                    public const int NestedConst = 99;
+                    public SlotView(IntPtr ptr) : base(ptr) => _ = NativeClassPtr;
+                    public object? _item { get; set; }
                 }
             }
         }
@@ -510,5 +520,59 @@ public sealed class Il2CppFieldReflectionAnalyzerTests
             [new Il2CppFieldReflectionAnalyzer()]);
 
         Assert.Empty(diagnostics);
+    }
+
+    [Fact]
+    public async Task Sptil021_InheritedConstsFlattenHierarchyDeclaredOnlyIgnoreCaseAndNestedWrappers_BehaveDeterministically()
+    {
+        const string source = """
+            using System.Reflection;
+            using EFT.UI;
+            using HarmonyLib;
+
+            namespace SampleMod;
+
+            public static class InheritedConstAndNestedWrapperChecks
+            {
+                public static void Run()
+                {
+                    // Clean: inherited public const with FlattenHierarchy, case-insensitive const, private inherited const via AccessTools, nested wrapper const
+                    _ = typeof(EquipmentTab).GetField("BaseVersion", BindingFlags.Public | BindingFlags.Static | BindingFlags.FlattenHierarchy);
+                    _ = typeof(EquipmentTab).GetField("maxslots", BindingFlags.Public | BindingFlags.Static | BindingFlags.IgnoreCase);
+                    _ = AccessTools.Field(typeof(EquipmentTab), "BaseInternalTag");
+                    _ = AccessTools.Field(typeof(EquipmentTab.SlotView), "NestedConst");
+                    _ = typeof(EquipmentTab.SlotView).GetField("NestedConst", BindingFlags.Public | BindingFlags.Static);
+
+                    // Warns: DeclaredOnly misses inherited const; case-sensitive mismatch; Instance-only flags miss static const; nested wrapper native fields
+                    _ = typeof(EquipmentTab).GetField("BaseVersion", BindingFlags.Public | BindingFlags.Static | BindingFlags.DeclaredOnly);
+                    _ = typeof(EquipmentTab).GetField("maxslots", BindingFlags.Public | BindingFlags.Static);
+                    _ = typeof(EquipmentTab).GetField("MaxSlots", BindingFlags.Instance | BindingFlags.Public);
+                    _ = typeof(EquipmentTab.SlotView).GetField("_item", BindingFlags.Instance | BindingFlags.NonPublic);
+                    _ = AccessTools.Field("EFT.UI.EquipmentTab+SlotView:_item");
+                }
+            }
+            """;
+
+        var compilation = AnalyzerTestHarness.CreateModCompilation(
+            source,
+            includeBepInExIl2Cpp: true,
+            extraReferences: [FullInteropRef.Value]);
+
+        Assert.Empty(compilation.GetDiagnostics().Where(static d => d.Severity == DiagnosticSeverity.Error));
+
+        var diagnostics = await AnalyzerTestHarness.RunAnalyzersAsync(
+            compilation,
+            [new Il2CppFieldReflectionAnalyzer()]);
+
+        Assert.Equal(5, diagnostics.Length);
+        Assert.All(diagnostics, static d =>
+        {
+            Assert.Equal("SPTIL021", d.Id);
+            Assert.Equal(DiagnosticSeverity.Warning, d.Severity);
+        });
+        Assert.Contains(diagnostics, static d => d.GetMessage(CultureInfo.InvariantCulture).Contains("BaseVersion", StringComparison.Ordinal));
+        Assert.Contains(diagnostics, static d => d.GetMessage(CultureInfo.InvariantCulture).Contains("maxslots", StringComparison.Ordinal));
+        Assert.Contains(diagnostics, static d => d.GetMessage(CultureInfo.InvariantCulture).Contains("MaxSlots", StringComparison.Ordinal));
+        Assert.Equal(2, diagnostics.Count(static d => d.GetMessage(CultureInfo.InvariantCulture).Contains("_item", StringComparison.Ordinal)));
     }
 }

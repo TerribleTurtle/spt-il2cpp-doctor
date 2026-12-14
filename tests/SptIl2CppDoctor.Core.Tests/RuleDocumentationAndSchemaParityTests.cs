@@ -5,6 +5,7 @@ using System.Text.Json;
 using System.Text.Json.Nodes;
 using Microsoft.CodeAnalysis.Diagnostics;
 using SptIl2CppDoctor.Analyzers;
+using SptIl2CppDoctor.Core.Analysis;
 using SptIl2CppDoctor.Core.Formatting;
 using SptIl2CppDoctor.Core.Models;
 using Xunit;
@@ -101,6 +102,28 @@ public sealed class RuleDocumentationAndSchemaParityTests
             Assert.Equal(SchemaConstants.BuildRuleHelpUri(roslynDesc.Id), roslynDesc.HelpLinkUri);
             Assert.Equal(catalogRule.HelpUri, roslynDesc.HelpLinkUri);
         }
+    }
+
+    [Fact]
+    public void UnifiedEngineScanner_CreateEngineBAnalyzers_MatchesAllExportedNonSuppressorAnalyzers()
+    {
+        var analyzersAssembly = typeof(PluginLifecycleAnalyzer).Assembly;
+        var expectedTypes = analyzersAssembly
+            .GetExportedTypes()
+            .Where(static t => !t.IsAbstract && typeof(DiagnosticAnalyzer).IsAssignableFrom(t) && !typeof(DiagnosticSuppressor).IsAssignableFrom(t))
+            .OrderBy(static t => t.FullName, StringComparer.Ordinal)
+            .ToArray();
+
+        var registered = UnifiedEngineScanner.CreateEngineBAnalyzers();
+        var registeredTypes = registered
+            .Select(static a => a.GetType())
+            .OrderBy(static t => t.FullName, StringComparer.Ordinal)
+            .ToArray();
+
+        Assert.Equal(11, expectedTypes.Length);
+        Assert.Equal(expectedTypes.Length, registered.Length);
+        Assert.Equal(expectedTypes.Length, registeredTypes.Distinct().Count());
+        Assert.Equal(expectedTypes, registeredTypes);
     }
 
     [Fact]

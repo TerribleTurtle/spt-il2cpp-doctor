@@ -1,5 +1,8 @@
+using System.Collections.Immutable;
 using System.Globalization;
+using System.Runtime.CompilerServices;
 using Microsoft.CodeAnalysis;
+using Microsoft.CodeAnalysis.Diagnostics;
 using SptIl2CppDoctor.Analyzers.Tests.TestHelpers;
 using Xunit;
 
@@ -1379,5 +1382,361 @@ public sealed class ClassInjectionAnalyzerTests
             [new ClassInjectionAnalyzer()]);
 
         Assert.Empty(diagnostics.Where(static d => d.Id == "SPTIL020"));
+    }
+
+    [Fact]
+    public async Task Sptil020_SingleFileSemanticDiagnostics_ReportsLocalMissingBodyWithoutCompilationEnd_AndDefersCrossTypeChains()
+    {
+        const string localMissingSource = """
+            using System;
+            using Il2CppInterop.Runtime.Injection;
+
+            namespace SampleMod;
+
+            public sealed class LocalMissingBodyWrapper : Il2CppSystem.Object
+            {
+                public LocalMissingBodyWrapper(IntPtr ptr) : base(ptr) { }
+
+                public LocalMissingBodyWrapper(int value)
+                    : base(ClassInjector.DerivedConstructorPointer<LocalMissingBodyWrapper>())
+                {
+                    _ = value;
+                }
+            }
+            """;
+
+        const string crossTypeBaseSource = """
+            using System;
+            using Il2CppInterop.Runtime.Injection;
+
+            namespace SampleMod;
+
+            public abstract class CrossFileManagedBase : Il2CppSystem.Object
+            {
+                protected CrossFileManagedBase(IntPtr ptr) : base(ptr) { }
+
+                protected CrossFileManagedBase(IntPtr ptr, string id) : base(ptr)
+                {
+                    ClassInjector.DerivedConstructorBody(this);
+                    _ = id;
+                }
+            }
+            """;
+
+        const string crossTypeDerivedSource = """
+            using System;
+            using Il2CppInterop.Runtime.Injection;
+
+            namespace SampleMod;
+
+            public sealed class CrossFileManagedDerived : CrossFileManagedBase
+            {
+                public CrossFileManagedDerived(IntPtr ptr) : base(ptr) { }
+
+                public CrossFileManagedDerived(string id)
+                    : base(ClassInjector.DerivedConstructorPointer<CrossFileManagedDerived>(), id)
+                {
+                }
+            }
+            """;
+
+        const string partialPartA = """
+            using System;
+            using Il2CppInterop.Runtime.Injection;
+
+            namespace SampleMod;
+
+            public sealed partial class PartialSemanticWrapper : Il2CppSystem.Object
+            {
+                public PartialSemanticWrapper(IntPtr ptr) : base(ptr) { }
+
+                public PartialSemanticWrapper(string tag)
+                    : base(ClassInjector.DerivedConstructorPointer<PartialSemanticWrapper>())
+                {
+                    InitDerivedBody();
+                    _ = tag;
+                }
+            }
+            """;
+
+        const string partialPartB = """
+            using Il2CppInterop.Runtime.Injection;
+
+            namespace SampleMod;
+
+            public sealed partial class PartialSemanticWrapper
+            {
+                private void InitDerivedBody() => ClassInjector.DerivedConstructorBody(this);
+            }
+            """;
+
+        var compilation = AnalyzerTestHarness.CreateMultiFileModCompilation(
+            [localMissingSource, crossTypeBaseSource, crossTypeDerivedSource, partialPartA, partialPartB],
+            includeBepInExIl2Cpp: true,
+            extraReferences: [SyntheticIl2CppBasesReference.Value]);
+
+        Assert.Empty(compilation.GetDiagnostics().Where(static d => d.Severity == DiagnosticSeverity.Error));
+
+        var withAnalyzers = compilation.WithAnalyzers(
+            ImmutableArray.Create<DiagnosticAnalyzer>(new ClassInjectionAnalyzer()));
+
+        // 1. Single-type missing body must report SPTIL020 immediately in single-file IDE semantic analysis (no CompilationEnd wait).
+        var localSemanticModel = compilation.GetSemanticModel(compilation.SyntaxTrees[0]);
+        var localSemanticDiags = await withAnalyzers.GetAnalyzerSemanticDiagnosticsAsync(localSemanticModel, filterSpan: null, CancellationToken.None);
+        var localSptil020 = localSemanticDiags.Where(static d => d.Id == "SPTIL020").ToArray();
+        Assert.Single(localSptil020);
+        Assert.Contains("LocalMissingBodyWrapper(int)", localSptil020[0].GetMessage(CultureInfo.InvariantCulture), StringComparison.Ordinal);
+
+        // 2. Cross-type managed-base chain must defer cleanly (zero false positives in single-file semantic mode).
+        var derivedSemanticModel = compilation.GetSemanticModel(compilation.SyntaxTrees[2]);
+        var derivedSemanticDiags = await withAnalyzers.GetAnalyzerSemanticDiagnosticsAsync(derivedSemanticModel, filterSpan: null, CancellationToken.None);
+        Assert.Empty(derivedSemanticDiags.Where(static d => d.Id == "SPTIL020"));
+
+        // 3. Partial class calling helper declared in sibling partial file must emit zero false positives in single-file semantic mode.
+        var partialASemanticModel = compilation.GetSemanticModel(compilation.SyntaxTrees[3]);
+        var partialASemanticDiags = await withAnalyzers.GetAnalyzerSemanticDiagnosticsAsync(partialASemanticModel, filterSpan: null, CancellationToken.None);
+        Assert.Empty(partialASemanticDiags.Where(static d => d.Id == "SPTIL020"));
+
+        // 4. Full compilation diagnostics match exactly 1 SPTIL020 (LocalMissingBodyWrapper only).
+        var fullDiags = await withAnalyzers.GetAnalyzerDiagnosticsAsync(CancellationToken.None);
+        var fullSptil020 = fullDiags.Where(static d => d.Id == "SPTIL020").ToArray();
+        Assert.Single(fullSptil020);
+        Assert.Contains("LocalMissingBodyWrapper(int)", fullSptil020[0].GetMessage(CultureInfo.InvariantCulture), StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task Sptil020_PartialClassesAndNestedTypes_HandleSplitHelpersNestedSubclassesAndPlainNestedHelpers()
+    {
+        const string file1 = """
+            using System;
+            using EFT;
+            using Il2CppInterop.Runtime.Injection;
+
+            namespace SampleMod;
+
+            public sealed partial class PartialCleanBody : Il2CppSystem.Object
+            {
+                public PartialCleanBody(IntPtr ptr) : base(ptr) { }
+
+                public PartialCleanBody()
+                    : base(ClassInjector.DerivedConstructorPointer<PartialCleanBody>())
+                {
+                    WireInOtherPart();
+                }
+
+                public PartialCleanBody(int x)
+                    : this(ClassInjector.DerivedConstructorPointer<PartialCleanBody>(), x)
+                {
+                }
+            }
+
+            public sealed partial class PartialBrokenBody : Il2CppSystem.Object
+            {
+                public PartialBrokenBody(IntPtr ptr) : base(ptr) { }
+
+                public PartialBrokenBody(int x)
+                    : base(ClassInjector.DerivedConstructorPointer<PartialBrokenBody>())
+                {
+                    DoUnrelatedWork(x);
+                }
+            }
+
+            public static class PlainOuterHost
+            {
+                public sealed class NestedCleanWrapper : Il2CppSystem.Object
+                {
+                    public NestedCleanWrapper(IntPtr ptr) : base(ptr) { }
+
+                    public NestedCleanWrapper()
+                        : base(ClassInjector.DerivedConstructorPointer<NestedCleanWrapper>())
+                    {
+                        ClassInjector.DerivedConstructorBody(this);
+                    }
+                }
+
+                public sealed class NestedBrokenWrapper : Il2CppSystem.Object
+                {
+                    public NestedBrokenWrapper(IntPtr ptr) : base(ptr) { }
+
+                    public NestedBrokenWrapper(string name)
+                        : base(ClassInjector.DerivedConstructorPointer<NestedBrokenWrapper>())
+                    {
+                        _ = name;
+                    }
+                }
+            }
+
+            public sealed class OuterIl2CppHost : Il2CppSystem.Object
+            {
+                public OuterIl2CppHost(IntPtr ptr) : base(ptr) { }
+
+                public OuterIl2CppHost()
+                    : base(ClassInjector.DerivedConstructorPointer<OuterIl2CppHost>())
+                {
+                    ClassInjector.DerivedConstructorBody(this);
+                }
+
+                public sealed class InnerMissingBodyChild : Il2CppSystem.Object
+                {
+                    public InnerMissingBodyChild(IntPtr ptr) : base(ptr) { }
+
+                    public InnerMissingBodyChild(int code)
+                        : base(ClassInjector.DerivedConstructorPointer<InnerMissingBodyChild>())
+                    {
+                        _ = code;
+                    }
+                }
+
+                public sealed class PlainNestedHelper
+                {
+                    public PlainNestedHelper(int value) { _ = value; }
+                }
+            }
+
+            public sealed class OuterBrokenHost : Il2CppSystem.Object
+            {
+                public OuterBrokenHost(IntPtr ptr) : base(ptr) { }
+
+                public OuterBrokenHost(bool flag)
+                    : base(ClassInjector.DerivedConstructorPointer<OuterBrokenHost>())
+                {
+                    _ = flag;
+                }
+
+                public sealed class InnerCleanChild : Il2CppSystem.Object
+                {
+                    public InnerCleanChild(IntPtr ptr) : base(ptr) { }
+
+                    public InnerCleanChild()
+                        : base(ClassInjector.DerivedConstructorPointer<InnerCleanChild>())
+                    {
+                        ClassInjector.DerivedConstructorBody(this);
+                    }
+                }
+            }
+            """;
+
+        const string file2 = """
+            using System;
+            using Il2CppInterop.Runtime.Injection;
+
+            namespace SampleMod;
+
+            public sealed partial class PartialCleanBody
+            {
+                private void WireInOtherPart() => ClassInjector.DerivedConstructorBody(this);
+
+                private PartialCleanBody(IntPtr ptr, int x) : base(ptr)
+                {
+                    ClassInjector.DerivedConstructorBody(this);
+                    _ = x;
+                }
+            }
+
+            public sealed partial class PartialBrokenBody
+            {
+                private int _last;
+                private void DoUnrelatedWork(int x) => _last = x;
+            }
+            """;
+
+        var compilation = AnalyzerTestHarness.CreateMultiFileModCompilation(
+            [file1, file2],
+            includeBepInExIl2Cpp: true,
+            extraReferences: [SyntheticIl2CppBasesReference.Value]);
+
+        Assert.Empty(compilation.GetDiagnostics().Where(static d => d.Severity == DiagnosticSeverity.Error));
+
+        var diagnostics = await AnalyzerTestHarness.RunAnalyzersAsync(
+            compilation,
+            [new ClassInjectionAnalyzer()]);
+
+        var sptil020 = diagnostics.Where(static d => d.Id == "SPTIL020").ToArray();
+        Assert.Equal(4, sptil020.Length);
+        Assert.Contains(sptil020, static d => d.GetMessage(CultureInfo.InvariantCulture).Contains("PartialBrokenBody(int)", StringComparison.Ordinal));
+        Assert.Contains(sptil020, static d => d.GetMessage(CultureInfo.InvariantCulture).Contains("NestedBrokenWrapper(string)", StringComparison.Ordinal));
+        Assert.Contains(sptil020, static d => d.GetMessage(CultureInfo.InvariantCulture).Contains("InnerMissingBodyChild(int)", StringComparison.Ordinal));
+        Assert.Contains(sptil020, static d => d.GetMessage(CultureInfo.InvariantCulture).Contains("OuterBrokenHost(bool)", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public void PrivateMetadataProbeAnalyzers_DoNotRootCompilationAcrossGc()
+    {
+        var weakCompilation = RunProbeUsingAnalyzersAndDropCompilation();
+
+        for (var i = 0; i < 5; i++)
+        {
+            GC.Collect(GC.MaxGeneration, GCCollectionMode.Forced, blocking: true, compacting: true);
+            GC.WaitForPendingFinalizers();
+        }
+
+        Assert.False(weakCompilation.TryGetTarget(out _));
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static WeakReference<Compilation> RunProbeUsingAnalyzersAndDropCompilation()
+    {
+        const string probeInteropSource = """
+            using System;
+            using Il2CppInterop.Common.Attributes;
+
+            namespace EFT
+            {
+                [OriginalName("Assembly-CSharp.dll", "EFT", "ProbeTarget")]
+                public class ProbeTarget : Il2CppSystem.Object
+                {
+                    private static readonly IntPtr NativeClassPtr = new IntPtr(1);
+                    public ProbeTarget(IntPtr ptr) : base(ptr) => _ = NativeClassPtr;
+                    public ProbeTarget(IntPtr ptr, int tag) : base(ptr) => _ = tag;
+                    public void Trigger() { }
+                }
+            }
+            """;
+
+        var probeInteropRef = AnalyzerTestHarness.CompileInteropStubReference("ProbeInterop", probeInteropSource);
+
+        const string source = """
+            using System;
+            using System.Reflection;
+            using EFT;
+            using HarmonyLib;
+            using Il2CppInterop.Runtime.Injection;
+
+            namespace SampleMod;
+
+            public sealed class GcProbeInjected : ProbeTarget
+            {
+                public GcProbeInjected(IntPtr ptr) : base(ptr) { }
+                public GcProbeInjected(int tag) : base(ClassInjector.DerivedConstructorPointer<GcProbeInjected>(), tag) { }
+            }
+
+            [HarmonyPatch(typeof(ProbeTarget), nameof(ProbeTarget.Trigger))]
+            public static class GcProbePatch
+            {
+                public static void Postfix(ProbeTarget __instance) => _ = __instance;
+            }
+
+            public static class GcProbeReflection
+            {
+                public static FieldInfo? Probe() => typeof(ProbeTarget).GetField("_missing", BindingFlags.Instance | BindingFlags.NonPublic);
+            }
+            """;
+
+        var compilation = AnalyzerTestHarness.CreateModCompilation(
+            source,
+            includeBepInExIl2Cpp: true,
+            extraReferences: [probeInteropRef]);
+
+        var diagnostics = AnalyzerTestHarness.RunAnalyzersAsync(
+            compilation,
+            [
+                new ClassInjectionAnalyzer(),
+                new HarmonyPatchSafetyAnalyzer(),
+                new Il2CppFieldReflectionAnalyzer(),
+            ]).GetAwaiter().GetResult();
+
+        Assert.Contains(diagnostics, static d => d.Id == "SPTIL020");
+        Assert.Contains(diagnostics, static d => d.Id == "SPTIL021");
+        return new WeakReference<Compilation>(compilation);
     }
 }

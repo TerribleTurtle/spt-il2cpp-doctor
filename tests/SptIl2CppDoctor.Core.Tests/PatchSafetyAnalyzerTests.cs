@@ -1,3 +1,9 @@
+using System.Collections.Immutable;
+using Microsoft.CodeAnalysis;
+using Microsoft.CodeAnalysis.CSharp;
+using Microsoft.CodeAnalysis.CSharp.Syntax;
+using Microsoft.CodeAnalysis.Diagnostics;
+using SptIl2CppDoctor.Analyzers;
 using SptIl2CppDoctor.Core.Analysis;
 using SptIl2CppDoctor.Core.Models;
 using SptIl2CppDoctor.Core.Tests.TestHelpers;
@@ -224,6 +230,12 @@ public sealed class PatchSafetyAnalyzerTests
 
             [AttributeUsage(AttributeTargets.Method)]
             public sealed class PatchTranspilerAttribute : Attribute { }
+
+            [AttributeUsage(AttributeTargets.Method)]
+            public sealed class PatchILManipulatorAttribute : Attribute { }
+
+            [AttributeUsage(AttributeTargets.Method)]
+            public sealed class PatchReverseAttribute : Attribute { }
         }
 
         namespace SPTushonka.Reflection.Il2Cpp
@@ -248,8 +260,10 @@ public sealed class PatchSafetyAnalyzerTests
             [AttributeUsage(AttributeTargets.Class | AttributeTargets.Method, AllowMultiple = true)]
             public sealed class HarmonyPatch : Attribute
             {
+                public HarmonyPatch() { }
                 public HarmonyPatch(Type declaringType) { }
                 public HarmonyPatch(string methodName) { }
+                public HarmonyPatch(string methodName, MethodType methodType) { }
                 public HarmonyPatch(Type declaringType, string methodName) { }
                 public HarmonyPatch(Type declaringType, string methodName, Type[] argumentTypes) { }
                 public HarmonyPatch(Type declaringType, string methodName, MethodType methodType) { }
@@ -259,7 +273,25 @@ public sealed class PatchSafetyAnalyzerTests
             public sealed class HarmonyPrefix : Attribute { }
 
             [AttributeUsage(AttributeTargets.Method)]
+            public sealed class HarmonyPostfix : Attribute { }
+
+            [AttributeUsage(AttributeTargets.Method)]
+            public sealed class HarmonyFinalizer : Attribute { }
+
+            [AttributeUsage(AttributeTargets.Method)]
             public sealed class HarmonyTranspiler : Attribute { }
+
+            [AttributeUsage(AttributeTargets.Method)]
+            public sealed class HarmonyILManipulator : Attribute { }
+
+            [AttributeUsage(AttributeTargets.Class | AttributeTargets.Method)]
+            public sealed class HarmonyReversePatch : Attribute { }
+
+            [AttributeUsage(AttributeTargets.Method)]
+            public sealed class HarmonyTargetMethod : Attribute { }
+
+            [AttributeUsage(AttributeTargets.Method)]
+            public sealed class HarmonyTargetMethods : Attribute { }
 
             public static class AccessTools
             {
@@ -1191,6 +1223,429 @@ public sealed class PatchSafetyAnalyzerTests
             Assert.NotNull(mixedDiag.RecommendedFix);
             Assert.Contains("EFT.Vehicle.BTRView.Interact()", mixedDiag.RecommendedFix, StringComparison.Ordinal);
             Assert.DoesNotContain("UnityEngine.UI.Button.Press()", mixedDiag.RecommendedFix, StringComparison.Ordinal);
+        }
+        finally
+        {
+            if (Directory.Exists(tempRoot))
+            {
+                Directory.Delete(tempRoot, recursive: true);
+            }
+        }
+    }
+
+    [Fact]
+    public void Analyze_HarmonyMixedScopes_PluralTargetMethods_AndILManipulator_MatchEngineBParity()
+    {
+        var tempRoot = Path.Combine(Path.GetTempPath(), $"spt_patch_bl51_{Guid.NewGuid():N}");
+        try
+        {
+            var interopDir = Path.Combine(tempRoot, "BepInEx", "interop");
+            var pluginsDir = Path.Combine(tempRoot, "BepInEx", "plugins", "sptushonka");
+            var modDir = Path.Combine(tempRoot, "mod");
+            Directory.CreateDirectory(interopDir);
+            Directory.CreateDirectory(pluginsDir);
+            Directory.CreateDirectory(modDir);
+
+            var interopBytes = SyntheticAssemblyCompiler.CompileToBytes("Assembly-CSharp", SyntheticInteropSource);
+            File.WriteAllBytes(Path.Combine(interopDir, "Assembly-CSharp.dll"), interopBytes);
+
+            var frameworkBytes = SyntheticAssemblyCompiler.CompileToBytes("SPTushonka.Reflection", SyntheticPatchFrameworkSource);
+            File.WriteAllBytes(Path.Combine(pluginsDir, "SPTushonka.Reflection.dll"), frameworkBytes);
+
+            const string modSource = """
+                using System;
+                using System.Collections.Generic;
+                using System.Reflection;
+                using EFT;
+                using HarmonyLib;
+                using SPTushonka.Reflection.Patching;
+
+                namespace SampleBl51Mod;
+
+                // (a) Mixed class-level + method-level [HarmonyPatch] must retain class-scoped handlers AND let method-level attrs override class defaults
+                [HarmonyPatch(typeof(GameWorld), nameof(GameWorld.HandleError))]
+                public static class MixedScopeWithBothTrapsPatch
+                {
+                    // Class-scoped Prefix targeting GameWorld.HandleError -> SPTIL006
+                    [HarmonyPrefix]
+                    public static void Prefix(System.Exception error) { }
+
+                    // Class-scoped convention Finalizer targeting GameWorld.HandleError -> SPTIL005
+                    public static void Finalizer(int ___SomeField) { }
+
+                    // Method-scoped override targeting GameWorld.get_InRaid -> SPTIL008
+                    [HarmonyPatch(nameof(GameWorld.get_InRaid))]
+                    [HarmonyPostfix]
+                    public static void InRaidPostfix(ref bool __result) { }
+                }
+
+                [HarmonyPatch(typeof(GameWorld), nameof(GameWorld.HandleError))]
+                public static class CleanMixedScopePatch
+                {
+                    [HarmonyPrefix]
+                    public static void Prefix(Il2CppSystem.Exception error) { }
+
+                    [HarmonyPatch(nameof(GameWorld.CleanMethod))]
+                    [HarmonyPostfix]
+                    public static void CleanPostfix(int count) { }
+                }
+
+                // (b1) [HarmonyTargetMethods]-only class (no class [HarmonyPatch]) must not be skipped
+                public static class PluralAttrOnlyPatch
+                {
+                    [HarmonyTargetMethods]
+                    public static IEnumerable<MethodBase> FindTargets() => Array.Empty<MethodBase>();
+
+                    [HarmonyTranspiler]
+                    public static void BadTranspiler() { }
+
+                    [HarmonyPrefix]
+                    public static void Prefix(int ___SomeField) { }
+                }
+
+                // (b2) Partial/conflicting class [HarmonyPatch] + convention TargetMethods() must emit UNRESOLVED_DYNAMIC_TARGET (not MISSING_TARGET) + SPTIL004/SPTIL005
+                [HarmonyPatch(typeof(GameWorld), "NonExistentMethodName")]
+                public static class PartialClassAttrWithTargetMethodsPatch
+                {
+                    public static IEnumerable<MethodBase> TargetMethods() => Array.Empty<MethodBase>();
+
+                    [HarmonyILManipulator]
+                    public static void BadManipulator() { }
+
+                    public static void Prefix(int ___SomeField) { }
+                }
+
+                // (c1) Explicit [HarmonyILManipulator] attribute on resolved IL2CPP target -> SPTIL004
+                [HarmonyPatch(typeof(GameWorld), nameof(GameWorld.CleanMethod))]
+                public static class ExplicitHarmonyILManipulatorPatch
+                {
+                    [HarmonyILManipulator]
+                    public static void RewriteIl() { }
+                }
+
+                // (c2) Convention ILManipulator method name on [HarmonyPatch] class -> SPTIL004
+                [HarmonyPatch(typeof(GameWorld), nameof(GameWorld.CleanMethod))]
+                public static class ConventionILManipulatorPatch
+                {
+                    public static void ILManipulator() { }
+                }
+                """;
+
+            var modPath = SyntheticAssemblyCompiler.WriteAssembly(modDir, "SampleBl51Mod", modSource, [interopBytes, frameworkBytes]);
+            var report = PatchSafetyAnalyzer.Analyze([modPath], tempRoot);
+
+            // (a) Mixed class + method [HarmonyPatch] scopes
+            var mixedPrefixDiag = Assert.Single(
+                report.Diagnostics,
+                d => d.SourceType == "SampleBl51Mod.MixedScopeWithBothTrapsPatch" && d.RuleId == RuleIds.Sptil006PatchSignatureMismatch);
+            Assert.Equal("Prefix", mixedPrefixDiag.SourceMember);
+            Assert.Equal(DiagnosticCertainty.ConfirmedTrap, mixedPrefixDiag.Certainty);
+
+            var mixedFinalizerDiag = Assert.Single(
+                report.Diagnostics,
+                d => d.SourceType == "SampleBl51Mod.MixedScopeWithBothTrapsPatch" && d.RuleId == RuleIds.Sptil005TripleUnderscoreField);
+            Assert.Equal("Finalizer", mixedFinalizerDiag.SourceMember);
+            Assert.Equal(DiagnosticCertainty.ConfirmedTrap, mixedFinalizerDiag.Certainty);
+
+            var mixedInlinedDiag = Assert.Single(
+                report.Diagnostics,
+                d => d.SourceType == "SampleBl51Mod.MixedScopeWithBothTrapsPatch" && d.RuleId == RuleIds.Sptil008InlinedTarget);
+            Assert.Equal("InRaidPostfix", mixedInlinedDiag.SourceMember);
+            Assert.Equal(DiagnosticCertainty.ConfirmedTrap, mixedInlinedDiag.Certainty);
+
+            Assert.DoesNotContain(report.Diagnostics, d => d.SourceType == "SampleBl51Mod.MixedScopeWithBothTrapsPatch" && d.RuleId == RuleIds.MissingTarget);
+            Assert.DoesNotContain(report.Diagnostics, d => d.SourceType == "SampleBl51Mod.CleanMixedScopePatch");
+
+            // (b) [HarmonyTargetMethods] / TargetMethods()
+            var pluralAttrDynamic = Assert.Single(
+                report.Diagnostics,
+                d => d.SourceType == "SampleBl51Mod.PluralAttrOnlyPatch" && d.RuleId == RuleIds.UnresolvedDynamicTarget);
+            Assert.Equal("FindTargets", pluralAttrDynamic.SourceMember);
+            AssertRuleForPatch(report, "SampleBl51Mod.PluralAttrOnlyPatch", RuleIds.Sptil004RemovedPatchKind, DiagnosticCertainty.ConfirmedTrap);
+            AssertRuleForPatch(report, "SampleBl51Mod.PluralAttrOnlyPatch", RuleIds.Sptil005TripleUnderscoreField, DiagnosticCertainty.ConfirmedTrap);
+
+            var conventionPluralDynamic = Assert.Single(
+                report.Diagnostics,
+                d => d.SourceType == "SampleBl51Mod.PartialClassAttrWithTargetMethodsPatch" && d.RuleId == RuleIds.UnresolvedDynamicTarget);
+            Assert.Equal("TargetMethods", conventionPluralDynamic.SourceMember);
+            AssertRuleForPatch(report, "SampleBl51Mod.PartialClassAttrWithTargetMethodsPatch", RuleIds.Sptil004RemovedPatchKind, DiagnosticCertainty.ConfirmedTrap);
+            AssertRuleForPatch(report, "SampleBl51Mod.PartialClassAttrWithTargetMethodsPatch", RuleIds.Sptil005TripleUnderscoreField, DiagnosticCertainty.ConfirmedTrap);
+            Assert.DoesNotContain(
+                report.Diagnostics,
+                d => d.SourceType == "SampleBl51Mod.PartialClassAttrWithTargetMethodsPatch" && d.RuleId == RuleIds.MissingTarget);
+
+            // (c) [HarmonyILManipulator] and convention ILManipulator -> SPTIL004
+            AssertRuleForPatch(report, "SampleBl51Mod.ExplicitHarmonyILManipulatorPatch", RuleIds.Sptil004RemovedPatchKind, DiagnosticCertainty.ConfirmedTrap);
+            AssertRuleForPatch(report, "SampleBl51Mod.ConventionILManipulatorPatch", RuleIds.Sptil004RemovedPatchKind, DiagnosticCertainty.ConfirmedTrap);
+        }
+        finally
+        {
+            if (Directory.Exists(tempRoot))
+            {
+                Directory.Delete(tempRoot, recursive: true);
+            }
+        }
+    }
+
+    [Fact]
+    public async Task Analyze_EngineAAndEngineB_DifferentialParityMatrix_MatchesAcrossSptil004ThroughSptil009()
+    {
+        var tempRoot = Path.Combine(Path.GetTempPath(), $"spt_patch_parity_{Guid.NewGuid():N}");
+        try
+        {
+            var interopDir = Path.Combine(tempRoot, "BepInEx", "interop");
+            var coreDir = Path.Combine(tempRoot, "BepInEx", "core");
+            var pluginsDir = Path.Combine(tempRoot, "BepInEx", "plugins", "sptushonka");
+            var modDir = Path.Combine(tempRoot, "mod");
+            Directory.CreateDirectory(interopDir);
+            Directory.CreateDirectory(coreDir);
+            Directory.CreateDirectory(pluginsDir);
+            Directory.CreateDirectory(modDir);
+
+            var interopBytes = SyntheticAssemblyCompiler.CompileToBytes("Assembly-CSharp", SyntheticInteropSource);
+            File.WriteAllBytes(Path.Combine(interopDir, "Assembly-CSharp.dll"), interopBytes);
+
+            var frameworkBytes = SyntheticAssemblyCompiler.CompileToBytes("SPTushonka.Reflection", SyntheticPatchFrameworkSource);
+            File.WriteAllBytes(Path.Combine(pluginsDir, "SPTushonka.Reflection.dll"), frameworkBytes);
+
+            const string bepInExStubSource = """
+                namespace BepInEx.Unity.IL2CPP
+                {
+                    public abstract class BasePlugin
+                    {
+                        public abstract void Load();
+                    }
+                }
+                """;
+            var bepInExBytes = SyntheticAssemblyCompiler.CompileToBytes("BepInEx.Unity.IL2CPP", bepInExStubSource);
+            File.WriteAllBytes(Path.Combine(coreDir, "BepInEx.Unity.IL2CPP.dll"), bepInExBytes);
+
+            const string modSource = """
+                using System;
+                using System.Reflection;
+                using EFT;
+                using HarmonyLib;
+                using SPTushonka.Reflection.Patching;
+
+                namespace ParityMatrixMod;
+
+                // Clean controls (must emit 0 diagnostics in both engines)
+                public sealed class CleanModulePatch : ModulePatch
+                {
+                    protected override MethodBase? GetTargetMethod() =>
+                        AccessTools.Method(typeof(GameWorld), nameof(GameWorld.CleanMethod), [typeof(int)]);
+
+                    [PatchPrefix]
+                    public static bool Prefix(GameWorld __instance, int count) => true;
+                }
+
+                [HarmonyPatch(typeof(GameWorld), nameof(GameWorld.HandleError))]
+                public static class CleanMixedScopePatch
+                {
+                    [HarmonyPrefix]
+                    public static void Prefix(Il2CppSystem.Exception error) { }
+
+                    [HarmonyPatch(nameof(GameWorld.CleanMethod))]
+                    [HarmonyPostfix]
+                    public static void CleanPostfix(int count) { }
+                }
+
+                [HarmonyPatch(typeof(BaseLocalGame<int>), nameof(BaseLocalGame<int>.SpawnLoot))]
+                public static class CleanValueTypeGenericPatch
+                {
+                    [HarmonyPrefix]
+                    public static void Prefix() { }
+                }
+
+                // SPTIL004: removed SPT [PatchTranspiler], [HarmonyTranspiler], [HarmonyILManipulator], and convention ILManipulator
+                public sealed class Sptil004ModuleTranspilerPatch : ModulePatch
+                {
+                    protected override MethodBase? GetTargetMethod() =>
+                        AccessTools.Method(typeof(GameWorld), nameof(GameWorld.CleanMethod));
+
+                    [PatchTranspiler]
+                    public static void Transpiler() { }
+                }
+
+                [HarmonyPatch(typeof(GameWorld), nameof(GameWorld.CleanMethod))]
+                public static class Sptil004HarmonyILManipulatorAttrPatch
+                {
+                    [HarmonyILManipulator]
+                    public static void ModifyIl() { }
+                }
+
+                [HarmonyPatch(typeof(GameWorld), nameof(GameWorld.CleanMethod))]
+                public static class Sptil004ConventionILManipulatorPatch
+                {
+                    public static void ILManipulator() { }
+                }
+
+                // SPTIL005: ___field triple-underscore injection
+                public sealed class Sptil005TripleUnderscorePatch : ModulePatch
+                {
+                    protected override MethodBase? GetTargetMethod() =>
+                        AccessTools.Method(typeof(GameWorld), nameof(GameWorld.CleanMethod));
+
+                    [PatchPrefix]
+                    public static void Prefix(int ___SomeField) { }
+                }
+
+                // SPTIL006: managed System.Exception instead of Il2CppSystem.Exception
+                public sealed class Sptil006SignatureMismatchPatch : ModulePatch
+                {
+                    protected override MethodBase? GetTargetMethod() =>
+                        AccessTools.Method(typeof(GameWorld), nameof(GameWorld.HandleError));
+
+                    [PatchPrefix]
+                    public static void Prefix(System.Exception error) { }
+                }
+
+                // Mixed class/method [HarmonyPatch]: class-scoped Prefix -> SPTIL006, method-scoped override -> SPTIL008
+                [HarmonyPatch(typeof(GameWorld), nameof(GameWorld.HandleError))]
+                public static class MixedScopeSptil006AndSptil008Patch
+                {
+                    [HarmonyPrefix]
+                    public static void Prefix(System.Exception error) { }
+
+                    [HarmonyPatch(nameof(GameWorld.get_InRaid))]
+                    [HarmonyPostfix]
+                    public static void InRaidPostfix(ref bool __result) { }
+                }
+
+                // SPTIL007: synthetic overload [OverloadResolutionPriority(-1)] and NativeFieldInfoPtr_* field accessor
+                public sealed class Sptil007SyntheticOverloadPatch : ModulePatch
+                {
+                    protected override MethodBase? GetTargetMethod() =>
+                        AccessTools.Method(typeof(GameWorld), nameof(GameWorld.RunAdapter), [typeof(Action)]);
+
+                    [PatchPrefix]
+                    public static void Prefix() { }
+                }
+
+                public sealed class Sptil007FieldAccessorPatch : ModulePatch
+                {
+                    protected override MethodBase? GetTargetMethod() =>
+                        AccessTools.PropertyGetter(typeof(GameWorld), nameof(GameWorld.SomeField));
+
+                    [PatchPostfix]
+                    public static void Postfix() { }
+                }
+
+                // SPTIL008: [InlinedInto] target
+                public sealed class Sptil008InlinedPatch : ModulePatch
+                {
+                    protected override MethodBase? GetTargetMethod() =>
+                        typeof(GameWorld).GetMethod(nameof(GameWorld.get_InRaid));
+
+                    [PatchPostfix]
+                    public static void Postfix(ref bool __result) { }
+                }
+
+                // SPTIL009: generic method & reference-type generic class
+                public sealed class Sptil009GenericMethodPatch : ModulePatch
+                {
+                    protected override MethodBase? GetTargetMethod() =>
+                        typeof(GameWorld).GetMethod(nameof(GameWorld.Create))!.MakeGenericMethod(typeof(PlayerOwner));
+
+                    [PatchPrefix]
+                    public static void Prefix() { }
+                }
+
+                public sealed class Sptil009GenericClassPatch : ModulePatch
+                {
+                    protected override MethodBase? GetTargetMethod() =>
+                        AccessTools.Method(typeof(BaseLocalGame<PlayerOwner>), nameof(BaseLocalGame<PlayerOwner>.SpawnLoot));
+
+                    [PatchPrefix]
+                    public static void Prefix() { }
+                }
+                """;
+
+            // Engine A: compiled DLL analysis
+            var modPath = SyntheticAssemblyCompiler.WriteAssembly(modDir, "ParityMatrixMod", modSource, [interopBytes, frameworkBytes, bepInExBytes]);
+            var engineAReport = PatchSafetyAnalyzer.Analyze([modPath], tempRoot);
+
+            var targetRuleSet = new HashSet<string>(StringComparer.Ordinal)
+            {
+                RuleIds.Sptil004RemovedPatchKind,
+                RuleIds.Sptil005TripleUnderscoreField,
+                RuleIds.Sptil006PatchSignatureMismatch,
+                RuleIds.Sptil007SyntheticOrFieldAccessorTarget,
+                RuleIds.Sptil008InlinedTarget,
+                RuleIds.Sptil009GenericSharedBody,
+            };
+
+            Assert.DoesNotContain(engineAReport.Diagnostics, d => !targetRuleSet.Contains(d.RuleId));
+
+            var engineAByType = engineAReport.Diagnostics
+                .Where(d => targetRuleSet.Contains(d.RuleId))
+                .GroupBy(static d => d.SourceType!.Split('.').Last(), StringComparer.Ordinal)
+                .ToDictionary(
+                    static g => g.Key,
+                    static g => g.Select(static d => d.RuleId).OrderBy(static id => id, StringComparer.Ordinal).ToArray(),
+                    StringComparer.Ordinal);
+
+            // Engine B: Roslyn C# source analysis using the exact same synthetic assemblies
+            var syntaxTree = CSharpSyntaxTree.ParseText(modSource, new CSharpParseOptions(LanguageVersion.Preview));
+            var bclRefs = ((AppContext.GetData("TRUSTED_PLATFORM_ASSEMBLIES") as string) ?? string.Empty)
+                .Split(Path.PathSeparator, StringSplitOptions.RemoveEmptyEntries)
+                .Where(static p => Path.GetFileName(p) is "System.Runtime.dll" or "System.Private.CoreLib.dll" or "System.Collections.dll" or "System.Linq.dll" or "System.Reflection.dll" or "netstandard.dll")
+                .Select(static p => (MetadataReference)MetadataReference.CreateFromFile(p))
+                .ToList();
+            bclRefs.Add(MetadataReference.CreateFromImage(interopBytes));
+            bclRefs.Add(MetadataReference.CreateFromImage(frameworkBytes));
+            bclRefs.Add(MetadataReference.CreateFromImage(bepInExBytes));
+
+            var compilation = CSharpCompilation.Create(
+                assemblyName: "ParityMatrixMod",
+                syntaxTrees: [syntaxTree],
+                references: bclRefs,
+                options: new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary));
+
+            var compilerErrors = compilation.GetDiagnostics().Where(static d => d.Severity == Microsoft.CodeAnalysis.DiagnosticSeverity.Error).ToArray();
+            Assert.Empty(compilerErrors);
+
+            var engineBDiagnostics = await compilation
+                .WithAnalyzers(ImmutableArray.Create<DiagnosticAnalyzer>(new HarmonyPatchSafetyAnalyzer()))
+                .GetAnalyzerDiagnosticsAsync();
+
+            var root = await syntaxTree.GetRootAsync();
+            var engineBByType = engineBDiagnostics
+                .Where(d => targetRuleSet.Contains(d.Id))
+                .GroupBy(
+                    d => root.FindNode(d.Location.SourceSpan)
+                        .AncestorsAndSelf()
+                        .OfType<TypeDeclarationSyntax>()
+                        .First()
+                        .Identifier.ValueText,
+                    StringComparer.Ordinal)
+                .ToDictionary(
+                    static g => g.Key,
+                    static g => g.Select(static d => d.Id).OrderBy(static id => id, StringComparer.Ordinal).ToArray(),
+                    StringComparer.Ordinal);
+
+            // Every SPTIL004-SPTIL009 rule must be covered in both engines
+            var coveredA = engineAByType.Values.SelectMany(static x => x).ToHashSet(StringComparer.Ordinal);
+            var coveredB = engineBByType.Values.SelectMany(static x => x).ToHashSet(StringComparer.Ordinal);
+            Assert.Equal(targetRuleSet.OrderBy(static x => x, StringComparer.Ordinal), coveredA.OrderBy(static x => x, StringComparer.Ordinal));
+            Assert.Equal(targetRuleSet.OrderBy(static x => x, StringComparer.Ordinal), coveredB.OrderBy(static x => x, StringComparer.Ordinal));
+
+            // Exact 1:1 per-patch-class parity across all rules and clean controls
+            Assert.Equal(
+                engineBByType.Keys.OrderBy(static k => k, StringComparer.Ordinal),
+                engineAByType.Keys.OrderBy(static k => k, StringComparer.Ordinal));
+
+            foreach (var (patchType, expectedRules) in engineBByType)
+            {
+                Assert.True(engineAByType.TryGetValue(patchType, out var actualRules), $"Engine A missed diagnostics for {patchType}.");
+                Assert.Equal(expectedRules, actualRules);
+            }
+
+            foreach (var cleanType in new[] { "CleanModulePatch", "CleanMixedScopePatch", "CleanValueTypeGenericPatch" })
+            {
+                Assert.DoesNotContain(cleanType, engineAByType.Keys);
+                Assert.DoesNotContain(cleanType, engineBByType.Keys);
+            }
         }
         finally
         {
