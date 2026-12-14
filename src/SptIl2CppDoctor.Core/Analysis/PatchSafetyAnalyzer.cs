@@ -23,6 +23,8 @@ public static class PatchSafetyAnalyzer
     {
         "HarmonyTranspiler",
         "HarmonyTranspilerAttribute",
+        "HarmonyILManipulator",
+        "HarmonyILManipulatorAttribute",
         "HarmonyReversePatch",
         "HarmonyReversePatchAttribute",
     };
@@ -643,6 +645,27 @@ public static class PatchSafetyAnalyzer
                     TargetAssembly: null,
                     TargetType: null,
                     TargetMember: null));
+            }
+
+            foreach (var p in handler.Method.Parameters)
+            {
+                if (p.Name.Length > 3 && p.Name.StartsWith("___", StringComparison.Ordinal))
+                {
+                    var fieldName = p.Name[3..];
+                    diagnostics.Add(new DoctorDiagnostic(
+                        RuleId: RuleIds.Sptil005TripleUnderscoreField,
+                        Severity: DiagnosticSeverity.Error,
+                        Certainty: DiagnosticCertainty.ConfirmedTrap,
+                        Message: $"Patch method '{unit.PatchType.FullName}.{handler.Method.Name}' uses Harmony triple-underscore parameter '{p.Name}', which fails on IL2CPP wrapper types where fields are generated as properties.",
+                        RecommendedFix: $"Access '__instance.{fieldName}' property directly instead of '{p.Name}'.",
+                        AssemblyName: modAsm.ShortAssemblyName,
+                        AssemblyPath: modAsm.FilePath,
+                        SourceType: unit.PatchType.FullName,
+                        SourceMember: handler.Method.Name,
+                        TargetAssembly: null,
+                        TargetType: null,
+                        TargetMember: null));
+                }
             }
         }
     }
@@ -1269,7 +1292,7 @@ public static class PatchSafetyAnalyzer
                 {
                     isSigChecked = true;
                 }
-                else if (indexedMethod.Name is "Transpiler" or "ReversePatch")
+                else if (indexedMethod.Name is "Transpiler" or "ReversePatch" or "ILManipulator")
                 {
                     hasUnsupportedHarmony = true;
                     badAttrName = $"Harmony{indexedMethod.Name}";
@@ -1300,8 +1323,9 @@ public static class PatchSafetyAnalyzer
         var mr = modAsm.MetadataReader;
         var classHarmonyAttrs = ExtractHarmonyPatchAttributes(modAsm, td.GetCustomAttributes(), isOnMethod: false);
 
-        // Check for [HarmonyTargetMethod] / static TargetMethod() on a [HarmonyPatch] class
+        // Check for [HarmonyTargetMethod] / TargetMethod(), [HarmonyTargetMethods] / TargetMethods(), and method-level [HarmonyPatch]
         MethodDefinitionHandle targetMethodAttrHandle = default;
+        MethodDefinitionHandle targetMethodsAttrHandle = default;
         var hasHarmonyMethodAttrs = false;
         foreach (var mdHandle in td.GetMethods())
         {
@@ -1309,7 +1333,11 @@ public static class PatchSafetyAnalyzer
             foreach (var caHandle in md.GetCustomAttributes())
             {
                 var attrName = GetAttributeTypeShortName(mr, caHandle);
-                if (attrName is "HarmonyTargetMethod" or "HarmonyTargetMethodAttribute")
+                if (attrName is "HarmonyTargetMethods" or "HarmonyTargetMethodsAttribute")
+                {
+                    targetMethodsAttrHandle = mdHandle;
+                }
+                else if (attrName is "HarmonyTargetMethod" or "HarmonyTargetMethodAttribute")
                 {
                     targetMethodAttrHandle = mdHandle;
                 }
@@ -1319,31 +1347,50 @@ public static class PatchSafetyAnalyzer
                 }
             }
 
-            if (classHarmonyAttrs.Count > 0 && targetMethodAttrHandle.IsNil &&
-                mr.StringComparer.Equals(md.Name, "TargetMethod"))
+            if (classHarmonyAttrs.Count > 0)
             {
-                targetMethodAttrHandle = mdHandle;
+                if (targetMethodsAttrHandle.IsNil &&
+                    mr.StringComparer.Equals(md.Name, "TargetMethods"))
+                {
+                    targetMethodsAttrHandle = mdHandle;
+                }
+                else if (targetMethodAttrHandle.IsNil &&
+                    mr.StringComparer.Equals(md.Name, "TargetMethod"))
+                {
+                    targetMethodAttrHandle = mdHandle;
+                }
             }
         }
 
-        if (classHarmonyAttrs.Count == 0 && !hasHarmonyMethodAttrs && targetMethodAttrHandle.IsNil)
+        if (classHarmonyAttrs.Count == 0 &&
+            !hasHarmonyMethodAttrs &&
+            targetMethodAttrHandle.IsNil &&
+            targetMethodsAttrHandle.IsNil)
         {
             return;
         }
 
         var handlers = CollectPatchHandlers(modAsm, td, indexedType, isModulePatch: false);
 
-        if (!targetMethodAttrHandle.IsNil)
+        // Plural [HarmonyTargetMethods] / TargetMethods() supplies multiple runtime targets; emit a single dynamic unit
+        // instead of misparsing any partial class-level [HarmonyPatch] attributes (mirrors HarmonyPatchSafetyAnalyzer).
+        if (!targetMethodsAttrHandle.IsNil)
         {
-            var targetMethodName = mr.GetString(mr.GetMethodDefinition(targetMethodAttrHandle).Name);
-            var extraction = IlTargetResolver.ExtractFromMethodBody(modAsm, targetMethodAttrHandle, universe);
-            units.Add(new DiscoveredPatchUnit(indexedType, targetMethodName, extraction, handlers));
+            var targetMethodsName = mr.GetString(mr.GetMethodDefinition(targetMethodsAttrHandle).Name);
+            var dynamicExtraction = new TargetExtractionResult(
+                TargetExtractionOutcome.UnresolvedDynamic,
+                null,
+                "Multi-target [HarmonyTargetMethods] / TargetMethods() specification.");
+            units.Add(new DiscoveredPatchUnit(indexedType, targetMethodsName, dynamicExtraction, handlers));
             return;
         }
+
+        HashSet<MethodDefinitionHandle>? methodScopedHandles = null;
 
         // If individual methods carry [HarmonyPatch], emit one independent unit per [HarmonyPatch]-decorated method
         if (hasHarmonyMethodAttrs)
         {
+            methodScopedHandles = [];
             var handlerByMethodHandle = handlers.ToDictionary(static h => h.Method.Handle);
             foreach (var mdHandle in td.GetMethods())
             {
@@ -1354,18 +1401,39 @@ public static class PatchSafetyAnalyzer
                     continue;
                 }
 
-                var methodMerged = MergeHarmonySpecs([.. classHarmonyAttrs, .. mSpecs]);
+                methodScopedHandles.Add(mdHandle);
+
+                // Method-level [HarmonyPatch] attributes take precedence over class-level defaults
+                var methodMerged = MergeHarmonySpecs([.. mSpecs, .. classHarmonyAttrs]);
                 IReadOnlyList<PatchHandlerInfo> methodHandlers = handlerByMethodHandle.TryGetValue(mdHandle, out var singleHandler)
                     ? [singleHandler]
                     : [];
                 var methodLabel = mr.GetString(md.Name);
                 units.Add(BuildHarmonyPatchUnit(indexedType, methodLabel, methodMerged, methodHandlers));
             }
+        }
+
+        IReadOnlyList<PatchHandlerInfo> classScopedHandlers = methodScopedHandles is null
+            ? handlers
+            : handlers.Where(h => !methodScopedHandles.Contains(h.Method.Handle)).ToList();
+
+        if (!targetMethodAttrHandle.IsNil)
+        {
+            if (!hasHarmonyMethodAttrs || classScopedHandlers.Count > 0)
+            {
+                var targetMethodName = mr.GetString(mr.GetMethodDefinition(targetMethodAttrHandle).Name);
+                var extraction = IlTargetResolver.ExtractFromMethodBody(modAsm, targetMethodAttrHandle, universe);
+                units.Add(new DiscoveredPatchUnit(indexedType, targetMethodName, extraction, classScopedHandlers));
+            }
+
             return;
         }
 
-        var merged = MergeHarmonySpecs(classHarmonyAttrs);
-        units.Add(BuildHarmonyPatchUnit(indexedType, "[HarmonyPatch]", merged, handlers));
+        if (classHarmonyAttrs.Count > 0 && (!hasHarmonyMethodAttrs || classScopedHandlers.Count > 0))
+        {
+            var merged = MergeHarmonySpecs(classHarmonyAttrs);
+            units.Add(BuildHarmonyPatchUnit(indexedType, "[HarmonyPatch]", merged, classScopedHandlers));
+        }
     }
 
     private static DiscoveredPatchUnit BuildHarmonyPatchUnit(

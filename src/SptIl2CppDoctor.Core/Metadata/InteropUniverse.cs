@@ -123,7 +123,14 @@ public sealed class InteropUniverse : IDisposable
                     : Path.Combine(spt5Dir, "MethodAddressToToken.db");
                 if (File.Exists(dbPath))
                 {
-                    methodDb = MethodAddressDb.Load(dbPath);
+                    try
+                    {
+                        methodDb = MethodAddressDb.Load(dbPath);
+                    }
+                    catch (Exception ex) when (ex is InvalidDataException or IOException or UnauthorizedAccessException)
+                    {
+                        methodDb = null;
+                    }
                 }
 
                 var gameAssemblyPath = File.Exists(Path.Combine(spt5Dir, "GameAssembly.dll"))
@@ -131,7 +138,14 @@ public sealed class InteropUniverse : IDisposable
                     : Path.Combine(Path.GetDirectoryName(spt5Dir) ?? spt5Dir, "GameAssembly.dll");
                 if (File.Exists(gameAssemblyPath))
                 {
-                    pdata = PdataIndex.Load(gameAssemblyPath);
+                    try
+                    {
+                        pdata = PdataIndex.Load(gameAssemblyPath);
+                    }
+                    catch (Exception ex) when (ex is BadImageFormatException or InvalidDataException or IOException or UnauthorizedAccessException)
+                    {
+                        pdata = PdataIndex.Empty;
+                    }
                 }
             }
         }

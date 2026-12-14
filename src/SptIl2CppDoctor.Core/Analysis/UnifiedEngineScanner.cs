@@ -683,7 +683,7 @@ public static class UnifiedEngineScanner
         }
     }
 
-    private static ImmutableArray<DiagnosticAnalyzer> CreateEngineBAnalyzers() =>
+    internal static ImmutableArray<DiagnosticAnalyzer> CreateEngineBAnalyzers() =>
     [
         new PluginLifecycleAnalyzer(),
         new BepInDependencyAnalyzer(),
