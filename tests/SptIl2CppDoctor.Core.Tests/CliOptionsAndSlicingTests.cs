@@ -1008,7 +1008,7 @@ public sealed class CliOptionsAndSlicingTests
     }
 
     [Fact]
-    public void ExplainCommand_ListsAll34Rules_ExplainsSingleRuleCaseInsensitively_AndRejectsUnknownRuleId()
+    public void ExplainCommand_ListsAll35Rules_ExplainsSingleRuleCaseInsensitively_AndRejectsUnknownRuleId()
     {
         // 1. explain (all rules) in JSON and Text
         using (var outAllJson = new StringWriter())
@@ -1021,9 +1021,9 @@ public sealed class CliOptionsAndSlicingTests
             using var doc = JsonDocument.Parse(outAllJson.ToString());
             Assert.Equal(SchemaConstants.CurrentSchemaVersion, doc.RootElement.GetProperty("schemaVersion").GetInt32());
             Assert.Equal("explain", doc.RootElement.GetProperty("command").GetString());
-            Assert.Equal(34, doc.RootElement.GetProperty("totalRules").GetInt32());
+            Assert.Equal(35, doc.RootElement.GetProperty("totalRules").GetInt32());
             var rules = doc.RootElement.GetProperty("rules").EnumerateArray().ToArray();
-            Assert.Equal(34, rules.Length);
+            Assert.Equal(35, rules.Length);
             Assert.All(rules, static r =>
             {
                 Assert.False(string.IsNullOrWhiteSpace(r.GetProperty("id").GetString()));
@@ -1041,6 +1041,7 @@ public sealed class CliOptionsAndSlicingTests
             Assert.Contains("SPTIL017", outAllText.ToString(), StringComparison.Ordinal);
             Assert.Contains("SPTIL018", outAllText.ToString(), StringComparison.Ordinal);
             Assert.Contains("SPTIL019", outAllText.ToString(), StringComparison.Ordinal);
+            Assert.Contains("SPTIL020", outAllText.ToString(), StringComparison.Ordinal);
             Assert.Contains("TARGET_FRAMEWORK_MISMATCH", outAllText.ToString(), StringComparison.Ordinal);
         }
 

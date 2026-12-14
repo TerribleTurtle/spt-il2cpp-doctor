@@ -1,6 +1,8 @@
 using System.Collections.Concurrent;
 using System.Collections.Immutable;
+using System.Threading;
 using Microsoft.CodeAnalysis;
+using Microsoft.CodeAnalysis.CSharp;
 using Microsoft.CodeAnalysis.CSharp.Syntax;
 using Microsoft.CodeAnalysis.Diagnostics;
 using Microsoft.CodeAnalysis.Operations;
@@ -73,7 +75,8 @@ public sealed class ClassInjectionAnalyzer : DiagnosticAnalyzer
             DiagnosticDescriptors.Sptil010MissingIntPtrConstructor,
             DiagnosticDescriptors.Sptil011MissingInvokeBaseConstructor,
             DiagnosticDescriptors.Sptil012UnsupportedIl2CppExportSignature,
-            DiagnosticDescriptors.Sptil017NonPointerBaseConstructor);
+            DiagnosticDescriptors.Sptil017NonPointerBaseConstructor,
+            DiagnosticDescriptors.Sptil020MissingDerivedConstructorBody);
 
     public override void Initialize(AnalysisContext context)
     {
@@ -91,6 +94,71 @@ public sealed class ClassInjectionAnalyzer : DiagnosticAnalyzer
             {
                 return;
             }
+
+            var lazyPrivateProbe = new Lazy<CSharpCompilation>(
+                () => Il2CppSymbols.CreatePrivateMetadataProbe(compilationContext.Compilation),
+                LazyThreadSafetyMode.ExecutionAndPublication);
+
+            var derivedBodyFlows = new ConcurrentDictionary<IMethodSymbol, BodyFlowNode>(SymbolEqualityComparer.Default);
+            var sptil020Candidates = new ConcurrentBag<(INamedTypeSymbol ContainingType, IMethodSymbol Constructor)>();
+
+            compilationContext.RegisterOperationBlockAction(opBlockContext =>
+            {
+                if (opBlockContext.OwningSymbol is not IMethodSymbol method ||
+                    method.ContainingType is not { } containingType ||
+                    !Il2CppSymbols.IsManagedIl2CppSubclass(containingType, opBlockContext.Compilation))
+                {
+                    return;
+                }
+
+                var originalMethod = method.OriginalDefinition;
+                derivedBodyFlows[originalMethod] = BuildBodyFlowForBlocks(opBlockContext.OperationBlocks);
+
+                foreach (var block in opBlockContext.OperationBlocks)
+                {
+                    foreach (var localFunc in block.Descendants().OfType<ILocalFunctionOperation>())
+                    {
+                        derivedBodyFlows[localFunc.Symbol.OriginalDefinition] = BuildBodyFlow(localFunc.Body);
+                    }
+                }
+
+                if (!containingType.IsGenericType &&
+                    method.MethodKind == MethodKind.Constructor &&
+                    !method.IsStatic &&
+                    !method.IsImplicitlyDeclared &&
+                    !IsSingleIntPtrParameterConstructor(method))
+                {
+                    var initializer = FindConstructorInitializerInvocation(opBlockContext.OperationBlocks);
+                    if (initializer is not null &&
+                        !initializer.IsImplicit &&
+                        PassesDerivedConstructorPointerToIntPtrParameter(initializer))
+                    {
+                        sptil020Candidates.Add((containingType, method));
+                    }
+                }
+            });
+
+            compilationContext.RegisterCompilationEndAction(endContext =>
+            {
+                foreach (var (containingType, ctor) in sptil020Candidates)
+                {
+                    var activeStack = new HashSet<IMethodSymbol>(SymbolEqualityComparer.Default);
+                    if (!EvaluateBodyFlowCall(
+                            ctor.OriginalDefinition,
+                            derivedBodyFlows,
+                            endContext.Compilation,
+                            lazyPrivateProbe,
+                            activeStack))
+                    {
+                        endContext.ReportDiagnostic(
+                            Diagnostic.Create(
+                                DiagnosticDescriptors.Sptil020MissingDerivedConstructorBody,
+                                Il2CppSymbols.GetPrimaryLocation(ctor),
+                                FormatConstructorSignature(containingType, ctor),
+                                containingType.Name));
+                    }
+                }
+            });
 
             compilationContext.RegisterSymbolStartAction(
                 AnalyzeNamedTypeStart,
@@ -1383,6 +1451,468 @@ public sealed class ClassInjectionAnalyzer : DiagnosticAnalyzer
         return false;
     }
 
+    private static bool PassesDerivedConstructorPointerToIntPtrParameter(IInvocationOperation initializer)
+    {
+        foreach (var argument in initializer.Arguments)
+        {
+            if (argument.Parameter is null ||
+                argument.Parameter.RefKind != RefKind.None ||
+                argument.Parameter.Type.SpecialType != SpecialType.System_IntPtr)
+            {
+                continue;
+            }
+
+            if (ContainsDerivedConstructorPointerCall(argument.Value))
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    private abstract class BodyFlowNode
+    {
+        public static readonly BodyFlowNode AlwaysFalse = new ConstantNode(false);
+        public static readonly BodyFlowNode AlwaysTrue = new ConstantNode(true);
+
+        public sealed class ConstantNode : BodyFlowNode
+        {
+            public ConstantNode(bool value) => Value = value;
+            public bool Value { get; }
+        }
+
+        public sealed class CallNode : BodyFlowNode
+        {
+            public CallNode(IMethodSymbol target) => Target = target;
+            public IMethodSymbol Target { get; }
+        }
+
+        public sealed class AnyNode : BodyFlowNode
+        {
+            public AnyNode(ImmutableArray<BodyFlowNode> items) => Items = items;
+            public ImmutableArray<BodyFlowNode> Items { get; }
+        }
+
+        public sealed class AllNode : BodyFlowNode
+        {
+            public AllNode(ImmutableArray<BodyFlowNode> items) => Items = items;
+            public ImmutableArray<BodyFlowNode> Items { get; }
+        }
+    }
+
+    private static BodyFlowNode BuildBodyFlowForBlocks(ImmutableArray<IOperation> blocks)
+    {
+        if (blocks.IsDefaultOrEmpty)
+        {
+            return BodyFlowNode.AlwaysFalse;
+        }
+
+        var builder = ImmutableArray.CreateBuilder<BodyFlowNode>(blocks.Length);
+        foreach (var block in blocks)
+        {
+            var flow = BuildBodyFlow(block);
+            if (ReferenceEquals(flow, BodyFlowNode.AlwaysTrue))
+            {
+                return BodyFlowNode.AlwaysTrue;
+            }
+
+            if (!ReferenceEquals(flow, BodyFlowNode.AlwaysFalse))
+            {
+                builder.Add(flow);
+            }
+        }
+
+        return SimplifyAny(builder);
+    }
+
+    private static BodyFlowNode BuildBodyFlow(IOperation? operation)
+    {
+        switch (operation)
+        {
+            case null:
+            case IAnonymousFunctionOperation:
+            case ILocalFunctionOperation:
+                return BodyFlowNode.AlwaysFalse;
+
+            case IConstructorBodyOperation ctorBody:
+                return CombineAny(
+                    BuildBodyFlow(ctorBody.Initializer),
+                    BuildBodyFlow(ctorBody.BlockBody),
+                    BuildBodyFlow(ctorBody.ExpressionBody));
+
+            case IMethodBodyOperation methodBody:
+                return CombineAny(
+                    BuildBodyFlow(methodBody.BlockBody),
+                    BuildBodyFlow(methodBody.ExpressionBody));
+
+            case IBlockOperation block:
+                var blockBuilder = ImmutableArray.CreateBuilder<BodyFlowNode>(block.Operations.Length);
+                foreach (var stmt in block.Operations)
+                {
+                    var flow = BuildBodyFlow(stmt);
+                    if (ReferenceEquals(flow, BodyFlowNode.AlwaysTrue))
+                    {
+                        return BodyFlowNode.AlwaysTrue;
+                    }
+
+                    if (!ReferenceEquals(flow, BodyFlowNode.AlwaysFalse))
+                    {
+                        blockBuilder.Add(flow);
+                    }
+                }
+
+                return SimplifyAny(blockBuilder);
+
+            case IExpressionStatementOperation exprStmt:
+                return BuildBodyFlow(exprStmt.Operation);
+
+            case IInvocationOperation invocation:
+                if (IsDerivedConstructorBodyOnThis(invocation))
+                {
+                    return BodyFlowNode.AlwaysTrue;
+                }
+
+                var target = invocation.TargetMethod;
+                if (target.MethodKind is MethodKind.Constructor or MethodKind.LocalFunction)
+                {
+                    return new BodyFlowNode.CallNode(target.OriginalDefinition);
+                }
+
+                if (target.MethodKind == MethodKind.Ordinary &&
+                    !target.IsStatic &&
+                    IsThisInstanceReference(invocation.Instance) &&
+                    !target.OriginalDefinition.DeclaringSyntaxReferences.IsEmpty)
+                {
+                    return new BodyFlowNode.CallNode(target.OriginalDefinition);
+                }
+
+                return BodyFlowNode.AlwaysFalse;
+
+            case IConditionalOperation conditional:
+                if (conditional.WhenTrue is null || conditional.WhenFalse is null)
+                {
+                    return BodyFlowNode.AlwaysFalse;
+                }
+
+                var trueFlow = BuildBodyFlow(conditional.WhenTrue);
+                var falseFlow = BuildBodyFlow(conditional.WhenFalse);
+                var trueThrows = AlwaysThrows(conditional.WhenTrue);
+                var falseThrows = AlwaysThrows(conditional.WhenFalse);
+
+                if (trueThrows && falseThrows)
+                {
+                    return BodyFlowNode.AlwaysFalse;
+                }
+
+                if (trueThrows)
+                {
+                    return falseFlow;
+                }
+
+                if (falseThrows)
+                {
+                    return trueFlow;
+                }
+
+                return CombineAll(trueFlow, falseFlow);
+
+            case ISwitchOperation switchOp:
+                var hasDefault = false;
+                var requiredArms = ImmutableArray.CreateBuilder<BodyFlowNode>(switchOp.Cases.Length);
+                foreach (var switchCase in switchOp.Cases)
+                {
+                    foreach (var clause in switchCase.Clauses)
+                    {
+                        if (clause is IDefaultCaseClauseOperation)
+                        {
+                            hasDefault = true;
+                        }
+                    }
+
+                    var caseThrows = false;
+                    var caseBuilder = ImmutableArray.CreateBuilder<BodyFlowNode>(switchCase.Body.Length);
+                    foreach (var stmt in switchCase.Body)
+                    {
+                        var stmtFlow = BuildBodyFlow(stmt);
+                        if (ReferenceEquals(stmtFlow, BodyFlowNode.AlwaysTrue))
+                        {
+                            caseBuilder.Clear();
+                            caseBuilder.Add(BodyFlowNode.AlwaysTrue);
+                            break;
+                        }
+
+                        if (!ReferenceEquals(stmtFlow, BodyFlowNode.AlwaysFalse))
+                        {
+                            caseBuilder.Add(stmtFlow);
+                        }
+
+                        if (AlwaysThrows(stmt))
+                        {
+                            caseThrows = true;
+                        }
+                    }
+
+                    var caseFlow = SimplifyAny(caseBuilder);
+                    if (caseThrows && ReferenceEquals(caseFlow, BodyFlowNode.AlwaysFalse))
+                    {
+                        continue;
+                    }
+
+                    if (ReferenceEquals(caseFlow, BodyFlowNode.AlwaysFalse))
+                    {
+                        return BodyFlowNode.AlwaysFalse;
+                    }
+
+                    requiredArms.Add(caseFlow);
+                }
+
+                return hasDefault && requiredArms.Count > 0
+                    ? SimplifyAll(requiredArms)
+                    : BodyFlowNode.AlwaysFalse;
+
+            case ITryOperation tryOp:
+                return CombineAny(BuildBodyFlow(tryOp.Body), BuildBodyFlow(tryOp.Finally));
+
+            case IUsingOperation usingOp:
+                return BuildBodyFlow(usingOp.Body);
+
+            case ILockOperation lockOp:
+                return BuildBodyFlow(lockOp.Body);
+
+            case ILabeledOperation labeledOp:
+                return BuildBodyFlow(labeledOp.Operation);
+
+            case IWhileLoopOperation { ConditionIsTop: false } doWhileLoop:
+                return BuildBodyFlow(doWhileLoop.Body);
+
+            case IReturnOperation returnOp:
+                return BuildBodyFlow(returnOp.ReturnedValue);
+
+            default:
+                return BodyFlowNode.AlwaysFalse;
+        }
+    }
+
+    private static BodyFlowNode CombineAny(params BodyFlowNode[] nodes)
+    {
+        var builder = ImmutableArray.CreateBuilder<BodyFlowNode>(nodes.Length);
+        foreach (var node in nodes)
+        {
+            if (ReferenceEquals(node, BodyFlowNode.AlwaysTrue))
+            {
+                return BodyFlowNode.AlwaysTrue;
+            }
+
+            if (!ReferenceEquals(node, BodyFlowNode.AlwaysFalse))
+            {
+                builder.Add(node);
+            }
+        }
+
+        return SimplifyAny(builder);
+    }
+
+    private static BodyFlowNode SimplifyAny(ImmutableArray<BodyFlowNode>.Builder builder)
+    {
+        return builder.Count switch
+        {
+            0 => BodyFlowNode.AlwaysFalse,
+            1 => builder[0],
+            _ => new BodyFlowNode.AnyNode(builder.ToImmutable()),
+        };
+    }
+
+    private static BodyFlowNode CombineAll(BodyFlowNode first, BodyFlowNode second)
+    {
+        if (ReferenceEquals(first, BodyFlowNode.AlwaysFalse) || ReferenceEquals(second, BodyFlowNode.AlwaysFalse))
+        {
+            return BodyFlowNode.AlwaysFalse;
+        }
+
+        if (ReferenceEquals(first, BodyFlowNode.AlwaysTrue))
+        {
+            return second;
+        }
+
+        if (ReferenceEquals(second, BodyFlowNode.AlwaysTrue))
+        {
+            return first;
+        }
+
+        return new BodyFlowNode.AllNode(ImmutableArray.Create(first, second));
+    }
+
+    private static BodyFlowNode SimplifyAll(ImmutableArray<BodyFlowNode>.Builder builder)
+    {
+        var filtered = ImmutableArray.CreateBuilder<BodyFlowNode>(builder.Count);
+        foreach (var node in builder)
+        {
+            if (ReferenceEquals(node, BodyFlowNode.AlwaysFalse))
+            {
+                return BodyFlowNode.AlwaysFalse;
+            }
+
+            if (!ReferenceEquals(node, BodyFlowNode.AlwaysTrue))
+            {
+                filtered.Add(node);
+            }
+        }
+
+        return filtered.Count switch
+        {
+            0 => BodyFlowNode.AlwaysTrue,
+            1 => filtered[0],
+            _ => new BodyFlowNode.AllNode(filtered.ToImmutable()),
+        };
+    }
+
+    private static bool EvaluateBodyFlowCall(
+        IMethodSymbol method,
+        ConcurrentDictionary<IMethodSymbol, BodyFlowNode> derivedBodyFlows,
+        Compilation compilation,
+        Lazy<CSharpCompilation> lazyPrivateProbe,
+        HashSet<IMethodSymbol> activeStack)
+    {
+        var original = method.OriginalDefinition;
+        if (!activeStack.Add(original))
+        {
+            return false;
+        }
+
+        try
+        {
+            if (derivedBodyFlows.TryGetValue(original, out var flow))
+            {
+                return EvaluateBodyFlowNode(flow, derivedBodyFlows, compilation, lazyPrivateProbe, activeStack);
+            }
+
+            if (original.DeclaringSyntaxReferences.IsEmpty &&
+                original.MethodKind == MethodKind.Constructor &&
+                original.ContainingType is { TypeKind: not TypeKind.Error } owner &&
+                original.Parameters.Length > 1 &&
+                !IsSingleIntPtrParameterConstructor(original) &&
+                !Il2CppSymbols.IsIl2CppGeneratedWrapper(owner, compilation, lazyPrivateProbe.Value))
+            {
+                return true;
+            }
+
+            return false;
+        }
+        finally
+        {
+            activeStack.Remove(original);
+        }
+    }
+
+    private static bool EvaluateBodyFlowNode(
+        BodyFlowNode node,
+        ConcurrentDictionary<IMethodSymbol, BodyFlowNode> derivedBodyFlows,
+        Compilation compilation,
+        Lazy<CSharpCompilation> lazyPrivateProbe,
+        HashSet<IMethodSymbol> activeStack)
+    {
+        switch (node)
+        {
+            case BodyFlowNode.ConstantNode constant:
+                return constant.Value;
+
+            case BodyFlowNode.CallNode call:
+                return EvaluateBodyFlowCall(call.Target, derivedBodyFlows, compilation, lazyPrivateProbe, activeStack);
+
+            case BodyFlowNode.AnyNode any:
+                foreach (var item in any.Items)
+                {
+                    if (EvaluateBodyFlowNode(item, derivedBodyFlows, compilation, lazyPrivateProbe, activeStack))
+                    {
+                        return true;
+                    }
+                }
+
+                return false;
+
+            case BodyFlowNode.AllNode all:
+                foreach (var item in all.Items)
+                {
+                    if (!EvaluateBodyFlowNode(item, derivedBodyFlows, compilation, lazyPrivateProbe, activeStack))
+                    {
+                        return false;
+                    }
+                }
+
+                return true;
+
+            default:
+                return false;
+        }
+    }
+
+    private static bool IsDerivedConstructorBodyOnThis(IInvocationOperation invocation)
+    {
+        var target = invocation.TargetMethod;
+        if (!string.Equals(target.Name, "DerivedConstructorBody", StringComparison.Ordinal) ||
+            !Il2CppSymbols.IsExactType(target.ContainingType, "Il2CppInterop.Runtime.Injection", "ClassInjector") ||
+            invocation.Arguments.Length != 1)
+        {
+            return false;
+        }
+
+        return IsThisInstanceReference(invocation.Arguments[0].Value);
+    }
+
+    private static bool IsThisInstanceReference(IOperation? operation)
+    {
+        var current = operation;
+        while (current is not null)
+        {
+            if (current is IParenthesizedOperation paren)
+            {
+                current = paren.Operand;
+                continue;
+            }
+
+            if (current is IConversionOperation conversion &&
+                (conversion.Conversion.IsIdentity || conversion.Conversion.IsReference))
+            {
+                current = conversion.Operand;
+                continue;
+            }
+
+            break;
+        }
+
+        return current is IInstanceReferenceOperation { ReferenceKind: InstanceReferenceKind.ContainingTypeInstance };
+    }
+
+    private static bool AlwaysThrows(IOperation? operation)
+    {
+        switch (operation)
+        {
+            case null:
+                return false;
+            case IThrowOperation:
+                return true;
+            case IExpressionStatementOperation exprStmt:
+                return exprStmt.Operation is IThrowOperation;
+            case IBlockOperation block:
+                foreach (var stmt in block.Operations)
+                {
+                    if (AlwaysThrows(stmt))
+                    {
+                        return true;
+                    }
+                }
+
+                return false;
+            case IConditionalOperation cond:
+                return cond.WhenFalse is not null &&
+                       AlwaysThrows(cond.WhenTrue) &&
+                       AlwaysThrows(cond.WhenFalse);
+            default:
+                return false;
+        }
+    }
+
     private static bool CallsInvokeBaseConstructorInChain(
         IMethodSymbol currentMethod,
         ConcurrentDictionary<IMethodSymbol, ImmutableArray<IOperation>> methodOperations,
@@ -1590,6 +2120,11 @@ public sealed class ClassInjectionAnalyzer : DiagnosticAnalyzer
             return null;
         }
 
+        return FindConstructorInitializerInvocation(blocks);
+    }
+
+    private static IInvocationOperation? FindConstructorInitializerInvocation(ImmutableArray<IOperation> blocks)
+    {
         foreach (var block in blocks)
         {
             foreach (var op in block.DescendantsAndSelf())

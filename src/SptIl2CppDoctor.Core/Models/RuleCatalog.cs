@@ -23,6 +23,7 @@ public static class RuleIds
     public const string Sptil017NonPointerBaseConstructor = "SPTIL017";
     public const string Sptil018ManagedJsonOnIl2Cpp = "SPTIL018";
     public const string Sptil019UndisposedIl2CppThreadScope = "SPTIL019";
+    public const string Sptil020MissingDerivedConstructorBody = "SPTIL020";
 
     public const string SharedNativeBody = "SHARED_NATIVE_BODY";
     public const string MissingTarget = "MISSING_TARGET";
@@ -236,6 +237,16 @@ public static class RuleCatalog
             "Wrap MainThread.AttachToIl2Cpp() in a using declaration/statement (using var il2cppThread = MainThread.AttachToIl2Cpp();), call .Dispose() explicitly, or return the scope.",
             "Task.Run(() =>\n{\n    MainThread.AttachToIl2Cpp();\n    ReadGameState();\n});",
             "Task.Run(() =>\n{\n    using var il2cppThread = MainThread.AttachToIl2Cpp();\n    ReadGameState();\n});"),
+
+        Create(
+            RuleIds.Sptil020MissingDerivedConstructorBody,
+            "ClassInjection",
+            "Managed Il2CppObjectBase constructor allocates via DerivedConstructorPointer<T>() without calling ClassInjector.DerivedConstructorBody(this).",
+            DiagnosticSeverity.Error,
+            DiagnosticCertainty.ConfirmedTrap,
+            "Call ClassInjector.DerivedConstructorBody(this) as the first statement of every non-wrapping constructor that allocates via ClassInjector.DerivedConstructorPointer<T>() (before InvokeBaseConstructor or field access).",
+            "public CustomWrapper() : base(ClassInjector.DerivedConstructorPointer<CustomWrapper>())\n{\n    _initialized = true;\n}",
+            "public CustomWrapper() : base(ClassInjector.DerivedConstructorPointer<CustomWrapper>())\n{\n    ClassInjector.DerivedConstructorBody(this);\n    _initialized = true;\n}"),
 
         Create(
             RuleIds.SharedNativeBody,

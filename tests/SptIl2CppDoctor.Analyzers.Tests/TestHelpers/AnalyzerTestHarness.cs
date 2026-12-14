@@ -178,6 +178,21 @@ internal static class AnalyzerTestHarness
                 {
                     public ObfuscatedNameAttribute(string obfuscatedName) { }
                 }
+
+                [AttributeUsage(AttributeTargets.All, Inherited = false)]
+                public sealed class OriginalNameAttribute : Attribute
+                {
+                    public OriginalNameAttribute(string assemblyName, string @namespace, string name) { }
+                }
+
+                [AttributeUsage(AttributeTargets.Method | AttributeTargets.Constructor, Inherited = false)]
+                public sealed class CachedScanResultsAttribute : Attribute
+                {
+                    public int RefRangeStart { get; set; }
+                    public int RefRangeEnd { get; set; }
+                    public int XrefRangeStart { get; set; }
+                    public int XrefRangeEnd { get; set; }
+                }
             }
 
             namespace Il2CppInterop.Runtime.InteropTypes
