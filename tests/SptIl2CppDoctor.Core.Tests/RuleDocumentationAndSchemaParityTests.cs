@@ -24,14 +24,14 @@ public sealed class RuleDocumentationAndSchemaParityTests
             .Where(static f => f.IsLiteral && !f.IsInitOnly && f.FieldType == typeof(string))
             .ToArray();
 
-        Assert.Equal(34, ruleIdFields.Length);
+        Assert.Equal(36, ruleIdFields.Length);
         var reflectedRuleIds = ruleIdFields
             .Select(static f => (string)f.GetRawConstantValue()!)
             .ToArray();
-        Assert.Equal(34, reflectedRuleIds.Distinct(StringComparer.Ordinal).Count());
+        Assert.Equal(36, reflectedRuleIds.Distinct(StringComparer.Ordinal).Count());
 
         // 2. Verify 100% set equality and metadata completeness in RuleCatalog.All
-        Assert.Equal(34, RuleCatalog.All.Count);
+        Assert.Equal(36, RuleCatalog.All.Count);
         var catalogIds = RuleCatalog.All.Select(static r => r.Id).ToArray();
         Assert.Equal(
             reflectedRuleIds.OrderBy(static x => x, StringComparer.Ordinal),
@@ -49,7 +49,7 @@ public sealed class RuleDocumentationAndSchemaParityTests
             Assert.False(string.IsNullOrWhiteSpace(rule.AfterSnippet), $"Rule {rule.Id} missing AfterSnippet.");
         }
 
-        // 3. Reflect DiagnosticDescriptors (SPTIL001-SPTIL019 + SPTSUP01-SPTSUP02) and live Roslyn analyzers/suppressors
+        // 3. Reflect DiagnosticDescriptors (SPTIL001-SPTIL021 + SPTSUP01-SPTSUP02) and live Roslyn analyzers/suppressors
         var analyzersAssembly = typeof(PluginLifecycleAnalyzer).Assembly;
         var descriptorsClass = analyzersAssembly.GetType("SptIl2CppDoctor.Analyzers.DiagnosticDescriptors", throwOnError: true)!;
 
@@ -65,7 +65,7 @@ public sealed class RuleDocumentationAndSchemaParityTests
             .Select(static f => (Microsoft.CodeAnalysis.SuppressionDescriptor)f.GetValue(null)!)
             .ToArray();
 
-        Assert.Equal(19, descriptorFields.Length);
+        Assert.Equal(21, descriptorFields.Length);
         Assert.Equal(2, suppressionFields.Length);
         Assert.Equal(["SPTSUP01", "SPTSUP02"], suppressionFields.Select(static s => s.Id).OrderBy(static x => x, StringComparer.Ordinal).ToArray());
 
@@ -78,7 +78,7 @@ public sealed class RuleDocumentationAndSchemaParityTests
             .SelectMany(static a => a.SupportedDiagnostics)
             .DistinctBy(static d => d.Id)
             .ToArray();
-        Assert.Equal(19, supportedByAnalyzers.Length);
+        Assert.Equal(21, supportedByAnalyzers.Length);
 
         var concreteSuppressors = analyzersAssembly
             .GetExportedTypes()
@@ -104,7 +104,7 @@ public sealed class RuleDocumentationAndSchemaParityTests
     }
 
     [Fact]
-    public void RulesMarkdown_Anchors_QuickIndexLinks_AndCodeBlocks_MatchAll34RulesAnd2Suppressors()
+    public void RulesMarkdown_Anchors_QuickIndexLinks_AndCodeBlocks_MatchAll36RulesAnd2Suppressors()
     {
         var repoRoot = FindRepositoryRoot();
         var rulesMdPath = Path.Combine(repoRoot, "docs", "RULES.md");
@@ -565,6 +565,45 @@ public sealed class RuleDocumentationAndSchemaParityTests
                     ]),
             ]);
 
+        var fieldAccessorMethod = new InspectedMethodInfo(
+            Name: "get_Health",
+            Signature: "System.Single get_Health()",
+            MetadataToken: "0x06007002",
+            ObfuscatedName: null,
+            IsStatic: false,
+            IsVirtual: false,
+            IsAbstract: false,
+            IsConstructor: false,
+            GenericArity: 0,
+            BackingKind: Core.Metadata.Il2CppBackingKind.FieldAccessor,
+            HasNegativeOverloadPriority: false,
+            CallerCount: null,
+            InlinedInto: null,
+            NativeBody: new InspectedNativeBodyInfo(
+                Rva: null,
+                SharedRvaCount: 0,
+                Sharers: [],
+                SharedBodyGuard: SharedBodyGuardStatus.NotApplicable,
+                HasPdataUnwindEntry: null,
+                IsPdataInlinedLeaf: false),
+            IsInlined: false,
+            IsSharedNativeBody: false,
+            IsGenericSharedBody: false,
+            Verdict: PatchabilityVerdict.UnpatchableFieldAccessor,
+            PatchNotes: ["Generated IL2CPP field property accessor."],
+            OneHopCallers: []);
+
+        var unfilteredTypeReport = new InspectReport(
+            Query: "EFT.AbstractGame",
+            Found: true,
+            TargetKind: InspectTargetKind.Type,
+            Capabilities: new ScanCapabilities(true, false, true, true),
+            Type: inspectedType,
+            Methods: [memberReport.Methods[0], fieldAccessorMethod]);
+
+        var filteredAndLimitedTypeReport = unfilteredTypeReport.Slice(includeFieldAccessors: false, limit: 1);
+        var limitZeroTypeReport = unfilteredTypeReport.Slice(includeFieldAccessors: false, limit: 0);
+
         var notFoundReport = new InspectReport(
             Query: "UnknownNamespace.UnknownType",
             Found: false,
@@ -581,10 +620,21 @@ public sealed class RuleDocumentationAndSchemaParityTests
             return sw.ToString();
         }
 
+        // Legacy v1 payload omitting the optional BL-41 additive summary properties must still validate
+        var legacyV1Node = JsonNode.Parse(RenderInspectJson(memberReport))!.AsObject();
+        var legacySummary = legacyV1Node["summary"]!.AsObject();
+        legacySummary.Remove("returnedMethods");
+        legacySummary.Remove("omittedFieldAccessors");
+        legacySummary.Remove("omittedByLimit");
+
         string[] validPayloads =
         [
             RenderInspectJson(memberReport),
+            RenderInspectJson(unfilteredTypeReport),
+            RenderInspectJson(filteredAndLimitedTypeReport),
+            RenderInspectJson(limitZeroTypeReport),
             RenderInspectJson(notFoundReport),
+            legacyV1Node.ToJsonString(),
         ];
 
         foreach (var validJson in validPayloads)
@@ -615,6 +665,12 @@ public sealed class RuleDocumentationAndSchemaParityTests
         var missingAmbiguousFlag = baseNode.DeepClone().AsObject();
         missingAmbiguousFlag["methods"]![0]!["oneHopCallers"]![1]!.AsObject().Remove("ambiguousOverload");
 
+        var negativeOmittedFields = baseNode.DeepClone().AsObject();
+        negativeOmittedFields["summary"]!.AsObject()["omittedFieldAccessors"] = -1;
+
+        var extraSummaryProp = baseNode.DeepClone().AsObject();
+        extraSummaryProp["summary"]!.AsObject()["unexpectedSummaryProp"] = 1;
+
         foreach (var badJson in new[]
                  {
                      wrongVersion.ToJsonString(),
@@ -624,6 +680,8 @@ public sealed class RuleDocumentationAndSchemaParityTests
                      badVerdict.ToJsonString(),
                      badGuard.ToJsonString(),
                      missingAmbiguousFlag.ToJsonString(),
+                     negativeOmittedFields.ToJsonString(),
+                     extraSummaryProp.ToJsonString(),
                  })
         {
             AssertInvalidAgainstDraft202012Schema(schemaDoc.RootElement, schemaPath, badJson);

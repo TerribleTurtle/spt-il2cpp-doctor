@@ -87,6 +87,12 @@ public static class ReportFormatter
             _ => "ManualCheck — Dynamic & Environment Verification Notes",
         };
 
+    internal static (string Summary, bool IsDegraded) BuildCheckScopeSummary(InspectReport report)
+    {
+        ArgumentNullException.ThrowIfNull(report);
+        return BuildInteropCheckScopeSummary(report.Capabilities);
+    }
+
     internal static (string Summary, bool IsDegraded) BuildCheckScopeSummary(DoctorReport report)
     {
         ArgumentNullException.ThrowIfNull(report);
@@ -121,6 +127,27 @@ public static class ReportFormatter
                 : ("Full SPT 5.0 API diff (interop assemblies loaded).", false);
         }
 
+        if (cap.InteropAssembliesLoaded &&
+            !cap.ReferenceStubsOnly &&
+            !cap.MethodAddressDbLoaded &&
+            !cap.PdataLoaded)
+        {
+            var hasCompiledDll = report.PatchResolution is not null ||
+                                 report.ScannedAssemblies.Any(static p => p.EndsWith(".dll", StringComparison.OrdinalIgnoreCase));
+
+            if (!hasCompiledDll && report.ScannedAssemblies.Count > 0)
+            {
+                return report.HasMatchedRule(RuleIds.UnbuiltProjectAssembly)
+                    ? ("Partial SPT 5.0 checks (interop DLLs loaded; no compiled mod .dll found — run 'dotnet build' for MethodAddressToToken.db and GameAssembly.dll .pdata checks).", true)
+                    : ("Partial SPT 5.0 checks (interop DLLs loaded; no compiled mod .dll scanned — build a client .dll for MethodAddressToToken.db and GameAssembly.dll .pdata checks).", true);
+            }
+        }
+
+        return BuildInteropCheckScopeSummary(cap);
+    }
+
+    private static (string Summary, bool IsDegraded) BuildInteropCheckScopeSummary(ScanCapabilities cap)
+    {
         if (!cap.InteropAssembliesLoaded)
         {
             var loadedMaps = FormatLoadedNativeMaps(cap.MethodAddressDbLoaded, cap.PdataLoaded);
@@ -172,16 +199,6 @@ public static class ReportFormatter
             return (
                 "Partial SPT 5.0 checks (interop DLLs and GameAssembly.dll .pdata; MethodAddressToToken.db not loaded — shared native RVA checks skipped).",
                 true);
-        }
-
-        var hasCompiledDll = report.PatchResolution is not null ||
-                             report.ScannedAssemblies.Any(static p => p.EndsWith(".dll", StringComparison.OrdinalIgnoreCase));
-
-        if (!hasCompiledDll && report.ScannedAssemblies.Count > 0)
-        {
-            return report.HasMatchedRule(RuleIds.UnbuiltProjectAssembly)
-                ? ("Partial SPT 5.0 checks (interop DLLs loaded; no compiled mod .dll found — run 'dotnet build' for MethodAddressToToken.db and GameAssembly.dll .pdata checks).", true)
-                : ("Partial SPT 5.0 checks (interop DLLs loaded; no compiled mod .dll scanned — build a client .dll for MethodAddressToToken.db and GameAssembly.dll .pdata checks).", true);
         }
 
         return (

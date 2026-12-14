@@ -196,6 +196,27 @@ internal static class DiagnosticDescriptors
         description: "MainThread.AttachToIl2Cpp() returns an IDisposable Il2CppThreadScope struct that detaches the CLR worker thread from IL2CPP on Dispose(); discarding or leaking the scope leaves thread-pool workers attached and hangs game shutdown APCs.",
         helpLinkUri: RulesDocBaseUri + "#sptil019");
 
+    public static readonly DiagnosticDescriptor Sptil020MissingDerivedConstructorBody = new(
+        id: "SPTIL020",
+        title: "Managed Il2CppObjectBase constructor allocates via DerivedConstructorPointer<T>() without calling ClassInjector.DerivedConstructorBody(this)",
+        messageFormat: "Constructor '{0}' on managed Il2CppObjectBase subclass '{1}' allocates via 'ClassInjector.DerivedConstructorPointer' without calling 'ClassInjector.DerivedConstructorBody(this)'; Il2Cpp*Field descriptors and managed GCHandle wiring will be skipped",
+        category: "ClassInjection",
+        defaultSeverity: DiagnosticSeverity.Error,
+        isEnabledByDefault: true,
+        description: "ClassInjector.DerivedConstructorPointer<T>() allocates raw IL2CPP object memory without wiring Il2Cpp*Field wrappers or allocating and assigning the managed GCHandle; every non-wrapping constructor using DerivedConstructorPointer<T>() must call ClassInjector.DerivedConstructorBody(this).",
+        helpLinkUri: RulesDocBaseUri + "#sptil020",
+        customTags: WellKnownDiagnosticTags.CompilationEnd);
+
+    public static readonly DiagnosticDescriptor Sptil021ClrFieldReflectionOnIl2CppWrapper = new(
+        id: "SPTIL021",
+        title: "CLR field reflection misses properties generated for IL2CPP wrapper fields",
+        messageFormat: "{0}",
+        category: "Reflection",
+        defaultSeverity: DiagnosticSeverity.Warning,
+        isEnabledByDefault: true,
+        description: "Il2CppInterop converts all instance and static native fields on generated Il2CppObjectBase wrapper classes into C# properties backed by NativeFieldInfoPtr_*/NativeFieldOffset_* offsets, so Harmony AccessTools field lookups and System.Type field reflection return null or empty results at runtime; access the generated wrapper property directly (or via AccessTools.Property / Type.GetProperty).",
+        helpLinkUri: RulesDocBaseUri + "#sptil021");
+
     public static readonly SuppressionDescriptor Sptsup01SuppressBepInEx002OnBasePlugin = new(
         id: "SPTSUP01",
         suppressedDiagnosticId: "BepInEx002",

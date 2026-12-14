@@ -212,7 +212,24 @@ internal static class Il2CppSymbols
                 continue;
             }
 
-            if (attrClass.MetadataName is "InlinedIntoAttribute" or "CallerCountAttribute" or "ObfuscatedNameAttribute")
+            if (attrClass.MetadataName is
+                "InlinedIntoAttribute" or
+                "CallerCountAttribute" or
+                "CachedScanResultsAttribute" or
+                "ObfuscatedNameAttribute")
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    private static bool HasIl2CppGeneratedMethodMarker(INamedTypeSymbol originalType)
+    {
+        foreach (var member in originalType.GetMembers())
+        {
+            if (member is IMethodSymbol method && HasIl2CppInteropAttribute(method))
             {
                 return true;
             }
@@ -225,12 +242,52 @@ internal static class Il2CppSymbols
     {
         foreach (var member in originalType.GetMembers())
         {
-            if (member is IFieldSymbol { IsStatic: true, Type.SpecialType: SpecialType.System_IntPtr } field &&
-                (field.Name.StartsWith("NativeMethodInfoPtr_", StringComparison.Ordinal) ||
-                 field.Name.StartsWith("NativeFieldInfoPtr_", StringComparison.Ordinal) ||
-                 string.Equals(field.Name, "NativeClassPtr", StringComparison.Ordinal)))
+            if (member is IFieldSymbol { IsStatic: true } field &&
+                IsIl2CppGeneratedFieldName(field.Name))
             {
                 return true;
+            }
+        }
+
+        return false;
+    }
+
+    public static bool IsIl2CppGeneratedFieldName(string fieldName)
+    {
+        return fieldName.StartsWith("NativeMethodInfoPtr_", StringComparison.Ordinal) ||
+               fieldName.StartsWith("NativeFieldInfoPtr_", StringComparison.Ordinal) ||
+               fieldName.StartsWith("NativeFieldOffset_", StringComparison.Ordinal) ||
+               fieldName.StartsWith("NativeDirectCallPtr_", StringComparison.Ordinal) ||
+               fieldName.StartsWith("NativeInterfaceMethodInfoPtr_", StringComparison.Ordinal) ||
+               string.Equals(fieldName, "NativeClassPtr", StringComparison.Ordinal);
+    }
+
+    private static bool IsExternalAsmResolverIl2CppAssembly(IAssemblySymbol? assembly, Compilation? compilation)
+    {
+        if (assembly is null)
+        {
+            return false;
+        }
+
+        if (compilation is not null &&
+            SymbolEqualityComparer.Default.Equals(assembly, compilation.Assembly))
+        {
+            return false;
+        }
+
+        if (HasAttribute(assembly, "System.Runtime.CompilerServices", "RuntimeCompatibilityAttribute"))
+        {
+            return false;
+        }
+
+        foreach (var module in assembly.Modules)
+        {
+            foreach (var referenced in module.ReferencedAssemblies)
+            {
+                if (string.Equals(referenced.Name, "Il2CppInterop.Runtime", StringComparison.OrdinalIgnoreCase))
+                {
+                    return true;
+                }
             }
         }
 
@@ -266,7 +323,13 @@ internal static class Il2CppSymbols
                IsExactType(type, "Il2CppSystem.Collections", "IEnumerator");
     }
 
-    public static bool IsIl2CppGeneratedWrapper(INamedTypeSymbol? type)
+    public static bool IsIl2CppGeneratedWrapper(INamedTypeSymbol? type) =>
+        IsIl2CppGeneratedWrapper(type, compilation: null, privateMetadataProbe: null);
+
+    public static bool IsIl2CppGeneratedWrapper(
+        INamedTypeSymbol? type,
+        Compilation? compilation,
+        CSharpCompilation? privateMetadataProbe = null)
     {
         if (type is null || type.TypeKind == TypeKind.Error)
         {
@@ -274,9 +337,20 @@ internal static class Il2CppSymbols
         }
 
         var original = type.OriginalDefinition;
-        return HasAttribute(original, "Il2CppInterop.Common.Attributes", "ObfuscatedNameAttribute") ||
-               HasAttribute(original, "Il2CppInterop.Common.Attributes", "OriginalNameAttribute") ||
-               HasIl2CppGeneratedPointerField(original);
+        var inspected = compilation is not null && privateMetadataProbe is not null
+            ? ResolveTypeWithPrivateMembers(compilation, privateMetadataProbe, original)
+            : original;
+
+        if (HasAttribute(inspected, "Il2CppInterop.Common.Attributes", "ObfuscatedNameAttribute") ||
+            HasAttribute(inspected, "Il2CppInterop.Common.Attributes", "OriginalNameAttribute") ||
+            HasIl2CppGeneratedPointerField(inspected) ||
+            HasIl2CppGeneratedMethodMarker(inspected))
+        {
+            return true;
+        }
+
+        return original.DeclaringSyntaxReferences.IsEmpty &&
+               IsExternalAsmResolverIl2CppAssembly(original.ContainingAssembly, compilation);
     }
 
     public static bool IsManagedIl2CppSubclass(INamedTypeSymbol? type, Compilation compilation)
@@ -290,7 +364,7 @@ internal static class Il2CppSymbols
         }
 
         return InheritsFrom(type, "Il2CppInterop.Runtime.InteropTypes", "Il2CppObjectBase") &&
-               !IsIl2CppGeneratedWrapper(type);
+               !IsIl2CppGeneratedWrapper(type, compilation);
     }
 
     public static bool IsIl2CppReferenceOrInterface(ITypeSymbol? type)

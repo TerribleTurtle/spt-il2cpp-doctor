@@ -1,6 +1,6 @@
 # Diagnostic Rule Reference (`spt-il2cpp-doctor`)
 
-Authoritative reference for `spt-il2cpp-doctor`, an IDE and offline companion to [`SP-Tushonka/BepInXDX`](https://github.com/SP-Tushonka/BepInXDX) and [`SP-Tushonka/Il2CppInterop`](https://github.com/SP-Tushonka/Il2CppInterop) for SPT 5.0 Unity 6 IL2CPP client mods first, with SPT 4.1 -> 5.0 modding upgrades built in. Covers all **34 diagnostic rules** (`19` Roslyn / unified IL2CPP rules `SPTIL001`–`SPTIL019` + `15` compiled-DLL & manifest rules), **5 deterministic Roslyn IDE CodeFixes** (`Alt+Enter` / Fix All `BatchFixer` on `SPTIL003`, `SPTIL010`, `SPTIL012`, `SPTIL014`, `SPTIL019`), and **2 Roslyn IDE suppressors** (`SPTSUP01`–`SPTSUP02`).
+Authoritative reference for `spt-il2cpp-doctor`, an IDE and offline companion to [`SP-Tushonka/BepInXDX`](https://github.com/SP-Tushonka/BepInXDX) and [`SP-Tushonka/Il2CppInterop`](https://github.com/SP-Tushonka/Il2CppInterop) for SPT 5.0 Unity 6 IL2CPP client mods first, with SPT 4.1 -> 5.0 modding upgrades built in. Covers all **36 diagnostic rules** (`21` Roslyn / unified IL2CPP rules `SPTIL001`–`SPTIL021` + `15` compiled-DLL & manifest rules), **6 deterministic Roslyn IDE CodeFixes** (`Alt+Enter` / Fix All `BatchFixer` on `SPTIL003`, `SPTIL010`, `SPTIL012`, `SPTIL014`, `SPTIL019`, `SPTIL020`), and **2 Roslyn IDE suppressors** (`SPTSUP01`–`SPTSUP02`).
 
 Every diagnostic carries both a **Severity** (`Error`, `Warning`, `Info`) and a **Certainty Tier**:
 - **`ConfirmedTrap`**: Deterministic compile-time, load-time, or silent in-raid IL2CPP runtime defect. Fix these first.
@@ -13,7 +13,7 @@ Every diagnostic carries both a **Severity** (`Error`, `Warning`, `Info`) and a 
 
 ## Quick Index
 
-### IL2CPP Semantic & Patch Rules (`SPTIL001`–`SPTIL019`)
+### IL2CPP Semantic & Patch Rules (`SPTIL001`–`SPTIL021`)
 
 | Rule ID | Category | Severity | Certainty | Engine | Summary |
 | :--- | :--- | :--- | :--- | :--- | :--- |
@@ -36,6 +36,8 @@ Every diagnostic carries both a **Severity** (`Error`, `Warning`, `Info`) and a 
 | [`SPTIL017`](#sptil017) | `ClassInjection` | `Error` | `ConfirmedTrap` | Engine B | Non-abstract managed `Il2CppObjectBase` constructor chains directly to a non-`IntPtr` base constructor instead of `DerivedConstructorPointer<T>()`. |
 | [`SPTIL018`](#sptil018) | `Serialization` | `Error` | `ConfirmedTrap` | Engine B | Managed JSON serializer (`System.Text.Json` / managed `Newtonsoft.Json`) targets `Il2CppObjectBase` wrappers directly without custom options or converters. |
 | [`SPTIL019`](#sptil019) | `Threading` | `Warning` | `ConfirmedTrap` | Engine B | `MainThread.AttachToIl2Cpp()` scope is discarded or stored in a non-`using` local that is never disposed or returned. |
+| [`SPTIL020`](#sptil020) | `ClassInjection` | `Error` | `ConfirmedTrap` | Engine B | Managed `Il2CppObjectBase` constructor allocates via `DerivedConstructorPointer<T>()` without calling `ClassInjector.DerivedConstructorBody(this)`. |
+| [`SPTIL021`](#sptil021) | `Reflection` | `Warning` | `ConfirmedTrap` | Engine B | CLR field reflection (`AccessTools.*Field*` / `Type.GetField*`) misses properties generated for IL2CPP wrapper fields. |
 
 ### Binary Metadata, API Diff, & Project Manifest Rules
 
@@ -66,7 +68,7 @@ Every diagnostic carries both a **Severity** (`Error`, `Warning`, `Info`) and a 
 
 ---
 
-## IL2CPP Semantic & Patch Rules (`SPTIL001`–`SPTIL019`)
+## IL2CPP Semantic & Patch Rules (`SPTIL001`–`SPTIL021`)
 
 ### SPTIL001
 **Mono `BaseUnityPlugin` cannot load under BepInEx 6 IL2CPP**
@@ -469,6 +471,7 @@ nextId._counter++;
 - **Category:** `Serialization` · **Severity:** `Warning` · **Certainty:** `ConfirmedTrap` · **Engine:** `Engine B (Roslyn)`
 - **Trigger:** A managed subclass of an EFT model serialized by EFT's native IL2CPP `Newtonsoft.Json` pipeline (`BaseInventoryCommand`, `CommandWithOwner`, `EFT.Quests.Condition`, `ItemTemplate`, `EFT.Hideout.Requirement`, `DialogAction`, `DialogCondition`, `BackendDialogNodeConditionData`) declares an exported plain C# field or auto-property (unless marked `[NonSerialized]`, `[JsonIgnore]`, or `[HideFromIl2Cpp]`, or declared `private` without JSON attributes).
 - **Why it breaks in SPT 5.0 IL2CPP:** EFT's client-server inventory commands, quest conditions, and hideout requirements are serialized by the native C++ `Newtonsoft.Json` compiled inside `GameAssembly.dll`. That serializer reflects over the native `Il2CppClass` field table and cannot see managed CoreCLR fields or auto-properties unless they are registered via `ClassInjector` `Il2CppStringField`, `Il2CppValueField<T>`, or `Il2CppReferenceField<T>`. Plain C# fields serialize as empty `{}` payloads without throwing an exception.
+- **Note (`Il2CppInterop 1.6.23+`):** Attach `[Il2CppAttribute<T>]` (targeting an IL2CPP interop attribute type) only on `Il2Cpp*Field` declarations—plain C# fields are skipped by `ClassInjector` attribute reflection.
 
 **Before:**
 ```csharp
@@ -588,6 +591,69 @@ Task.Run(() =>
 
 ---
 
+### SPTIL020
+**Managed `Il2CppObjectBase` constructor allocates via `DerivedConstructorPointer<T>()` without calling `ClassInjector.DerivedConstructorBody(this)`**
+- **Category:** `ClassInjection` · **Severity:** `Error` · **Certainty:** `ConfirmedTrap` · **Engine:** `Engine B (Roslyn)`
+- **Trigger:** A non-single-`(IntPtr)` constructor on a managed `Il2CppObjectBase` subclass passes `ClassInjector.DerivedConstructorPointer<T>()` to an `IntPtr` initializer parameter (`: base(...)` or `: this(...)`) without definitely calling `ClassInjector.DerivedConstructorBody(this)` (directly, via a same-compilation `: this(...)`/`: base(...)` chain, or via a `this`-bound instance helper). Unlike `SPTIL011`, this applies to every native base including `Il2CppSystem.Object` and `UnityEngine.MonoBehaviour`.
+- **Why it breaks in SPT 5.0 IL2CPP:** `ClassInjector.DerivedConstructorPointer<T>()` only allocates raw native IL2CPP object memory. Omitting `ClassInjector.DerivedConstructorBody(this)` skips `Il2Cpp*Field` descriptor wiring and skips `GCHandle.Alloc` / `AssignGcHandle`, causing `NullReferenceException` on injected fields and dangling or lost managed wrapper identity when native code calls virtual overrides.
+- **IDE CodeFix (`Alt+Enter` / Fix All):** Inserts `ClassInjector.DerivedConstructorBody(this);` as statement `0` of block-bodied constructors using local name qualification (zero top-of-file `using` edits, `BatchFixer`-enabled) while preserving coexisting `SPTIL011` warnings and cleanly declining primary, expression-bodied, and partial-branch constructors.
+- **IDE Timing Note:** `SPTIL020` evaluates cross-file constructor and helper call chains at compilation-end (`RegisterCompilationEndAction`), so in large solutions IDE squiggles refresh on background compilation completion or build.
+
+**Before:**
+```csharp
+public sealed class DisplayableErrorWrapper : Il2CppSystem.Object
+{
+    public DisplayableErrorWrapper(IntPtr ptr) : base(ptr) { }
+
+    public DisplayableErrorWrapper(string message)
+        : base(ClassInjector.DerivedConstructorPointer<DisplayableErrorWrapper>())
+    {
+        _message = message; // Il2Cpp*Fields and managed GCHandle are never wired!
+    }
+}
+```
+
+**After:**
+```csharp
+public sealed class DisplayableErrorWrapper : Il2CppSystem.Object
+{
+    public DisplayableErrorWrapper(IntPtr ptr) : base(ptr) { }
+
+    public DisplayableErrorWrapper(string message)
+        : base(ClassInjector.DerivedConstructorPointer<DisplayableErrorWrapper>())
+    {
+        ClassInjector.DerivedConstructorBody(this);
+        _message = message;
+    }
+}
+```
+
+---
+
+### SPTIL021
+**CLR field reflection misses properties generated for IL2CPP wrapper fields**
+- **Category:** `Reflection` · **Severity:** `Warning` · **Certainty:** `ConfirmedTrap` · **Engine:** `Engine B (Roslyn)`
+- **Trigger:** An invocation of `HarmonyLib.AccessTools` (`Field`, `DeclaredField`, `FieldRefAccess`, `StaticFieldRefAccess`, `GetDeclaredFields`, `GetFieldNames`) or `System.Type` / `System.Reflection.TypeInfo` / `System.Reflection.IReflect` / `System.Reflection.RuntimeReflectionExtensions` (`GetField`, `GetFields`, `GetDeclaredField`, `GetRuntimeField`, `GetRuntimeFields`) targets a statically resolved concrete generated `Il2CppObjectBase` wrapper class (via `typeof(T)`, single-block local `Type`, generic `<T, F>`, or `"Ns.Type:field"`).
+  - **Excluded safe patterns:** Blittable structs and enums (`IsValueType`), interfaces, unconstrained or constrained generic type parameters (`typeof(T).GetFields(...)`), dynamic/unknown `Type` values, `Il2CppObjectBase` itself, native `Il2CppSystem.Type` reflection, managed injected subclasses (`!IsIl2CppGeneratedWrapper`), `Native*InfoPtr_*` / `NativeFieldOffset_*` / `NativeDirectCallPtr_*` / `NativeClassPtr` literals, real existing CLR fields (such as `const` literals), and `GetFields(BindingFlags.Static | BindingFlags.NonPublic)` without `Instance` or `Public`.
+- **Why it breaks in SPT 5.0 IL2CPP:** `Il2CppInterop` (`Pass40GenerateFieldAccessors`) converts every instance and static native field on generated `Il2CppObjectBase` wrapper classes into a C# **property** backed by `NativeFieldInfoPtr_*` / `NativeFieldOffset_*` offsets rather than a CLR field. At runtime, `AccessTools.Field`, `AccessTools.FieldRefAccess`, and `Type.GetField` return `null` (or throw) on those names while `GetFields()` returns only private static pointer fields and `const` literals.
+
+**Before:**
+```csharp
+private static readonly FieldInfo? SlotViewsField =
+    AccessTools.Field(typeof(EquipmentTab), "_slotViews"); // Always null on IL2CPP wrapper!
+```
+
+**After:**
+```csharp
+// Access the generated wrapper property directly (all interop fields are public properties):
+var slotViews = equipmentTab._slotViews;
+
+// Or if reflection is needed dynamically:
+var slotViewsProp = AccessTools.Property(typeof(EquipmentTab), "_slotViews");
+```
+
+---
+
 ## Binary Metadata, API Diff, & Project Manifest Rules
 
 ### SHARED_NATIVE_BODY
@@ -654,7 +720,7 @@ protected override MethodBase GetTargetMethod() =>
 **Optional SPT 5.0 binary artifacts were omitted; binary-only checks were skipped**
 - **Category:** `Environment` · **Severity:** `Info` · **Certainty:** `ManualCheck` · **Engine:** `Engine A`
 - **Trigger:** `check-patches` or `scan` ran without `--spt5-dir` (or against `EscapeFromTushonka.GameLibs` NuGet reference stubs that omit `MethodAddressToToken.db` and `GameAssembly.dll`).
-- **Why it matters in SPT 5.0 IL2CPP:** Offline CI runs still enforce manifest, Roslyn semantic (`SPTIL001`–`SPTIL019`), and self-contained IL rules, while `SHARED_NATIVE_BODY` (`MethodAddressToToken.db`), `.pdata` leaf-size inlining, and interop signature checks require a full SPT 5.0 install directory.
+- **Why it matters in SPT 5.0 IL2CPP:** Offline CI runs still enforce manifest, Roslyn semantic (`SPTIL001`–`SPTIL021`), and self-contained IL rules, while `SHARED_NATIVE_BODY` (`MethodAddressToToken.db`), `.pdata` leaf-size inlining, and interop signature checks require a full SPT 5.0 install directory.
 
 **Before:**
 ```powershell
@@ -884,7 +950,7 @@ var runtimeDir = Path.Combine(Environment.CurrentDirectory, "SPT_Runtime");
 ### UNBUILT_PROJECT_ASSEMBLY
 **No compiled output assembly was found on disk for project; binary checks were skipped**
 - **Category:** `Environment` · **Severity:** `Info` · **Certainty:** `ManualCheck` · **Engine:** `Engine A (scan)`
-- **Trigger:** `spt-il2cpp-doctor scan` discovered a client `.csproj`, ran XML manifest checks (`check-project`) and in-memory Roslyn semantic checks (`SPTIL001`–`SPTIL019`), and found no compiled `<AssemblyName>.dll` under `bin/`.
+- **Trigger:** `spt-il2cpp-doctor scan` discovered a client `.csproj`, ran XML manifest checks (`check-project`) and in-memory Roslyn semantic checks (`SPTIL001`–`SPTIL021`), and found no compiled `<AssemblyName>.dll` under `bin/`.
 - **Why it matters in SPT 5.0 IL2CPP:** In-memory Roslyn analysis catches C# source traps even before your first build, while compiled-binary checks (`SHARED_NATIVE_BODY` in `MethodAddressToToken.db`, `.pdata` leaf inlining, `IlTargetResolver` IL body evaluation, and `diff-api`) inspect the compiled `.dll`. Build the project once and re-run `scan` before shipping.
 
 **Before:**

@@ -920,4 +920,337 @@ public sealed class CodeFixProviderTests
 
         Assert.Empty(actions);
     }
+
+    // =========================================================================
+    // SPTIL020 — DerivedConstructorBodyCodeFixProvider
+    // =========================================================================
+
+    [Fact]
+    public async Task Sptil020_SingleFix_InsertsAtStatement0_PreservesCommentsAndCoexistingSptil011()
+    {
+        const string source = """
+            using System;
+            using EFT;
+            using Il2CppInterop.Runtime.Injection;
+
+            namespace SampleMod;
+
+            public sealed class UninitController : InventoryController
+            {
+                private readonly string _tag;
+
+                public UninitController(IntPtr ptr) : base(ptr) => _tag = string.Empty;
+
+                public UninitController(string tag)
+                    : base(ClassInjector.DerivedConstructorPointer<UninitController>())
+                {
+                    // Existing initialization comment
+                    _tag = tag;
+                }
+            }
+            """;
+
+        var fixedText = await CodeFixTestHarness.ApplySingleFixAsync(
+            source,
+            new ClassInjectionAnalyzer(),
+            new DerivedConstructorBodyCodeFixProvider(),
+            extraReferences: [SharedStubsRef.Value]);
+
+        var bodyIdx = fixedText.IndexOf("ClassInjector.DerivedConstructorBody(this);", StringComparison.Ordinal);
+        var commentIdx = fixedText.IndexOf("// Existing initialization comment", StringComparison.Ordinal);
+        var assignIdx = fixedText.IndexOf("_tag = tag;", StringComparison.Ordinal);
+        Assert.True(bodyIdx >= 0, $"Expected ClassInjector.DerivedConstructorBody(this); in:\n{fixedText}");
+        Assert.True(bodyIdx < commentIdx && commentIdx < assignIdx, $"Expected statement-0 insertion before existing comment/body:\n{fixedText}");
+
+        // Verify coexisting SPTIL011 (missing InvokeBaseConstructor on base with non-IntPtr ctor) is preserved intact
+        const string nonEmptyBaseStub = """
+            using System;
+            namespace EFT
+            {
+                public class GrenadeFactory : Il2CppSystem.Object
+                {
+                    public GrenadeFactory(IntPtr ptr) : base(ptr) { }
+                    public GrenadeFactory() : base(IntPtr.Zero) { }
+                }
+            }
+            """;
+        var grenadeRef = AnalyzerTestHarness.CompileInteropStubReference("GrenadeFactoryStub", nonEmptyBaseStub);
+
+        const string coexistingSource = """
+            using System;
+            using EFT;
+            using Il2CppInterop.Runtime.Injection;
+
+            namespace SampleMod;
+
+            public sealed class CoexistingFactory : GrenadeFactory
+            {
+                public CoexistingFactory(IntPtr ptr) : base(ptr) { }
+
+                public CoexistingFactory()
+                    : base(ClassInjector.DerivedConstructorPointer<CoexistingFactory>())
+                {
+                }
+            }
+            """;
+
+        var fixedCoexisting = await CodeFixTestHarness.ApplySingleFixAsync(
+            coexistingSource,
+            new ClassInjectionAnalyzer(),
+            new DerivedConstructorBodyCodeFixProvider(),
+            extraReferences: [grenadeRef]);
+
+        Assert.Contains("ClassInjector.DerivedConstructorBody(this);", fixedCoexisting, StringComparison.Ordinal);
+
+        var postCompilation = AnalyzerTestHarness.CreateModCompilation(
+            fixedCoexisting,
+            includeBepInExIl2Cpp: true,
+            extraReferences: [grenadeRef]);
+        var postDiags = await AnalyzerTestHarness.RunAnalyzersAsync(postCompilation, [new ClassInjectionAnalyzer()]);
+        Assert.Empty(postDiags.Where(static d => d.Id == "SPTIL020"));
+        Assert.Single(postDiags.Where(static d => d.Id == "SPTIL011"));
+    }
+
+    [Fact]
+    public async Task Sptil020_SingleFix_QualifiesClassInjectorLocallyWithoutUsingEdits_AndUsesGlobalFallbackWhenShadowed()
+    {
+        const string noUsingSource = """
+            using System;
+
+            namespace SampleMod;
+
+            public sealed class QualifiedWrapper : Il2CppSystem.Object
+            {
+                public QualifiedWrapper(IntPtr ptr) : base(ptr) { }
+
+                public QualifiedWrapper()
+                    : base(Il2CppInterop.Runtime.Injection.ClassInjector.DerivedConstructorPointer<QualifiedWrapper>()) { }
+            }
+            """;
+
+        var fixedQualified = await CodeFixTestHarness.ApplySingleFixAsync(
+            noUsingSource,
+            new ClassInjectionAnalyzer(),
+            new DerivedConstructorBodyCodeFixProvider());
+
+        Assert.DoesNotContain("using Il2CppInterop.Runtime.Injection;", fixedQualified, StringComparison.Ordinal);
+        Assert.Contains("Il2CppInterop.Runtime.Injection.ClassInjector.DerivedConstructorBody(this);", fixedQualified, StringComparison.Ordinal);
+
+        const string shadowedSource = """
+            using System;
+
+            namespace SampleMod
+            {
+                public static class Il2CppInterop { }
+
+                public sealed class ShadowedWrapper : global::Il2CppSystem.Object
+                {
+                    public ShadowedWrapper(IntPtr ptr) : base(ptr) { }
+
+                    public ShadowedWrapper(int x)
+                        : base(global::Il2CppInterop.Runtime.Injection.ClassInjector.DerivedConstructorPointer<ShadowedWrapper>()) { _ = x; }
+                }
+            }
+            """;
+
+        var fixedShadowed = await CodeFixTestHarness.ApplySingleFixAsync(
+            shadowedSource,
+            new ClassInjectionAnalyzer(),
+            new DerivedConstructorBodyCodeFixProvider());
+
+        Assert.DoesNotContain("using Il2CppInterop.Runtime.Injection;", fixedShadowed, StringComparison.Ordinal);
+        Assert.Contains("global::Il2CppInterop.Runtime.Injection.ClassInjector.DerivedConstructorBody(this);", fixedShadowed, StringComparison.Ordinal);
+        Assert.Contains("_ = x;", fixedShadowed, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task Sptil020_BatchFixer_FixesMultipleConstructorsAndDocumentsWithoutUsingCollisions()
+    {
+        const string doc1 = """
+            using System;
+            using Il2CppInterop.Runtime.Injection;
+
+            namespace SampleMod;
+
+            public sealed class MultiCtorA : Il2CppSystem.Object
+            {
+                private readonly int _a;
+
+                public MultiCtorA(IntPtr ptr) : base(ptr) { }
+
+                public MultiCtorA()
+                    : base(ClassInjector.DerivedConstructorPointer<MultiCtorA>())
+                {
+                }
+
+                public MultiCtorA(int a)
+                    : base(ClassInjector.DerivedConstructorPointer<MultiCtorA>())
+                {
+                    _a = a;
+                }
+            }
+            """;
+
+        const string doc2 = """
+            using System;
+
+            namespace SampleMod;
+
+            public sealed class MultiCtorB : Il2CppSystem.Object
+            {
+                public MultiCtorB(IntPtr ptr) : base(ptr) { }
+
+                public MultiCtorB()
+                    : base(Il2CppInterop.Runtime.Injection.ClassInjector.DerivedConstructorPointer<MultiCtorB>())
+                {
+                }
+            }
+            """;
+
+        var fixedDocs = await CodeFixTestHarness.ApplyBatchFixAllMultiDocumentAsync(
+            [doc1, doc2],
+            new ClassInjectionAnalyzer(),
+            new DerivedConstructorBodyCodeFixProvider(),
+            FixAllScope.Solution,
+            expectedInitialDiagnostics: 3);
+
+        Assert.Equal(2, fixedDocs.Count);
+        Assert.Equal(2, fixedDocs[0].Split("ClassInjector.DerivedConstructorBody(this);", StringSplitOptions.None).Length - 1);
+        Assert.Contains("Il2CppInterop.Runtime.Injection.ClassInjector.DerivedConstructorBody(this);", fixedDocs[1], StringComparison.Ordinal);
+        Assert.DoesNotContain("using Il2CppInterop.Runtime.Injection;", fixedDocs[1], StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task Sptil020_SingleFix_DeclinesPrimaryExpressionBodiedAndPartialBranchConstructorsCleanly()
+    {
+        const string source = """
+            using System;
+            using Il2CppInterop.Runtime.Injection;
+
+            namespace SampleMod;
+
+            public sealed class PrimaryUnfixable()
+                : Il2CppSystem.Object(ClassInjector.DerivedConstructorPointer<PrimaryUnfixable>())
+            {
+                public PrimaryUnfixable(IntPtr ptr) : this() => _ = ptr;
+            }
+
+            public sealed class ExpressionBodiedUnfixable : Il2CppSystem.Object
+            {
+                private readonly bool _flag;
+                public ExpressionBodiedUnfixable(IntPtr ptr) : base(ptr) { }
+
+                public ExpressionBodiedUnfixable(bool flag)
+                    : base(ClassInjector.DerivedConstructorPointer<ExpressionBodiedUnfixable>())
+                    => _flag = flag;
+            }
+
+            public sealed class PartialBranchUnfixable : Il2CppSystem.Object
+            {
+                public PartialBranchUnfixable(IntPtr ptr) : base(ptr) { }
+
+                public PartialBranchUnfixable(bool wire)
+                    : base(ClassInjector.DerivedConstructorPointer<PartialBranchUnfixable>())
+                {
+                    if (wire)
+                    {
+                        ClassInjector.DerivedConstructorBody(this);
+                    }
+                }
+            }
+            """;
+
+        for (var i = 0; i < 3; i++)
+        {
+            var actions = await CodeFixTestHarness.GetRegisteredCodeActionsAsync(
+                source,
+                new ClassInjectionAnalyzer(),
+                new DerivedConstructorBodyCodeFixProvider(),
+                diagnosticIndex: i);
+
+            Assert.Empty(actions);
+        }
+    }
+
+    [Fact]
+    public async Task Sptil020_SingleFix_DeclinesConditionalHelperAndLocalFunctionCalls_WhileFixingUnrelatedHelperCalls()
+    {
+        const string conditionalHelperSource = """
+            using System;
+            using Il2CppInterop.Runtime.Injection;
+
+            namespace SampleMod;
+
+            public sealed class ConditionalHelperUnfixable : Il2CppSystem.Object
+            {
+                public ConditionalHelperUnfixable(IntPtr ptr) : base(ptr) { }
+
+                public ConditionalHelperUnfixable(bool wire)
+                    : base(ClassInjector.DerivedConstructorPointer<ConditionalHelperUnfixable>())
+                {
+                    if (wire)
+                    {
+                        WireBody();
+                    }
+                }
+
+                private void WireBody() => ClassInjector.DerivedConstructorBody(this);
+            }
+
+            public sealed class ConditionalLocalFuncUnfixable : Il2CppSystem.Object
+            {
+                public ConditionalLocalFuncUnfixable(IntPtr ptr) : base(ptr) { }
+
+                public ConditionalLocalFuncUnfixable(bool wire)
+                    : base(ClassInjector.DerivedConstructorPointer<ConditionalLocalFuncUnfixable>())
+                {
+                    void WireLocal() => ClassInjector.DerivedConstructorBody(this);
+                    if (wire)
+                    {
+                        WireLocal();
+                    }
+                }
+            }
+            """;
+
+        for (var i = 0; i < 2; i++)
+        {
+            var actions = await CodeFixTestHarness.GetRegisteredCodeActionsAsync(
+                conditionalHelperSource,
+                new ClassInjectionAnalyzer(),
+                new DerivedConstructorBodyCodeFixProvider(),
+                diagnosticIndex: i);
+
+            Assert.Empty(actions);
+        }
+
+        const string unrelatedHelperSource = """
+            using System;
+            using Il2CppInterop.Runtime.Injection;
+
+            namespace SampleMod;
+
+            public sealed class UnrelatedHelperFixable : Il2CppSystem.Object
+            {
+                private int _value;
+                public UnrelatedHelperFixable(IntPtr ptr) : base(ptr) { }
+
+                public UnrelatedHelperFixable(int value)
+                    : base(ClassInjector.DerivedConstructorPointer<UnrelatedHelperFixable>())
+                {
+                    InitState(value);
+                }
+
+                private void InitState(int value) => _value = value;
+            }
+            """;
+
+        var fixedText = await CodeFixTestHarness.ApplySingleFixAsync(
+            unrelatedHelperSource,
+            new ClassInjectionAnalyzer(),
+            new DerivedConstructorBodyCodeFixProvider());
+
+        Assert.Contains("ClassInjector.DerivedConstructorBody(this);", fixedText, StringComparison.Ordinal);
+        Assert.Contains("InitState(value);", fixedText, StringComparison.Ordinal);
+    }
 }

@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "capturedAtUtc": "2026-12-14T16:05:47Z",
+  "capturedAtUtc": "2026-12-14T18:44:23Z",
   "description": "Pinned SPT 5.0 upstream versions, repository HEADs, and Il2CppInterop rule-surface hashes for tools/refresh-upstream.ps1.",
   "nuget": {
     "serviceIndexUrl": "https://nuget.sp-tushonka.com/v3/index.json",
@@ -26,7 +26,7 @@
       {
         "id": "Il2CppInterop.Runtime",
         "versionFilterRegex": "^1\\.",
-        "latestVersion": "1.6.22",
+        "latestVersion": "1.6.23",
         "localRelativePath": "BepInEx/core/Il2CppInterop.Runtime.dll",
         "localCompareMode": "nugetAndGitCommit",
         "linkedGitHubRepo": "SP-Tushonka/Il2CppInterop",
@@ -35,7 +35,7 @@
       {
         "id": "BepInEx.Unity.IL2CPP",
         "versionFilterRegex": "^6\\.",
-        "latestVersion": "6.0.0-be.82",
+        "latestVersion": "6.0.0-be.83",
         "localRelativePath": "BepInEx/core/BepInEx.Unity.IL2CPP.dll",
         "localCompareMode": "nugetAndGitCommit",
         "linkedGitHubRepo": "SP-Tushonka/BepInXDX",
@@ -57,9 +57,9 @@
       {
         "repo": "SP-Tushonka/Il2CppInterop",
         "branch": "master",
-        "headSha": "ec91a2f4b73a0a6161206de72b79f453f43837f7",
-        "commitDateUtc": "2026-12-14T15:02:27Z",
-        "commitSubject": "Bump the version to 1.6.22",
+        "headSha": "d758b697386ab59f067581c238ba27493701e81d",
+        "commitDateUtc": "2026-12-14T16:56:34Z",
+        "commitSubject": "Bump the version to 1.6.23",
         "impact": "Doctor rules & local SPT 5.0 install"
       },
       {
@@ -74,9 +74,9 @@
       {
         "repo": "SP-Tushonka/BepInXDX",
         "branch": "master",
-        "headSha": "cc81c07377edfb5faaff3a2ca2147cffee157f5a",
-        "commitDateUtc": "2026-12-09T17:29:52Z",
-        "commitSubject": "Ship .NET 10.0.16",
+        "headSha": "46a71ab58831d430bf3cbaeeef9b95c4320d2c87",
+        "commitDateUtc": "2026-12-14T17:08:28Z",
+        "commitSubject": "Fix finding the previous nightly",
         "impact": "Local SPT 5.0 install & plugin host checks"
       }
     ]

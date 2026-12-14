@@ -1441,7 +1441,7 @@ internal static class PatchTargetResolver
                Il2CppSymbols.IsExactType(elem, "System", "Type");
     }
 
-    private static ITypeSymbol? ResolveTypeByMetadataString(Compilation compilation, string rawTypeName)
+    internal static ITypeSymbol? ResolveTypeByMetadataString(Compilation compilation, string rawTypeName)
     {
         if (string.IsNullOrWhiteSpace(rawTypeName))
         {

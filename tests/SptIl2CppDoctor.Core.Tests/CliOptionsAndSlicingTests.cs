@@ -1008,7 +1008,7 @@ public sealed class CliOptionsAndSlicingTests
     }
 
     [Fact]
-    public void ExplainCommand_ListsAll34Rules_ExplainsSingleRuleCaseInsensitively_AndRejectsUnknownRuleId()
+    public void ExplainCommand_ListsAll36Rules_ExplainsSingleRuleCaseInsensitively_AndRejectsUnknownRuleId()
     {
         // 1. explain (all rules) in JSON and Text
         using (var outAllJson = new StringWriter())
@@ -1021,9 +1021,9 @@ public sealed class CliOptionsAndSlicingTests
             using var doc = JsonDocument.Parse(outAllJson.ToString());
             Assert.Equal(SchemaConstants.CurrentSchemaVersion, doc.RootElement.GetProperty("schemaVersion").GetInt32());
             Assert.Equal("explain", doc.RootElement.GetProperty("command").GetString());
-            Assert.Equal(34, doc.RootElement.GetProperty("totalRules").GetInt32());
+            Assert.Equal(36, doc.RootElement.GetProperty("totalRules").GetInt32());
             var rules = doc.RootElement.GetProperty("rules").EnumerateArray().ToArray();
-            Assert.Equal(34, rules.Length);
+            Assert.Equal(36, rules.Length);
             Assert.All(rules, static r =>
             {
                 Assert.False(string.IsNullOrWhiteSpace(r.GetProperty("id").GetString()));
@@ -1041,6 +1041,8 @@ public sealed class CliOptionsAndSlicingTests
             Assert.Contains("SPTIL017", outAllText.ToString(), StringComparison.Ordinal);
             Assert.Contains("SPTIL018", outAllText.ToString(), StringComparison.Ordinal);
             Assert.Contains("SPTIL019", outAllText.ToString(), StringComparison.Ordinal);
+            Assert.Contains("SPTIL020", outAllText.ToString(), StringComparison.Ordinal);
+            Assert.Contains("SPTIL021", outAllText.ToString(), StringComparison.Ordinal);
             Assert.Contains("TARGET_FRAMEWORK_MISMATCH", outAllText.ToString(), StringComparison.Ordinal);
         }
 
@@ -1065,6 +1067,18 @@ public sealed class CliOptionsAndSlicingTests
             using var doc = JsonDocument.Parse(outOneJson.ToString());
             Assert.Equal(1, doc.RootElement.GetProperty("totalRules").GetInt32());
             Assert.Equal("TARGET_FRAMEWORK_MISMATCH", doc.RootElement.GetProperty("rules")[0].GetProperty("id").GetString());
+        }
+
+        using (var outSptil021 = new StringWriter())
+        using (var errSptil021 = new StringWriter())
+        {
+            var exit = CliRunner.Run(["explain", "SPTIL021"], outSptil021, errSptil021, getEnvironmentVariable: static _ => null);
+            Assert.Equal(0, exit);
+            var text = outSptil021.ToString();
+            Assert.Contains("SPTIL021", text, StringComparison.Ordinal);
+            Assert.Contains("docs/RULES.md#sptil021", text, StringComparison.Ordinal);
+            Assert.Contains("Before:", text, StringComparison.Ordinal);
+            Assert.Contains("After:", text, StringComparison.Ordinal);
         }
 
         // 3. explain <unknown> exits 2
@@ -1197,6 +1211,8 @@ public sealed class CliOptionsAndSlicingTests
             Assert.Equal(0, CliRunner.Run(["inspect", "--help"], outHelpFlag, errHelpFlag, getEnvironmentVariable: static _ => null));
             Assert.Empty(errHelpFlag.ToString());
             Assert.Contains("inspect", outHelpFlag.ToString(), StringComparison.Ordinal);
+            Assert.Contains("--limit", outHelpFlag.ToString(), StringComparison.Ordinal);
+            Assert.Contains("--include-field-accessors", outHelpFlag.ToString(), StringComparison.Ordinal);
             Assert.Contains("Exit codes:", outHelpFlag.ToString(), StringComparison.Ordinal);
 
             Assert.Equal(0, CliRunner.Run(["help", "inspect"], outHelpCmd, errHelpCmd, getEnvironmentVariable: static _ => null));
@@ -1213,7 +1229,13 @@ public sealed class CliOptionsAndSlicingTests
             ["inspect", "EFT.Player", "--spt5-dir", "C:\\spt5", "--spt4-dir", "C:\\spt4"],
             ["inspect", "EFT.Player", "--spt5-dir", "C:\\spt5", "--certainty", "ConfirmedTrap"],
             ["inspect", "EFT.Player", "--spt5-dir", "C:\\spt5", "--rule", "SPTIL008"],
-            ["inspect", "EFT.Player", "--spt5-dir", "C:\\spt5", "--limit", "5"],
+            ["inspect", "EFT.Player", "--spt5-dir", "C:\\spt5", "--limit", "-1"],
+            ["inspect", "EFT.Player", "--spt5-dir", "C:\\spt5", "--limit", "abc"],
+            ["inspect", "EFT.Player", "--spt5-dir", "C:\\spt5", "--limit"],
+            ["inspect", "EFT.Player", "--spt5-dir", "C:\\spt5", "--include-field-accessors=true"],
+            ["scan", "C:\\mod.dll", "--include-field-accessors"],
+            ["map-symbols", "EFT.LocalGame.smethod_8", "--spt4-dir", "C:\\spt4", "--spt5-dir", "C:\\spt5", "--limit", "5"],
+            ["explain", "--limit", "5"],
             ["inspect", "EFT.Player", "--spt5-dir", "C:\\spt5", "--sarif", "out.sarif"],
             ["inspect", "EFT.Player", "--spt5-dir", "C:\\spt5", "--full"],
             ["inspect", "EFT.Player", "--spt5-dir", "C:\\spt5", "--fail-on", "error"],
@@ -1268,9 +1290,15 @@ public sealed class CliOptionsAndSlicingTests
                     using Il2CppInterop.Runtime.InteropTypes;
                     public class AbstractGame : Il2CppObjectBase
                     {
+                        private static readonly IntPtr NativeFieldInfoPtr_StatusField = new IntPtr(9);
                         private static readonly IntPtr NativeMethodInfoPtr_InRaid = new IntPtr(1);
                         private static readonly IntPtr NativeMethodInfoPtr_Stop = new IntPtr(2);
                         public AbstractGame(IntPtr p) : base(p) { }
+                        public int StatusField
+                        {
+                            get { _ = NativeFieldInfoPtr_StatusField; return 1; }
+                            set { _ = NativeFieldInfoPtr_StatusField; }
+                        }
                         public void Stop(Il2CppSystem.Func<float, float> fn) { _ = NativeMethodInfoPtr_Stop; }
                         [InlinedInto(new[] { "EFT.AbstractGame.Stop(Func`2<System.Single, System.Single>)" }, 1, 0, null)]
                         public bool get_InRaid() { _ = NativeMethodInfoPtr_InRaid; return true; }
@@ -1314,10 +1342,83 @@ public sealed class CliOptionsAndSlicingTests
                     getEnvironmentVariable: static _ => null);
                 Assert.Equal(0, exit);
                 Assert.Empty(stderr.ToString());
-                Assert.Contains("Wrote JSON inspect report", stdout.ToString(), StringComparison.Ordinal);
+                Assert.Contains("Wrote JSON inspect report (1/1 method(s))", stdout.ToString(), StringComparison.Ordinal);
                 Assert.True(File.Exists(jsonOut));
                 using var doc = JsonDocument.Parse(File.ReadAllText(jsonOut));
                 Assert.Equal("Stop", doc.RootElement.GetProperty("methods")[0].GetProperty("name").GetString());
+            }
+
+            // Whole-type inspect hides UnpatchableFieldAccessor by default, emits Check scope:, honors --limit & --include-field-accessors, and keeps Member field accessors visible
+            using (var stdout = new StringWriter())
+            using (var stderr = new StringWriter())
+            {
+                var exit = CliRunner.Run(
+                    ["inspect", "EFT.AbstractGame", "--spt5-dir", spt5Dir, "--limit", "1", "--format", "json"],
+                    stdout,
+                    stderr,
+                    getEnvironmentVariable: static _ => null);
+                Assert.Equal(0, exit);
+                Assert.Empty(stderr.ToString());
+                using var doc = JsonDocument.Parse(stdout.ToString());
+                var summary = doc.RootElement.GetProperty("summary");
+                var total = summary.GetProperty("totalMethods").GetInt32();
+                Assert.True(total >= 5);
+                Assert.Equal(1, summary.GetProperty("returnedMethods").GetInt32());
+                Assert.Equal(2, summary.GetProperty("omittedFieldAccessors").GetInt32());
+                Assert.Equal(total - 2 - 1, summary.GetProperty("omittedByLimit").GetInt32());
+                Assert.Equal(1, doc.RootElement.GetProperty("methods").GetArrayLength());
+            }
+
+            using (var stdout = new StringWriter())
+            using (var stderr = new StringWriter())
+            {
+                var exit = CliRunner.Run(
+                    ["inspect", "EFT.AbstractGame", "--spt5-dir", spt5Dir, "--include-field-accessors", "--format", "json"],
+                    stdout,
+                    stderr,
+                    getEnvironmentVariable: static _ => null);
+                Assert.Equal(0, exit);
+                Assert.Empty(stderr.ToString());
+                using var doc = JsonDocument.Parse(stdout.ToString());
+                var summary = doc.RootElement.GetProperty("summary");
+                Assert.Equal(summary.GetProperty("totalMethods").GetInt32(), summary.GetProperty("returnedMethods").GetInt32());
+                Assert.Equal(0, summary.GetProperty("omittedFieldAccessors").GetInt32());
+                Assert.Equal(0, summary.GetProperty("omittedByLimit").GetInt32());
+            }
+
+            using (var stdout = new StringWriter())
+            using (var stderr = new StringWriter())
+            {
+                var exit = CliRunner.Run(
+                    ["inspect", "EFT.AbstractGame", "--spt5-dir", spt5Dir, "--limit", "0"],
+                    stdout,
+                    stderr,
+                    getEnvironmentVariable: static _ => null);
+                Assert.Equal(0, exit);
+                Assert.Empty(stderr.ToString());
+                var text = stdout.ToString();
+                Assert.Contains("Check scope:", text, StringComparison.Ordinal);
+                Assert.DoesNotContain("Capabilities:", text, StringComparison.Ordinal);
+                Assert.Contains("2 unpatchable field accessor(s) hidden by default", text, StringComparison.Ordinal);
+                Assert.Contains("--limit 0", text, StringComparison.Ordinal);
+            }
+
+            using (var stdout = new StringWriter())
+            using (var stderr = new StringWriter())
+            {
+                var exit = CliRunner.Run(
+                    ["inspect", "EFT.AbstractGame.StatusField", "--spt5-dir", spt5Dir, "--format", "json"],
+                    stdout,
+                    stderr,
+                    getEnvironmentVariable: static _ => null);
+                Assert.Equal(0, exit);
+                Assert.Empty(stderr.ToString());
+                using var doc = JsonDocument.Parse(stdout.ToString());
+                var summary = doc.RootElement.GetProperty("summary");
+                Assert.Equal(2, summary.GetProperty("totalMethods").GetInt32());
+                Assert.Equal(2, summary.GetProperty("returnedMethods").GetInt32());
+                Assert.Equal(0, summary.GetProperty("omittedFieldAccessors").GetInt32());
+                Assert.Equal(2, doc.RootElement.GetProperty("methods").GetArrayLength());
             }
 
             // Guarded -o rejects writing into --spt5-dir, $env:SPT5_DIR, $env:SPT4_DIR, or protected .cs / .dll paths

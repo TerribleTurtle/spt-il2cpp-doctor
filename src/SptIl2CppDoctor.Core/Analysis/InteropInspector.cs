@@ -42,19 +42,40 @@ public static class InteropInspector
     public static InspectReport Inspect(
         string typeOrMemberQuery,
         string spt5Dir,
-        IEnumerable<string>? additionalDirectories = null)
+        IEnumerable<string>? additionalDirectories = null,
+        int? limit = null,
+        bool includeFieldAccessors = false)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(typeOrMemberQuery);
         ArgumentException.ThrowIfNullOrWhiteSpace(spt5Dir);
+        if (limit is < 0)
+        {
+            throw new ArgumentOutOfRangeException(nameof(limit), limit, "Limit must be >= 0.");
+        }
 
         using var universe = InteropUniverse.Open(spt5Dir, additionalDirectories, loadNativeMaps: true);
-        return Inspect(typeOrMemberQuery, universe);
+        return Inspect(typeOrMemberQuery, universe, limit, includeFieldAccessors);
     }
 
-    public static InspectReport Inspect(string typeOrMemberQuery, InteropUniverse universe)
+    public static InspectReport Inspect(
+        string typeOrMemberQuery,
+        InteropUniverse universe,
+        int? limit = null,
+        bool includeFieldAccessors = false)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(typeOrMemberQuery);
         ArgumentNullException.ThrowIfNull(universe);
+        if (limit is < 0)
+        {
+            throw new ArgumentOutOfRangeException(nameof(limit), limit, "Limit must be >= 0.");
+        }
+
+        var rawReport = InspectCore(typeOrMemberQuery, universe);
+        return rawReport.Slice(includeFieldAccessors: includeFieldAccessors, limit: limit);
+    }
+
+    private static InspectReport InspectCore(string typeOrMemberQuery, InteropUniverse universe)
+    {
 
         var trimmedQuery = typeOrMemberQuery.Trim();
         NormalizeQueryPrefix(trimmedQuery, out var assemblyHint, out var symbolBody);

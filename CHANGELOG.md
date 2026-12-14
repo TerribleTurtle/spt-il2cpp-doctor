@@ -4,6 +4,27 @@ All notable changes to `spt-il2cpp-doctor` are documented in this file.
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.2.0-preview.2] - 2026-12-14
+
+### Added
+- Add `SPTIL020` (`ClassInjectionAnalyzer`, `ClassInjection` / `Error` / `ConfirmedTrap`) and `DerivedConstructorBodyCodeFixProvider` (`BatchFixer` `Alt+Enter` CodeFix with local name qualification and zero top-of-file `using` edits) to catch managed `Il2CppObjectBase` constructors that allocate via `ClassInjector.DerivedConstructorPointer<T>()` without calling `ClassInjector.DerivedConstructorBody(this)` (including `Il2CppSystem.Object` and `UnityEngine.MonoBehaviour` subclasses).
+- Add `SPTIL021` (`Il2CppFieldReflectionAnalyzer`, `Reflection` / `Warning` / `ConfirmedTrap`) to flag CLR field reflection (`HarmonyLib.AccessTools.{Field,DeclaredField,FieldRefAccess,StaticFieldRefAccess,GetDeclaredFields,GetFieldNames}` and `System.Type` / `TypeInfo` / `IReflect` / `RuntimeReflectionExtensions` `GetField*`) targeting statically resolved concrete generated `Il2CppObjectBase` wrapper classes whose native fields are exposed as C# properties.
+- Add `--limit <N>` (including `0` for summary-only output) and `--include-field-accessors` to `spt-il2cpp-doctor inspect`, plus optional additive summary fields (`returnedMethods`, `omittedFieldAccessors`, `omittedByLimit`) in [schemas/inspect.v1.schema.json](https://github.com/TerribleTurtle/spt-il2cpp-doctor/blob/main/schemas/inspect.v1.schema.json) (`schemaVersion: 1`). Note: consumers pinning a `0.2.0-preview.1` copy of `inspect.v1.schema.json` (`additionalProperties: false`) should update to the `0.2.0-preview.2` schema file.
+
+### Changed
+- Hide unpatchable generated field accessors (`UnpatchableFieldAccessor`) by default on whole-type `spt-il2cpp-doctor inspect <Type>` queries while preserving full pre-filter `Summary:` counts, displaying a plain-English `Check scope:` header and omitted-method footer hint (pass `--include-field-accessors` to restore all entries; explicit `inspect <Type.Member>` queries always return field accessors).
+- Upgrade `Il2CppSymbols.IsIl2CppGeneratedWrapper` to recognize `NativeFieldOffset_*`, `NativeDirectCallPtr_*`, `NativeInterfaceMethodInfoPtr_*`, `[OriginalName]`, `[CachedScanResults]`, and external AsmResolver-emitted interop/`GameLibs` `ref/` assemblies while excluding C#-compiled managed mod DLLs.
+- Refresh `tools/upstream-baseline.json` for `Il2CppInterop.Runtime` `1.6.23` and `BepInEx.Unity.IL2CPP` `6.0.0-be.83`, add an `Il2CppInterop 1.6.23+` `[Il2CppAttribute<T>]` note under `SPTIL016` in [docs/RULES.md](https://github.com/TerribleTurtle/spt-il2cpp-doctor/blob/main/docs/RULES.md), and polish `inspect` and command-specific exit-code `--help` copy.
+
+### Fixed
+- Compare `ContainingAssembly` against `compilation.Assembly` in `SPTIL020` base-constructor flow checks so sibling-project `CompilationReference` managed base constructors do not trigger false `SPTIL020` errors in IDE solution workspaces.
+- Skip offering the `SPTIL020` CodeFix when a constructor body conditionally invokes a same-assembly helper or local function that calls `ClassInjector.DerivedConstructorBody(this)`.
+- Skip `AccessTools.FieldRefAccess<T, F>(FieldInfo)` / `StaticFieldRefAccess<T, F>(FieldInfo)` overloads (without a `System.String` field-name parameter) in `SPTIL021` to avoid double-reporting alongside `AccessTools.Field`.
+
+### Verification
+- `209/209` unit tests passing (`dotnet build -warnaserror`, `dotnet test --no-build`, `dotnet pack --no-build`).
+- Verified across 34 pinned SPT 5.0 (`19`) and SPT 4.1 (`15`) repositories (`34/34` PASS, `0` crashes, `0` Tier-1 false positives on `SP-Tushonka/modules@5.0x-dev`).
+
 ## [0.2.0-preview.1] - 2026-12-14
 
 ### Added

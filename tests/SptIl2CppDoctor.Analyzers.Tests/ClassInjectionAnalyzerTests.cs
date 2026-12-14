@@ -832,4 +832,552 @@ public sealed class ClassInjectionAnalyzerTests
         Assert.Empty(diagnostics.Where(static d => d.Id == "SPTIL017"));
         Assert.Equal(2, diagnostics.Count(static d => d.Id == "SPTIL010"));
     }
+
+    [Fact]
+    public async Task Sptil020_DerivedConstructorPointerWithoutDerivedConstructorBody_ReportsError()
+    {
+        const string externalGeneratedMultiArgSource = """
+            using System;
+            using Il2CppInterop.Common.Attributes;
+
+            namespace EFT
+            {
+                public class GeneratedMultiArgWrapper : Il2CppSystem.Object
+                {
+                    private static readonly int NativeFieldOffset_Mode = 16;
+
+                    public GeneratedMultiArgWrapper(IntPtr ptr) : base(ptr) { }
+
+                    [CallerCount(0)]
+                    public GeneratedMultiArgWrapper(IntPtr ptr, string mode) : base(ptr)
+                    {
+                        _ = NativeFieldOffset_Mode;
+                        _ = mode;
+                    }
+                }
+            }
+            """;
+
+        var externalGeneratedRef = AnalyzerTestHarness.CompileInteropStubReference(
+            "GeneratedMultiArgInterop",
+            externalGeneratedMultiArgSource);
+
+        const string source = """
+            using System;
+            using EFT;
+            using Il2CppInterop.Runtime.Injection;
+
+            namespace SampleMod;
+
+            // 1. Direct Il2CppSystem.Object subclass (not gated on RequiresNativeBaseConstructorInvocation)
+            public sealed class MissingBodyOnIl2CppObject : Il2CppSystem.Object
+            {
+                public MissingBodyOnIl2CppObject(IntPtr ptr) : base(ptr) { }
+
+                public MissingBodyOnIl2CppObject()
+                    : base(ClassInjector.DerivedConstructorPointer<MissingBodyOnIl2CppObject>())
+                {
+                }
+            }
+
+            // 2. Native base with fields/ctors omitting DerivedConstructorBody(this) (DisplayableErrorWrapper pattern)
+            public sealed class MissingBodyOnInventoryController : InventoryController
+            {
+                private readonly Player _player;
+
+                public MissingBodyOnInventoryController(IntPtr ptr) : base(ptr) => _player = null!;
+
+                public MissingBodyOnInventoryController(Player player)
+                    : base(ClassInjector.DerivedConstructorPointer<MissingBodyOnInventoryController>())
+                {
+                    _player = player;
+                    ClassInjector.InvokeBaseConstructor(this, player, true);
+                }
+            }
+
+            // 3. C# 12 primary constructor passing DerivedConstructorPointer<T>()
+            public sealed class MissingBodyPrimaryCtor()
+                : Il2CppSystem.Object(ClassInjector.DerivedConstructorPointer<MissingBodyPrimaryCtor>())
+            {
+                public MissingBodyPrimaryCtor(IntPtr ptr) : this() => _ = ptr;
+            }
+
+            // 4. Expression-bodied constructor without DerivedConstructorBody(this)
+            public sealed class MissingBodyExpressionCtor : Il2CppSystem.Object
+            {
+                private readonly bool _ready;
+
+                public MissingBodyExpressionCtor(IntPtr ptr) : base(ptr) { }
+
+                public MissingBodyExpressionCtor(bool ready)
+                    : base(ClassInjector.DerivedConstructorPointer<MissingBodyExpressionCtor>())
+                    => _ready = ready;
+            }
+
+            // 5. Uncalled local function and uncalled lambda containing DerivedConstructorBody(this)
+            public sealed class MissingBodyUncalledClosures : Il2CppSystem.Object
+            {
+                public MissingBodyUncalledClosures(IntPtr ptr) : base(ptr) { }
+
+                public MissingBodyUncalledClosures(int mode)
+                    : base(ClassInjector.DerivedConstructorPointer<MissingBodyUncalledClosures>())
+                {
+                    void UnusedLocalInit() => ClassInjector.DerivedConstructorBody(this);
+                    Action unusedLambda = () => ClassInjector.DerivedConstructorBody(this);
+                    _ = mode;
+                    _ = unusedLambda;
+                }
+            }
+
+            // 6. Wrong-instance argument passed to DerivedConstructorBody(...)
+            public sealed class MissingBodyWrongInstanceArg : Il2CppSystem.Object
+            {
+                public MissingBodyWrongInstanceArg(IntPtr ptr) : base(ptr) { }
+
+                public MissingBodyWrongInstanceArg(Il2CppSystem.Object other)
+                    : base(ClassInjector.DerivedConstructorPointer<MissingBodyWrongInstanceArg>())
+                {
+                    ClassInjector.DerivedConstructorBody(other);
+                }
+            }
+
+            // 7. Partial branch (only one arm of if calls DerivedConstructorBody(this))
+            public sealed class MissingBodyPartialBranch : Il2CppSystem.Object
+            {
+                public MissingBodyPartialBranch(IntPtr ptr) : base(ptr) { }
+
+                public MissingBodyPartialBranch(bool wire)
+                    : base(ClassInjector.DerivedConstructorPointer<MissingBodyPartialBranch>())
+                {
+                    if (wire)
+                    {
+                        ClassInjector.DerivedConstructorBody(this);
+                    }
+                }
+            }
+
+            // 8. Helper called on another instance (not this-bound)
+            public sealed class MissingBodyOtherReceiverHelper : Il2CppSystem.Object
+            {
+                public MissingBodyOtherReceiverHelper(IntPtr ptr) : base(ptr) { }
+
+                public MissingBodyOtherReceiverHelper(MissingBodyOtherReceiverHelper other)
+                    : base(ClassInjector.DerivedConstructorPointer<MissingBodyOtherReceiverHelper>())
+                {
+                    other.WireSelf();
+                }
+
+                private void WireSelf() => ClassInjector.DerivedConstructorBody(this);
+            }
+
+            // 9. Same-assembly multi-hop : base(...) where ancestor never calls DerivedConstructorBody(this)
+            public abstract class BrokenManagedBaseNoBody : Il2CppSystem.Object
+            {
+                protected BrokenManagedBaseNoBody(IntPtr ptr) : base(ptr) { }
+
+                protected BrokenManagedBaseNoBody(IntPtr ptr, string tag) : base(ptr)
+                {
+                    _ = tag;
+                }
+            }
+
+            public sealed class BrokenLeafNoBody : BrokenManagedBaseNoBody
+            {
+                public BrokenLeafNoBody(IntPtr ptr) : base(ptr) { }
+
+                public BrokenLeafNoBody(string tag)
+                    : base(ClassInjector.DerivedConstructorPointer<BrokenLeafNoBody>(), tag)
+                {
+                }
+            }
+
+            // 10. External generated wrapper with multi-arg (IntPtr, string) ctor must NOT bail out
+            public sealed class MissingBodyOnGeneratedMultiArgBase : GeneratedMultiArgWrapper
+            {
+                public MissingBodyOnGeneratedMultiArgBase(IntPtr ptr) : base(ptr) { }
+
+                public MissingBodyOnGeneratedMultiArgBase(string mode)
+                    : base(ClassInjector.DerivedConstructorPointer<MissingBodyOnGeneratedMultiArgBase>(), mode)
+                {
+                }
+            }
+            """;
+
+        var compilation = AnalyzerTestHarness.CreateModCompilation(
+            source,
+            includeBepInExIl2Cpp: true,
+            extraReferences: [SyntheticIl2CppBasesReference.Value, externalGeneratedRef]);
+
+        Assert.Empty(compilation.GetDiagnostics().Where(static d => d.Severity == DiagnosticSeverity.Error));
+
+        var diagnostics = await AnalyzerTestHarness.RunAnalyzersAsync(
+            compilation,
+            [new ClassInjectionAnalyzer()]);
+
+        var sptil020 = diagnostics.Where(static d => d.Id == "SPTIL020").ToArray();
+        Assert.Equal(10, sptil020.Length);
+        Assert.All(sptil020, static d => Assert.Equal(DiagnosticSeverity.Error, d.Severity));
+        Assert.Contains(sptil020, static d => d.GetMessage(CultureInfo.InvariantCulture).Contains("MissingBodyOnIl2CppObject()", StringComparison.Ordinal));
+        Assert.Contains(sptil020, static d => d.GetMessage(CultureInfo.InvariantCulture).Contains("MissingBodyOnInventoryController(Player)", StringComparison.Ordinal));
+        Assert.Contains(sptil020, static d => d.GetMessage(CultureInfo.InvariantCulture).Contains("MissingBodyPrimaryCtor()", StringComparison.Ordinal));
+        Assert.Contains(sptil020, static d => d.GetMessage(CultureInfo.InvariantCulture).Contains("MissingBodyExpressionCtor(bool)", StringComparison.Ordinal));
+        Assert.Contains(sptil020, static d => d.GetMessage(CultureInfo.InvariantCulture).Contains("MissingBodyUncalledClosures(int)", StringComparison.Ordinal));
+        Assert.Contains(sptil020, static d => d.GetMessage(CultureInfo.InvariantCulture).Contains("MissingBodyWrongInstanceArg(Object)", StringComparison.Ordinal));
+        Assert.Contains(sptil020, static d => d.GetMessage(CultureInfo.InvariantCulture).Contains("MissingBodyPartialBranch(bool)", StringComparison.Ordinal));
+        Assert.Contains(sptil020, static d => d.GetMessage(CultureInfo.InvariantCulture).Contains("MissingBodyOtherReceiverHelper(MissingBodyOtherReceiverHelper)", StringComparison.Ordinal));
+        Assert.Contains(sptil020, static d => d.GetMessage(CultureInfo.InvariantCulture).Contains("BrokenLeafNoBody(string)", StringComparison.Ordinal));
+        Assert.Contains(sptil020, static d => d.GetMessage(CultureInfo.InvariantCulture).Contains("MissingBodyOnGeneratedMultiArgBase(string)", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task Sptil020_ValidDirectChainedExternalManagedBaseAndHelperFlows_ProduceZeroFalsePositives()
+    {
+        const string externalManagedModSource = """
+            using System;
+            using Il2CppInterop.Runtime.Injection;
+
+            namespace Fika.Core.Game
+            {
+                public abstract class HostGameController : Il2CppSystem.Object
+                {
+                    protected HostGameController(IntPtr ptr) : base(ptr) { }
+
+                    protected HostGameController(IntPtr ptr, string profileId, bool headless) : base(ptr)
+                    {
+                        ClassInjector.DerivedConstructorBody(this);
+                        _ = profileId;
+                        _ = headless;
+                    }
+                }
+            }
+            """;
+
+        var externalManagedModRef = AnalyzerTestHarness.CompileInteropStubReference(
+            "Fika.Core",
+            externalManagedModSource);
+
+        const string source = """
+            using System;
+            using EFT;
+            using Fika.Core.Game;
+            using Il2CppInterop.Runtime.Injection;
+            using Il2CppInterop.Runtime.InteropTypes;
+
+            namespace SampleMod;
+
+            // 1. Direct call + expression-bodied direct call + cast-to-Il2CppObjectBase direct call
+            public sealed class CleanDirectBody : Il2CppSystem.Object
+            {
+                public CleanDirectBody(IntPtr ptr) : base(ptr) { }
+
+                public CleanDirectBody()
+                    : base(ClassInjector.DerivedConstructorPointer<CleanDirectBody>())
+                {
+                    ClassInjector.DerivedConstructorBody(this);
+                }
+
+                public CleanDirectBody(int tag)
+                    : base(ClassInjector.DerivedConstructorPointer<CleanDirectBody>())
+                    => ClassInjector.DerivedConstructorBody((Il2CppObjectBase)this);
+            }
+
+            // 2. : this(...) delegation chain calling DerivedConstructorBody(this) in target ctor
+            public sealed class CleanThisChainedBody : Il2CppSystem.Object
+            {
+                public CleanThisChainedBody(IntPtr ptr) : base(ptr) { }
+
+                private CleanThisChainedBody(IntPtr ptr, string mode) : base(ptr)
+                {
+                    ClassInjector.DerivedConstructorBody(this);
+                    _ = mode;
+                }
+
+                public CleanThisChainedBody(string mode)
+                    : this(ClassInjector.DerivedConstructorPointer<CleanThisChainedBody>(), mode)
+                {
+                }
+            }
+
+            // 3. Multi-hop same-assembly : base(...) chain (Fika Base -> Intermediate -> Leaf)
+            public abstract class CleanMultiHopBase : Il2CppSystem.Object
+            {
+                protected CleanMultiHopBase(IntPtr ptr) : base(ptr) { }
+
+                protected CleanMultiHopBase(IntPtr ptr, string mode) : base(ptr)
+                {
+                    ClassInjector.DerivedConstructorBody(this);
+                    _ = mode;
+                }
+            }
+
+            public class CleanMultiHopMiddle : CleanMultiHopBase
+            {
+                public CleanMultiHopMiddle(IntPtr ptr) : base(ptr) { }
+
+                protected CleanMultiHopMiddle(IntPtr ptr, string mode, bool strict) : base(ptr, mode)
+                {
+                    _ = strict;
+                }
+            }
+
+            public sealed class CleanMultiHopLeaf : CleanMultiHopMiddle
+            {
+                public CleanMultiHopLeaf(IntPtr ptr) : base(ptr) { }
+
+                public CleanMultiHopLeaf(string mode)
+                    : base(ClassInjector.DerivedConstructorPointer<CleanMultiHopLeaf>(), mode, true)
+                {
+                }
+            }
+
+            // 4. External-metadata multi-arg managed base ctor (Fika.Headless -> Fika.Core HostGameController)
+            public sealed class CleanExternalManagedChild : HostGameController
+            {
+                public CleanExternalManagedChild(IntPtr ptr) : base(ptr) { }
+
+                public CleanExternalManagedChild(string profileId)
+                    : base(ClassInjector.DerivedConstructorPointer<CleanExternalManagedChild>(), profileId, true)
+                {
+                }
+            }
+
+            // 5. this-bound instance helpers (implicit this, explicit this, base helper) and called local function
+            public abstract class CleanHelperBase : Il2CppSystem.Object
+            {
+                protected CleanHelperBase(IntPtr ptr) : base(ptr) { }
+
+                protected void InitializeDerivedBody()
+                {
+                    ClassInjector.DerivedConstructorBody(this);
+                }
+            }
+
+            public sealed class CleanHelperDerived : CleanHelperBase
+            {
+                public CleanHelperDerived(IntPtr ptr) : base(ptr) { }
+
+                public CleanHelperDerived()
+                    : base(ClassInjector.DerivedConstructorPointer<CleanHelperDerived>())
+                {
+                    InitializeDerivedBody();
+                }
+
+                public CleanHelperDerived(int a)
+                    : base(ClassInjector.DerivedConstructorPointer<CleanHelperDerived>())
+                {
+                    this.InitializeDerivedBody();
+                    _ = a;
+                }
+
+                public CleanHelperDerived(string b)
+                    : base(ClassInjector.DerivedConstructorPointer<CleanHelperDerived>())
+                {
+                    base.InitializeDerivedBody();
+                    _ = b;
+                }
+
+                public CleanHelperDerived(bool c)
+                    : base(ClassInjector.DerivedConstructorPointer<CleanHelperDerived>())
+                {
+                    void WireNow() => ClassInjector.DerivedConstructorBody(this);
+                    WireNow();
+                    _ = c;
+                }
+
+                public CleanHelperDerived(long d)
+                    : base(ClassInjector.DerivedConstructorPointer<CleanHelperDerived>())
+                {
+                    if (d > 0)
+                    {
+                        InitializeDerivedBody();
+                    }
+                    else
+                    {
+                        InitializeDerivedBody();
+                    }
+                }
+            }
+
+            // 6. Single-(IntPtr) ctor is owned by SPTIL010, never SPTIL020
+            public sealed class SingleIntPtrOwnedBySptil010 : Il2CppSystem.Object
+            {
+                public SingleIntPtrOwnedBySptil010(IntPtr ptr)
+                    : base(ClassInjector.DerivedConstructorPointer<SingleIntPtrOwnedBySptil010>())
+                {
+                    _ = ptr;
+                }
+            }
+            """;
+
+        var compilation = AnalyzerTestHarness.CreateModCompilation(
+            source,
+            includeBepInExIl2Cpp: true,
+            extraReferences: [SyntheticIl2CppBasesReference.Value, externalManagedModRef]);
+
+        Assert.Empty(compilation.GetDiagnostics().Where(static d => d.Severity == DiagnosticSeverity.Error));
+
+        var diagnostics = await AnalyzerTestHarness.RunAnalyzersAsync(
+            compilation,
+            [new ClassInjectionAnalyzer()]);
+
+        Assert.Empty(diagnostics.Where(static d => d.Id == "SPTIL020"));
+        Assert.Single(diagnostics.Where(static d => d.Id == "SPTIL010"));
+    }
+
+    [Fact]
+    public async Task Sptil020_ExternalGeneratedWrapperMarkers_PreventFalseBailoutAcrossAllInteropMarkerKinds()
+    {
+        const string markersStubSource = """
+            using System;
+            using Il2CppInterop.Common.Attributes;
+
+            namespace EFT
+            {
+                public class DirectCallMarkerBase : Il2CppSystem.Object
+                {
+                    private static readonly IntPtr NativeDirectCallPtr_Ctor = new IntPtr(1);
+                    public DirectCallMarkerBase(IntPtr ptr) : base(ptr) => _ = NativeDirectCallPtr_Ctor;
+                    public DirectCallMarkerBase(IntPtr ptr, int tag) : base(ptr) => _ = tag;
+                }
+
+                public class InterfacePtrMarkerBase : Il2CppSystem.Object
+                {
+                    private static readonly IntPtr NativeInterfaceMethodInfoPtr_Run = new IntPtr(2);
+                    public InterfacePtrMarkerBase(IntPtr ptr) : base(ptr) => _ = NativeInterfaceMethodInfoPtr_Run;
+                    public InterfacePtrMarkerBase(IntPtr ptr, int tag) : base(ptr) => _ = tag;
+                }
+
+                public class CachedScanMarkerBase : Il2CppSystem.Object
+                {
+                    public CachedScanMarkerBase(IntPtr ptr) : base(ptr) { }
+
+                    [CachedScanResults(RefRangeStart = 1, RefRangeEnd = 2)]
+                    public CachedScanMarkerBase(IntPtr ptr, int tag) : base(ptr) => _ = tag;
+                }
+
+                [OriginalName("Assembly-CSharp.dll", "EFT", "OriginalNameMarkerBase")]
+                public class OriginalNameMarkerBase : Il2CppSystem.Object
+                {
+                    public OriginalNameMarkerBase(IntPtr ptr) : base(ptr) { }
+                    public OriginalNameMarkerBase(IntPtr ptr, int tag) : base(ptr) => _ = tag;
+                }
+            }
+            """;
+
+        var markersRef = AnalyzerTestHarness.CompileInteropStubReference("InteropMarkerVariants", markersStubSource);
+
+        const string source = """
+            using System;
+            using EFT;
+            using Il2CppInterop.Runtime.Injection;
+
+            namespace SampleMod;
+
+            public sealed class ChildA : DirectCallMarkerBase
+            {
+                public ChildA(IntPtr ptr) : base(ptr) { }
+                public ChildA(int tag) : base(ClassInjector.DerivedConstructorPointer<ChildA>(), tag) { }
+            }
+
+            public sealed class ChildB : InterfacePtrMarkerBase
+            {
+                public ChildB(IntPtr ptr) : base(ptr) { }
+                public ChildB(int tag) : base(ClassInjector.DerivedConstructorPointer<ChildB>(), tag) { }
+            }
+
+            public sealed class ChildC : CachedScanMarkerBase
+            {
+                public ChildC(IntPtr ptr) : base(ptr) { }
+                public ChildC(int tag) : base(ClassInjector.DerivedConstructorPointer<ChildC>(), tag) { }
+            }
+
+            public sealed class ChildD : OriginalNameMarkerBase
+            {
+                public ChildD(IntPtr ptr) : base(ptr) { }
+                public ChildD(int tag) : base(ClassInjector.DerivedConstructorPointer<ChildD>(), tag) { }
+            }
+            """;
+
+        var compilation = AnalyzerTestHarness.CreateModCompilation(
+            source,
+            includeBepInExIl2Cpp: true,
+            extraReferences: [markersRef]);
+
+        Assert.Empty(compilation.GetDiagnostics().Where(static d => d.Severity == DiagnosticSeverity.Error));
+
+        var diagnostics = await AnalyzerTestHarness.RunAnalyzersAsync(
+            compilation,
+            [new ClassInjectionAnalyzer()]);
+
+        var sptil020 = diagnostics.Where(static d => d.Id == "SPTIL020").ToArray();
+        Assert.Equal(4, sptil020.Length);
+        Assert.Contains(sptil020, static d => d.GetMessage(CultureInfo.InvariantCulture).Contains("ChildA(int)", StringComparison.Ordinal));
+        Assert.Contains(sptil020, static d => d.GetMessage(CultureInfo.InvariantCulture).Contains("ChildB(int)", StringComparison.Ordinal));
+        Assert.Contains(sptil020, static d => d.GetMessage(CultureInfo.InvariantCulture).Contains("ChildC(int)", StringComparison.Ordinal));
+        Assert.Contains(sptil020, static d => d.GetMessage(CultureInfo.InvariantCulture).Contains("ChildD(int)", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task Sptil020_SiblingProjectCompilationReference_ManagedMultiArgBaseConstructorDoesNotFalsePositive()
+    {
+        const string siblingProjectSource = """
+            using System;
+            using EFT;
+            using Il2CppInterop.Runtime.Injection;
+
+            namespace SiblingModCore;
+
+            public class SiblingManagedBase : InventoryController
+            {
+                public SiblingManagedBase(IntPtr ptr) : base(ptr) { }
+
+                protected SiblingManagedBase(IntPtr ptr, string id) : base(ptr)
+                {
+                    ClassInjector.DerivedConstructorBody(this);
+                    _ = id;
+                }
+            }
+            """;
+
+        var siblingCompilation = AnalyzerTestHarness.CreateModCompilation(
+            siblingProjectSource,
+            includeBepInExIl2Cpp: true,
+            extraReferences: [SyntheticIl2CppBasesReference.Value]);
+
+        Assert.Empty(siblingCompilation.GetDiagnostics().Where(static d => d.Severity == DiagnosticSeverity.Error));
+
+        // CompilationReference preserves DeclaringSyntaxReferences from the sibling project (IDE solution workspace behavior).
+        var siblingCompilationRef = siblingCompilation.ToMetadataReference();
+
+        const string childProjectSource = """
+            using System;
+            using Il2CppInterop.Runtime.Injection;
+            using SiblingModCore;
+
+            namespace ChildMod;
+
+            public sealed class ChildController : SiblingManagedBase
+            {
+                public ChildController(IntPtr ptr) : base(ptr) { }
+
+                public ChildController(string id)
+                    : base(ClassInjector.DerivedConstructorPointer<ChildController>(), id)
+                {
+                }
+            }
+            """;
+
+        var childCompilation = AnalyzerTestHarness.CreateModCompilation(
+            childProjectSource,
+            includeBepInExIl2Cpp: true,
+            extraReferences: [SyntheticIl2CppBasesReference.Value, siblingCompilationRef]);
+
+        Assert.Empty(childCompilation.GetDiagnostics().Where(static d => d.Severity == DiagnosticSeverity.Error));
+
+        var diagnostics = await AnalyzerTestHarness.RunAnalyzersAsync(
+            childCompilation,
+            [new ClassInjectionAnalyzer()]);
+
+        Assert.Empty(diagnostics.Where(static d => d.Id == "SPTIL020"));
+    }
 }

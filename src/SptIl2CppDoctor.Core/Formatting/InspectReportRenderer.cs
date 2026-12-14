@@ -14,11 +14,8 @@ public static class InspectReportRenderer
 
         writer.WriteLine($"spt-il2cpp-doctor v{report.ToolVersion} :: {report.Command}");
         writer.WriteLine($"Query: {report.Query}");
-        writer.WriteLine(
-            $"Capabilities: interop={FormatBool(report.Capabilities.InteropAssembliesLoaded)}, " +
-            $"refStubsOnly={FormatBool(report.Capabilities.ReferenceStubsOnly)}, " +
-            $"methodAddressDb={FormatBool(report.Capabilities.MethodAddressDbLoaded)}, " +
-            $"pdata={FormatBool(report.Capabilities.PdataLoaded)}");
+        var (checkScope, _) = ReportFormatter.BuildCheckScopeSummary(report);
+        writer.WriteLine($"Check scope: {checkScope}");
 
         if (report.Type is { } t)
         {
@@ -72,8 +69,14 @@ public static class InspectReportRenderer
             $"1-hop callers={report.OneHopCallerCount.ToString(CultureInfo.InvariantCulture)} " +
             $"(ambiguous={report.AmbiguousCallerCount.ToString(CultureInfo.InvariantCulture)})");
 
+        var omissionHint = BuildOmissionHint(report);
         if (report.Methods.Count == 0)
         {
+            if (omissionHint is not null)
+            {
+                writer.WriteLine(omissionHint);
+            }
+
             if (!string.IsNullOrWhiteSpace(report.Notes))
             {
                 writer.WriteLine($"Note: {report.Notes}");
@@ -166,11 +169,58 @@ public static class InspectReportRenderer
             }
         }
 
+        if (omissionHint is not null)
+        {
+            writer.WriteLine();
+            writer.WriteLine(omissionHint);
+        }
+
         if (!string.IsNullOrWhiteSpace(report.Notes))
         {
             writer.WriteLine();
             writer.WriteLine($"Note: {report.Notes}");
         }
+    }
+
+    private static string? BuildOmissionHint(InspectReport report)
+    {
+        var omittedFields = report.OmittedFieldAccessors;
+        var omittedLimit = report.OmittedByLimit;
+        if (omittedFields <= 0 && omittedLimit <= 0)
+        {
+            return null;
+        }
+
+        var returned = report.ReturnedMethods.ToString(CultureInfo.InvariantCulture);
+        var total = report.TotalMethods.ToString(CultureInfo.InvariantCulture);
+
+        if (omittedFields > 0 && omittedLimit > 0)
+        {
+            var limitPart = report.ReturnedMethods == 0
+                ? string.Create(CultureInfo.InvariantCulture, $"{omittedLimit} omitted by --limit 0")
+                : string.Create(CultureInfo.InvariantCulture, $"{omittedLimit} omitted by --limit");
+            return string.Create(
+                CultureInfo.InvariantCulture,
+                $"Showing {returned} of {total} method(s) ({omittedFields} unpatchable field accessor(s) hidden by default, {limitPart}; pass --include-field-accessors or raise/omit --limit to show more).");
+        }
+
+        if (omittedFields > 0)
+        {
+            return string.Create(
+                CultureInfo.InvariantCulture,
+                $"Showing {returned} of {total} method(s) ({omittedFields} unpatchable field accessor(s) hidden by default; pass --include-field-accessors to show all).");
+        }
+
+        if (report.ReturnedMethods == 0)
+        {
+            return string.Create(
+                CultureInfo.InvariantCulture,
+                $"Showing 0 of {total} method(s) (--limit 0 summary-only; {omittedLimit} omitted).");
+        }
+
+        return string.Create(
+            CultureInfo.InvariantCulture,
+            $"Showing {returned} of {total} method(s) ({omittedLimit} omitted by --limit; raise or omit --limit to show more).");
     }
 
     public static void RenderJson(InspectReport report, TextWriter writer)
@@ -203,6 +253,9 @@ public static class InspectReportRenderer
 
             json.WriteStartObject("summary");
             json.WriteNumber("totalMethods", report.TotalMethods);
+            json.WriteNumber("returnedMethods", report.ReturnedMethods);
+            json.WriteNumber("omittedFieldAccessors", report.OmittedFieldAccessors);
+            json.WriteNumber("omittedByLimit", report.OmittedByLimit);
             json.WriteNumber("patchableCount", report.PatchableCount);
             json.WriteNumber("inlinedCount", report.InlinedCount);
             json.WriteNumber("sharedNativeBodyCount", report.SharedNativeBodyCount);

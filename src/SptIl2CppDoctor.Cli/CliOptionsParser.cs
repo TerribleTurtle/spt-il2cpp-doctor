@@ -37,7 +37,9 @@ public sealed record InspectCliCommand(
     string Target,
     string Spt5Dir,
     ReportFormat Format,
-    string? OutputPath) : ParsedCliCommand;
+    string? OutputPath,
+    int? Limit = null,
+    bool IncludeFieldAccessors = false) : ParsedCliCommand;
 
 public sealed record ExplainCliCommand(
     string? RuleId,
@@ -128,6 +130,7 @@ public static class CliOptionsParser
         HashSet<DiagnosticCertainty>? certainties = null;
         HashSet<string>? ruleIds = null;
         int? limit = null;
+        var includeFieldAccessors = false;
         var afterDoubleDash = false;
 
         var i = 1;
@@ -263,7 +266,7 @@ public static class CliOptionsParser
 
                     case "--limit":
                     {
-                        if (!isAnalyzeCommand)
+                        if (!isAnalyzeCommand && command != "inspect")
                         {
                             throw new CliUsageException($"Option '--limit' is not supported for '{command}'.");
                         }
@@ -277,6 +280,23 @@ public static class CliOptionsParser
                         }
 
                         limit = parsedLimit;
+                        break;
+                    }
+
+                    case "--include-field-accessors":
+                    {
+                        if (command != "inspect")
+                        {
+                            throw new CliUsageException($"Option '--include-field-accessors' is not supported for '{command}'.");
+                        }
+
+                        if (inlineValue is not null)
+                        {
+                            throw new CliUsageException("Option '--include-field-accessors' does not take a value.");
+                        }
+
+                        includeFieldAccessors = true;
+                        i++;
                         break;
                     }
 
@@ -343,7 +363,13 @@ public static class CliOptionsParser
                     "Command 'inspect' requires '--spt5-dir <dir>' (or $env:SPT5_DIR).");
             }
 
-            return new InspectCliCommand(targetArg, spt5Dir, resolvedFormat, outputPath);
+            return new InspectCliCommand(
+                targetArg,
+                spt5Dir,
+                resolvedFormat,
+                outputPath,
+                limit,
+                includeFieldAccessors);
         }
 
         // Analyze commands (scan, check-project, check-patches, diff-api):

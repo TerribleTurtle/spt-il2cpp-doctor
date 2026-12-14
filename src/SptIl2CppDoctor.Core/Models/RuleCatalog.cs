@@ -23,6 +23,8 @@ public static class RuleIds
     public const string Sptil017NonPointerBaseConstructor = "SPTIL017";
     public const string Sptil018ManagedJsonOnIl2Cpp = "SPTIL018";
     public const string Sptil019UndisposedIl2CppThreadScope = "SPTIL019";
+    public const string Sptil020MissingDerivedConstructorBody = "SPTIL020";
+    public const string Sptil021ClrFieldReflectionOnIl2CppWrapper = "SPTIL021";
 
     public const string SharedNativeBody = "SHARED_NATIVE_BODY";
     public const string MissingTarget = "MISSING_TARGET";
@@ -203,7 +205,7 @@ public static class RuleCatalog
             "Managed subclass of EFT native-Newtonsoft model declares plain C# field or auto-property instead of Il2Cpp*Field.",
             DiagnosticSeverity.Warning,
             DiagnosticCertainty.ConfirmedTrap,
-            "Declare serialized fields on injected EFT native-Newtonsoft models using Il2CppStringField, Il2CppValueField<T>, or Il2CppReferenceField<T>.",
+            "Declare serialized fields on injected EFT native-Newtonsoft models using Il2CppStringField, Il2CppValueField<T>, or Il2CppReferenceField<T> (in Il2CppInterop 1.6.23+, apply [Il2CppAttribute<T>] on Il2Cpp*Field declarations rather than plain C# fields).",
             "public sealed class ConditionCustom : Condition\n{\n    public ConditionCustom(IntPtr p) : base(p) { }\n    public string targetId = \"\";\n}",
             "public sealed class ConditionCustom : Condition\n{\n    public ConditionCustom(IntPtr p) : base(p) { }\n    public Il2CppStringField targetId;\n}"),
 
@@ -236,6 +238,26 @@ public static class RuleCatalog
             "Wrap MainThread.AttachToIl2Cpp() in a using declaration/statement (using var il2cppThread = MainThread.AttachToIl2Cpp();), call .Dispose() explicitly, or return the scope.",
             "Task.Run(() =>\n{\n    MainThread.AttachToIl2Cpp();\n    ReadGameState();\n});",
             "Task.Run(() =>\n{\n    using var il2cppThread = MainThread.AttachToIl2Cpp();\n    ReadGameState();\n});"),
+
+        Create(
+            RuleIds.Sptil020MissingDerivedConstructorBody,
+            "ClassInjection",
+            "Managed Il2CppObjectBase constructor allocates via DerivedConstructorPointer<T>() without calling ClassInjector.DerivedConstructorBody(this).",
+            DiagnosticSeverity.Error,
+            DiagnosticCertainty.ConfirmedTrap,
+            "Call ClassInjector.DerivedConstructorBody(this) as the first statement of every non-wrapping constructor that allocates via ClassInjector.DerivedConstructorPointer<T>() (before InvokeBaseConstructor or field access).",
+            "public CustomWrapper() : base(ClassInjector.DerivedConstructorPointer<CustomWrapper>())\n{\n    _initialized = true;\n}",
+            "public CustomWrapper() : base(ClassInjector.DerivedConstructorPointer<CustomWrapper>())\n{\n    ClassInjector.DerivedConstructorBody(this);\n    _initialized = true;\n}"),
+
+        Create(
+            RuleIds.Sptil021ClrFieldReflectionOnIl2CppWrapper,
+            "Reflection",
+            "CLR field reflection (AccessTools.*Field* / Type.GetField*) misses properties generated for IL2CPP wrapper fields.",
+            DiagnosticSeverity.Warning,
+            DiagnosticCertainty.ConfirmedTrap,
+            "Access the generated wrapper property directly on the IL2CPP instance, or use AccessTools.Property / Type.GetProperty (or Il2CppSystem.Type.GetFields() for native IL2CPP metadata).",
+            "private static readonly FieldInfo? SlotViews = AccessTools.Field(typeof(EquipmentTab), \"_slotViews\");",
+            "var slotViews = equipmentTab._slotViews;\n// Or dynamically: AccessTools.Property(typeof(EquipmentTab), \"_slotViews\")"),
 
         Create(
             RuleIds.SharedNativeBody,
