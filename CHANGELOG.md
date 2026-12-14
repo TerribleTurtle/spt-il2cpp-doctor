@@ -6,6 +6,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+## [0.2.0-preview.3] - 2026-12-14
+
 ### Added
 - Split upstream drift reporting in `tools/refresh-upstream.ps1` via additive `-OutputJsonPath` and `-OutputMarkdownPath` flags categorizing checks into `RuleSurface` (`SPT-Additions.md`, generator passes, `Il2CppInterop.Runtime`, `EscapeFromTushonka.GameLibs`, `UnityEngine.Modules.IL2CPP`), `EcosystemChatter` (`BepInXDX` / `modules` nightlies and GitHub HEADs), and `Local` while preserving default `-CheckOnly` stdout and `0`/`1`/`2` exit codes.
 - Add `.github/scripts/sync-upstream-issue.ps1` (single deduped tracking issue open/update/auto-close lifecycle via hidden HTML marker, surfacing Rule-Surface drift first and collapsing Ecosystem Chatter under `<details>`, with `-DryRun` support) and scheduled twice-weekly `.github/workflows/upstream-watch.yml` (`ubuntu-24.04`, `workflow_dispatch`, pinned `actions/checkout`, top-level `permissions: {}`, job `contents: read` + `issues: write`, failing only on exit code `2`).
@@ -23,6 +25,9 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 - Align Engine A (`PatchSafetyAnalyzer`) Harmony patch discovery and handler checks with Engine B (`HarmonyPatchSafetyAnalyzer`): retain class-scoped handlers and give method-level `[HarmonyPatch]` attributes precedence over class defaults on mixed-scope classes, treat `[HarmonyTargetMethods]` / `TargetMethods()` as dynamic multi-target units (`UNRESOLVED_DYNAMIC_TARGET` plus `SPTIL004`/`SPTIL005` on IL2CPP assemblies without misparsing partial class `[HarmonyPatch]` specs), and report `SPTIL004` on `[HarmonyILManipulator]` and convention `ILManipulator` methods.
 - Guard optional `MethodAddressToToken.db` and `GameAssembly.dll` `.pdata` loads in `InteropUniverse.Open` so corrupt, unreadable, or unsupported-version files degrade `ScanCapabilities` (`MethodAddressDbLoaded` / `PdataLoaded`) cleanly instead of aborting CLI commands with exit code `2`.
 - Add reflection parity checks asserting `UnifiedEngineScanner.CreateEngineBAnalyzers()` registers all `11` exported non-suppressor Roslyn analyzers and a 1:1 Engine A (`.dll`) vs Engine B (`.cs`) differential parity test matrix across `SPTIL004`–`SPTIL009`.
+
+### Verification
+- `249/249` unit tests passing (`dotnet build -warnaserror`, `dotnet test --no-build`, `dotnet pack --no-build`).
 
 ## [0.2.0-preview.2] - 2026-12-14
 
