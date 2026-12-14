@@ -21,6 +21,11 @@ public static class MarkdownReportRenderer
         var (checkScope, _) = ReportFormatter.BuildCheckScopeSummary(report);
         writer.WriteLine($"- **Check scope:** {checkScope}");
 
+        if (ReportFormatter.BuildUpstreamBaselineNotice(report.UpstreamBaseline) is { } baselineNotice)
+        {
+            writer.WriteLine($"- **Upstream baseline:** {baselineNotice}");
+        }
+
         if (report.PatchResolution is { } pr)
         {
             writer.WriteLine($"- **Patch resolution:** {ReportFormatter.BuildPatchResolutionSummary(pr, report.Capabilities)}");

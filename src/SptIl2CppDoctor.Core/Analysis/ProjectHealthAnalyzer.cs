@@ -83,7 +83,7 @@ public static partial class ProjectHealthAnalyzer
         string? spt5Dir)
     {
         var expectedSptVersion = ResolveExpectedSptMajorMinor(spt5Dir);
-        var capabilities = ResolveCapabilities(spt5Dir);
+        var (capabilities, upstreamBaseline) = ResolveSpt5Context(spt5Dir);
         var diagnostics = new List<DoctorDiagnostic>();
 
         var isSelfBuildingSptushonkaModules = projects.Any(
@@ -108,7 +108,8 @@ public static partial class ProjectHealthAnalyzer
             ScannedAssemblies: projects.Select(static p => p.CsprojPath).ToArray(),
             Capabilities: capabilities,
             PatchResolution: null,
-            Diagnostics: diagnostics);
+            Diagnostics: diagnostics,
+            UpstreamBaseline: upstreamBaseline);
     }
 
     internal static bool TryDiscoverProjects(
@@ -3250,15 +3251,15 @@ public static partial class ProjectHealthAnalyzer
         return (5, 0);
     }
 
-    private static ScanCapabilities ResolveCapabilities(string? spt5Dir)
+    private static (ScanCapabilities Capabilities, UpstreamBaselineDrift? UpstreamBaseline) ResolveSpt5Context(string? spt5Dir)
     {
         if (string.IsNullOrWhiteSpace(spt5Dir) || !Directory.Exists(spt5Dir))
         {
-            return new ScanCapabilities(false, false, false, false);
+            return (new ScanCapabilities(false, false, false, false), null);
         }
 
         using var universe = InteropUniverse.Open(spt5Dir, loadNativeMaps: false);
-        return universe.Capabilities;
+        return (universe.Capabilities, universe.UpstreamBaseline);
     }
 
     private static XDocument LoadXmlSafe(string filePath)

@@ -16,6 +16,10 @@ public static class InspectReportRenderer
         writer.WriteLine($"Query: {report.Query}");
         var (checkScope, _) = ReportFormatter.BuildCheckScopeSummary(report);
         writer.WriteLine($"Check scope: {checkScope}");
+        if (ReportFormatter.BuildUpstreamBaselineNotice(report.UpstreamBaseline) is { } baselineNotice)
+        {
+            writer.WriteLine($"Upstream baseline: {baselineNotice}");
+        }
 
         if (report.Type is { } t)
         {

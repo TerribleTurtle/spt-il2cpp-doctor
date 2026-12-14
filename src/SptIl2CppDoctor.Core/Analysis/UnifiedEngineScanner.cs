@@ -176,6 +176,7 @@ public static class UnifiedEngineScanner
             }
 
             var capabilities = projectReport.Capabilities;
+            var upstreamBaseline = projectReport.UpstreamBaseline;
             PatchResolutionSummary? patchSummary = null;
             var engineAPatchFindings = new HashSet<(string AssemblyName, string RuleId, string SourceType)>();
 
@@ -186,6 +187,7 @@ public static class UnifiedEngineScanner
 
                 var patchReport = PatchSafetyAnalyzer.Analyze(builtDlls, sharedUniverse);
                 capabilities = patchReport.Capabilities;
+                upstreamBaseline = sharedUniverse.UpstreamBaseline ?? upstreamBaseline;
                 patchSummary = patchReport.PatchResolution;
                 AppendUniqueDiagnostics(combinedDiagnostics, patchReport.Diagnostics);
 
@@ -232,7 +234,8 @@ public static class UnifiedEngineScanner
                 ScannedAssemblies: combinedScanned,
                 Capabilities: capabilities,
                 PatchResolution: patchSummary,
-                Diagnostics: combinedDiagnostics);
+                Diagnostics: combinedDiagnostics,
+                UpstreamBaseline: upstreamBaseline);
         }
 
         // 3. Directory containing only compiled .dll assemblies (e.g. BepInEx/plugins/mymod)
@@ -341,7 +344,8 @@ public static class UnifiedEngineScanner
             ScannedAssemblies: dllPaths,
             Capabilities: patchReport.Capabilities,
             PatchResolution: patchReport.PatchResolution,
-            Diagnostics: diagnostics);
+            Diagnostics: diagnostics,
+            UpstreamBaseline: sharedUniverse.UpstreamBaseline);
     }
 
     private static string[] CollectAssemblyDirectories(IReadOnlyList<string> assemblyPaths) =>

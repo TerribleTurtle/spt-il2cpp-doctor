@@ -64,6 +64,11 @@ public static class TextReportRenderer
         var (checkScope, isDegradedScope) = ReportFormatter.BuildCheckScopeSummary(report);
         writer.WriteLine($"Check scope: {Style(checkScope, AnsiYellow, ansi && isDegradedScope)}");
 
+        if (ReportFormatter.BuildUpstreamBaselineNotice(report.UpstreamBaseline) is { } baselineNotice)
+        {
+            writer.WriteLine($"Upstream baseline: {Style(baselineNotice, AnsiYellow, ansi)}");
+        }
+
         if (report.PatchResolution is { } pr)
         {
             writer.WriteLine($"Patch resolution: {ReportFormatter.BuildPatchResolutionSummary(pr, report.Capabilities)}");

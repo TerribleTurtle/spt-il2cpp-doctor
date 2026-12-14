@@ -13,4 +13,8 @@
   <ItemGroup>
     <ProjectReference Include="..\SptIl2CppDoctor.Analyzers\SptIl2CppDoctor.Analyzers.csproj" />
   </ItemGroup>
+
+  <ItemGroup>
+    <EmbeddedResource Include="..\..\tools\upstream-baseline.json" LogicalName="SptIl2CppDoctor.Core.upstream-baseline.json" />
+  </ItemGroup>
 </Project>

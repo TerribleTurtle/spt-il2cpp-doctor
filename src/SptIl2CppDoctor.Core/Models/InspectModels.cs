@@ -1,3 +1,4 @@
+using System.Text.Json.Serialization;
 using SptIl2CppDoctor.Core.Metadata;
 
 namespace SptIl2CppDoctor.Core.Models;
@@ -143,7 +144,8 @@ public sealed class InspectReport
         IReadOnlyList<InspectedMethodInfo> Methods,
         string Notes = "",
         int SchemaVersion = SchemaConstants.CurrentSchemaVersion,
-        string? ToolVersion = null)
+        string? ToolVersion = null,
+        UpstreamBaselineDrift? UpstreamBaseline = null)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(Query);
         ArgumentNullException.ThrowIfNull(Capabilities);
@@ -159,6 +161,7 @@ public sealed class InspectReport
         this.Notes = Notes;
         this.SchemaVersion = SchemaVersion;
         this.ToolVersion = string.IsNullOrWhiteSpace(ToolVersion) ? DoctorReport.CurrentToolVersion : ToolVersion;
+        this.UpstreamBaseline = UpstreamBaseline;
         TotalMethods = Methods.Count;
         OmittedFieldAccessors = 0;
         OmittedByLimit = 0;
@@ -222,7 +225,8 @@ public sealed class InspectReport
         int genericSharedBodyCount,
         int unpatchableCount,
         int oneHopCallerCount,
-        int ambiguousCallerCount)
+        int ambiguousCallerCount,
+        UpstreamBaselineDrift? upstreamBaseline)
     {
         Query = query;
         Found = found;
@@ -243,6 +247,7 @@ public sealed class InspectReport
         UnpatchableCount = unpatchableCount;
         OneHopCallerCount = oneHopCallerCount;
         AmbiguousCallerCount = ambiguousCallerCount;
+        UpstreamBaseline = upstreamBaseline;
     }
 
     public int SchemaVersion { get; }
@@ -255,6 +260,8 @@ public sealed class InspectReport
     public InspectedTypeInfo? Type { get; }
     public IReadOnlyList<InspectedMethodInfo> Methods { get; }
     public string Notes { get; }
+    [JsonIgnore]
+    public UpstreamBaselineDrift? UpstreamBaseline { get; }
 
     public int TotalMethods { get; }
     public int ReturnedMethods => Methods.Count;
@@ -309,6 +316,7 @@ public sealed class InspectReport
             genericSharedBodyCount: GenericSharedBodyCount,
             unpatchableCount: UnpatchableCount,
             oneHopCallerCount: OneHopCallerCount,
-            ambiguousCallerCount: AmbiguousCallerCount);
+            ambiguousCallerCount: AmbiguousCallerCount,
+            upstreamBaseline: UpstreamBaseline);
     }
 }
