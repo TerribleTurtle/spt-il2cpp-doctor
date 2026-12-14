@@ -286,17 +286,25 @@ public sealed class Il2CppFieldReflectionAnalyzer : DiagnosticAnalyzer
                 var isStaticOnly = string.Equals(name, "StaticFieldRefAccess", StringComparison.Ordinal);
 
                 // Generic <T, F>(...) overloads: T is the declaring type.
+                // Skip (FieldInfo) overloads (no System.String parameter) to avoid double-reporting alongside AccessTools.Field.
                 if (targetMethod.IsGenericMethod && targetMethod.TypeArguments.Length == 2)
                 {
                     var targetType = targetMethod.TypeArguments[0];
+                    var hasStringParam = false;
                     string? fieldName = null;
                     for (var i = 0; i < parameters.Length && i < orderedArgs.Length; i++)
                     {
                         if (parameters[i].Type.SpecialType == SpecialType.System_String)
                         {
+                            hasStringParam = true;
                             fieldName = TryResolveConstantString(orderedArgs[i], invocation, depth: 0);
                             break;
                         }
+                    }
+
+                    if (!hasStringParam)
+                    {
+                        return false;
                     }
 
                     query = new FieldLookupQuery(

@@ -471,7 +471,7 @@ nextId._counter++;
 - **Category:** `Serialization` · **Severity:** `Warning` · **Certainty:** `ConfirmedTrap` · **Engine:** `Engine B (Roslyn)`
 - **Trigger:** A managed subclass of an EFT model serialized by EFT's native IL2CPP `Newtonsoft.Json` pipeline (`BaseInventoryCommand`, `CommandWithOwner`, `EFT.Quests.Condition`, `ItemTemplate`, `EFT.Hideout.Requirement`, `DialogAction`, `DialogCondition`, `BackendDialogNodeConditionData`) declares an exported plain C# field or auto-property (unless marked `[NonSerialized]`, `[JsonIgnore]`, or `[HideFromIl2Cpp]`, or declared `private` without JSON attributes).
 - **Why it breaks in SPT 5.0 IL2CPP:** EFT's client-server inventory commands, quest conditions, and hideout requirements are serialized by the native C++ `Newtonsoft.Json` compiled inside `GameAssembly.dll`. That serializer reflects over the native `Il2CppClass` field table and cannot see managed CoreCLR fields or auto-properties unless they are registered via `ClassInjector` `Il2CppStringField`, `Il2CppValueField<T>`, or `Il2CppReferenceField<T>`. Plain C# fields serialize as empty `{}` payloads without throwing an exception.
-- **Note (`Il2CppInterop 1.6.23+`):** Attach native IL2CPP JSON attributes (such as `[Il2CppAttribute<JsonPropertyAttribute>("name")]`) only on `Il2Cpp*Field` declarations—plain C# fields are skipped by `ClassInjector` attribute reflection.
+- **Note (`Il2CppInterop 1.6.23+`):** Attach `[Il2CppAttribute<T>]` (targeting an IL2CPP interop attribute type) only on `Il2Cpp*Field` declarations—plain C# fields are skipped by `ClassInjector` attribute reflection.
 
 **Before:**
 ```csharp
@@ -597,6 +597,7 @@ Task.Run(() =>
 - **Trigger:** A non-single-`(IntPtr)` constructor on a managed `Il2CppObjectBase` subclass passes `ClassInjector.DerivedConstructorPointer<T>()` to an `IntPtr` initializer parameter (`: base(...)` or `: this(...)`) without definitely calling `ClassInjector.DerivedConstructorBody(this)` (directly, via a same-compilation `: this(...)`/`: base(...)` chain, or via a `this`-bound instance helper). Unlike `SPTIL011`, this applies to every native base including `Il2CppSystem.Object` and `UnityEngine.MonoBehaviour`.
 - **Why it breaks in SPT 5.0 IL2CPP:** `ClassInjector.DerivedConstructorPointer<T>()` only allocates raw native IL2CPP object memory. Omitting `ClassInjector.DerivedConstructorBody(this)` skips `Il2Cpp*Field` descriptor wiring and skips `GCHandle.Alloc` / `AssignGcHandle`, causing `NullReferenceException` on injected fields and dangling or lost managed wrapper identity when native code calls virtual overrides.
 - **IDE CodeFix (`Alt+Enter` / Fix All):** Inserts `ClassInjector.DerivedConstructorBody(this);` as statement `0` of block-bodied constructors using local name qualification (zero top-of-file `using` edits, `BatchFixer`-enabled) while preserving coexisting `SPTIL011` warnings and cleanly declining primary, expression-bodied, and partial-branch constructors.
+- **IDE Timing Note:** `SPTIL020` evaluates cross-file constructor and helper call chains at compilation-end (`RegisterCompilationEndAction`), so in large solutions IDE squiggles refresh on background compilation completion or build.
 
 **Before:**
 ```csharp

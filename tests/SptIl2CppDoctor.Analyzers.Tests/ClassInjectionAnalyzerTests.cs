@@ -1316,4 +1316,68 @@ public sealed class ClassInjectionAnalyzerTests
         Assert.Contains(sptil020, static d => d.GetMessage(CultureInfo.InvariantCulture).Contains("ChildC(int)", StringComparison.Ordinal));
         Assert.Contains(sptil020, static d => d.GetMessage(CultureInfo.InvariantCulture).Contains("ChildD(int)", StringComparison.Ordinal));
     }
+
+    [Fact]
+    public async Task Sptil020_SiblingProjectCompilationReference_ManagedMultiArgBaseConstructorDoesNotFalsePositive()
+    {
+        const string siblingProjectSource = """
+            using System;
+            using EFT;
+            using Il2CppInterop.Runtime.Injection;
+
+            namespace SiblingModCore;
+
+            public class SiblingManagedBase : InventoryController
+            {
+                public SiblingManagedBase(IntPtr ptr) : base(ptr) { }
+
+                protected SiblingManagedBase(IntPtr ptr, string id) : base(ptr)
+                {
+                    ClassInjector.DerivedConstructorBody(this);
+                    _ = id;
+                }
+            }
+            """;
+
+        var siblingCompilation = AnalyzerTestHarness.CreateModCompilation(
+            siblingProjectSource,
+            includeBepInExIl2Cpp: true,
+            extraReferences: [SyntheticIl2CppBasesReference.Value]);
+
+        Assert.Empty(siblingCompilation.GetDiagnostics().Where(static d => d.Severity == DiagnosticSeverity.Error));
+
+        // CompilationReference preserves DeclaringSyntaxReferences from the sibling project (IDE solution workspace behavior).
+        var siblingCompilationRef = siblingCompilation.ToMetadataReference();
+
+        const string childProjectSource = """
+            using System;
+            using Il2CppInterop.Runtime.Injection;
+            using SiblingModCore;
+
+            namespace ChildMod;
+
+            public sealed class ChildController : SiblingManagedBase
+            {
+                public ChildController(IntPtr ptr) : base(ptr) { }
+
+                public ChildController(string id)
+                    : base(ClassInjector.DerivedConstructorPointer<ChildController>(), id)
+                {
+                }
+            }
+            """;
+
+        var childCompilation = AnalyzerTestHarness.CreateModCompilation(
+            childProjectSource,
+            includeBepInExIl2Cpp: true,
+            extraReferences: [SyntheticIl2CppBasesReference.Value, siblingCompilationRef]);
+
+        Assert.Empty(childCompilation.GetDiagnostics().Where(static d => d.Severity == DiagnosticSeverity.Error));
+
+        var diagnostics = await AnalyzerTestHarness.RunAnalyzersAsync(
+            childCompilation,
+            [new ClassInjectionAnalyzer()]);
+
+        Assert.Empty(diagnostics.Where(static d => d.Id == "SPTIL020"));
+    }
 }

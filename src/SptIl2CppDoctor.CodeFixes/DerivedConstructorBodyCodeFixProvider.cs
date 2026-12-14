@@ -54,7 +54,7 @@ public sealed class DerivedConstructorBodyCodeFixProvider : CodeFixProvider
             return;
         }
 
-        // Decline cleanly if the constructor body already calls DerivedConstructorBody in any branch or nested closure.
+        // Decline cleanly if the constructor body already calls DerivedConstructorBody (directly or via a same-assembly helper/local function).
         if (BodyContainsDerivedConstructorBodyCall(ctorDecl.Body, semanticModel, context.CancellationToken))
         {
             return;
@@ -73,13 +73,53 @@ public sealed class DerivedConstructorBodyCodeFixProvider : CodeFixProvider
         SemanticModel semanticModel,
         CancellationToken cancellationToken)
     {
-        foreach (var invocation in body.DescendantNodes().OfType<InvocationExpressionSyntax>())
+        var visited = new HashSet<IMethodSymbol>(SymbolEqualityComparer.Default);
+        return NodeContainsDerivedConstructorBodyCall(body, semanticModel, semanticModel.Compilation, visited, cancellationToken);
+    }
+
+    private static bool NodeContainsDerivedConstructorBodyCall(
+        SyntaxNode rootNode,
+        SemanticModel semanticModel,
+        Compilation compilation,
+        HashSet<IMethodSymbol> visited,
+        CancellationToken cancellationToken)
+    {
+        foreach (var invocation in rootNode.DescendantNodes().OfType<InvocationExpressionSyntax>())
         {
-            if (semanticModel.GetSymbolInfo(invocation, cancellationToken).Symbol is IMethodSymbol method &&
-                string.Equals(method.Name, "DerivedConstructorBody", StringComparison.Ordinal) &&
+            if (semanticModel.GetSymbolInfo(invocation, cancellationToken).Symbol is not IMethodSymbol method)
+            {
+                continue;
+            }
+
+            if (string.Equals(method.Name, "DerivedConstructorBody", StringComparison.Ordinal) &&
                 Il2CppSymbols.IsExactType(method.ContainingType, ClassInjectorNamespace, ClassInjectorShortName))
             {
                 return true;
+            }
+
+            var original = method.OriginalDefinition;
+            if (original.MethodKind is not (MethodKind.Ordinary or MethodKind.LocalFunction) ||
+                !SymbolEqualityComparer.Default.Equals(original.ContainingAssembly, compilation.Assembly))
+            {
+                continue;
+            }
+
+            var target = original.PartialImplementationPart ?? original;
+            if (!visited.Add(target))
+            {
+                continue;
+            }
+
+            foreach (var syntaxRef in target.DeclaringSyntaxReferences)
+            {
+                var syntax = syntaxRef.GetSyntax(cancellationToken);
+                var targetModel = ReferenceEquals(syntax.SyntaxTree, semanticModel.SyntaxTree)
+                    ? semanticModel
+                    : compilation.GetSemanticModel(syntax.SyntaxTree);
+                if (NodeContainsDerivedConstructorBodyCall(syntax, targetModel, compilation, visited, cancellationToken))
+                {
+                    return true;
+                }
             }
         }
 

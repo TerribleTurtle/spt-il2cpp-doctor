@@ -1787,7 +1787,7 @@ public sealed class ClassInjectionAnalyzer : DiagnosticAnalyzer
                 return EvaluateBodyFlowNode(flow, derivedBodyFlows, compilation, lazyPrivateProbe, activeStack);
             }
 
-            if (original.DeclaringSyntaxReferences.IsEmpty &&
+            if (!SymbolEqualityComparer.Default.Equals(original.ContainingAssembly, compilation.Assembly) &&
                 original.MethodKind == MethodKind.Constructor &&
                 original.ContainingType is { TypeKind: not TypeKind.Error } owner &&
                 original.Parameters.Length > 1 &&

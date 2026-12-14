@@ -1171,4 +1171,86 @@ public sealed class CodeFixProviderTests
             Assert.Empty(actions);
         }
     }
+
+    [Fact]
+    public async Task Sptil020_SingleFix_DeclinesConditionalHelperAndLocalFunctionCalls_WhileFixingUnrelatedHelperCalls()
+    {
+        const string conditionalHelperSource = """
+            using System;
+            using Il2CppInterop.Runtime.Injection;
+
+            namespace SampleMod;
+
+            public sealed class ConditionalHelperUnfixable : Il2CppSystem.Object
+            {
+                public ConditionalHelperUnfixable(IntPtr ptr) : base(ptr) { }
+
+                public ConditionalHelperUnfixable(bool wire)
+                    : base(ClassInjector.DerivedConstructorPointer<ConditionalHelperUnfixable>())
+                {
+                    if (wire)
+                    {
+                        WireBody();
+                    }
+                }
+
+                private void WireBody() => ClassInjector.DerivedConstructorBody(this);
+            }
+
+            public sealed class ConditionalLocalFuncUnfixable : Il2CppSystem.Object
+            {
+                public ConditionalLocalFuncUnfixable(IntPtr ptr) : base(ptr) { }
+
+                public ConditionalLocalFuncUnfixable(bool wire)
+                    : base(ClassInjector.DerivedConstructorPointer<ConditionalLocalFuncUnfixable>())
+                {
+                    void WireLocal() => ClassInjector.DerivedConstructorBody(this);
+                    if (wire)
+                    {
+                        WireLocal();
+                    }
+                }
+            }
+            """;
+
+        for (var i = 0; i < 2; i++)
+        {
+            var actions = await CodeFixTestHarness.GetRegisteredCodeActionsAsync(
+                conditionalHelperSource,
+                new ClassInjectionAnalyzer(),
+                new DerivedConstructorBodyCodeFixProvider(),
+                diagnosticIndex: i);
+
+            Assert.Empty(actions);
+        }
+
+        const string unrelatedHelperSource = """
+            using System;
+            using Il2CppInterop.Runtime.Injection;
+
+            namespace SampleMod;
+
+            public sealed class UnrelatedHelperFixable : Il2CppSystem.Object
+            {
+                private int _value;
+                public UnrelatedHelperFixable(IntPtr ptr) : base(ptr) { }
+
+                public UnrelatedHelperFixable(int value)
+                    : base(ClassInjector.DerivedConstructorPointer<UnrelatedHelperFixable>())
+                {
+                    InitState(value);
+                }
+
+                private void InitState(int value) => _value = value;
+            }
+            """;
+
+        var fixedText = await CodeFixTestHarness.ApplySingleFixAsync(
+            unrelatedHelperSource,
+            new ClassInjectionAnalyzer(),
+            new DerivedConstructorBodyCodeFixProvider());
+
+        Assert.Contains("ClassInjector.DerivedConstructorBody(this);", fixedText, StringComparison.Ordinal);
+        Assert.Contains("InitState(value);", fixedText, StringComparison.Ordinal);
+    }
 }

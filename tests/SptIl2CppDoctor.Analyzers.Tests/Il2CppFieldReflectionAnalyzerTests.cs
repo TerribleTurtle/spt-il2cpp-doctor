@@ -171,7 +171,7 @@ public sealed class Il2CppFieldReflectionAnalyzerTests
 
             public static class AccessToolsFieldTraps
             {
-                public static void Run(EquipmentTab tab, FieldInfo existingField, string dynamicName)
+                public static void Run(EquipmentTab tab, string dynamicName)
                 {
                     _ = AccessTools.Field(typeof(EquipmentTab), "_slotViews");
                     _ = AccessTools.Field("EFT.UI.EquipmentTab:_slotViews");
@@ -181,7 +181,6 @@ public sealed class Il2CppFieldReflectionAnalyzerTests
                     _ = AccessTools.DeclaredField("EFT.UI.EquipmentTab:_armbandSlot");
                     _ = AccessTools.FieldRefAccess<EquipmentTab, object>("_slotViews");
                     _ = AccessTools.FieldRefAccess<EquipmentTab, object>(tab, "_slotViews");
-                    _ = AccessTools.FieldRefAccess<EquipmentTab, object>(existingField);
                     _ = AccessTools.FieldRefAccess<object>(typeof(EquipmentTab), "_slotViews");
                     _ = AccessTools.FieldRefAccess<object>("EFT.UI.EquipmentTab:_slotViews");
                     _ = AccessTools.StaticFieldRefAccess<EquipmentTab, int>("_staticCount");
@@ -204,7 +203,7 @@ public sealed class Il2CppFieldReflectionAnalyzerTests
             compilation,
             [new Il2CppFieldReflectionAnalyzer()]);
 
-        Assert.Equal(16, diagnostics.Length);
+        Assert.Equal(15, diagnostics.Length);
         Assert.All(diagnostics, static d =>
         {
             Assert.Equal("SPTIL021", d.Id);
@@ -474,5 +473,42 @@ public sealed class Il2CppFieldReflectionAnalyzerTests
         Assert.Equal(2, diagnostics.Length);
         Assert.Contains(diagnostics, static d => d.GetMessage(CultureInfo.InvariantCulture).Contains("BaseVersion", StringComparison.Ordinal));
         Assert.Contains(diagnostics, static d => d.GetMessage(CultureInfo.InvariantCulture).Contains("_staticCount", StringComparison.Ordinal));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Sptil021_SkipsFieldRefAccessFieldInfoOverloads_ToAvoidDoubleReporting(bool useGameLibsRefStub)
+    {
+        var interopRef = useGameLibsRefStub ? GameLibsStubRef.Value : FullInteropRef.Value;
+
+        const string source = """
+            using System.Reflection;
+            using EFT.UI;
+            using HarmonyLib;
+
+            namespace SampleMod;
+
+            public static class FieldInfoOverloadChecks
+            {
+                public static void Run(FieldInfo existingField)
+                {
+                    _ = AccessTools.FieldRefAccess<EquipmentTab, object>(existingField);
+                }
+            }
+            """;
+
+        var compilation = AnalyzerTestHarness.CreateModCompilation(
+            source,
+            includeBepInExIl2Cpp: true,
+            extraReferences: [interopRef]);
+
+        Assert.Empty(compilation.GetDiagnostics().Where(static d => d.Severity == DiagnosticSeverity.Error));
+
+        var diagnostics = await AnalyzerTestHarness.RunAnalyzersAsync(
+            compilation,
+            [new Il2CppFieldReflectionAnalyzer()]);
+
+        Assert.Empty(diagnostics);
     }
 }

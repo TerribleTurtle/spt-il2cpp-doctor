@@ -27,7 +27,7 @@ Check whether an SPT 5.0 target is safe to detour and resolve its 1-hop `[Inline
 `spt-il2cpp-doctor inspect EFT.AbstractGame.get_InRaid --spt5-dir D:\SPT5.0`:
 
 ```text
-spt-il2cpp-doctor v0.2.0-preview.1 :: inspect
+spt-il2cpp-doctor v0.2.0-preview.2 :: inspect
 Query: EFT.AbstractGame.get_InRaid
 Check scope: Full SPT 5.0 checks (interop DLLs, MethodAddressToToken.db, and GameAssembly.dll .pdata).
 
@@ -50,7 +50,7 @@ Scan a solution or compiled mod DLL against SPT 5.0:
 `spt-il2cpp-doctor scan Tyfon.UIFixes.dll --spt5-dir D:\SPT5.0 --rule SPTIL008,SHARED_NATIVE_BODY --limit 1`:
 
 ```text
-spt-il2cpp-doctor v0.2.0-preview.1 :: scan
+spt-il2cpp-doctor v0.2.0-preview.2 :: scan
 Scanned assemblies: 1
 Check scope: Full SPT 5.0 checks (interop DLLs, MethodAddressToToken.db, and GameAssembly.dll .pdata).
 Patch resolution: 353/383 resolved (92.2%) — 9 dynamic, 21 missing, 351 verified in native RVA map
@@ -91,33 +91,33 @@ Validated across 34 pinned repositories (`19` SPT 5.0, `15` SPT 4.1) with `0` cr
    protected override MethodBase GetTargetMethod() => AccessTools.Method(typeof(AFKMonitor), nameof(AFKMonitor.Start));
    ```
 
-## Install & Clean Uninstall (`0.2.0-preview.1`)
+## Install & Clean Uninstall (`0.2.0-preview.2`)
 
-> **Standalone developer tool:** Never extract `spt-il2cpp-doctor-0.2.0-preview.1-win-x64.zip` into `BepInEx/plugins/` or `user/mods/`. Both NuGet packages install strictly from `nuget.org` and never require `nuget.sp-tushonka.com`.
+> **Standalone developer tool:** Never extract `spt-il2cpp-doctor-0.2.0-preview.2-win-x64.zip` into `BepInEx/plugins/` or `user/mods/`. Both NuGet packages install strictly from `nuget.org` and never require `nuget.sp-tushonka.com`.
 
 Requirements: Local SPT 5.0 install (`--spt5-dir` or `$env:SPT5_DIR`) is required for `inspect` and `diff-api`, and optional (recommended) on `scan` and `check-patches` for full interop checks, `MethodAddressToToken.db`, and `GameAssembly.dll` `.pdata` checks. Local SPT 4.1 install (`--spt4-dir` or `$env:SPT4_DIR`) is required for `map-symbols` and optional alongside `--spt5-dir` for inline numbered-symbol enrichment on `scan`, `check-patches`, and `diff-api`. `.NET 10` SDK is required only for `dotnet tool`/`dnx`, `Analyzers`, or source builds.
 
 ### 1. Roslyn IDE Analyzer & `Alt+Enter` CodeFixes (`SptIl2CppDoctor.Analyzers`)
-Add live Visual Studio, Rider, and `dotnet build` diagnostics (`SPTIL001`-`SPTIL021`), 6 deterministic `BatchFixer` CodeFixes (`SPTIL003`, `SPTIL010`, `SPTIL012`, `SPTIL014`, `SPTIL019`, `SPTIL020`), and 2 IDE suppressors (`SPTSUP01`-`SPTSUP02`). Self-gates on `BepInEx.Unity.IL2CPP` (dormant on server, 4.1, or plain `.NET` projects) and never copies into mod output (`DevelopmentDependency` + `PrivateAssets="all"`):
+Add live Visual Studio, Rider, and `dotnet build` diagnostics (`SPTIL001`-`SPTIL021`), 6 deterministic `BatchFixer` CodeFixes (`SPTIL003`, `SPTIL010`, `SPTIL012`, `SPTIL014`, `SPTIL019`, `SPTIL020`), and 2 IDE suppressors (`SPTSUP01`-`SPTSUP02`). Self-gates on `BepInEx.Unity.IL2CPP` (dormant on server, 4.1, or plain `.NET` projects) and never copies into mod output (`DevelopmentDependency` + `PrivateAssets="all"`). Note: `SPTIL020` evaluates cross-file constructor/helper chains at compilation-end, so its IDE squiggles refresh on background compilation completion or build:
 ```xml
 <ItemGroup>
-  <PackageReference Include="SptIl2CppDoctor.Analyzers" Version="0.2.0-preview.1" PrivateAssets="all" />
+  <PackageReference Include="SptIl2CppDoctor.Analyzers" Version="0.2.0-preview.2" PrivateAssets="all" />
 </ItemGroup>
 ```
 Uninstall: Delete the `<PackageReference Include="SptIl2CppDoctor.Analyzers" ... />` line from your `.csproj`.
 
 ### 2. Standalone Windows Zip (No `.NET` SDK Required)
-1. Download `spt-il2cpp-doctor-0.2.0-preview.1-win-x64.zip` from [GitHub Releases (`v0.2.0-preview.1`)](https://github.com/TerribleTurtle/spt-il2cpp-doctor/releases/tag/v0.2.0-preview.1) (bundles `README.md` and `MIT` `LICENSE`, with `checksums.txt`, SLSA provenance, and VirusTotal scan links published on the release page).
+1. Download `spt-il2cpp-doctor-0.2.0-preview.2-win-x64.zip` from [GitHub Releases (`v0.2.0-preview.2`)](https://github.com/TerribleTurtle/spt-il2cpp-doctor/releases/tag/v0.2.0-preview.2) (bundles `README.md` and `MIT` `LICENSE`, with `checksums.txt`, SLSA provenance, and VirusTotal scan links published on the release page).
 2. Extract to a standalone tools directory (for example `C:\tools\spt-il2cpp-doctor\`) and run `.\spt-il2cpp-doctor.exe scan <path> --spt5-dir D:\SPT5.0`.
 3. Uninstall: Delete the extracted directory.
 
 ### 3. `.NET 10` Global CLI Tool or One-Shot `dnx`
 ```powershell
 # Install globally (preview)
-dotnet tool install --global SptIl2CppDoctor.Cli --version 0.2.0-preview.1
+dotnet tool install --global SptIl2CppDoctor.Cli --version 0.2.0-preview.2
 
 # Or run once without installing (.NET 10 dnx)
-dnx SptIl2CppDoctor.Cli@0.2.0-preview.1 -- scan ./MyMod.sln --spt5-dir D:\SPT5.0
+dnx SptIl2CppDoctor.Cli@0.2.0-preview.2 -- scan ./MyMod.sln --spt5-dir D:\SPT5.0
 
 # Uninstall cleanly
 dotnet tool uninstall --global SptIl2CppDoctor.Cli

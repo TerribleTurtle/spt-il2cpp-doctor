@@ -1142,13 +1142,14 @@ public static class CliRunner
             case "inspect":
                 writer.WriteLine("Command: inspect");
                 writer.WriteLine("  Inspect an SPT 5.0 type or member offline (hierarchy, [ObfuscatedName], non-blittable ValueType box status, RVA sharers, SharedBodyGuard, .pdata, & 1-hop [InlinedInto] callers).");
+                writer.WriteLine("  Whole-type queries hide unpatchable generated field accessors by default (pass --include-field-accessors to show all; explicit Type.Member queries always include them).");
                 writer.WriteLine();
                 writer.WriteLine("Usage:");
                 writer.WriteLine("  spt-il2cpp-doctor inspect <TypeOrMember> --spt5-dir <dir> [--limit <N>] [--include-field-accessors] [--format text|json] [-o <file>]");
                 writer.WriteLine();
                 writer.WriteLine("Options:");
                 writer.WriteLine("  --spt5-dir <dir>             SPT 5.0 root or BepInEx/interop directory (defaults to $env:SPT5_DIR)");
-                writer.WriteLine("  --limit <N>                  Cap returned methods (>= 0; 0 = summary-only, preserving full summary counts)");
+                writer.WriteLine("  --limit <N>                  Cap returned methods (>= 0; 0 = summary-only, preserving full type summary counts)");
                 writer.WriteLine("  --include-field-accessors    Include unpatchable generated field accessors on whole-type queries");
                 writer.WriteLine("  -f, --format <fmt>           Output format: text or json (inferred from -o .json)");
                 writer.WriteLine("  -o, --out <file>             Write report to file (guarded against input/SPT-dir overlap)");
@@ -1203,9 +1204,17 @@ public static class CliRunner
 
         writer.WriteLine();
         writer.WriteLine("Exit codes:");
-        writer.WriteLine("  0  Clean run (or findings below --fail-on threshold)");
-        writer.WriteLine("  1  Diagnostics breached --fail-on threshold (default: error)");
-        writer.WriteLine("  2  Invalid CLI usage, unsafe output path, or unreadable target/SPT directory");
+        if (topic is "inspect" or "map-symbols" or "explain")
+        {
+            writer.WriteLine("  0  Success");
+            writer.WriteLine("  2  Invalid CLI usage, unsafe output path, or unreadable target/SPT directory");
+        }
+        else
+        {
+            writer.WriteLine("  0  Clean run (or findings below --fail-on threshold)");
+            writer.WriteLine("  1  Diagnostics breached --fail-on threshold (default: error)");
+            writer.WriteLine("  2  Invalid CLI usage, unsafe output path, or unreadable target/SPT directory");
+        }
     }
 
     private static void WriteAnalyzeOptionsBlock(TextWriter writer, bool spt5Required = false, bool supportsSpt4 = true)
