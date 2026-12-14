@@ -33,6 +33,12 @@ public sealed record MapSymbolsCliCommand(
     ReportFormat Format,
     string? OutputPath) : ParsedCliCommand;
 
+public sealed record InspectCliCommand(
+    string Target,
+    string Spt5Dir,
+    ReportFormat Format,
+    string? OutputPath) : ParsedCliCommand;
+
 public sealed record ExplainCliCommand(
     string? RuleId,
     ReportFormat Format,
@@ -47,6 +53,7 @@ public static class CliOptionsParser
         "check-patches",
         "diff-api",
         "map-symbols",
+        "inspect",
         "explain",
     ];
 
@@ -85,7 +92,7 @@ public static class CliOptionsParser
                 }
 
                 throw new CliUsageException(
-                    $"Unknown help topic '{args[1]}'. Expected 'scan', 'check-project', 'check-patches', 'diff-api', 'map-symbols', or 'explain'.");
+                    $"Unknown help topic '{args[1]}'. Expected 'scan', 'check-project', 'check-patches', 'diff-api', 'map-symbols', 'inspect', or 'explain'.");
             }
 
             throw new CliUsageException($"Unexpected extra argument '{args[2]}' after '{first}'.");
@@ -105,7 +112,7 @@ public static class CliOptionsParser
         if (!IsKnownCommand(command))
         {
             throw new CliUsageException(
-                $"Unknown command '{command}'. Expected 'scan', 'check-project', 'check-patches', 'diff-api', 'map-symbols', or 'explain'.");
+                $"Unknown command '{command}'. Expected 'scan', 'check-project', 'check-patches', 'diff-api', 'map-symbols', 'inspect', or 'explain'.");
         }
 
         var isAnalyzeCommand = command is "scan" or "check-project" or "check-patches" or "diff-api";
@@ -327,6 +334,18 @@ public static class CliOptionsParser
             return new MapSymbolsCliCommand(targetArg, spt4Dir, spt5Dir, resolvedFormat, outputPath);
         }
 
+        if (command == "inspect")
+        {
+            spt5Dir ??= readEnv("SPT5_DIR");
+            if (string.IsNullOrWhiteSpace(spt5Dir))
+            {
+                throw new CliUsageException(
+                    "Command 'inspect' requires '--spt5-dir <dir>' (or $env:SPT5_DIR).");
+            }
+
+            return new InspectCliCommand(targetArg, spt5Dir, resolvedFormat, outputPath);
+        }
+
         // Analyze commands (scan, check-project, check-patches, diff-api):
         // resolve SPT5_DIR on all analyze commands; resolve SPT4_DIR fallback on
         // scan, check-patches, and diff-api only when SPT5_DIR is active.
@@ -359,7 +378,7 @@ public static class CliOptionsParser
     }
 
     public static bool IsKnownCommand(string? command) =>
-        command is "scan" or "check-project" or "check-patches" or "diff-api" or "map-symbols" or "explain";
+        command is "scan" or "check-project" or "check-patches" or "diff-api" or "map-symbols" or "inspect" or "explain";
 
     internal static Func<string, string?> BuildHermeticEnvironmentReader(Func<string, string?>? customReader)
     {

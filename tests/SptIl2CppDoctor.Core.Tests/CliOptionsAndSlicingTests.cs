@@ -1158,6 +1158,175 @@ public sealed class CliOptionsAndSlicingTests
         }
     }
 
+    [Fact]
+    public void InspectCommand_CliParsing_EnvFallback_TextAndJsonOutput_UnsupportedFlags_AndOutputOverlapGuards()
+    {
+        // 1. inspect --help and help inspect
+        using (var outHelpFlag = new StringWriter())
+        using (var errHelpFlag = new StringWriter())
+        using (var outHelpCmd = new StringWriter())
+        using (var errHelpCmd = new StringWriter())
+        {
+            Assert.Equal(0, CliRunner.Run(["inspect", "--help"], outHelpFlag, errHelpFlag, getEnvironmentVariable: static _ => null));
+            Assert.Empty(errHelpFlag.ToString());
+            Assert.Contains("inspect", outHelpFlag.ToString(), StringComparison.Ordinal);
+            Assert.Contains("Exit codes:", outHelpFlag.ToString(), StringComparison.Ordinal);
+
+            Assert.Equal(0, CliRunner.Run(["help", "inspect"], outHelpCmd, errHelpCmd, getEnvironmentVariable: static _ => null));
+            Assert.Empty(errHelpCmd.ToString());
+            Assert.Equal(outHelpFlag.ToString(), outHelpCmd.ToString());
+        }
+
+        // 2. Unsupported flags & missing required args exit 2
+        string[][] invalidInvocations =
+        [
+            ["inspect"],
+            ["inspect", "EFT.Player"],
+            ["inspect", "EFT.Player", "ExtraArg", "--spt5-dir", "C:\\spt5"],
+            ["inspect", "EFT.Player", "--spt5-dir", "C:\\spt5", "--spt4-dir", "C:\\spt4"],
+            ["inspect", "EFT.Player", "--spt5-dir", "C:\\spt5", "--certainty", "ConfirmedTrap"],
+            ["inspect", "EFT.Player", "--spt5-dir", "C:\\spt5", "--rule", "SPTIL008"],
+            ["inspect", "EFT.Player", "--spt5-dir", "C:\\spt5", "--limit", "5"],
+            ["inspect", "EFT.Player", "--spt5-dir", "C:\\spt5", "--sarif", "out.sarif"],
+            ["inspect", "EFT.Player", "--spt5-dir", "C:\\spt5", "--full"],
+            ["inspect", "EFT.Player", "--spt5-dir", "C:\\spt5", "--fail-on", "error"],
+            ["inspect", "EFT.Player", "--spt5-dir", "C:\\spt5", "--format", "markdown"],
+            ["inspect", "EFT.Player", "--spt5-dir", "C:\\spt5", "--format", "sarif"],
+            ["inspect", "EFT.Player", "--spt5-dir", "C:\\spt5", "-o", "out.md"],
+            ["inspect", "EFT.Player", "--spt5-dir", "C:\\spt5", "-o", "out.sarif"],
+        ];
+
+        foreach (var badArgs in invalidInvocations)
+        {
+            using var stdout = new StringWriter();
+            using var stderr = new StringWriter();
+            var code = CliRunner.Run(badArgs, stdout, stderr, getEnvironmentVariable: static _ => null);
+            Assert.True(code == 2, $"Expected exit 2 for [{string.Join(' ', badArgs)}], got {code}.");
+            Assert.Empty(stdout.ToString());
+            Assert.NotEmpty(stderr.ToString());
+        }
+
+        // 3. Format inference from -o .json / .txt, $env:SPT5_DIR fallback (ignoring stale $env:SPT4_DIR), and -o overlap guards
+        var tempRoot = Path.Combine(Path.GetTempPath(), $"spt_wave14_cli_{Guid.NewGuid():N}");
+        try
+        {
+            var spt5Dir = Path.Combine(tempRoot, "spt5");
+            var spt5Interop = Path.Combine(spt5Dir, "BepInEx", "interop");
+            var spt4ProtectedDir = Path.Combine(tempRoot, "spt4_env");
+            var reportsDir = Path.Combine(tempRoot, "reports");
+            Directory.CreateDirectory(spt5Interop);
+            Directory.CreateDirectory(spt4ProtectedDir);
+            Directory.CreateDirectory(reportsDir);
+
+            SyntheticAssemblyCompiler.WriteAssembly(
+                spt5Interop,
+                "Assembly-CSharp",
+                """
+                using System;
+                namespace Il2CppInterop.Common.Attributes
+                {
+                    [AttributeUsage(AttributeTargets.Method)]
+                    public sealed class InlinedIntoAttribute : Attribute
+                    {
+                        public InlinedIntoAttribute(string[] callers, int count, int directCalls, string? forwardsTo) { }
+                    }
+                }
+                namespace Il2CppInterop.Runtime.InteropTypes
+                {
+                    public class Il2CppObjectBase { public Il2CppObjectBase(IntPtr p) { } }
+                }
+                namespace EFT
+                {
+                    using Il2CppInterop.Common.Attributes;
+                    using Il2CppInterop.Runtime.InteropTypes;
+                    public class AbstractGame : Il2CppObjectBase
+                    {
+                        private static readonly IntPtr NativeMethodInfoPtr_InRaid = new IntPtr(1);
+                        private static readonly IntPtr NativeMethodInfoPtr_Stop = new IntPtr(2);
+                        public AbstractGame(IntPtr p) : base(p) { }
+                        public void Stop(Il2CppSystem.Func<float, float> fn) { _ = NativeMethodInfoPtr_Stop; }
+                        [InlinedInto(new[] { "EFT.AbstractGame.Stop(Func`2<System.Single, System.Single>)" }, 1, 0, null)]
+                        public bool get_InRaid() { _ = NativeMethodInfoPtr_InRaid; return true; }
+                    }
+                }
+                namespace Il2CppSystem
+                {
+                    public class Func<T, TResult> : Il2CppInterop.Runtime.InteropTypes.Il2CppObjectBase
+                    {
+                        public Func(IntPtr p) : base(p) { }
+                    }
+                }
+                """);
+
+            Func<string, string?> envWithBrokenSpt4 = key =>
+                string.Equals(key, "SPT5_DIR", StringComparison.OrdinalIgnoreCase) ? spt5Dir :
+                string.Equals(key, "SPT4_DIR", StringComparison.OrdinalIgnoreCase) ? Path.Combine(tempRoot, "nonexistent_spt4") :
+                null;
+
+            // Succeeds via $env:SPT5_DIR even when $env:SPT4_DIR points to a nonexistent path
+            using (var stdout = new StringWriter())
+            using (var stderr = new StringWriter())
+            {
+                var exit = CliRunner.Run(["inspect", "EFT.AbstractGame.get_InRaid", "--format", "json"], stdout, stderr, envWithBrokenSpt4);
+                Assert.Equal(0, exit);
+                Assert.Empty(stderr.ToString());
+                using var doc = JsonDocument.Parse(stdout.ToString());
+                Assert.Equal("inspect", doc.RootElement.GetProperty("command").GetString());
+                Assert.True(doc.RootElement.GetProperty("found").GetBoolean());
+            }
+
+            // Guarded -o works cleanly even when <TypeOrMember> contains '<', '>', '`', and '()' characters!
+            var jsonOut = Path.Combine(reportsDir, "inspect-stop.json");
+            using (var stdout = new StringWriter())
+            using (var stderr = new StringWriter())
+            {
+                var exit = CliRunner.Run(
+                    ["inspect", "EFT.AbstractGame.Stop(Func`2<System.Single, System.Single>)", "--spt5-dir", spt5Dir, "-o", jsonOut],
+                    stdout,
+                    stderr,
+                    getEnvironmentVariable: static _ => null);
+                Assert.Equal(0, exit);
+                Assert.Empty(stderr.ToString());
+                Assert.Contains("Wrote JSON inspect report", stdout.ToString(), StringComparison.Ordinal);
+                Assert.True(File.Exists(jsonOut));
+                using var doc = JsonDocument.Parse(File.ReadAllText(jsonOut));
+                Assert.Equal("Stop", doc.RootElement.GetProperty("methods")[0].GetProperty("name").GetString());
+            }
+
+            // Guarded -o rejects writing into --spt5-dir, $env:SPT5_DIR, $env:SPT4_DIR, or protected .cs / .dll paths
+            Func<string, string?> envProtected = key =>
+                string.Equals(key, "SPT5_DIR", StringComparison.OrdinalIgnoreCase) ? spt5Dir :
+                string.Equals(key, "SPT4_DIR", StringComparison.OrdinalIgnoreCase) ? spt4ProtectedDir :
+                null;
+
+            string[][] blockedOutputs =
+            [
+                ["inspect", "EFT.AbstractGame", "-o", Path.Combine(spt5Dir, "inside-spt5.json")],
+                ["inspect", "EFT.AbstractGame", "-o", Path.Combine(spt4ProtectedDir, "inside-spt4.json")],
+                ["inspect", "EFT.AbstractGame", "-o", Path.Combine(reportsDir, "Bad.cs")],
+                ["inspect", "EFT.AbstractGame", "-o", Path.Combine(reportsDir, "Bad.dll")],
+                ["inspect", "EFT.AbstractGame", "--spt5-dir", Path.Combine(tempRoot, "missing_spt5")],
+            ];
+
+            foreach (var bad in blockedOutputs)
+            {
+                using var stdout = new StringWriter();
+                using var stderr = new StringWriter();
+                var exit = CliRunner.Run(bad, stdout, stderr, envProtected);
+                Assert.Equal(2, exit);
+                Assert.Empty(stdout.ToString());
+                Assert.NotEmpty(stderr.ToString());
+            }
+        }
+        finally
+        {
+            if (Directory.Exists(tempRoot))
+            {
+                Directory.Delete(tempRoot, recursive: true);
+            }
+        }
+    }
+
     private static byte[] CreateMinimalNativePe64WithoutClrMetadata()
     {
         // Minimal valid 512-byte x64 PE DLL with 1 .text section and 16 zeroed data directories (HasMetadata == false)

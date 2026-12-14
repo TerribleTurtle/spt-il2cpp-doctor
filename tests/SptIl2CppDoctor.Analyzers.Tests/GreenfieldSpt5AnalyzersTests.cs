@@ -440,6 +440,105 @@ public sealed class GreenfieldSpt5AnalyzersTests
     }
 
     [Fact]
+    public async Task Sptil018_SkipsIl2CppInterop1622BlittableStructsWithInterfaces_WhileFlaggingIl2CppInterfaces()
+    {
+        const string interop1622StubSource = """
+            using System;
+            using Il2CppInterop.Runtime.InteropTypes;
+
+            namespace Il2CppSystem
+            {
+                public interface IEquatable<T> : IIl2CppObjectBase
+                {
+                    bool Equals(T other);
+                }
+
+                public interface IFormattable : IIl2CppObjectBase { }
+            }
+
+            namespace EFT.InventoryLogic
+            {
+                public interface IContainerResizeResult : IIl2CppObjectBase { }
+
+                public struct NoContainerResizeResult : IContainerResizeResult
+                {
+                    public int Code;
+                }
+            }
+
+            namespace UnityEngine
+            {
+                public struct Vector3With1622Interfaces : Il2CppSystem.IEquatable<Vector3With1622Interfaces>, Il2CppSystem.IFormattable
+                {
+                    public float x;
+                    public float y;
+                    public float z;
+
+                    public bool Equals(Vector3With1622Interfaces other) => x == other.x && y == other.y && z == other.z;
+                }
+            }
+            """;
+
+        var stub1622Ref = AnalyzerTestHarness.CompileInteropStubReference("Interop1622BlittableStubs", interop1622StubSource);
+
+        const string source = """
+            using System.Collections.Generic;
+            using System.Text.Json;
+            using EFT.InventoryLogic;
+            using Newtonsoft.Json;
+            using UnityEngine;
+
+            namespace SampleMod;
+
+            public static class Interop1622JsonUsage
+            {
+                public static void SafeBlittableCalls(
+                    Vector3With1622Interfaces vec,
+                    List<Vector3With1622Interfaces> vecList,
+                    NoContainerResizeResult resizeStruct,
+                    string json)
+                {
+                    _ = System.Text.Json.JsonSerializer.Serialize(vec);
+                    _ = System.Text.Json.JsonSerializer.Deserialize<Vector3With1622Interfaces>(json);
+                    _ = System.Text.Json.JsonSerializer.Serialize(vecList);
+                    _ = Newtonsoft.Json.JsonConvert.SerializeObject(vec);
+                    _ = Newtonsoft.Json.JsonConvert.SerializeObject(resizeStruct);
+                    _ = Newtonsoft.Json.JsonConvert.DeserializeObject<NoContainerResizeResult>(json);
+                }
+
+                public static string SafeValueTypeGeneric<T>(T value)
+                    where T : struct, Il2CppSystem.IEquatable<T> =>
+                    System.Text.Json.JsonSerializer.Serialize(value);
+
+                public static void UnsafeInterfaceCalls(IContainerResizeResult iface, string json)
+                {
+                    _ = System.Text.Json.JsonSerializer.Serialize(iface);
+                    _ = System.Text.Json.JsonSerializer.Deserialize<IContainerResizeResult>(json);
+                    _ = Newtonsoft.Json.JsonConvert.SerializeObject(iface);
+                }
+            }
+            """;
+
+        var compilation = AnalyzerTestHarness.CreateModCompilation(
+            source,
+            includeBepInExIl2Cpp: true,
+            extraReferences: [SharedStubRef.Value, ManagedNewtonsoftRef.Value, stub1622Ref]);
+
+        Assert.Empty(compilation.GetDiagnostics().Where(static d => d.Severity == DiagnosticSeverity.Error));
+
+        var diagnostics = await AnalyzerTestHarness.RunAnalyzersAsync(
+            compilation,
+            [new ManagedJsonOnIl2CppAnalyzer()]);
+
+        Assert.Equal(3, diagnostics.Length);
+        Assert.All(diagnostics, static d =>
+        {
+            Assert.Equal("SPTIL018", d.Id);
+            Assert.Contains("IContainerResizeResult", d.GetMessage(CultureInfo.InvariantCulture), StringComparison.Ordinal);
+        });
+    }
+
+    [Fact]
     public async Task Sptil018_SkipsNativeIl2CppNewtonsoftAndIl2CppPrefixedNewtonsoft()
     {
         const string nativeInteropSource = """

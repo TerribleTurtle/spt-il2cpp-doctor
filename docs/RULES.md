@@ -1,13 +1,13 @@
-# Diagnostic Rule Reference — `spt-il2cpp-doctor`
+# Diagnostic Rule Reference (`spt-il2cpp-doctor`)
 
-Authoritative reference for all **34 diagnostic rules** (`19` Roslyn / unified IL2CPP rules `SPTIL001`–`SPTIL019` + `15` compiled-DLL & manifest rules), **5 deterministic Roslyn IDE CodeFixes** (`Alt+Enter` / Fix All `BatchFixer` on `SPTIL003`, `SPTIL010`, `SPTIL012`, `SPTIL014`, `SPTIL019`), and **2 Roslyn IDE suppressors** (`SPTSUP01`–`SPTSUP02`).
+Authoritative reference for `spt-il2cpp-doctor`, an IDE and offline companion to [`SP-Tushonka/BepInXDX`](https://github.com/SP-Tushonka/BepInXDX) and [`SP-Tushonka/Il2CppInterop`](https://github.com/SP-Tushonka/Il2CppInterop) for SPT 5.0 Unity 6 IL2CPP client mods first, with SPT 4.1 -> 5.0 modding upgrades built in. Covers all **34 diagnostic rules** (`19` Roslyn / unified IL2CPP rules `SPTIL001`–`SPTIL019` + `15` compiled-DLL & manifest rules), **5 deterministic Roslyn IDE CodeFixes** (`Alt+Enter` / Fix All `BatchFixer` on `SPTIL003`, `SPTIL010`, `SPTIL012`, `SPTIL014`, `SPTIL019`), and **2 Roslyn IDE suppressors** (`SPTSUP01`–`SPTSUP02`).
 
 Every diagnostic carries both a **Severity** (`Error`, `Warning`, `Info`) and a **Certainty Tier**:
-- **`ConfirmedTrap`** — Deterministic compile-time, load-time, or silent in-raid IL2CPP runtime defect. Fix these first.
-- **`ApiDiffHandoff`** — SPT 4.1 (`EFT 0.16.9` / `Unity 2022`) type, member, or assembly relocated or removed in SPT 5.0 (`EFT 1.3.5.1` / `Unity 6`).
-- **`ManualCheck`** — Dynamic reflection target or missing optional binary artifact requiring quick verification in `BepInEx/LogOutput.log` or a local `--spt5-dir` scan.
+- **`ConfirmedTrap`**: Deterministic compile-time, load-time, or silent in-raid IL2CPP runtime defect. Fix these first.
+- **`ApiDiffHandoff`**: SPT 4.1 (`EFT 0.16.9` / `Unity 2022`) type, member, or assembly relocated or removed in SPT 5.0 (`EFT 1.3.5.1` / `Unity 6`).
+- **`ManualCheck`**: Dynamic reflection target or missing optional binary artifact requiring quick verification in `BepInEx/LogOutput.log` or a local `--spt5-dir` scan.
 
-> **CLI lookup:** Run `spt-il2cpp-doctor explain` to list all rules in your terminal, or `spt-il2cpp-doctor explain <RULE_ID> [--format json]` for structured rule guidance on demand.
+> **CLI lookup:** Run `spt-il2cpp-doctor explain` to list all rules in your terminal, `spt-il2cpp-doctor explain <RULE_ID> [--format json]` for structured rule guidance on demand, or `spt-il2cpp-doctor inspect <TypeOrMember> --spt5-dir <dir> [--format json]` to inspect SPT 5.0 type/method metadata, RVA sharers, `SharedBodyGuard` slot-check status, `.pdata` leaf status, and 1-hop `[InlinedInto]` caller patchability offline.
 
 ---
 
@@ -151,7 +151,7 @@ public sealed class HotkeyBehaviour : MonoBehaviour
 **`[BepInDependency]` uses bare exact-version string or legacy SPT GUID**
 - **Category:** `Manifest` · **Severity:** `Warning` · **Certainty:** `ConfirmedTrap` · **Engine:** `Engine B (Roslyn)`
 - **Trigger:** `[BepInDependency(guid, version)]` specifies a bare `Major.Minor.Patch` string without a SemVer range operator (`>=`, `^`, `~`, `*`, `[`, `(`) or references a legacy `com.spt.*` / `com.aki.*` GUID (case-insensitive).
-- **Why it breaks in SPT 5.0 IL2CPP:** BepInEx 5 treated `"5.0.0"` as a minimum version (`>= 5.0.0`), whereas BepInEx 6 `SemanticVersioning.Range` parses a bare `"5.0.0"` as an **exact-only** match—breaking your mod on `5.0.1` or `5.0.0-pre.*`. In addition, all first-party SPT 5.0 client plugins migrated from `com.spt.*` to `com.sptushonka.*`.
+- **Why it breaks in SPT 5.0 IL2CPP:** BepInEx 5 treated `"5.0.0"` as a minimum version (`>= 5.0.0`), whereas BepInEx 6 `SemanticVersioning.Range` parses a bare `"5.0.0"` as an **exact-only** match, breaking your mod on `5.0.1` or `5.0.0-pre.*`. In addition, all first-party SPT 5.0 client plugins migrated from `com.spt.*` to `com.sptushonka.*`.
 - **IDE CodeFix (`Alt+Enter` / Fix All):** Rewrites legacy `com.spt.*` / `com.aki.*` GUIDs to `com.sptushonka.*` and normalizes bare or 4-part version strings to explicit 3-part SemVer ranges (`>=Major.Minor.Patch`, `BatchFixer`-enabled).
 
 **Before:**
@@ -268,7 +268,7 @@ protected override MethodBase GetTargetMethod() =>
 **Patch targets an AOT-inlined IL2CPP method whose native callers bypass detours**
 - **Category:** `Patching` · **Severity:** `Warning` · **Certainty:** `ConfirmedTrap` · **Engine:** `Engine A + Engine B`
 - **Trigger:** `GetTargetMethod()` or `[HarmonyPatch]` resolves to an IL2CPP method carrying `[InlinedInto]` (`Count > 0` or `DirectCalls == 0`) or a zero-caller leaf method with no `GameAssembly.dll` `.pdata` runtime-function entry.
-- **Why it breaks in SPT 5.0 IL2CPP:** During C++ AOT compilation, MSVC inlined small getters and helpers (such as `AbstractGame.get_InRaid` or `Succeed = true` wrappers) directly into their C++ callers. Hooking the standalone function entry point succeeds without throwing an exception, yet inlined native call sites execute their embedded copy and bypass your patch in raid. `SP-Tushonka/Il2CppInterop` (`BepInXDX`) warns about this at runtime when the detour applies; `SPTIL008` reads the same `[InlinedInto]` metadata and `.pdata` table offline so you catch it before launching the game. (Global `UnityEngine.*` and `System.*` `ForwardsTo` thunks are automatically filtered out of fix hints so you never hook engine-wide primitives.)
+- **Why it breaks in SPT 5.0 IL2CPP:** During C++ AOT compilation, MSVC inlined small getters and helpers (such as `AbstractGame.get_InRaid` or `Succeed = true` wrappers) directly into their C++ callers. Hooking the standalone function entry point succeeds without throwing an exception, yet inlined native call sites execute their embedded copy and bypass your patch in raid. `SP-Tushonka/Il2CppInterop` (`BepInXDX`) warns about this at runtime when the detour applies; `SPTIL008` reads the same `[InlinedInto]` metadata and `.pdata` table offline so you catch it before launching the game, and `spt-il2cpp-doctor inspect <Type.Method> --spt5-dir <dir>` resolves 1-hop `[InlinedInto.Callers]` / `ForwardsTo` patchability (flagging callers that are themselves transitively inlined or shared-RVA). (Global `UnityEngine.*` and `System.*` `ForwardsTo` thunks are automatically filtered out of fix hints so you never hook engine-wide primitives.)
 
 **Before:**
 ```csharp
@@ -395,12 +395,12 @@ public sealed class CustomHud : MonoBehaviour
 ### SPTIL013
 **C# `is`, `as`, or pattern match silently fails across IL2CPP generic, array, boxed-value, or unimplemented-interface boundaries**
 - **Category:** `TypeBoundary` · **Severity:** `Error` · **Certainty:** `ConfirmedTrap` · **Engine:** `Engine B (Roslyn)`
-- **Trigger:** Managed C# `is`, `as`, or `switch` / pattern matching tests an `Il2CppObjectBase` or `IIl2CppObjectBase` value against:
+- **Trigger:** Managed C# `is`, `as`, or `switch` / pattern matching tests an `Il2CppObjectBase` reference wrapper or `IIl2CppObjectBase` interface (excluding plain CLR value-type `struct` sources in `Il2CppInterop` `1.6.22+` that declare `IIl2CppObjectBase` interfaces, such as `UnityEngine.Vector3`) against:
   1. A closed generic IL2CPP class or interface (`Il2CppSystem.Collections.Generic.List<Item>`),
   2. An `Il2CppArrayBase<T>` wrapper (`Il2CppReferenceArray<T>`, `Il2CppStructArray<T>`, `Il2CppStringArray`),
-  3. A CLR primitive, enum, struct, or `Il2CppSystem.ValueType` box (`obj is int`, `obj is MongoID`), or
+  3. A CLR primitive, enum, struct, or `Il2CppSystem.ValueType` box (`obj is int`, `iface is NoContainerResizeResult`), or
   4. An IL2CPP interface not statically declared on the compile-time source wrapper type (where `PassSptUnsealClasses` suppressed `CS8121`).
-- **Why it breaks in SPT 5.0 IL2CPP:** `Il2CppObjectPool` materializes generic instances, native arrays, and boxed value types as base `Il2CppSystem.Object` (or open/untyped) CLR wrappers rather than their closed C# target types, and C# `is`/`as` inspects only the managed CLR wrapper object—not `il2cpp_class_is_assignable_from` on the native `Il2CppClass*`. As a result, `is` and `as` silently evaluate to `false` / `null` at runtime even when the native object matches.
+- **Why it breaks in SPT 5.0 IL2CPP:** `Il2CppObjectPool` materializes generic instances, native arrays, and boxed value types as base `Il2CppSystem.Object` (or interface proxy) CLR wrappers rather than their closed C# target types, and C# `is`/`as` inspects only the managed CLR wrapper object rather than `il2cpp_class_is_assignable_from` on the native `Il2CppClass*`. As a result, `is` and `as` silently evaluate to `false` / `null` at runtime even when the native object matches.
 
 **Before:**
 ```csharp
@@ -448,7 +448,7 @@ UI.AddDisposable((Il2CppSystem.Action)(() => Unsubscribe()));
     1. `Il2CppSystem.Nullable<T>`, `Il2CppSystem.Enum`, and shared native buffer handles (`Unity.Collections.NativeArray<T>`, `Unity.Collections.NativeSlice<T>`, `Il2CppSystem.ArraySegment<T>`, `Il2CppSystem.Span<T>`, `Il2CppSystem.ReadOnlySpan<T>`, `Il2CppSystem.Memory<T>`, `Il2CppSystem.ReadOnlyMemory<T>`) that view shared unmanaged/array buffers by design.
     2. Fresh boxes returned directly by native IL2CPP wrapper properties or `Il2CppReferenceArray<T>` indexers (`il2cpp_value_box`).
     3. Strict same-block straight-line `CS1612` copy-mutate-writeback on properties, indexers, array slots, or fields (`var x = holder.Prop; x._counter = 1; holder.Prop = x;` or `var x = list[i]; x._counter++; list[i] = x;`) when there is **no** pre-existing live alias observing the slot, **no** early exit (`return`, `throw`, outer `break`/`continue`), **no** intervening read of the source slot, **no** receiver escape or index mutation before write-back, and **no** mutation of `x` after write-back.
-- **Why it breaks in SPT 5.0 IL2CPP:** C# cannot represent structs containing managed/IL2CPP reference pointers as unmanaged blittable value types, so `Il2CppInterop` emits them as C# **classes** inheriting `Il2CppSystem.ValueType` backed by a boxed native heap allocation. Plain variable assignment (`var nextId = baseId;`) copies the wrapper reference rather than the struct bytes, silently mutating `baseId` whenever `nextId` is modified.
+- **Why it breaks in SPT 5.0 IL2CPP:** C# cannot represent structs containing managed/IL2CPP reference pointers as unmanaged blittable value types, so `Il2CppInterop` emits them as C# **classes** inheriting `Il2CppSystem.ValueType` backed by a boxed native heap allocation (check `isNonBlittableValueTypeBox` via `spt-il2cpp-doctor inspect <Type> --spt5-dir <dir>`). Plain variable assignment (`var nextId = baseId;`) copies the wrapper reference rather than the struct bytes, silently mutating `baseId` whenever `nextId` is modified.
 
 **Before:**
 ```csharp
@@ -468,7 +468,7 @@ nextId._counter++;
 **Managed subclass of EFT native-Newtonsoft model declares plain C# field or auto-property instead of `Il2Cpp*Field`**
 - **Category:** `Serialization` · **Severity:** `Warning` · **Certainty:** `ConfirmedTrap` · **Engine:** `Engine B (Roslyn)`
 - **Trigger:** A managed subclass of an EFT model serialized by EFT's native IL2CPP `Newtonsoft.Json` pipeline (`BaseInventoryCommand`, `CommandWithOwner`, `EFT.Quests.Condition`, `ItemTemplate`, `EFT.Hideout.Requirement`, `DialogAction`, `DialogCondition`, `BackendDialogNodeConditionData`) declares an exported plain C# field or auto-property (unless marked `[NonSerialized]`, `[JsonIgnore]`, or `[HideFromIl2Cpp]`, or declared `private` without JSON attributes).
-- **Why it breaks in SPT 5.0 IL2CPP:** EFT's client-server inventory commands, quest conditions, and hideout requirements are serialized by the native C++ `Newtonsoft.Json` compiled inside `GameAssembly.dll`. That serializer reflects over the native `Il2CppClass` field table—it cannot see managed CoreCLR fields or auto-properties unless they are registered via `ClassInjector` `Il2CppStringField`, `Il2CppValueField<T>`, or `Il2CppReferenceField<T>`. Plain C# fields serialize as empty `{}` payloads without throwing an exception.
+- **Why it breaks in SPT 5.0 IL2CPP:** EFT's client-server inventory commands, quest conditions, and hideout requirements are serialized by the native C++ `Newtonsoft.Json` compiled inside `GameAssembly.dll`. That serializer reflects over the native `Il2CppClass` field table and cannot see managed CoreCLR fields or auto-properties unless they are registered via `ClassInjector` `Il2CppStringField`, `Il2CppValueField<T>`, or `Il2CppReferenceField<T>`. Plain C# fields serialize as empty `{}` payloads without throwing an exception.
 
 **Before:**
 ```csharp
@@ -506,7 +506,7 @@ public sealed class SendItemsPayload : CommandWithOwner
 **Non-abstract managed `Il2CppObjectBase` constructor chains directly to non-`IntPtr` base constructor instead of `ClassInjector.DerivedConstructorPointer<T>()`**
 - **Category:** `ClassInjection` · **Severity:** `Error` · **Certainty:** `ConfirmedTrap` · **Engine:** `Engine B (Roslyn)`
 - **Trigger:** A constructor on a non-abstract managed `Il2CppObjectBase` subclass chains directly to a generated parameterless or parameterized non-`IntPtr` IL2CPP base constructor (`: base()` or `: base(arg)`), or passes `IntPtr.Zero` / `default` to `: base(...)`, instead of `ClassInjector.DerivedConstructorPointer<T>()`.
-- **Why it breaks in SPT 5.0 IL2CPP:** Generated non-`IntPtr` IL2CPP constructors allocate `il2cpp_object_new(BaseType.NativeClassPtr)`—creating a native object typed as the **base** C++ class without `InjectedClassData` `GCHandle` storage, `Il2Cpp*Field` offsets, or virtual method overrides for your derived managed class. Any virtual call from native code dispatches to the base class and any `Il2Cpp*Field` access reads out-of-bounds memory.
+- **Why it breaks in SPT 5.0 IL2CPP:** Generated non-`IntPtr` IL2CPP constructors allocate `il2cpp_object_new(BaseType.NativeClassPtr)`, creating a native object typed as the **base** C++ class without `InjectedClassData` `GCHandle` storage, `Il2Cpp*Field` offsets, or virtual method overrides for your derived managed class. Any virtual call from native code dispatches to the base class and any `Il2Cpp*Field` access reads out-of-bounds memory.
 
 **Before:**
 ```csharp
@@ -540,8 +540,8 @@ public sealed class CustomHealthController : BotHealthController
 ### SPTIL018
 **Managed JSON serializer cannot serialize or deserialize `Il2CppObjectBase` wrappers directly**
 - **Category:** `Serialization` · **Severity:** `Error` · **Certainty:** `ConfirmedTrap` · **Engine:** `Engine B (Roslyn)`
-- **Trigger:** An invocation of `System.Text.Json.JsonSerializer` (`Serialize*`, `Deserialize*`) or **managed** NuGet `Newtonsoft.Json` (`JsonConvert.SerializeObject`, `DeserializeObject`, `PopulateObject`, `JObject.FromObject`, `JToken.FromObject`, `JToken.ToObject`) targets an `Il2CppObjectBase` / `IIl2CppObjectBase` type—or an array / `IEnumerable<T>` / `Dictionary<K,V>` containing one—without explicit custom `JsonSerializerOptions`, `JsonTypeInfo`, `JsonSerializerContext`, `JsonSerializerSettings`, `JsonConverter`, `JsonSerializer`, or a type-level `[JsonConverter]` attribute.
-  - **Excluded safe patterns:** EFT's native IL2CPP `Newtonsoft.Json` interop (`BepInEx/interop/Newtonsoft.Json.dll`, where `JsonConvert` inherits `Il2CppSystem.Object`), `Il2CppNewtonsoft.Json.*`, EFT's `JsonExtensions`, custom mod wrappers in other namespaces, plain managed DTOs, blittable structs (`UnityEngine.Vector3`), and calls passing explicit non-null serializer options/settings/converters (such as `FikaJson.Options`).
+- **Trigger:** An invocation of `System.Text.Json.JsonSerializer` (`Serialize*`, `Deserialize*`) or **managed** NuGet `Newtonsoft.Json` (`JsonConvert.SerializeObject`, `DeserializeObject`, `PopulateObject`, `JObject.FromObject`, `JToken.FromObject`, `JToken.ToObject`) targets an `Il2CppObjectBase` reference wrapper or `IIl2CppObjectBase` interface (or an array, `IEnumerable<T>`, or `Dictionary<K,V>` containing one) without explicit custom `JsonSerializerOptions`, `JsonTypeInfo`, `JsonSerializerContext`, `JsonSerializerSettings`, `JsonConverter`, `JsonSerializer`, or a type-level `[JsonConverter]` attribute.
+  - **Excluded safe patterns:** EFT's native IL2CPP `Newtonsoft.Json` interop (`BepInEx/interop/Newtonsoft.Json.dll`, where `JsonConvert` inherits `Il2CppSystem.Object`), `Il2CppNewtonsoft.Json.*`, EFT's `JsonExtensions`, custom mod wrappers in other namespaces, plain managed DTOs, blittable CLR `struct`s (including `Il2CppInterop` `1.6.22+` structs declaring `IIl2CppObjectBase` interfaces such as `UnityEngine.Vector3`), and calls passing explicit non-null serializer options/settings/converters (such as `FikaJson.Options`).
 - **Why it breaks in SPT 5.0 IL2CPP:** `Il2CppObjectBase` exposes `IntPtr Pointer` and `IntPtr ObjectClass` properties. On .NET 10, `System.Text.Json.JsonSerializer` throws `NotSupportedException` when encountering `IntPtr`, while managed `Newtonsoft.Json` reflects over CLR wrapper properties, serializes raw pointer fields, or fails during deserialization with `NullReferenceException` / `MissingMethodException`.
 
 **Before:**
@@ -594,7 +594,7 @@ Task.Run(() =>
 **Target method shares its native COMDAT/folded RVA with other IL2CPP methods**
 - **Category:** `Patching` · **Severity:** `Warning` · **Certainty:** `ConfirmedTrap` · **Engine:** `Engine A (Compiled DLL + MethodAddressToToken.db)`
 - **Trigger:** `PatchSafetyAnalyzer` resolves a static patch target whose native RVA in `MethodAddressToToken.db` (`60,528` folded entries in SPT 5.0) maps to multiple distinct IL2CPP `MethodDef` tokens.
-- **Why it breaks in SPT 5.0 IL2CPP:** MSVC identical-COMDAT folding (`/OPT:ICF`) merges byte-identical native C++ functions (such as `return true;`, `return 0;`, or identical field getters across unrelated classes) onto a single x64 address in `GameAssembly.dll`. Detouring that RVA intercepts calls to other folded methods sharing that address across EFT. On Windows x64, `SP-Tushonka/Il2CppInterop 1.6.16+` (`BepInXDX`) logs a runtime warning (`SharedBodyCheck`) and attaches a `SharedBodyGuard` slot-check trampoline when at least one shared register slot holds a distinct checkable non-generic, non-interface class (`!= Il2CppSystem.Object`), while leaving primitives, `ref`/`out`/`in` byref arguments, value-type `this` or struct parameters, `Il2CppSystem.Object`, generic/inflated classes, interfaces, assignable class hierarchies, `null` arguments, and methods using `>8B` (non-1/2/4/8-byte) struct return buffers unguarded. `SHARED_NATIVE_BODY` catches all folded RVAs offline before launch so you can patch an unshared caller or callee.
+- **Why it breaks in SPT 5.0 IL2CPP:** MSVC identical-COMDAT folding (`/OPT:ICF`) merges byte-identical native C++ functions (such as `return true;`, `return 0;`, or identical field getters across unrelated classes) onto a single x64 address in `GameAssembly.dll`. Detouring that RVA intercepts calls to other folded methods sharing that address across EFT. On Windows x64, `SP-Tushonka/Il2CppInterop 1.6.16+` (`BepInXDX`) logs a runtime warning (`SharedBodyCheck`) and attaches a `SharedBodyGuard` slot-check trampoline when at least one shared register slot holds a distinct checkable non-generic, non-interface class (`!= Il2CppSystem.Object`), while leaving primitives, `ref`/`out`/`in` byref arguments, value-type `this` or struct parameters, `Il2CppSystem.Object`, generic/inflated classes, interfaces, assignable class hierarchies, `null` arguments, and methods using `>8B` (non-1/2/4/8-byte) struct return buffers unguarded. `SHARED_NATIVE_BODY` catches all folded RVAs offline before launch (and `spt-il2cpp-doctor inspect <Type.Method> --spt5-dir <dir>` reports exact RVA sharers and `SharedBodyGuard` slot-check status) so you can patch an unshared caller or callee.
 
 **Before:**
 ```csharp
@@ -812,7 +812,7 @@ rigidbody.linearVelocity = Vector3.zero;
 **Client mod references server-only `SPTushonka.Reflection` NuGet package instead of `SPTushonka.Modules`**
 - **Category:** `Manifest` · **Severity:** `Error` · **Certainty:** `ConfirmedTrap` · **Engine:** `Engine A (check-project / scan)`
 - **Trigger:** A client mod `.csproj` (one that also references `BepInEx.*`, `Il2CppInterop.*`, `EscapeFromTushonka.*`, or `UnityEngine*`) includes a `<PackageReference>` or `<Reference>` to `SPTushonka.Reflection` or `SPTarkov.*`.
-- **Why it breaks in SPT 5.0 IL2CPP:** Despite the similar name to client namespace `SPTushonka.Reflection.Patching`, the NuGet package ID `SPTushonka.Reflection` on `nuget.org` is an ASP.NET server-side reflection package—**not** the client patching SDK. Client mods must reference `SPTushonka.Modules` from `nuget.sp-tushonka.com`.
+- **Why it breaks in SPT 5.0 IL2CPP:** Despite the similar name to client namespace `SPTushonka.Reflection.Patching`, the NuGet package ID `SPTushonka.Reflection` on `nuget.org` is an ASP.NET server-side reflection package rather than the client patching SDK. Client mods must reference `SPTushonka.Modules` from `nuget.sp-tushonka.com`.
 
 **Before:**
 ```xml
@@ -866,7 +866,7 @@ public const string SptCoreGuid = "com.sptushonka.core";
 **Legacy `SPT_Data` or `Aki_Data` path literal moved to `SPT_Runtime` in SPT 5.0**
 - **Category:** `Manifest` · **Severity:** `Warning` · **Certainty:** `ConfirmedTrap` · **Engine:** `Engine A (check-project / scan)`
 - **Trigger:** Active C# string literals or XML manifest values in a discovered client project reference root-level `SPT_Data` or `Aki_Data` (excluding valid SPT 5.0 `SPT_Runtime/SPT_Data` joins such as `Path.Combine(root, "SPT_Runtime", "SPT_Data", ...)`).
-- **Why it breaks in SPT 5.0 IL2CPP:** SPT 5.0 relocated the server and runtime folder tree from top-level `SPT/` / `SPT_Data/` into `SPT_Runtime/` (for example, `SPT_Runtime/user/` and `SPT_Runtime/SPT_Data/`). Hardcoded root-level `Path.Combine(Environment.CurrentDirectory, "SPT_Data", ...)` paths fail with `DirectoryNotFoundException`—and client mods should prefer `RequestHandler` HTTP routes over reading server files from disk directly so remote/headless Fika sessions continue to work.
+- **Why it breaks in SPT 5.0 IL2CPP:** SPT 5.0 relocated the server and runtime folder tree from top-level `SPT/` / `SPT_Data/` into `SPT_Runtime/` (for example, `SPT_Runtime/user/` and `SPT_Runtime/SPT_Data/`). Hardcoded root-level `Path.Combine(Environment.CurrentDirectory, "SPT_Data", ...)` paths fail with `DirectoryNotFoundException`, and client mods should prefer `RequestHandler` HTTP routes over reading server files from disk directly so remote/headless Fika sessions continue to work.
 
 **Before:**
 ```csharp

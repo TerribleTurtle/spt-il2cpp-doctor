@@ -12,7 +12,7 @@
     <NoPackageAnalysis>true</NoPackageAnalysis>
     <PackageReadmeFile>README.md</PackageReadmeFile>
     <PackageTags>spt;sptushonka;escapefromtushonka;il2cpp;bepinex;bepinxdx;harmony;modulepatch;classinjector;unity6;roslyn;analyzer;codefix;static-analysis</PackageTags>
-    <Description>Roslyn IDE analyzers (SPTIL001-SPTIL019), deterministic Alt+Enter CodeFixes (SPTIL003, SPTIL010, SPTIL012, SPTIL014, SPTIL019), and diagnostic suppressors (SPTSUP01-SPTSUP02) for SPT 5.0 (SPTushonka / BepInXDX) Unity 6 IL2CPP client mods: catches BasePlugin lifecycle, ClassInjector, Il2CppObjectBase cast, ValueType box-aliasing, native and managed JSON, MainThread attachment, and Harmony/ModulePatch traps at compile time.</Description>
+    <Description>Roslyn IDE companion for SPT 5.0 (SPTushonka / BepInXDX) Unity 6 IL2CPP client mods: ships 19 zero-false-positive analyzers (SPTIL001-SPTIL019), 5 deterministic Alt+Enter BatchFixer CodeFixes (SPTIL003, SPTIL010, SPTIL012, SPTIL014, SPTIL019), and 2 IDE diagnostic suppressors (SPTSUP01-SPTSUP02) catching BasePlugin lifecycle, ClassInjector, Il2CppObjectBase cast, ValueType box-aliasing, native and managed JSON, MainThread attachment, and Harmony/ModulePatch traps at compile time.</Description>
   </PropertyGroup>
 
   <ItemGroup>

@@ -28,7 +28,7 @@ public sealed class NuGetPackagingTests
         var repoRoot = LocateRepositoryRoot();
         var buildPropsDoc = XDocument.Load(Path.Combine(repoRoot, "Directory.Build.props"));
         var expectedVersion = buildPropsDoc.Descendants().FirstOrDefault(static e => e.Name.LocalName == "Version")?.Value;
-        Assert.Equal("0.1.0-preview.2", expectedVersion);
+        Assert.Equal("0.2.0-preview.1", expectedVersion);
         var runtimeToolVersion = DoctorReport.CurrentToolVersion;
         Assert.Equal(expectedVersion, runtimeToolVersion);
 
@@ -44,6 +44,15 @@ public sealed class NuGetPackagingTests
             TargetQuery: "EFT.LocalGame.smethod_8",
             Entries: []);
         Assert.Equal(expectedVersion, defaultSymbolReport.ToolVersion);
+
+        var defaultInspectReport = new InspectReport(
+            Query: "EFT.AbstractGame.get_InRaid",
+            Found: false,
+            TargetKind: InspectTargetKind.NotFound,
+            Capabilities: new ScanCapabilities(false, false, false, false),
+            Type: null,
+            Methods: []);
+        Assert.Equal(expectedVersion, defaultInspectReport.ToolVersion);
 
         // 1. Static manifest audit: every .csproj in src/ and tests/ must reference only standard nuget.org packages
         var csprojs = Directory.EnumerateFiles(repoRoot, "*.csproj", SearchOption.AllDirectories)
@@ -141,7 +150,10 @@ public sealed class NuGetPackagingTests
 
         var devDep = nuspec.Descendants().FirstOrDefault(static e => e.Name.LocalName == "developmentDependency")?.Value;
         Assert.Equal("true", devDep);
-        AssertExpectedSearchMetadata(nuspec, requiredTags: ["spt", "sptushonka", "escapefromtushonka", "il2cpp", "bepinex", "bepinxdx", "harmony", "modulepatch", "classinjector", "unity6", "roslyn", "analyzer", "static-analysis"]);
+        AssertExpectedSearchMetadata(
+            nuspec,
+            requiredTags: ["spt", "sptushonka", "escapefromtushonka", "il2cpp", "bepinex", "bepinxdx", "harmony", "modulepatch", "classinjector", "unity6", "roslyn", "analyzer", "codefix", "static-analysis"],
+            requiredDescriptionFragments: ["SPT 5.0", "BepInXDX", "CodeFixes"]);
         AssertZeroNonNuGetOrgDependencies(nuspec);
     }
 
@@ -179,11 +191,17 @@ public sealed class NuGetPackagingTests
 
         var pkgType = nuspec.Descendants().FirstOrDefault(static e => e.Name.LocalName == "packageType")?.Attribute("name")?.Value;
         Assert.Equal("DotnetTool", pkgType);
-        AssertExpectedSearchMetadata(nuspec, requiredTags: ["spt", "sptushonka", "escapefromtushonka", "il2cpp", "bepinex", "bepinxdx", "harmony", "modulepatch", "classinjector", "unity6", "cli", "dotnet-tool", "static-analysis"]);
+        AssertExpectedSearchMetadata(
+            nuspec,
+            requiredTags: ["spt", "sptushonka", "escapefromtushonka", "il2cpp", "bepinex", "bepinxdx", "harmony", "modulepatch", "classinjector", "unity6", "cli", "dotnet-tool", "inspect", "static-analysis", "sarif"],
+            requiredDescriptionFragments: ["SPT 5.0", "BepInXDX", "inspect"]);
         AssertZeroNonNuGetOrgDependencies(nuspec);
     }
 
-    private static void AssertExpectedSearchMetadata(XDocument nuspec, IReadOnlyList<string> requiredTags)
+    private static void AssertExpectedSearchMetadata(
+        XDocument nuspec,
+        IReadOnlyList<string> requiredTags,
+        IReadOnlyList<string> requiredDescriptionFragments)
     {
         var rawTags = nuspec.Descendants().FirstOrDefault(static e => e.Name.LocalName == "tags")?.Value ?? string.Empty;
         var tagSet = rawTags
@@ -198,6 +216,10 @@ public sealed class NuGetPackagingTests
         var description = nuspec.Descendants().FirstOrDefault(static e => e.Name.LocalName == "description")?.Value ?? string.Empty;
         Assert.Contains("SPTushonka", description, StringComparison.Ordinal);
         Assert.Contains("IL2CPP", description, StringComparison.Ordinal);
+        foreach (var fragment in requiredDescriptionFragments)
+        {
+            Assert.Contains(fragment, description, StringComparison.Ordinal);
+        }
     }
 
     private static void AssertZeroNonNuGetOrgDependencies(XDocument nuspec)

@@ -1,0 +1,427 @@
+using System.Globalization;
+using System.Text;
+using System.Text.Json;
+using SptIl2CppDoctor.Core.Models;
+
+namespace SptIl2CppDoctor.Core.Formatting;
+
+public static class InspectReportRenderer
+{
+    public static void RenderText(InspectReport report, TextWriter writer)
+    {
+        ArgumentNullException.ThrowIfNull(report);
+        ArgumentNullException.ThrowIfNull(writer);
+
+        writer.WriteLine($"spt-il2cpp-doctor v{report.ToolVersion} :: {report.Command}");
+        writer.WriteLine($"Query: {report.Query}");
+        writer.WriteLine(
+            $"Capabilities: interop={FormatBool(report.Capabilities.InteropAssembliesLoaded)}, " +
+            $"refStubsOnly={FormatBool(report.Capabilities.ReferenceStubsOnly)}, " +
+            $"methodAddressDb={FormatBool(report.Capabilities.MethodAddressDbLoaded)}, " +
+            $"pdata={FormatBool(report.Capabilities.PdataLoaded)}");
+
+        if (report.Type is { } t)
+        {
+            writer.WriteLine();
+            var obfSuffix = !string.IsNullOrWhiteSpace(t.ObfuscatedName) ? $" [ObfuscatedName(\"{t.ObfuscatedName}\")]" : string.Empty;
+            writer.WriteLine($"Type: [{t.AssemblyName}] {t.FullName} ({t.TypeKind}, tier={t.OriginTier}, token={t.MetadataToken}){obfSuffix}");
+            if (t.BaseChain.Count > 0)
+            {
+                writer.WriteLine($"  Base chain: {string.Join(" -> ", t.BaseChain)}");
+            }
+
+            if (t.Interfaces.Count > 0)
+            {
+                writer.WriteLine($"  Interfaces: {string.Join(", ", t.Interfaces)}");
+            }
+
+            var wrapperKind = t.IsNonBlittableValueTypeBox
+                ? $"Non-blittable Il2CppSystem.ValueType heap-box wrapper (hasClone={FormatBool(t.HasCloneMethod)})"
+                : t.IsBlittableClrValueType
+                    ? "Blittable CLR value type (System.ValueType)"
+                    : t.IsIl2CppObjectBase
+                        ? "Il2CppObjectBase reference wrapper"
+                        : "Managed CLR type";
+            writer.WriteLine($"  IL2CPP status: {wrapperKind}");
+            writer.WriteLine(
+                $"  Members: methods={t.MethodCount.ToString(CultureInfo.InvariantCulture)}, " +
+                $"properties={t.PropertyCount.ToString(CultureInfo.InvariantCulture)}, " +
+                $"fields={t.FieldCount.ToString(CultureInfo.InvariantCulture)}");
+        }
+
+        if (!report.Found)
+        {
+            writer.WriteLine();
+            writer.WriteLine($"Status: NOT FOUND ({report.TargetKind})");
+            if (!string.IsNullOrWhiteSpace(report.Notes))
+            {
+                writer.WriteLine($"Note: {report.Notes}");
+            }
+
+            return;
+        }
+
+        writer.WriteLine();
+        writer.WriteLine(
+            $"Summary: methods={report.TotalMethods.ToString(CultureInfo.InvariantCulture)} | " +
+            $"Patchable={report.PatchableCount.ToString(CultureInfo.InvariantCulture)}, " +
+            $"Inlined={report.InlinedCount.ToString(CultureInfo.InvariantCulture)}, " +
+            $"SharedRva={report.SharedNativeBodyCount.ToString(CultureInfo.InvariantCulture)}, " +
+            $"GenericShared={report.GenericSharedBodyCount.ToString(CultureInfo.InvariantCulture)}, " +
+            $"Unpatchable={report.UnpatchableCount.ToString(CultureInfo.InvariantCulture)} | " +
+            $"1-hop callers={report.OneHopCallerCount.ToString(CultureInfo.InvariantCulture)} " +
+            $"(ambiguous={report.AmbiguousCallerCount.ToString(CultureInfo.InvariantCulture)})");
+
+        if (report.Methods.Count == 0)
+        {
+            if (!string.IsNullOrWhiteSpace(report.Notes))
+            {
+                writer.WriteLine($"Note: {report.Notes}");
+            }
+
+            return;
+        }
+
+        writer.WriteLine();
+        foreach (var m in report.Methods)
+        {
+            var obfTag = !string.IsNullOrWhiteSpace(m.ObfuscatedName) ? $" [ObfuscatedName(\"{m.ObfuscatedName}\")]" : string.Empty;
+            var prioTag = m.HasNegativeOverloadPriority ? " [OverloadResolutionPriority(-1)]" : string.Empty;
+            writer.WriteLine($"[{m.Verdict}] {m.Signature} (token={m.MetadataToken}, backing={m.BackingKind}){obfTag}{prioTag}");
+
+            var rvaLabel = m.NativeBody.Rva ?? "<unmapped>";
+            var pdataLabel = m.NativeBody.HasPdataUnwindEntry switch
+            {
+                true => "present",
+                false => m.NativeBody.IsPdataInlinedLeaf ? "absent (inlined leaf!)" : "absent",
+                null => "n/a",
+            };
+            var callerCountLabel = m.CallerCount.HasValue
+                ? m.CallerCount.Value.ToString(CultureInfo.InvariantCulture)
+                : "n/a";
+
+            writer.WriteLine(
+                $"  Native: rva={rvaLabel}, sharedCount={m.NativeBody.SharedRvaCount.ToString(CultureInfo.InvariantCulture)}, " +
+                $"sharedBodyGuard={m.NativeBody.SharedBodyGuard}, pdata={pdataLabel}, callerCount={callerCountLabel}");
+
+            if (m.NativeBody.Sharers.Count > 0)
+            {
+                writer.WriteLine($"  Sharers: {string.Join(", ", m.NativeBody.Sharers)}");
+            }
+
+            if (m.InlinedInto is { } inlined)
+            {
+                var fwdPart = !string.IsNullOrWhiteSpace(inlined.ForwardsTo)
+                    ? $", forwardsTo={inlined.ForwardsTo}"
+                    : string.Empty;
+                writer.WriteLine(
+                    $"  InlinedInto: count={inlined.Count.ToString(CultureInfo.InvariantCulture)}, " +
+                    $"directCalls={inlined.DirectCalls.ToString(CultureInfo.InvariantCulture)}{fwdPart}");
+            }
+
+            foreach (var note in m.PatchNotes)
+            {
+                writer.WriteLine($"  Note: {note}");
+            }
+
+            if (m.OneHopCallers.Count > 0)
+            {
+                writer.WriteLine("  1-Hop Callers & Forwarders:");
+                foreach (var hop in m.OneHopCallers)
+                {
+                    var engineTag = hop.IsGlobalEngineOrBcl ? " [GlobalEngine/BCL]" : string.Empty;
+                    var ambigTag = hop.AmbiguousOverload ? " [AMBIGUOUS OVERLOAD]" : string.Empty;
+
+                    if (hop.Status == CallerResolutionStatus.Resolved && hop.Candidates.Count == 1)
+                    {
+                        var c = hop.Candidates[0];
+                        var rvaPart = c.NativeRva is not null ? $", rva={c.NativeRva}" : string.Empty;
+                        writer.WriteLine(
+                            $"    - ({hop.Relation}) {hop.RawDescription} -> [{c.Verdict}] [{c.AssemblyName}]{c.DeclaringType}.{c.MethodName} " +
+                            $"(token={c.MetadataToken}{rvaPart}){engineTag}");
+                        if (!string.IsNullOrWhiteSpace(hop.Notes))
+                        {
+                            writer.WriteLine($"      {hop.Notes}");
+                        }
+                    }
+                    else if (hop.Status == CallerResolutionStatus.AmbiguousOverload)
+                    {
+                        writer.WriteLine($"    - ({hop.Relation}) {hop.RawDescription}{ambigTag}{engineTag}");
+                        foreach (var c in hop.Candidates)
+                        {
+                            writer.WriteLine(
+                                $"      * [{c.Verdict}] [{c.AssemblyName}]{c.DeclaringType} :: {c.Signature} (token={c.MetadataToken})");
+                        }
+                    }
+                    else
+                    {
+                        var subRva = hop.NativeRva is not null ? $" (rva={hop.NativeRva})" : string.Empty;
+                        writer.WriteLine($"    - ({hop.Relation}) {hop.RawDescription} -> [{hop.Status}]{subRva}{engineTag}");
+                        if (!string.IsNullOrWhiteSpace(hop.Notes))
+                        {
+                            writer.WriteLine($"      {hop.Notes}");
+                        }
+                    }
+                }
+            }
+        }
+
+        if (!string.IsNullOrWhiteSpace(report.Notes))
+        {
+            writer.WriteLine();
+            writer.WriteLine($"Note: {report.Notes}");
+        }
+    }
+
+    public static void RenderJson(InspectReport report, TextWriter writer)
+    {
+        ArgumentNullException.ThrowIfNull(report);
+        ArgumentNullException.ThrowIfNull(writer);
+
+        writer.WriteLine(RenderJsonToString(report));
+    }
+
+    private static string RenderJsonToString(InspectReport report)
+    {
+        using var buffer = new MemoryStream();
+        using (var json = new Utf8JsonWriter(buffer, new JsonWriterOptions { Indented = true }))
+        {
+            json.WriteStartObject();
+            json.WriteNumber("schemaVersion", report.SchemaVersion);
+            json.WriteString("toolVersion", report.ToolVersion);
+            json.WriteString("command", report.Command);
+            json.WriteString("query", report.Query);
+            json.WriteBoolean("found", report.Found);
+            json.WriteString("targetKind", report.TargetKind.ToString());
+
+            json.WriteStartObject("capabilities");
+            json.WriteBoolean("interopAssembliesLoaded", report.Capabilities.InteropAssembliesLoaded);
+            json.WriteBoolean("referenceStubsOnly", report.Capabilities.ReferenceStubsOnly);
+            json.WriteBoolean("methodAddressDbLoaded", report.Capabilities.MethodAddressDbLoaded);
+            json.WriteBoolean("pdataLoaded", report.Capabilities.PdataLoaded);
+            json.WriteEndObject();
+
+            json.WriteStartObject("summary");
+            json.WriteNumber("totalMethods", report.TotalMethods);
+            json.WriteNumber("patchableCount", report.PatchableCount);
+            json.WriteNumber("inlinedCount", report.InlinedCount);
+            json.WriteNumber("sharedNativeBodyCount", report.SharedNativeBodyCount);
+            json.WriteNumber("genericSharedBodyCount", report.GenericSharedBodyCount);
+            json.WriteNumber("unpatchableCount", report.UnpatchableCount);
+            json.WriteNumber("oneHopCallerCount", report.OneHopCallerCount);
+            json.WriteNumber("ambiguousCallerCount", report.AmbiguousCallerCount);
+            json.WriteEndObject();
+
+            if (report.Type is { } t)
+            {
+                json.WritePropertyName("type");
+                WriteTypeJson(json, t);
+            }
+            else
+            {
+                json.WriteNull("type");
+            }
+
+            json.WriteStartArray("methods");
+            foreach (var m in report.Methods)
+            {
+                WriteMethodJson(json, m);
+            }
+            json.WriteEndArray();
+
+            json.WriteString("notes", report.Notes);
+            json.WriteEndObject();
+        }
+
+        return Encoding.UTF8.GetString(buffer.ToArray());
+    }
+
+    private static void WriteTypeJson(Utf8JsonWriter json, InspectedTypeInfo t)
+    {
+        json.WriteStartObject();
+        json.WriteString("assemblyName", t.AssemblyName);
+        json.WriteString("assemblyPath", t.AssemblyPath);
+        json.WriteString("originTier", t.OriginTier.ToString());
+        json.WriteBoolean("isReferenceAssembly", t.IsReferenceAssembly);
+        json.WriteString("fullName", t.FullName);
+        json.WriteString("metadataToken", t.MetadataToken);
+        json.WriteString("typeKind", t.TypeKind);
+        json.WriteBoolean("isAbstract", t.IsAbstract);
+        json.WriteBoolean("isSealed", t.IsSealed);
+        json.WriteNumber("genericArity", t.GenericArity);
+        json.WriteString("obfuscatedName", t.ObfuscatedName);
+
+        json.WriteStartArray("baseChain");
+        foreach (var b in t.BaseChain)
+        {
+            json.WriteStringValue(b);
+        }
+        json.WriteEndArray();
+
+        json.WriteStartArray("interfaces");
+        foreach (var iface in t.Interfaces)
+        {
+            json.WriteStringValue(iface);
+        }
+        json.WriteEndArray();
+
+        json.WriteBoolean("isIl2CppObjectBase", t.IsIl2CppObjectBase);
+        json.WriteBoolean("isNonBlittableValueTypeBox", t.IsNonBlittableValueTypeBox);
+        json.WriteBoolean("isBlittableClrValueType", t.IsBlittableClrValueType);
+        json.WriteBoolean("hasCloneMethod", t.HasCloneMethod);
+        json.WriteNumber("fieldCount", t.FieldCount);
+        json.WriteNumber("propertyCount", t.PropertyCount);
+        json.WriteNumber("methodCount", t.MethodCount);
+        json.WriteEndObject();
+    }
+
+    private static void WriteMethodJson(Utf8JsonWriter json, InspectedMethodInfo m)
+    {
+        json.WriteStartObject();
+        json.WriteString("name", m.Name);
+        json.WriteString("signature", m.Signature);
+        json.WriteString("metadataToken", m.MetadataToken);
+        json.WriteString("obfuscatedName", m.ObfuscatedName);
+        json.WriteBoolean("isStatic", m.IsStatic);
+        json.WriteBoolean("isVirtual", m.IsVirtual);
+        json.WriteBoolean("isAbstract", m.IsAbstract);
+        json.WriteBoolean("isConstructor", m.IsConstructor);
+        json.WriteNumber("genericArity", m.GenericArity);
+        json.WriteString("backingKind", m.BackingKind.ToString());
+        json.WriteBoolean("hasNegativeOverloadPriority", m.HasNegativeOverloadPriority);
+
+        if (m.CallerCount.HasValue)
+        {
+            json.WriteNumber("callerCount", m.CallerCount.Value);
+        }
+        else
+        {
+            json.WriteNull("callerCount");
+        }
+
+        if (m.InlinedInto is { } inlined)
+        {
+            json.WriteStartObject("inlinedInto");
+            json.WriteNumber("count", inlined.Count);
+            json.WriteNumber("directCalls", inlined.DirectCalls);
+            json.WriteStartArray("callers");
+            foreach (var c in inlined.Callers)
+            {
+                json.WriteStringValue(c);
+            }
+            json.WriteEndArray();
+            json.WriteString("forwardsTo", inlined.ForwardsTo);
+            json.WriteEndObject();
+        }
+        else
+        {
+            json.WriteNull("inlinedInto");
+        }
+
+        json.WriteStartObject("nativeBody");
+        json.WriteString("rva", m.NativeBody.Rva);
+        json.WriteNumber("sharedRvaCount", m.NativeBody.SharedRvaCount);
+        json.WriteStartArray("sharers");
+        foreach (var s in m.NativeBody.Sharers)
+        {
+            json.WriteStringValue(s);
+        }
+        json.WriteEndArray();
+        json.WriteString("sharedBodyGuard", m.NativeBody.SharedBodyGuard.ToString());
+        if (m.NativeBody.HasPdataUnwindEntry.HasValue)
+        {
+            json.WriteBoolean("hasPdataUnwindEntry", m.NativeBody.HasPdataUnwindEntry.Value);
+        }
+        else
+        {
+            json.WriteNull("hasPdataUnwindEntry");
+        }
+        json.WriteBoolean("isPdataInlinedLeaf", m.NativeBody.IsPdataInlinedLeaf);
+        json.WriteEndObject();
+
+        json.WriteBoolean("isInlined", m.IsInlined);
+        json.WriteBoolean("isSharedNativeBody", m.IsSharedNativeBody);
+        json.WriteBoolean("isGenericSharedBody", m.IsGenericSharedBody);
+        json.WriteString("verdict", m.Verdict.ToString());
+
+        json.WriteStartArray("patchNotes");
+        foreach (var note in m.PatchNotes)
+        {
+            json.WriteStringValue(note);
+        }
+        json.WriteEndArray();
+
+        json.WriteStartArray("oneHopCallers");
+        foreach (var hop in m.OneHopCallers)
+        {
+            WriteCallerResolutionJson(json, hop);
+        }
+        json.WriteEndArray();
+
+        json.WriteEndObject();
+    }
+
+    private static void WriteCallerResolutionJson(Utf8JsonWriter json, InspectedCallerResolution hop)
+    {
+        json.WriteStartObject();
+        json.WriteString("rawDescription", hop.RawDescription);
+        json.WriteString("relation", hop.Relation.ToString());
+        json.WriteString("status", hop.Status.ToString());
+        json.WriteBoolean("ambiguousOverload", hop.AmbiguousOverload);
+        json.WriteBoolean("isGlobalEngineOrBcl", hop.IsGlobalEngineOrBcl);
+        json.WriteString("nativeRva", hop.NativeRva);
+
+        json.WriteStartArray("candidates");
+        foreach (var cand in hop.Candidates)
+        {
+            WriteCallerCandidateJson(json, cand);
+        }
+        json.WriteEndArray();
+
+        json.WriteString("notes", hop.Notes);
+        json.WriteEndObject();
+    }
+
+    private static void WriteCallerCandidateJson(Utf8JsonWriter json, InspectedCallerCandidate cand)
+    {
+        json.WriteStartObject();
+        json.WriteString("assemblyName", cand.AssemblyName);
+        json.WriteString("declaringType", cand.DeclaringType);
+        json.WriteString("methodName", cand.MethodName);
+        json.WriteString("signature", cand.Signature);
+        json.WriteString("metadataToken", cand.MetadataToken);
+        json.WriteString("backingKind", cand.BackingKind.ToString());
+        json.WriteString("nativeRva", cand.NativeRva);
+        json.WriteNumber("sharedRvaCount", cand.SharedRvaCount);
+        json.WriteString("sharedBodyGuard", cand.SharedBodyGuard.ToString());
+
+        if (cand.CallerCount.HasValue)
+        {
+            json.WriteNumber("callerCount", cand.CallerCount.Value);
+        }
+        else
+        {
+            json.WriteNull("callerCount");
+        }
+
+        json.WriteBoolean("isInlined", cand.IsInlined);
+        json.WriteNumber("inlinedCallerCount", cand.InlinedCallerCount);
+
+        if (cand.DirectCalls.HasValue)
+        {
+            json.WriteNumber("directCalls", cand.DirectCalls.Value);
+        }
+        else
+        {
+            json.WriteNull("directCalls");
+        }
+
+        json.WriteBoolean("isPdataInlinedLeaf", cand.IsPdataInlinedLeaf);
+        json.WriteBoolean("isSharedNativeBody", cand.IsSharedNativeBody);
+        json.WriteBoolean("isGenericSharedBody", cand.IsGenericSharedBody);
+        json.WriteString("verdict", cand.Verdict.ToString());
+        json.WriteEndObject();
+    }
+
+    private static string FormatBool(bool value) => value ? "true" : "false";
+}

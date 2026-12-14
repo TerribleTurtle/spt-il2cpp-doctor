@@ -1,0 +1,1908 @@
+using System.Globalization;
+using System.Reflection.Metadata.Ecma335;
+using SptIl2CppDoctor.Core.Formatting;
+using SptIl2CppDoctor.Core.Metadata;
+using SptIl2CppDoctor.Core.Models;
+
+namespace SptIl2CppDoctor.Core.Analysis;
+
+public static class InteropInspector
+{
+    private const int MaxHierarchyDepth = 24;
+    private const int MaxDisplaySharers = 5;
+    private const int MaxEvaluatedSharers = 32;
+
+    private static readonly HashSet<string> UnityEngineMessageNames = new(StringComparer.Ordinal)
+    {
+        "Awake", "Start", "Update", "LateUpdate", "FixedUpdate", "Reset",
+    };
+
+    private static readonly Dictionary<string, string> CSharpPrimitiveShortNames = new(StringComparer.Ordinal)
+    {
+        ["void"] = "Void",
+        ["bool"] = "Boolean",
+        ["byte"] = "Byte",
+        ["sbyte"] = "SByte",
+        ["char"] = "Char",
+        ["short"] = "Int16",
+        ["ushort"] = "UInt16",
+        ["int"] = "Int32",
+        ["uint"] = "UInt32",
+        ["long"] = "Int64",
+        ["ulong"] = "UInt64",
+        ["float"] = "Single",
+        ["double"] = "Double",
+        ["decimal"] = "Decimal",
+        ["string"] = "String",
+        ["object"] = "Object",
+        ["nint"] = "IntPtr",
+        ["nuint"] = "UIntPtr",
+    };
+
+    public static InspectReport Inspect(
+        string typeOrMemberQuery,
+        string spt5Dir,
+        IEnumerable<string>? additionalDirectories = null)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(typeOrMemberQuery);
+        ArgumentException.ThrowIfNullOrWhiteSpace(spt5Dir);
+
+        using var universe = InteropUniverse.Open(spt5Dir, additionalDirectories, loadNativeMaps: true);
+        return Inspect(typeOrMemberQuery, universe);
+    }
+
+    public static InspectReport Inspect(string typeOrMemberQuery, InteropUniverse universe)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(typeOrMemberQuery);
+        ArgumentNullException.ThrowIfNull(universe);
+
+        var trimmedQuery = typeOrMemberQuery.Trim();
+        NormalizeQueryPrefix(trimmedQuery, out var assemblyHint, out var symbolBody);
+
+        if (string.IsNullOrWhiteSpace(symbolBody))
+        {
+            return new InspectReport(
+                Query: typeOrMemberQuery,
+                Found: false,
+                TargetKind: InspectTargetKind.NotFound,
+                Capabilities: universe.Capabilities,
+                Type: null,
+                Methods: [],
+                Notes: $"Invalid query '{typeOrMemberQuery}'; expected a type or member name such as 'EFT.Player' or 'EFT.AbstractGame.get_InRaid'.");
+        }
+
+        // 1. Check if query specifies a parameter list "(...)" at the end (e.g. pasted PassSptInlineMarks caller string)
+        if (TrySplitTrailingParameterList(symbolBody, out var memberPrefix, out var rawParamSlice))
+        {
+            var paramTokens = SplitBracketAwareParameters(rawParamSlice);
+            if (!TryResolveTypeAndMemberPrefix(universe, assemblyHint, memberPrefix, out var paramDeclType, out var paramDefAsm, out var paramMemberName) ||
+                paramDeclType is null ||
+                paramDefAsm is null)
+            {
+                return BuildNotFoundReport(typeOrMemberQuery, symbolBody, universe);
+            }
+
+            var typeInfo = BuildInspectedTypeInfo(paramDeclType, paramDefAsm, universe);
+            var candidates = FindMatchingMemberMethods(paramDeclType, paramMemberName, includePropertyFallback: false);
+            var filtered = candidates
+                .Where(m => MatchesParameterList(m.Parameters, paramTokens))
+                .ToList();
+
+            if (filtered.Count == 0)
+            {
+                return new InspectReport(
+                    Query: typeOrMemberQuery,
+                    Found: false,
+                    TargetKind: InspectTargetKind.Member,
+                    Capabilities: universe.Capabilities,
+                    Type: typeInfo,
+                    Methods: [],
+                    Notes: $"Type '{paramDeclType.FullName}' was found in '{paramDefAsm.ShortAssemblyName}', but no overload of '{paramMemberName}({rawParamSlice})' matched.");
+            }
+
+            var inspectedOverloads = filtered
+                .Select(m => BuildInspectedMethodInfo(m, paramDeclType, paramDefAsm, universe, resolveOneHopCallers: true))
+                .ToArray();
+
+            return new InspectReport(
+                Query: typeOrMemberQuery,
+                Found: true,
+                TargetKind: InspectTargetKind.Member,
+                Capabilities: universe.Capabilities,
+                Type: typeInfo,
+                Methods: inspectedOverloads);
+        }
+
+        // 2. Check if query resolves directly to an entire type
+        if (TryResolveTypeWithFallback(universe, assemblyHint, symbolBody, out var wholeType, out var wholeAsm) &&
+            wholeType is not null &&
+            wholeAsm is not null)
+        {
+            var wholeTypeInfo = BuildInspectedTypeInfo(wholeType, wholeAsm, universe);
+            var methods = wholeType.AllMethods
+                .Select(m => BuildInspectedMethodInfo(m, wholeType, wholeAsm, universe, resolveOneHopCallers: true))
+                .ToArray();
+
+            return new InspectReport(
+                Query: typeOrMemberQuery,
+                Found: true,
+                TargetKind: InspectTargetKind.Type,
+                Capabilities: universe.Capabilities,
+                Type: wholeTypeInfo,
+                Methods: methods);
+        }
+
+        // 3. Split TypeFullName + MemberName via longest-prefix type resolution
+        if (!TryResolveTypeAndMemberPrefix(universe, assemblyHint, symbolBody, out var declType, out var defAsm, out var memberName) ||
+            declType is null ||
+            defAsm is null)
+        {
+            return BuildNotFoundReport(typeOrMemberQuery, symbolBody, universe);
+        }
+
+        var declTypeInfo = BuildInspectedTypeInfo(declType, defAsm, universe);
+        var matchedMethods = FindMatchingMemberMethods(declType, memberName, includePropertyFallback: true);
+        if (matchedMethods.Count == 0)
+        {
+            var fieldNote = declType.HasField(memberName)
+                ? $"Member '{memberName}' on '{declType.FullName}' is a CLR field definition with no method or property accessor wrapper."
+                : $"Type '{declType.FullName}' was found in '{defAsm.ShortAssemblyName}', but member '{memberName}' was not found.";
+
+            return new InspectReport(
+                Query: typeOrMemberQuery,
+                Found: false,
+                TargetKind: InspectTargetKind.Member,
+                Capabilities: universe.Capabilities,
+                Type: declTypeInfo,
+                Methods: [],
+                Notes: fieldNote);
+        }
+
+        var inspectedMethods = matchedMethods
+            .Select(m => BuildInspectedMethodInfo(m, declType, defAsm, universe, resolveOneHopCallers: true))
+            .ToArray();
+
+        return new InspectReport(
+            Query: typeOrMemberQuery,
+            Found: true,
+            TargetKind: InspectTargetKind.Member,
+            Capabilities: universe.Capabilities,
+            Type: declTypeInfo,
+            Methods: inspectedMethods);
+    }
+
+    private static InspectReport BuildNotFoundReport(
+        string originalQuery,
+        string normalizedSymbol,
+        InteropUniverse universe)
+    {
+        string note;
+        if (!universe.Capabilities.InteropAssembliesLoaded)
+        {
+            note = $"No SPT 5.0 interop assemblies were loaded; could not resolve '{originalQuery}'. Point --spt5-dir at a valid SPT 5.0 root or BepInEx/interop directory.";
+        }
+        else if (normalizedSymbol.EndsWith(".dll", StringComparison.OrdinalIgnoreCase) ||
+                 normalizedSymbol.EndsWith(".csproj", StringComparison.OrdinalIgnoreCase) ||
+                 normalizedSymbol.EndsWith(".sln", StringComparison.OrdinalIgnoreCase) ||
+                 normalizedSymbol.EndsWith(".slnx", StringComparison.OrdinalIgnoreCase))
+        {
+            note = $"Type or member '{originalQuery}' was not found in SPT 5.0 assemblies ('inspect' takes a type or member name such as 'EFT.Player' or 'EFT.AbstractGame.get_InRaid'; use 'scan' or 'check-patches' to analyze mod files).";
+        }
+        else
+        {
+            note = $"Type or member '{originalQuery}' was not found in SPT 5.0 assemblies.";
+        }
+
+        return new InspectReport(
+            Query: originalQuery,
+            Found: false,
+            TargetKind: InspectTargetKind.NotFound,
+            Capabilities: universe.Capabilities,
+            Type: null,
+            Methods: [],
+            Notes: note);
+    }
+
+    private static InspectedTypeInfo BuildInspectedTypeInfo(
+        IndexedType type,
+        InteropAssemblyIndex definingAsm,
+        InteropUniverse universe)
+    {
+        var tier = universe.GetAssemblyTier(definingAsm.ShortAssemblyName) ?? AssemblyOriginTier.Interop;
+        var baseChain = BuildBaseChain(type, universe, out var inheritsIl2CppValueType);
+        var interfaces = type.Interfaces.Select(static i => i.ToDisplayString()).ToArray();
+        var isIl2CppObj = universe.IsIl2CppObjectType(type);
+        var isClrStruct = type.BaseType?.FullName == "System.ValueType";
+        var isEnum = type.BaseType?.FullName == "System.Enum";
+        var isDelegate = type.BaseType?.FullName is "System.MulticastDelegate" or "System.Delegate";
+
+        var typeKind = type.IsInterface
+            ? "Interface"
+            : isEnum
+                ? "Enum"
+                : isClrStruct
+                    ? "Struct"
+                    : isDelegate
+                        ? "Delegate"
+                        : (type.IsAbstract && type.IsSealed)
+                            ? "StaticClass"
+                            : "Class";
+
+        var isNonBlittableValueTypeBox =
+            inheritsIl2CppValueType &&
+            !baseChain.Contains("Il2CppSystem.Enum") &&
+            type.FullName is not ("Il2CppSystem.ValueType" or "Il2CppSystem.Enum") &&
+            !type.FullName.StartsWith("Il2CppSystem.Nullable`1", StringComparison.Ordinal);
+
+        var hasClone = type.FindMethods("Clone").Count > 0;
+        var tokenHex = string.Create(CultureInfo.InvariantCulture, $"0x{MetadataTokens.GetToken(type.Handle):X8}");
+
+        return new InspectedTypeInfo(
+            AssemblyName: definingAsm.ShortAssemblyName,
+            AssemblyPath: ReportFormatter.NormalizeSlashPath(definingAsm.FilePath),
+            OriginTier: tier,
+            IsReferenceAssembly: definingAsm.IsReferenceAssembly,
+            FullName: type.FullName,
+            MetadataToken: tokenHex,
+            TypeKind: typeKind,
+            IsAbstract: type.IsAbstract,
+            IsSealed: type.IsSealed,
+            GenericArity: type.GenericArity,
+            ObfuscatedName: type.ObfuscatedName,
+            BaseChain: baseChain,
+            Interfaces: interfaces,
+            IsIl2CppObjectBase: isIl2CppObj,
+            IsNonBlittableValueTypeBox: isNonBlittableValueTypeBox,
+            IsBlittableClrValueType: isClrStruct,
+            HasCloneMethod: hasClone,
+            FieldCount: type.FieldCount,
+            PropertyCount: type.PropertyCount,
+            MethodCount: type.AllMethods.Count);
+    }
+
+    private static List<string> BuildBaseChain(
+        IndexedType startType,
+        InteropUniverse universe,
+        out bool inheritsIl2CppValueType)
+    {
+        inheritsIl2CppValueType = false;
+        var chain = new List<string>();
+        var currentSig = startType.BaseType;
+        var depth = 0;
+
+        while (currentSig is not null && depth++ < MaxHierarchyDepth)
+        {
+            chain.Add(currentSig.ToDisplayString());
+            if (currentSig.FullName == "Il2CppSystem.ValueType")
+            {
+                inheritsIl2CppValueType = true;
+            }
+
+            if (currentSig.FullName == "System.Object")
+            {
+                break;
+            }
+
+            var resolvedBase = universe.ResolveType(currentSig.AssemblyName, currentSig.FullName, out _);
+            if (resolvedBase is null)
+            {
+                // Append standard root tail when BCL/Il2CppInterop base assembly is omitted in minimal test fixtures
+                if (currentSig.FullName == "Il2CppSystem.ValueType")
+                {
+                    chain.Add("Il2CppSystem.Object");
+                    chain.Add("Il2CppInterop.Runtime.InteropTypes.Il2CppObjectBase");
+                    chain.Add("System.Object");
+                }
+                else if (currentSig.FullName == "Il2CppSystem.Object")
+                {
+                    chain.Add("Il2CppInterop.Runtime.InteropTypes.Il2CppObjectBase");
+                    chain.Add("System.Object");
+                }
+                else if (currentSig.FullName == "Il2CppInterop.Runtime.InteropTypes.Il2CppObjectBase")
+                {
+                    chain.Add("System.Object");
+                }
+
+                break;
+            }
+
+            currentSig = resolvedBase.BaseType?.Substitute(currentSig.GenericArguments, null);
+        }
+
+        return chain;
+    }
+
+    private static InspectedMethodInfo BuildInspectedMethodInfo(
+        IndexedMethod method,
+        IndexedType declaringType,
+        InteropAssemblyIndex definingAsm,
+        InteropUniverse universe,
+        bool resolveOneHopCallers)
+    {
+        var core = EvaluateMethodCore(method, declaringType, definingAsm, universe);
+        var notes = BuildPatchNotes(method, declaringType, definingAsm, universe, core);
+
+        IReadOnlyList<InspectedCallerResolution> oneHopCallers = [];
+        if (resolveOneHopCallers && method.InlinedInto is { } inlined)
+        {
+            var resolutions = new List<InspectedCallerResolution>(inlined.Callers.Count + 1);
+            foreach (var rawCaller in inlined.Callers)
+            {
+                if (!string.IsNullOrWhiteSpace(rawCaller))
+                {
+                    resolutions.Add(ResolveOneHopTarget(rawCaller.Trim(), CallerRelationKind.InlinedCaller, universe));
+                }
+            }
+
+            if (!string.IsNullOrWhiteSpace(inlined.ForwardsTo))
+            {
+                resolutions.Add(ResolveOneHopTarget(inlined.ForwardsTo.Trim(), CallerRelationKind.ForwardsTo, universe));
+            }
+
+            oneHopCallers = resolutions;
+        }
+
+        InspectedInlinedIntoInfo? inlinedModel = method.InlinedInto is { } rawInlined
+            ? new InspectedInlinedIntoInfo(
+                Count: rawInlined.Count,
+                DirectCalls: rawInlined.DirectCalls,
+                Callers: rawInlined.Callers,
+                ForwardsTo: rawInlined.ForwardsTo)
+            : null;
+
+        return new InspectedMethodInfo(
+            Name: method.Name,
+            Signature: core.Signature,
+            MetadataToken: core.TokenHex,
+            ObfuscatedName: method.ObfuscatedName,
+            IsStatic: method.IsStatic,
+            IsVirtual: method.IsVirtual,
+            IsAbstract: method.IsAbstract,
+            IsConstructor: method.IsConstructor,
+            GenericArity: method.GenericArity,
+            BackingKind: core.BackingKind,
+            HasNegativeOverloadPriority: method.HasNegativeOverloadPriority,
+            CallerCount: method.CallerCount,
+            InlinedInto: inlinedModel,
+            NativeBody: core.NativeBody,
+            IsInlined: core.IsInlined,
+            IsSharedNativeBody: core.IsSharedNativeBody,
+            IsGenericSharedBody: core.IsGenericSharedBody,
+            Verdict: core.Verdict,
+            PatchNotes: notes,
+            OneHopCallers: oneHopCallers);
+    }
+
+    private sealed record MethodEvaluationCore(
+        string Signature,
+        string TokenHex,
+        Il2CppBackingKind BackingKind,
+        bool IsIl2CppTarget,
+        InspectedNativeBodyInfo NativeBody,
+        bool IsInlined,
+        bool IsSharedNativeBody,
+        bool IsGenericSharedBody,
+        PatchabilityVerdict Verdict);
+
+    private static MethodEvaluationCore EvaluateMethodCore(
+        IndexedMethod method,
+        IndexedType declaringType,
+        InteropAssemblyIndex definingAsm,
+        InteropUniverse universe)
+    {
+        var backingKind = definingAsm.GetBackingKind(method);
+        var isIl2CppTarget =
+            universe.GetAssemblyTier(definingAsm.ShortAssemblyName) == AssemblyOriginTier.Interop ||
+            universe.IsIl2CppObjectType(declaringType) ||
+            backingKind is Il2CppBackingKind.NativeMethod
+                or Il2CppBackingKind.NativeInterfaceMethod
+                or Il2CppBackingKind.FieldAccessor;
+
+        long rva = 0;
+        var hasRva = universe.MethodAddressDb is { } db &&
+                     db.TryGetRva(definingAsm.ShortAssemblyName, method.MetadataToken, out rva) &&
+                     rva > 0;
+        var sharedCount = hasRva ? universe.MethodAddressDb!.GetSharedCount(rva) : 0;
+
+        IReadOnlyList<string> sharers = [];
+        if (hasRva && sharedCount > 1)
+        {
+            sharers = universe.MethodAddressDb!
+                .GetSharers(rva, maxResults: MaxDisplaySharers)
+                .Select(universe.FormatSharerDescription)
+                .ToArray();
+        }
+
+        var guardStatus = EvaluateSharedBodyGuard(universe, definingAsm, declaringType, method, rva, sharedCount);
+        bool? hasPdata = hasRva && universe.PdataIndex.IsAvailable
+            ? universe.PdataIndex.Contains(rva)
+            : null;
+
+        var isPdataInlinedLeaf =
+            method.InlinedInto is null &&
+            !method.IsConstructor &&
+            !method.IsVirtual &&
+            !method.IsAbstract &&
+            method.CallerCount == 0 &&
+            !IsUnityEngineMessage(method, universe) &&
+            hasPdata == false;
+
+        var isInlined = IsMethodInlined(method, universe, isPdataInlinedLeaf);
+        var isSharedNativeBody = isIl2CppTarget && sharedCount > 1;
+        var isGenericSharedBody = isIl2CppTarget &&
+                                  (method.IsGenericMethod ||
+                                   (declaringType.GenericArity > 0 &&
+                                    declaringType.GenericParamIsValueTypeConstrained.Any(static isStruct => !isStruct)));
+
+        PatchabilityVerdict verdict;
+        if (method.HasNegativeOverloadPriority)
+        {
+            verdict = PatchabilityVerdict.UnpatchableSyntheticOverload;
+        }
+        else if (backingKind == Il2CppBackingKind.FieldAccessor)
+        {
+            verdict = PatchabilityVerdict.UnpatchableFieldAccessor;
+        }
+        else if (method.IsAbstract || (!definingAsm.IsReferenceAssembly && method.RelativeVirtualAddress <= 0))
+        {
+            verdict = PatchabilityVerdict.UnpatchableAbstractOrNoBody;
+        }
+        else if (isInlined)
+        {
+            verdict = PatchabilityVerdict.InlinedByCallers;
+        }
+        else if (isGenericSharedBody)
+        {
+            verdict = PatchabilityVerdict.GenericSharedBody;
+        }
+        else if (isSharedNativeBody)
+        {
+            verdict = PatchabilityVerdict.SharedNativeBody;
+        }
+        else if (definingAsm.IsReferenceAssembly)
+        {
+            verdict = PatchabilityVerdict.ReferenceStubUnknown;
+        }
+        else if (!isIl2CppTarget || backingKind == Il2CppBackingKind.ManagedOrUnstripped)
+        {
+            verdict = PatchabilityVerdict.ManagedWrapperOrUnstripped;
+        }
+        else
+        {
+            verdict = PatchabilityVerdict.Patchable;
+        }
+
+        var rvaHex = hasRva ? string.Create(CultureInfo.InvariantCulture, $"0x{rva:X}") : null;
+        var nativeBody = new InspectedNativeBodyInfo(
+            Rva: rvaHex,
+            SharedRvaCount: sharedCount,
+            Sharers: sharers,
+            SharedBodyGuard: guardStatus,
+            HasPdataUnwindEntry: hasPdata,
+            IsPdataInlinedLeaf: isPdataInlinedLeaf);
+
+        var tokenHex = string.Create(CultureInfo.InvariantCulture, $"0x{method.MetadataToken:X8}");
+        var signature = FormatMethodSignature(method);
+
+        return new MethodEvaluationCore(
+            Signature: signature,
+            TokenHex: tokenHex,
+            BackingKind: backingKind,
+            IsIl2CppTarget: isIl2CppTarget,
+            NativeBody: nativeBody,
+            IsInlined: isInlined,
+            IsSharedNativeBody: isSharedNativeBody,
+            IsGenericSharedBody: isGenericSharedBody,
+            Verdict: verdict);
+    }
+
+    private static List<string> BuildPatchNotes(
+        IndexedMethod method,
+        IndexedType declaringType,
+        InteropAssemblyIndex definingAsm,
+        InteropUniverse universe,
+        MethodEvaluationCore core)
+    {
+        var notes = new List<string>();
+
+        if (method.HasNegativeOverloadPriority)
+        {
+            notes.Add("Synthetic [OverloadResolutionPriority(-1)] managed-argument adapter (SPTIL007); native C++ calls bypass detours on this overload. Target the native IL2CPP overload instead.");
+        }
+
+        if (core.BackingKind == Il2CppBackingKind.FieldAccessor)
+        {
+            notes.Add("Generated IL2CPP field property accessor (NativeFieldInfoPtr_*/NativeFieldOffset_*) with no native function body (SPTIL007); patch methods reading or writing the field instead.");
+        }
+
+        if (method.IsAbstract || (!definingAsm.IsReferenceAssembly && method.RelativeVirtualAddress <= 0))
+        {
+            notes.Add("Abstract or extern declaration with no method body; patch concrete implementing types instead.");
+        }
+
+        if (method.InlinedInto is { } inlined)
+        {
+            if (inlined.Count > 0)
+            {
+                var directMsg = inlined.DirectCalls > 0
+                    ? $"{inlined.DirectCalls} direct native call(s) remain"
+                    : "0 direct native calls";
+                notes.Add($"AOT-inlined into {inlined.Count} native caller(s) ({directMsg}; SPTIL008). Inspect 1-hop callers below for safe detour targets.");
+            }
+            else if (core.IsInlined)
+            {
+                if (!string.IsNullOrWhiteSpace(inlined.ForwardsTo))
+                {
+                    var trimmedFwd = inlined.ForwardsTo.Trim();
+                    notes.Add(PatchSafetyAnalyzer.IsGlobalEngineOrBclMethodTarget(trimmedFwd)
+                        ? $"Small forwarding stub with 0 direct calls forwarding to global engine/BCL method '{trimmedFwd}' (SPTIL008); patch EFT/game callers instead of hooking global engine primitives."
+                        : $"Small forwarding stub with 0 direct calls forwarding to '{trimmedFwd}' (SPTIL008); patch '{trimmedFwd}' or EFT callers instead.");
+                }
+                else
+                {
+                    notes.Add("Small method with 0 direct native calls (SPTIL008); native callers most likely inlined it.");
+                }
+            }
+        }
+        else if (core.NativeBody.IsPdataInlinedLeaf)
+        {
+            notes.Add($"Zero-caller leaf function with no GameAssembly.dll .pdata unwind entry at {core.NativeBody.Rva} (SPTIL008); native callers most likely inlined it.");
+        }
+
+        if (core.IsGenericSharedBody)
+        {
+            notes.Add(method.IsGenericMethod
+                ? "Generic method shares one compiled IL2CPP native body across reference-type instantiations (SPTIL009); detours intercept all reference-type calls."
+                : $"Declared on generic type '{declaringType.FullName}' with reference-type parameter(s), sharing one IL2CPP native body across reference-type instantiations (SPTIL009).");
+        }
+
+        if (core.IsSharedNativeBody)
+        {
+            var guardDetail = core.NativeBody.SharedBodyGuard switch
+            {
+                SharedBodyGuardStatus.Win64SlotGuarded =>
+                    "Il2CppInterop 1.6.16+ SharedBodyGuard checks disjoint Win64 reference-class register slots at runtime, though patching an unshared caller avoids shared-trampoline overhead.",
+                SharedBodyGuardStatus.PartiallyCheckable =>
+                    "SharedBodyGuard has checkable class slot(s) but cannot distinguish all sharers (assignable class/interface slots or unverified sharers); detours may still fire on sibling calls.",
+                _ =>
+                    "Unguarded by SharedBodyGuard (no distinct non-generic reference-class register slot survives across sharers); detours will fire on unrelated methods and risk type-confusion crashes.",
+            };
+            notes.Add($"Shares native RVA {core.NativeBody.Rva} with {core.NativeBody.SharedRvaCount - 1} other method(s) (SHARED_NATIVE_BODY). {guardDetail}");
+        }
+
+        if (definingAsm.IsReferenceAssembly)
+        {
+            notes.Add("Loaded from reference-only stub assembly (no IL bodies, MethodAddressToToken.db, or GameAssembly.dll .pdata); pass a full SPT 5.0 install directory for complete native verification.");
+        }
+        else if (core.Verdict == PatchabilityVerdict.Patchable && (!universe.Capabilities.MethodAddressDbLoaded || !universe.Capabilities.PdataLoaded))
+        {
+            notes.Add("Native RVA or GameAssembly.dll .pdata map was not loaded; shared-RVA and unmarked leaf-inlining checks were skipped.");
+        }
+
+        return notes;
+    }
+
+    private static InspectedCallerResolution ResolveOneHopTarget(
+        string rawDescription,
+        CallerRelationKind relation,
+        InteropUniverse universe)
+    {
+        var isGlobalEngine = PatchSafetyAnalyzer.IsGlobalEngineOrBclMethodTarget(rawDescription);
+
+        // (a) Unmapped native function: sub_<HEX> (no parentheses)
+        if (TryParseNativeSubroutineRva(rawDescription, out var subRva))
+        {
+            var rvaHex = string.Create(CultureInfo.InvariantCulture, $"0x{subRva:X}");
+            return new InspectedCallerResolution(
+                RawDescription: rawDescription,
+                Relation: relation,
+                Status: CallerResolutionStatus.NativeSubroutine,
+                AmbiguousOverload: false,
+                IsGlobalEngineOrBcl: false,
+                NativeRva: rvaHex,
+                Candidates: [],
+                Notes: "Unmapped native C++ function in GameAssembly.dll (no generated Il2CppInterop wrapper method to detour via Harmony).");
+        }
+
+        // Expect DeclaringType.MethodName(Param1, Param2, ...)
+        if (!TrySplitTrailingParameterList(rawDescription, out var memberPrefix, out var rawParams))
+        {
+            return new InspectedCallerResolution(
+                RawDescription: rawDescription,
+                Relation: relation,
+                Status: CallerResolutionStatus.Unresolved,
+                AmbiguousOverload: false,
+                IsGlobalEngineOrBcl: isGlobalEngine,
+                NativeRva: null,
+                Candidates: [],
+                Notes: $"Caller string '{rawDescription}' does not match PassSptInlineMarks 'Type.Method(Params)' or 'sub_<HEX>' format.");
+        }
+
+        var paramTokens = SplitBracketAwareParameters(rawParams);
+        if (!TryResolveTypeAndMemberPrefix(universe, assemblyHint: null, memberPrefix, out var declType, out var defAsm, out var methodName) ||
+            declType is null ||
+            defAsm is null)
+        {
+            return new InspectedCallerResolution(
+                RawDescription: rawDescription,
+                Relation: relation,
+                Status: CallerResolutionStatus.Unresolved,
+                AmbiguousOverload: false,
+                IsGlobalEngineOrBcl: isGlobalEngine,
+                NativeRva: null,
+                Candidates: [],
+                Notes: $"Could not resolve declaring type or member for '{memberPrefix}' in loaded SPT 5.0 assemblies.");
+        }
+
+        var byName = FindMatchingMemberMethods(declType, methodName, includePropertyFallback: false);
+        var matched = byName
+            .Where(m => MatchesParameterList(m.Parameters, paramTokens))
+            .ToList();
+
+        // PassSptInlineMarks disassembles native GameAssembly.dll bodies only; never let a synthetic
+        // [OverloadResolutionPriority(-1)] managed adapter create false ambiguity against its native twin.
+        if (matched.Count > 1 && matched.Any(static m => !m.HasNegativeOverloadPriority))
+        {
+            matched = matched.Where(static m => !m.HasNegativeOverloadPriority).ToList();
+        }
+
+        if (matched.Count == 0)
+        {
+            return new InspectedCallerResolution(
+                RawDescription: rawDescription,
+                Relation: relation,
+                Status: CallerResolutionStatus.Unresolved,
+                AmbiguousOverload: false,
+                IsGlobalEngineOrBcl: isGlobalEngine,
+                NativeRva: null,
+                Candidates: [],
+                Notes: $"Type '{declType.FullName}' was found in '{defAsm.ShortAssemblyName}', but no overload matched '{methodName}({rawParams})'.");
+        }
+
+        var candidateModels = matched
+            .Select(m => BuildCallerCandidate(m, declType, defAsm, universe))
+            .ToArray();
+
+        if (candidateModels.Length > 1)
+        {
+            return new InspectedCallerResolution(
+                RawDescription: rawDescription,
+                Relation: relation,
+                Status: CallerResolutionStatus.AmbiguousOverload,
+                AmbiguousOverload: true,
+                IsGlobalEngineOrBcl: isGlobalEngine,
+                NativeRva: null,
+                Candidates: candidateModels,
+                Notes: $"Unqualified short parameter names in '{rawDescription}' matched {candidateModels.Length} overloads on '{declType.FullName}'.");
+        }
+
+        var single = candidateModels[0];
+        var singleNotes = new List<string>();
+        if (isGlobalEngine)
+        {
+            singleNotes.Add("Global Unity/BCL method; avoid hooking directly as it runs across unrelated game systems.");
+        }
+
+        if (single.IsInlined)
+        {
+            singleNotes.Add("Transitively AOT-inlined into its own callers; run 'inspect' on this caller to hop higher.");
+        }
+
+        if (single.IsSharedNativeBody)
+        {
+            singleNotes.Add($"Shares native RVA {single.NativeRva} with {single.SharedRvaCount - 1} other method(s) (SharedBodyGuard={single.SharedBodyGuard}).");
+        }
+
+        if (single.IsGenericSharedBody)
+        {
+            singleNotes.Add("Generic shared native body across reference-type instantiations.");
+        }
+
+        return new InspectedCallerResolution(
+            RawDescription: rawDescription,
+            Relation: relation,
+            Status: CallerResolutionStatus.Resolved,
+            AmbiguousOverload: false,
+            IsGlobalEngineOrBcl: isGlobalEngine,
+            NativeRva: single.NativeRva,
+            Candidates: candidateModels,
+            Notes: string.Join(' ', singleNotes));
+    }
+
+    private static InspectedCallerCandidate BuildCallerCandidate(
+        IndexedMethod method,
+        IndexedType declaringType,
+        InteropAssemblyIndex definingAsm,
+        InteropUniverse universe)
+    {
+        var core = EvaluateMethodCore(method, declaringType, definingAsm, universe);
+        return new InspectedCallerCandidate(
+            AssemblyName: definingAsm.ShortAssemblyName,
+            DeclaringType: declaringType.FullName,
+            MethodName: method.Name,
+            Signature: core.Signature,
+            MetadataToken: core.TokenHex,
+            BackingKind: core.BackingKind,
+            NativeRva: core.NativeBody.Rva,
+            SharedRvaCount: core.NativeBody.SharedRvaCount,
+            SharedBodyGuard: core.NativeBody.SharedBodyGuard,
+            CallerCount: method.CallerCount,
+            IsInlined: core.IsInlined,
+            InlinedCallerCount: method.InlinedInto?.Count ?? 0,
+            DirectCalls: method.InlinedInto?.DirectCalls,
+            IsPdataInlinedLeaf: core.NativeBody.IsPdataInlinedLeaf,
+            IsSharedNativeBody: core.IsSharedNativeBody,
+            IsGenericSharedBody: core.IsGenericSharedBody,
+            Verdict: core.Verdict);
+    }
+
+    private static bool TryParseNativeSubroutineRva(string raw, out long rva)
+    {
+        rva = 0;
+        if (!raw.StartsWith("sub_", StringComparison.OrdinalIgnoreCase) || raw.Length <= 4)
+        {
+            return false;
+        }
+
+        var hexPart = raw.AsSpan(4);
+        foreach (var ch in hexPart)
+        {
+            if (!char.IsAsciiHexDigit(ch))
+            {
+                return false;
+            }
+        }
+
+        return long.TryParse(hexPart, NumberStyles.HexNumber, CultureInfo.InvariantCulture, out rva) && rva >= 0;
+    }
+
+    private static void NormalizeQueryPrefix(
+        string trimmedQuery,
+        out string? assemblyHint,
+        out string symbolBody)
+    {
+        assemblyHint = null;
+        var rest = trimmedQuery;
+
+        if (rest.StartsWith('['))
+        {
+            var closeBracket = rest.IndexOf(']');
+            if (closeBracket > 1 && closeBracket < rest.Length - 1)
+            {
+                assemblyHint = rest[1..closeBracket].Trim();
+                rest = rest[(closeBracket + 1)..].Trim();
+            }
+        }
+
+        const string globalPrefix = "global::";
+        if (rest.StartsWith(globalPrefix, StringComparison.Ordinal))
+        {
+            rest = rest[globalPrefix.Length..];
+        }
+
+        symbolBody = rest.Replace("::", ".", StringComparison.Ordinal).Trim();
+    }
+
+    private static bool TrySplitTrailingParameterList(
+        string input,
+        out string memberPrefix,
+        out string rawParams)
+    {
+        memberPrefix = string.Empty;
+        rawParams = string.Empty;
+
+        if (!input.EndsWith(')'))
+        {
+            return false;
+        }
+
+        var depth = 0;
+        for (var i = input.Length - 1; i >= 0; i--)
+        {
+            var ch = input[i];
+            if (ch == ')')
+            {
+                depth++;
+            }
+            else if (ch == '(')
+            {
+                depth--;
+                if (depth == 0)
+                {
+                    if (i <= 0)
+                    {
+                        return false;
+                    }
+
+                    memberPrefix = input[..i].Trim();
+                    rawParams = input[(i + 1)..^1].Trim();
+                    return memberPrefix.Length > 0;
+                }
+            }
+        }
+
+        return false;
+    }
+
+    internal static IReadOnlyList<string> SplitBracketAwareParameters(string rawParams)
+    {
+        if (string.IsNullOrWhiteSpace(rawParams))
+        {
+            return [];
+        }
+
+        var results = new List<string>();
+        var angleDepth = 0;
+        var squareDepth = 0;
+        var parenDepth = 0;
+        var segmentStart = 0;
+
+        for (var i = 0; i < rawParams.Length; i++)
+        {
+            switch (rawParams[i])
+            {
+                case '<':
+                    angleDepth++;
+                    break;
+                case '>':
+                    if (angleDepth > 0)
+                    {
+                        angleDepth--;
+                    }
+                    break;
+                case '[':
+                    squareDepth++;
+                    break;
+                case ']':
+                    if (squareDepth > 0)
+                    {
+                        squareDepth--;
+                    }
+                    break;
+                case '(':
+                    parenDepth++;
+                    break;
+                case ')':
+                    if (parenDepth > 0)
+                    {
+                        parenDepth--;
+                    }
+                    break;
+                case ',' when angleDepth == 0 && squareDepth == 0 && parenDepth == 0:
+                    results.Add(rawParams[segmentStart..i].Trim());
+                    segmentStart = i + 1;
+                    break;
+            }
+        }
+
+        results.Add(rawParams[segmentStart..].Trim());
+        return results;
+    }
+
+    private static bool TryResolveTypeWithFallback(
+        InteropUniverse universe,
+        string? assemblyHint,
+        string candidateTypeName,
+        out IndexedType? resolvedType,
+        out InteropAssemblyIndex? definingAsm)
+    {
+        resolvedType = null;
+        definingAsm = null;
+
+        if (string.IsNullOrWhiteSpace(candidateTypeName))
+        {
+            return false;
+        }
+
+        var backtickNormalized = TryConvertAngleGenericsToBacktickArity(candidateTypeName);
+        var sanitizeSource = backtickNormalized ?? candidateTypeName;
+        string? sanitized = sanitizeSource.AsSpan().IndexOfAny('<', '>', '|') >= 0
+            ? IndexedType.SanitizeNativeCompilerName(sanitizeSource)
+            : null;
+
+        // 1. Direct, angle-to-backtick, and sanitized lookup across InteropUniverse
+        foreach (var form in EnumerateDistinctLookupForms(candidateTypeName, backtickNormalized, sanitized))
+        {
+            resolvedType = universe.ResolveType(assemblyHint, form, out definingAsm);
+            if (resolvedType is not null && definingAsm is not null)
+            {
+                return true;
+            }
+        }
+
+        // 2. Dot-separated nested types in non-hot/split interop assemblies (whose lazy directory indexes top-level types only):
+        //    walk outer dot-prefixes right-to-left to load the defining assembly, then resolve the full nested dot-alias.
+        var probe = backtickNormalized ?? candidateTypeName;
+        var angleDepth = 0;
+        for (var i = probe.Length - 2; i > 0; i--)
+        {
+            var ch = probe[i];
+            if (ch == '>')
+            {
+                angleDepth++;
+            }
+            else if (ch == '<' && angleDepth > 0)
+            {
+                angleDepth--;
+            }
+            else if (ch == '.' && angleDepth == 0)
+            {
+                var outerPrefix = probe[..i];
+                if (universe.ResolveType(assemblyHint, outerPrefix, out var outerAsm) is not null && outerAsm is not null)
+                {
+                    foreach (var form in EnumerateDistinctLookupForms(candidateTypeName, backtickNormalized, sanitized))
+                    {
+                        if (outerAsm.FindType(form) is { } nestedHit)
+                        {
+                            resolvedType = nestedHit;
+                            definingAsm = outerAsm;
+                            return true;
+                        }
+                    }
+
+                    break;
+                }
+            }
+        }
+
+        return false;
+    }
+
+    private static IEnumerable<string> EnumerateDistinctLookupForms(
+        string primary,
+        string? secondary,
+        string? tertiary)
+    {
+        yield return primary;
+        if (secondary is not null && !string.Equals(secondary, primary, StringComparison.Ordinal))
+        {
+            yield return secondary;
+        }
+
+        if (tertiary is not null &&
+            !string.Equals(tertiary, primary, StringComparison.Ordinal) &&
+            !string.Equals(tertiary, secondary, StringComparison.Ordinal))
+        {
+            yield return tertiary;
+        }
+    }
+
+    private static string? TryConvertAngleGenericsToBacktickArity(string typeName)
+    {
+        if (!typeName.Contains('<', StringComparison.Ordinal) || typeName.Contains('`', StringComparison.Ordinal))
+        {
+            return null;
+        }
+
+        var sb = new System.Text.StringBuilder(typeName.Length);
+        var convertedAny = false;
+        var i = 0;
+
+        while (i < typeName.Length)
+        {
+            if (typeName[i] == '<' &&
+                i > 0 &&
+                typeName[i - 1] is not ('.' or '+' or '/'))
+            {
+                var depth = 1;
+                var closeIdx = -1;
+                for (var j = i + 1; j < typeName.Length; j++)
+                {
+                    if (typeName[j] == '<')
+                    {
+                        depth++;
+                    }
+                    else if (typeName[j] == '>')
+                    {
+                        depth--;
+                        if (depth == 0)
+                        {
+                            closeIdx = j;
+                            break;
+                        }
+                    }
+                }
+
+                if (closeIdx > i &&
+                    (closeIdx == typeName.Length - 1 || typeName[closeIdx + 1] is '.' or '+' or '/'))
+                {
+                    var inner = typeName[(i + 1)..closeIdx];
+                    var arity = string.IsNullOrWhiteSpace(inner) ? 1 : SplitBracketAwareParameters(inner).Count;
+                    sb.Append('`');
+                    sb.Append(arity.ToString(CultureInfo.InvariantCulture));
+                    convertedAny = true;
+                    i = closeIdx + 1;
+                    continue;
+                }
+            }
+
+            sb.Append(typeName[i]);
+            i++;
+        }
+
+        return convertedAny ? sb.ToString() : null;
+    }
+
+    private static bool TryResolveTypeAndMemberPrefix(
+        InteropUniverse universe,
+        string? assemblyHint,
+        string prefix,
+        out IndexedType? declaringType,
+        out InteropAssemblyIndex? definingAssembly,
+        out string memberName)
+    {
+        declaringType = null;
+        definingAssembly = null;
+        memberName = string.Empty;
+
+        // (b) Explicit constructor double-dot syntax: "Namespace.Type..ctor" or "Namespace.Type..cctor"
+        if (prefix.EndsWith("..ctor", StringComparison.Ordinal) && prefix.Length > 6)
+        {
+            var ctorTypePart = prefix[..^6];
+            if (TryResolveTypeWithFallback(universe, assemblyHint, ctorTypePart, out declaringType, out definingAssembly))
+            {
+                memberName = ".ctor";
+                return true;
+            }
+        }
+
+        if (prefix.EndsWith("..cctor", StringComparison.Ordinal) && prefix.Length > 7)
+        {
+            var cctorTypePart = prefix[..^7];
+            if (TryResolveTypeWithFallback(universe, assemblyHint, cctorTypePart, out declaringType, out definingAssembly))
+            {
+                memberName = ".cctor";
+                return true;
+            }
+        }
+
+        // Collect all dot positions outside '<...>' angle brackets, scanning right-to-left (longest type prefix first)
+        var dotIndices = new List<int>();
+        var angleDepth = 0;
+        for (var i = 0; i < prefix.Length; i++)
+        {
+            var ch = prefix[i];
+            if (ch == '<')
+            {
+                angleDepth++;
+            }
+            else if (ch == '>' && angleDepth > 0)
+            {
+                angleDepth--;
+            }
+            else if (ch == '.' && angleDepth == 0 && i > 0 && i < prefix.Length - 1)
+            {
+                dotIndices.Add(i);
+            }
+        }
+
+        IndexedType? fallbackLongestType = null;
+        InteropAssemblyIndex? fallbackLongestAsm = null;
+        string? fallbackMemberName = null;
+
+        for (var idx = dotIndices.Count - 1; idx >= 0; idx--)
+        {
+            var dotPos = dotIndices[idx];
+            var candidateTypePart = prefix[..dotPos];
+            var candidateMemberPart = prefix[(dotPos + 1)..];
+
+            if (!TryResolveTypeWithFallback(universe, assemblyHint, candidateTypePart, out var hitType, out var hitAsm) ||
+                hitType is null ||
+                hitAsm is null)
+            {
+                continue;
+            }
+
+            if (fallbackLongestType is null)
+            {
+                fallbackLongestType = hitType;
+                fallbackLongestAsm = hitAsm;
+                fallbackMemberName = candidateMemberPart;
+            }
+
+            if (TypeDeclaresAnyMember(hitType, candidateMemberPart))
+            {
+                declaringType = hitType;
+                definingAssembly = hitAsm;
+                memberName = candidateMemberPart;
+                return true;
+            }
+        }
+
+        if (fallbackLongestType is not null && fallbackLongestAsm is not null && fallbackMemberName is not null)
+        {
+            declaringType = fallbackLongestType;
+            definingAssembly = fallbackLongestAsm;
+            memberName = fallbackMemberName;
+            return true;
+        }
+
+        return false;
+    }
+
+    private static bool TypeDeclaresAnyMember(IndexedType type, string memberName) =>
+        FindMatchingMemberMethods(type, memberName, includePropertyFallback: true).Count > 0 ||
+        type.HasField(memberName);
+
+    private static IReadOnlyList<IndexedMethod> FindMatchingMemberMethods(
+        IndexedType type,
+        string memberName,
+        bool includePropertyFallback)
+    {
+        var direct = type.FindMethods(memberName);
+        if (direct.Count > 0)
+        {
+            return direct;
+        }
+
+        if (memberName == "ctor")
+        {
+            var ctors = type.FindMethods(".ctor");
+            if (ctors.Count > 0)
+            {
+                return ctors;
+            }
+        }
+        else if (memberName == "cctor")
+        {
+            var cctors = type.FindMethods(".cctor");
+            if (cctors.Count > 0)
+            {
+                return cctors;
+            }
+        }
+
+        if (includePropertyFallback && type.FindProperty(memberName) is { } prop)
+        {
+            var accessors = new List<IndexedMethod>(2);
+            if (prop.Getter is not null)
+            {
+                accessors.Add(prop.Getter);
+            }
+
+            if (prop.Setter is not null)
+            {
+                accessors.Add(prop.Setter);
+            }
+
+            if (accessors.Count > 0)
+            {
+                return accessors;
+            }
+        }
+
+        // Sanitized compiler name or [ObfuscatedName] method lookup
+        var sanitized = IndexedType.SanitizeNativeCompilerName(memberName);
+        if (!string.Equals(sanitized, memberName, StringComparison.Ordinal))
+        {
+            var sanList = type.FindMethods(sanitized);
+            if (sanList.Count > 0)
+            {
+                return sanList;
+            }
+        }
+
+        var obfMatches = type.AllMethods
+            .Where(m => string.Equals(m.ObfuscatedName, memberName, StringComparison.Ordinal))
+            .ToList();
+        if (obfMatches.Count > 0)
+        {
+            return obfMatches;
+        }
+
+        // Bare method query matching explicit-interface implementation suffix (e.g. "Track" -> "Dissonance.IDissonancePlayer.Track")
+        if (includePropertyFallback && !memberName.Contains('.', StringComparison.Ordinal))
+        {
+            var suffix = $".{memberName}";
+            var explicitMatches = type.AllMethods
+                .Where(m => m.Name.EndsWith(suffix, StringComparison.Ordinal))
+                .ToList();
+            if (explicitMatches.Count > 0)
+            {
+                return explicitMatches;
+            }
+        }
+
+        return [];
+    }
+
+    private static bool MatchesParameterList(
+        IReadOnlyList<MethodParamInfo> actualParams,
+        IReadOnlyList<string> expectedTokens)
+    {
+        if (actualParams.Count != expectedTokens.Count)
+        {
+            return false;
+        }
+
+        for (var i = 0; i < actualParams.Count; i++)
+        {
+            if (!MatchesTypeToken(actualParams[i].Type, expectedTokens[i]))
+            {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
+    private static bool MatchesTypeToken(TypeSig sig, string rawToken)
+    {
+        var token = rawToken.Trim();
+        if (token.Length == 0)
+        {
+            return false;
+        }
+
+        // Support human C# ref/out/in modifier prefixes in addition to ECMA/AsmResolver trailing '&'
+        if (token.StartsWith("ref ", StringComparison.Ordinal))
+        {
+            token = $"{token[4..].Trim()}&";
+        }
+        else if (token.StartsWith("out ", StringComparison.Ordinal))
+        {
+            token = $"{token[4..].Trim()}&";
+        }
+        else if (token.StartsWith("in ", StringComparison.Ordinal))
+        {
+            token = $"{token[3..].Trim()}&";
+        }
+
+        // 1. ByRef trailing '&'
+        if (token.EndsWith('&'))
+        {
+            return sig.Kind == TypeSigKind.ByRef &&
+                   sig.ElementType is not null &&
+                   MatchesTypeToken(sig.ElementType, token[..^1]);
+        }
+
+        // 2. Unmanaged pointer trailing '*'
+        if (token.EndsWith('*') && !token.StartsWith("delegate*", StringComparison.Ordinal))
+        {
+            return sig.Kind == TypeSigKind.UnmanagedPointer &&
+                   sig.ElementType is not null &&
+                   MatchesTypeToken(sig.ElementType, token[..^1]);
+        }
+
+        // 3. Array trailing '[...]' (outside angle brackets)
+        if (token.EndsWith(']') && TrySplitTrailingArrayRank(token, out var elemToken, out var arrayBracketSuffix))
+        {
+            return sig.Kind == TypeSigKind.Array &&
+                   sig.ElementType is not null &&
+                   sig.FullName.EndsWith(arrayBracketSuffix, StringComparison.Ordinal) &&
+                   MatchesTypeToken(sig.ElementType, elemToken);
+        }
+
+        // 4. Generic method parameter "!!N" or generic type parameter "!N"
+        if (token.StartsWith("!!", StringComparison.Ordinal) &&
+            int.TryParse(token.AsSpan(2), NumberStyles.Integer, CultureInfo.InvariantCulture, out var methodGenIdx))
+        {
+            return sig.Kind == TypeSigKind.MethodParameter && sig.GenericParameterIndex == methodGenIdx;
+        }
+
+        if (token.StartsWith('!') &&
+            int.TryParse(token.AsSpan(1), NumberStyles.Integer, CultureInfo.InvariantCulture, out var typeGenIdx))
+        {
+            return sig.Kind == TypeSigKind.TypeParameter && sig.GenericParameterIndex == typeGenIdx;
+        }
+
+        if (sig.Kind is TypeSigKind.TypeParameter or TypeSigKind.MethodParameter)
+        {
+            return string.Equals(sig.FullName, token, StringComparison.Ordinal);
+        }
+
+        // 5. Generic instantiation: "Func`2<System.Single, System.Single>" or C# "Func<float, float>"
+        if (token.EndsWith('>') && TrySplitOuterGenericArguments(token, out var genericBaseToken, out var genericArgTokens))
+        {
+            if (sig.Kind != TypeSigKind.GenericInstantiation ||
+                sig.GenericArguments is null ||
+                sig.GenericArguments.Count != genericArgTokens.Count)
+            {
+                return false;
+            }
+
+            if (!MatchesBaseTypeName(sig.FullName, genericBaseToken))
+            {
+                return false;
+            }
+
+            for (var i = 0; i < genericArgTokens.Count; i++)
+            {
+                if (!MatchesTypeToken(sig.GenericArguments[i], genericArgTokens[i]))
+                {
+                    return false;
+                }
+            }
+
+            return true;
+        }
+
+        // 6. Named or primitive type (short name from PassSptInlineMarks.Describe, full name from generic args, or C# keyword)
+        if (sig.Kind is TypeSigKind.ByRef or TypeSigKind.UnmanagedPointer or TypeSigKind.Array or TypeSigKind.FunctionPointer)
+        {
+            return false;
+        }
+
+        if (sig.Kind == TypeSigKind.GenericInstantiation && !token.Contains('`', StringComparison.Ordinal))
+        {
+            return false;
+        }
+
+        if (CSharpPrimitiveShortNames.TryGetValue(token, out var mappedShortPrimitive))
+        {
+            token = mappedShortPrimitive;
+        }
+
+        return MatchesBaseTypeName(sig.FullName, token);
+    }
+
+    private static bool TrySplitTrailingArrayRank(
+        string token,
+        out string elementToken,
+        out string bracketSuffix)
+    {
+        elementToken = string.Empty;
+        bracketSuffix = string.Empty;
+
+        var openIdx = token.LastIndexOf('[');
+        if (openIdx <= 0)
+        {
+            return false;
+        }
+
+        var inside = token[(openIdx + 1)..^1];
+        foreach (var ch in inside)
+        {
+            if (ch != ',')
+            {
+                return false;
+            }
+        }
+
+        elementToken = token[..openIdx];
+        bracketSuffix = token[openIdx..];
+        return true;
+    }
+
+    private static bool TrySplitOuterGenericArguments(
+        string token,
+        out string baseTypeToken,
+        out IReadOnlyList<string> argTokens)
+    {
+        baseTypeToken = string.Empty;
+        argTokens = [];
+
+        var depth = 0;
+        for (var i = token.Length - 1; i >= 0; i--)
+        {
+            var ch = token[i];
+            if (ch == '>')
+            {
+                depth++;
+            }
+            else if (ch == '<')
+            {
+                depth--;
+                if (depth == 0)
+                {
+                    if (i <= 0)
+                    {
+                        return false;
+                    }
+
+                    baseTypeToken = token[..i].Trim();
+                    argTokens = SplitBracketAwareParameters(token[(i + 1)..^1]);
+                    return baseTypeToken.Length > 0 && argTokens.Count > 0;
+                }
+            }
+        }
+
+        return false;
+    }
+
+    private static bool MatchesBaseTypeName(string sigFullName, string expectedToken)
+    {
+        var normalizedToken = expectedToken.Replace('/', '+');
+        if (string.Equals(sigFullName, normalizedToken, StringComparison.Ordinal) ||
+            string.Equals(sigFullName.Replace('+', '.'), normalizedToken, StringComparison.Ordinal))
+        {
+            return true;
+        }
+
+        var leafSimple = GetLeafSimpleTypeName(sigFullName);
+        if (string.Equals(leafSimple, normalizedToken, StringComparison.Ordinal))
+        {
+            return true;
+        }
+
+        // Allow human queries omitting backtick arity (e.g., "Func<float, float>" or "Outer+Inner<int>")
+        if (!normalizedToken.Contains('`', StringComparison.Ordinal))
+        {
+            var strippedFull = StripAllArityBackticks(sigFullName);
+            var strippedLeaf = StripAllArityBackticks(leafSimple);
+            if (string.Equals(strippedLeaf, normalizedToken, StringComparison.Ordinal) ||
+                string.Equals(strippedFull, normalizedToken, StringComparison.Ordinal) ||
+                string.Equals(strippedFull.Replace('+', '.'), normalizedToken, StringComparison.Ordinal))
+            {
+                return true;
+            }
+        }
+
+        // Also match "Outer+Inner" or "Outer.Inner" without leading namespace
+        var plusIdx = sigFullName.IndexOf('+', StringComparison.Ordinal);
+        if (plusIdx > 0)
+        {
+            var lastNsDot = sigFullName.LastIndexOf('.', plusIdx - 1);
+            if (lastNsDot >= 0)
+            {
+                var nestedWithOuter = sigFullName[(lastNsDot + 1)..];
+                if (string.Equals(nestedWithOuter, normalizedToken, StringComparison.Ordinal) ||
+                    string.Equals(nestedWithOuter.Replace('+', '.'), normalizedToken, StringComparison.Ordinal))
+                {
+                    return true;
+                }
+            }
+        }
+
+        return false;
+    }
+
+    private static string GetLeafSimpleTypeName(string fullName)
+    {
+        var lastPlus = fullName.LastIndexOf('+');
+        if (lastPlus >= 0 && lastPlus + 1 < fullName.Length)
+        {
+            return fullName[(lastPlus + 1)..];
+        }
+
+        var lastDot = fullName.LastIndexOf('.');
+        return lastDot >= 0 && lastDot + 1 < fullName.Length
+            ? fullName[(lastDot + 1)..]
+            : fullName;
+    }
+
+    private static string StripAllArityBackticks(string name)
+    {
+        if (!name.Contains('`', StringComparison.Ordinal))
+        {
+            return name;
+        }
+
+        var sb = new System.Text.StringBuilder(name.Length);
+        for (var i = 0; i < name.Length; i++)
+        {
+            if (name[i] == '`')
+            {
+                while (i + 1 < name.Length && char.IsAsciiDigit(name[i + 1]))
+                {
+                    i++;
+                }
+
+                continue;
+            }
+
+            sb.Append(name[i]);
+        }
+
+        return sb.ToString();
+    }
+
+    private static bool IsMethodInlined(
+        IndexedMethod method,
+        InteropUniverse universe,
+        bool isPdataInlinedLeaf)
+    {
+        if (method.InlinedInto is { } inlined)
+        {
+            if (inlined.Count > 0)
+            {
+                return true;
+            }
+
+            if (inlined.DirectCalls == 0 && !(!method.IsConstructor && IsUnityEngineMessage(method, universe)))
+            {
+                return true;
+            }
+
+            return false;
+        }
+
+        return isPdataInlinedLeaf;
+    }
+
+    private static bool IsUnityEngineMessage(IndexedMethod method, InteropUniverse universe)
+    {
+        if (!UnityEngineMessageNames.Contains(method.Name) &&
+            !method.Name.StartsWith("On", StringComparison.Ordinal))
+        {
+            return false;
+        }
+
+        return universe.IsUnityEngineMessageHost(method.DeclaringType);
+    }
+
+    private enum ReturnBufferClassification
+    {
+        None = 0,
+        UsesReturnBuffer = 1,
+        UnknownCustomStructSize = 2,
+    }
+
+    private readonly record struct NativeSlotInfo(
+        bool HasObjectPointer,
+        IndexedType? CheckableClass,
+        TypeSig? ObjectSig);
+
+    private static SharedBodyGuardStatus EvaluateSharedBodyGuard(
+        InteropUniverse universe,
+        InteropAssemblyIndex definingAsm,
+        IndexedType declaringType,
+        IndexedMethod method,
+        long rva,
+        int sharedCount)
+    {
+        if (rva <= 0 || universe.MethodAddressDb is null)
+        {
+            return SharedBodyGuardStatus.NotApplicable;
+        }
+
+        if (sharedCount <= 1)
+        {
+            return SharedBodyGuardStatus.NotShared;
+        }
+
+        var targetReturnBuf = ClassifyReturnBuffer(universe, method.ReturnType);
+        if (targetReturnBuf == ReturnBufferClassification.UsesReturnBuffer)
+        {
+            return SharedBodyGuardStatus.Unguarded;
+        }
+
+        var targetLayout = BuildNativeSlotLayout(universe, declaringType, method);
+        var candidateSlots = new List<(int Index, IndexedType Class, TypeSig Sig)>();
+        for (var i = 0; i < targetLayout.Length; i++)
+        {
+            if (targetLayout[i].CheckableClass is { } checkable && targetLayout[i].ObjectSig is { } objSig)
+            {
+                candidateSlots.Add((i, checkable, objSig));
+            }
+        }
+
+        if (candidateSlots.Count == 0)
+        {
+            return SharedBodyGuardStatus.Unguarded;
+        }
+
+        var sharerEntries = universe.MethodAddressDb.GetSharers(rva, maxResults: MaxEvaluatedSharers + 1);
+        var otherLayouts = new List<(ReturnBufferClassification ReturnBuf, NativeSlotInfo[]? Slots)>();
+        var hadUnresolvedSharer = sharedCount > MaxEvaluatedSharers;
+
+        foreach (var entry in sharerEntries)
+        {
+            if (entry.MetadataToken == method.MetadataToken &&
+                string.Equals(entry.ShortAssemblyName, definingAsm.ShortAssemblyName, StringComparison.OrdinalIgnoreCase))
+            {
+                continue;
+            }
+
+            var otherAsm = universe.TryGetAssembly(entry.ShortAssemblyName);
+            var otherMethod = otherAsm?.FindMethodByMetadataToken(entry.MetadataToken);
+            if (otherMethod is null)
+            {
+                hadUnresolvedSharer = true;
+                continue;
+            }
+
+            var otherRetBuf = ClassifyReturnBuffer(universe, otherMethod.ReturnType);
+            var otherSlots = otherRetBuf == ReturnBufferClassification.UsesReturnBuffer
+                ? null
+                : BuildNativeSlotLayout(universe, otherMethod.DeclaringType, otherMethod);
+            otherLayouts.Add((otherRetBuf, otherSlots));
+        }
+
+        // Fixed-point slot elimination mirroring Il2CppInterop SharedBodyGuard.Create
+        var removed = true;
+        while (removed && candidateSlots.Count > 0)
+        {
+            removed = false;
+            foreach (var (otherRetBuf, otherSlots) in otherLayouts)
+            {
+                if (candidateSlots.Count == 0)
+                {
+                    break;
+                }
+
+                foreach (var slot in candidateSlots.ToArray())
+                {
+                    if (otherRetBuf == ReturnBufferClassification.UsesReturnBuffer ||
+                        otherSlots is null ||
+                        slot.Index >= otherSlots.Length ||
+                        !otherSlots[slot.Index].HasObjectPointer)
+                    {
+                        candidateSlots.Remove(slot);
+                        removed = true;
+                    }
+                    else if (!CouldSlotPassRuntimeGuard(universe, slot.Class, slot.Sig, otherSlots[slot.Index]))
+                    {
+                        break;
+                    }
+                }
+            }
+        }
+
+        if (candidateSlots.Count == 0)
+        {
+            return SharedBodyGuardStatus.Unguarded;
+        }
+
+        if (targetReturnBuf == ReturnBufferClassification.UnknownCustomStructSize || hadUnresolvedSharer)
+        {
+            return SharedBodyGuardStatus.PartiallyCheckable;
+        }
+
+        // Verify every other sharer is actually rejected (!CouldPass) at >= 1 surviving guarded slot;
+        // if two methods on the same/assignable class share an RVA, SharedBodyGuard prevents type-confusion crashes
+        // yet still executes the detour on sibling calls (-> PartiallyCheckable).
+        foreach (var (otherRetBuf, otherSlots) in otherLayouts)
+        {
+            if (otherRetBuf == ReturnBufferClassification.UnknownCustomStructSize || otherSlots is null)
+            {
+                return SharedBodyGuardStatus.PartiallyCheckable;
+            }
+
+            var rejectedBySomeSlot = false;
+            foreach (var slot in candidateSlots)
+            {
+                if (!CouldSlotPassRuntimeGuard(universe, slot.Class, slot.Sig, otherSlots[slot.Index]))
+                {
+                    rejectedBySomeSlot = true;
+                    break;
+                }
+            }
+
+            if (!rejectedBySomeSlot)
+            {
+                return SharedBodyGuardStatus.PartiallyCheckable;
+            }
+        }
+
+        return SharedBodyGuardStatus.Win64SlotGuarded;
+    }
+
+    private static NativeSlotInfo[] BuildNativeSlotLayout(
+        InteropUniverse universe,
+        IndexedType declaringType,
+        IndexedMethod method)
+    {
+        var offset = method.IsStatic ? 0 : 1;
+        var layout = new NativeSlotInfo[method.Parameters.Count + offset];
+
+        if (!method.IsStatic)
+        {
+            if (IsNativeIl2CppValueType(declaringType, universe))
+            {
+                layout[0] = new NativeSlotInfo(false, null, null);
+            }
+            else
+            {
+                var thisSig = new TypeSig(TypeSigKind.Named, declaringType.Assembly.ShortAssemblyName, declaringType.FullName);
+                var checkable = IsCheckableGuardClass(declaringType) ? declaringType : null;
+                layout[0] = new NativeSlotInfo(true, checkable, thisSig);
+            }
+        }
+
+        for (var i = 0; i < method.Parameters.Count; i++)
+        {
+            layout[i + offset] = ClassifyParameterNativeSlot(universe, method.Parameters[i].Type);
+        }
+
+        return layout;
+    }
+
+    private static NativeSlotInfo ClassifyParameterNativeSlot(InteropUniverse universe, TypeSig paramSig)
+    {
+        if (paramSig.Kind is TypeSigKind.ByRef or TypeSigKind.UnmanagedPointer or TypeSigKind.FunctionPointer or TypeSigKind.TypeParameter or TypeSigKind.MethodParameter)
+        {
+            return new NativeSlotInfo(false, null, null);
+        }
+
+        if (paramSig.FullName is "System.String" or "Il2CppSystem.String")
+        {
+            var strType = universe.ResolveType("Il2Cppmscorlib", "Il2CppSystem.String", out _)
+                          ?? universe.ResolveType(null, "Il2CppSystem.String", out _)
+                          ?? universe.ResolveType(null, "System.String", out _);
+            var effectiveStrSig = strType is not null
+                ? new TypeSig(TypeSigKind.Named, strType.Assembly.ShortAssemblyName, strType.FullName)
+                : paramSig;
+            return new NativeSlotInfo(true, strType, effectiveStrSig);
+        }
+
+        if (paramSig.Kind == TypeSigKind.Array ||
+            paramSig.FullName.StartsWith("Il2CppInterop.Runtime.InteropTypes.Arrays.", StringComparison.Ordinal))
+        {
+            return new NativeSlotInfo(true, CheckableClass: null, paramSig);
+        }
+
+        if (universe.IsClrValueType(paramSig))
+        {
+            return new NativeSlotInfo(false, null, null);
+        }
+
+        var resolved = universe.ResolveType(paramSig.AssemblyName, paramSig.FullName, out _);
+        if (resolved is null)
+        {
+            if (paramSig.FullName is "System.Object" or "Il2CppSystem.Object")
+            {
+                return new NativeSlotInfo(true, null, paramSig);
+            }
+
+            return new NativeSlotInfo(false, null, null);
+        }
+
+        if (IsNativeIl2CppValueType(resolved, universe))
+        {
+            return new NativeSlotInfo(false, null, null);
+        }
+
+        var checkable = paramSig.Kind != TypeSigKind.GenericInstantiation && IsCheckableGuardClass(resolved)
+            ? resolved
+            : null;
+        return new NativeSlotInfo(true, checkable, paramSig);
+    }
+
+    private static ReturnBufferClassification ClassifyReturnBuffer(InteropUniverse universe, TypeSig returnSig)
+    {
+        if (returnSig.FullName == "System.Void" ||
+            returnSig.Kind is TypeSigKind.ByRef or TypeSigKind.UnmanagedPointer or TypeSigKind.FunctionPointer or TypeSigKind.Array)
+        {
+            return ReturnBufferClassification.None;
+        }
+
+        if (returnSig.FullName is "System.Boolean" or "System.Byte" or "System.SByte" or "System.Char"
+            or "System.Int16" or "System.UInt16" or "System.Int32" or "System.UInt32"
+            or "System.Int64" or "System.UInt64" or "System.Single" or "System.Double"
+            or "System.IntPtr" or "System.UIntPtr" or "System.String" or "System.Object"
+            or "Il2CppSystem.Object")
+        {
+            return ReturnBufferClassification.None;
+        }
+
+        if (returnSig.FullName is "System.Decimal" or "System.Guid")
+        {
+            return ReturnBufferClassification.UsesReturnBuffer;
+        }
+
+        if (returnSig.Kind is TypeSigKind.TypeParameter or TypeSigKind.MethodParameter)
+        {
+            return ReturnBufferClassification.UnknownCustomStructSize;
+        }
+
+        var resolved = universe.ResolveType(returnSig.AssemblyName, returnSig.FullName, out _);
+        if (resolved is null)
+        {
+            return universe.IsClrValueType(returnSig)
+                ? ReturnBufferClassification.UnknownCustomStructSize
+                : ReturnBufferClassification.None;
+        }
+
+        if (resolved.BaseType?.FullName == "System.Enum")
+        {
+            return ReturnBufferClassification.None;
+        }
+
+        if (IsNativeIl2CppValueType(resolved, universe))
+        {
+            return ReturnBufferClassification.UnknownCustomStructSize;
+        }
+
+        return ReturnBufferClassification.None;
+    }
+
+    private static bool IsNativeIl2CppValueType(IndexedType type, InteropUniverse universe)
+    {
+        if (type.BaseType?.FullName is "System.ValueType" or "System.Enum")
+        {
+            return true;
+        }
+
+        var cur = type;
+        var depth = 0;
+        while (cur is not null && depth++ < MaxHierarchyDepth)
+        {
+            if (cur.FullName == "Il2CppSystem.ValueType" ||
+                cur.BaseType?.FullName == "Il2CppSystem.ValueType")
+            {
+                return true;
+            }
+
+            if (cur.BaseType is null)
+            {
+                break;
+            }
+
+            cur = universe.ResolveType(cur.BaseType.AssemblyName, cur.BaseType.FullName, out _);
+        }
+
+        return false;
+    }
+
+    private static bool IsCheckableGuardClass(IndexedType type) =>
+        !type.IsInterface &&
+        type.GenericArity == 0 &&
+        type.FullName is not ("System.Object" or "Il2CppSystem.Object");
+
+    private static bool CouldSlotPassRuntimeGuard(
+        InteropUniverse universe,
+        IndexedType expectedClass,
+        TypeSig expectedSig,
+        NativeSlotInfo otherSlot)
+    {
+        if (!otherSlot.HasObjectPointer || otherSlot.ObjectSig is null)
+        {
+            return false;
+        }
+
+        if (expectedClass.IsInterface)
+        {
+            return true;
+        }
+
+        if (otherSlot.ObjectSig.FullName is "System.Object"
+            or "Il2CppSystem.Object"
+            or "Il2CppInterop.Runtime.InteropTypes.Il2CppObjectBase")
+        {
+            return true;
+        }
+
+        if (expectedSig.FullName == "System.String" &&
+            otherSlot.ObjectSig.FullName is "System.String" or "Il2CppSystem.String")
+        {
+            return true;
+        }
+
+        if (otherSlot.ObjectSig.FullName == "System.String" &&
+            expectedSig.FullName is "System.String"
+                or "Il2CppSystem.String"
+                or "Il2CppSystem.Object"
+                or "Il2CppInterop.Runtime.InteropTypes.Il2CppObjectBase")
+        {
+            return true;
+        }
+
+        var otherResolved = otherSlot.CheckableClass
+                            ?? universe.ResolveType(otherSlot.ObjectSig.AssemblyName, otherSlot.ObjectSig.FullName, out _);
+        if (otherResolved is null || otherResolved.IsInterface)
+        {
+            return true;
+        }
+
+        return universe.AreTypesAssignableOrCompatibleForPatch(expectedSig, otherSlot.ObjectSig);
+    }
+
+    private static string FormatMethodSignature(IndexedMethod method)
+    {
+        var prefixParts = new List<string>(3);
+        if (method.IsStatic)
+        {
+            prefixParts.Add("static");
+        }
+        else if (method.IsAbstract)
+        {
+            prefixParts.Add("abstract");
+        }
+        else if (method.IsVirtual)
+        {
+            prefixParts.Add("virtual");
+        }
+
+        var genericSuffix = method.GenericArity > 0
+            ? string.Create(CultureInfo.InvariantCulture, $"<{string.Join(", ", Enumerable.Range(0, method.GenericArity).Select(static i => $"T{i}"))}>")
+            : string.Empty;
+
+        var paramList = string.Join(
+            ", ",
+            method.Parameters.Select(static p => $"{p.Type.ToDisplayString()} {p.Name}"));
+
+        var modifiers = prefixParts.Count > 0 ? $"{string.Join(' ', prefixParts)} " : string.Empty;
+        return $"{modifiers}{method.ReturnType.ToDisplayString()} {method.Name}{genericSuffix}({paramList})";
+    }
+}

@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "capturedAtUtc": "2026-12-12T22:59:48Z",
+  "capturedAtUtc": "2026-12-14T16:05:47Z",
   "description": "Pinned SPT 5.0 upstream versions, repository HEADs, and Il2CppInterop rule-surface hashes for tools/refresh-upstream.ps1.",
   "nuget": {
     "serviceIndexUrl": "https://nuget.sp-tushonka.com/v3/index.json",
@@ -17,7 +17,7 @@
       {
         "id": "EscapeFromTushonka.GameLibs",
         "versionFilterRegex": "^1\\.",
-        "latestVersion": "1.3.5.1-48982.2",
+        "latestVersion": "1.3.5.1-48982.3",
         "localRelativePath": "EscapeFromTarkov.exe",
         "localCompareMode": "eftBuildPrefix",
         "linkedGitHubRepo": null,
@@ -26,7 +26,7 @@
       {
         "id": "Il2CppInterop.Runtime",
         "versionFilterRegex": "^1\\.",
-        "latestVersion": "1.6.20",
+        "latestVersion": "1.6.22",
         "localRelativePath": "BepInEx/core/Il2CppInterop.Runtime.dll",
         "localCompareMode": "nugetAndGitCommit",
         "linkedGitHubRepo": "SP-Tushonka/Il2CppInterop",
@@ -35,7 +35,7 @@
       {
         "id": "BepInEx.Unity.IL2CPP",
         "versionFilterRegex": "^6\\.",
-        "latestVersion": "6.0.0-be.80",
+        "latestVersion": "6.0.0-be.82",
         "localRelativePath": "BepInEx/core/BepInEx.Unity.IL2CPP.dll",
         "localCompareMode": "nugetAndGitCommit",
         "linkedGitHubRepo": "SP-Tushonka/BepInXDX",
@@ -44,7 +44,7 @@
       {
         "id": "UnityEngine.Modules.IL2CPP",
         "versionFilterRegex": "^6000\\.",
-        "latestVersion": "6000.5.48982.2",
+        "latestVersion": "6000.5.48982.3",
         "localRelativePath": null,
         "localCompareMode": "none",
         "linkedGitHubRepo": null,
@@ -57,9 +57,9 @@
       {
         "repo": "SP-Tushonka/Il2CppInterop",
         "branch": "master",
-        "headSha": "d41c34571ac065d48d610b88f3df02c93736da0c",
-        "commitDateUtc": "2026-12-12T12:51:53Z",
-        "commitSubject": "Bump the version to 1.6.20",
+        "headSha": "ec91a2f4b73a0a6161206de72b79f453f43837f7",
+        "commitDateUtc": "2026-12-14T15:02:27Z",
+        "commitSubject": "Bump the version to 1.6.22",
         "impact": "Doctor rules & local SPT 5.0 install"
       },
       {
@@ -88,17 +88,17 @@
     "sptAdditionsBlobSha": "6261a6694e217973a9f97309fa4e4a5633f35877",
     "passesDirectoryPrefix": "Il2CppInterop.Generator/Passes/",
     "passesCount": 40,
-    "passesAggregateSha256": "d4dfbc451cf5d9a2f76c9d845c6b210cfc5abfa5ce52431235e19890744690cd",
+    "passesAggregateSha256": "9517bb82f85546a43d9a88e182af7a62026b3f563978283ac9e4381b9221ee01",
     "passes": {
       "Pass05CreateRenameGroups.cs": "e48edbc3dd39da736ea85b631d2a9befdaa562e3",
       "Pass10CreateTypedefs.cs": "84e8ecfa02c9aa2f65d680c4a9d114c41b6fe85c",
       "Pass11ComputeTypeSpecifics.cs": "b50cd2e89c2f3311e86eb84c79719be12afb4e89",
-      "Pass12FillTypedefs.cs": "de6a28a7d76d8b2ea90b896aad7ddae68d531467",
+      "Pass12FillTypedefs.cs": "ca372bdc71385b4a0874765af28a6c6d04993e10",
       "Pass13FillGenericConstraints.cs": "541dc089acbca7aec88c8a580b9f51f392c5c1da",
       "Pass15GenerateMemberContexts.cs": "49fcb6ff7a550004b4b7dc1d28c78a42eda462a5",
       "Pass16ScanMethodRefs.cs": "578ebe3bd6a4dd7cc8233ff1fca022ca42025adf",
       "Pass18FinalizeMethodContexts.cs": "319ba1d145bc491606362a27fbc551fcffdbb37e",
-      "Pass19CopyMethodParameters.cs": "6fe8eb1c6f206b602a4246d848493444e38baef7",
+      "Pass19CopyMethodParameters.cs": "a1b2bc73e58a36f02000c5ce22257044edbda672",
       "Pass20GenerateStaticConstructors.cs": "e517a01d8f8d9ac7bbd0f530ee11ff3be7b4fd85",
       "Pass21GenerateValueTypeFields.cs": "c17c9ab99111be5536dffbeb385f9bbfad83a98d",
       "Pass22GenerateEnums.cs": "7e5539fe7bc1b67fa107732729c66858408f94bc",
@@ -107,7 +107,7 @@
       "Pass25GenerateNonBlittableValueTypeDefaultCtors.cs": "ebf42b77306997aa39a9294f341b6b7dc7e09754",
       "Pass30GenerateGenericMethodStoreConstructors.cs": "f0247d4321fb75ea9596b641ba31cbdac599af40",
       "Pass40GenerateFieldAccessors.cs": "b100ebc0cc0d9e2617abe38b36f3471958d7b7b6",
-      "Pass50GenerateMethods.cs": "1424fb0e894b36ccd4fd1b3e68c1e05bdd3c081a",
+      "Pass50GenerateMethods.cs": "6e2c93812dd75042f438819bdcd764b6937aec07",
       "Pass60AddImplicitConversions.cs": "79edf5c3ed044ceb352c95447f659116f4e9ea14",
       "Pass61ImplementAwaiters.cs": "95477baa862e001f2d371bb6c50cfbc8f0522652",
       "Pass70GenerateProperties.cs": "e80e7911b2a785b174885d6c38f6f9cf595ca0dd",

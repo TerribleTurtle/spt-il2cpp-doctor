@@ -295,7 +295,7 @@ internal static class Il2CppSymbols
 
     public static bool IsIl2CppReferenceOrInterface(ITypeSymbol? type)
     {
-        if (type is null || type.TypeKind == TypeKind.Error)
+        if (type is null || type.TypeKind == TypeKind.Error || type.IsValueType)
         {
             return false;
         }

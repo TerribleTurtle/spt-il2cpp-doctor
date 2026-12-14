@@ -421,6 +421,215 @@ public sealed class RuleDocumentationAndSchemaParityTests
         }
     }
 
+    [Fact]
+    public void InspectSchema_Draft2020_12_ValidatesRenderedJson_AndRejectsMalformedPayloads()
+    {
+        var repoRoot = FindRepositoryRoot();
+        var schemaPath = Path.Combine(repoRoot, "schemas", "inspect.v1.schema.json");
+        Assert.True(File.Exists(schemaPath), $"Missing {schemaPath}.");
+
+        using var schemaDoc = JsonDocument.Parse(File.ReadAllText(schemaPath));
+        Assert.Equal("https://json-schema.org/draft/2020-12/schema", schemaDoc.RootElement.GetProperty("$schema").GetString());
+        AssertAllObjectsDisallowAdditionalProperties(schemaDoc.RootElement);
+
+        var inspectedType = new InspectedTypeInfo(
+            AssemblyName: "Assembly-CSharp",
+            AssemblyPath: "D:/SPT5.0/BepInEx/interop/Assembly-CSharp.dll",
+            OriginTier: Core.Metadata.AssemblyOriginTier.Interop,
+            IsReferenceAssembly: false,
+            FullName: "EFT.AbstractGame",
+            MetadataToken: "0x02000412",
+            TypeKind: "Class",
+            IsAbstract: true,
+            IsSealed: false,
+            GenericArity: 0,
+            ObfuscatedName: "GClass1204",
+            BaseChain: ["UnityEngine.MonoBehaviour", "UnityEngine.Behaviour", "UnityEngine.Component", "UnityEngine.Object", "Il2CppSystem.Object", "Il2CppInterop.Runtime.InteropTypes.Il2CppObjectBase", "System.Object"],
+            Interfaces: ["System.IDisposable"],
+            IsIl2CppObjectBase: true,
+            IsNonBlittableValueTypeBox: false,
+            IsBlittableClrValueType: false,
+            HasCloneMethod: false,
+            FieldCount: 18,
+            PropertyCount: 24,
+            MethodCount: 72);
+
+        var callerCand1 = new InspectedCallerCandidate(
+            AssemblyName: "Assembly-CSharp",
+            DeclaringType: "EFT.LocalGame",
+            MethodName: "Stop",
+            Signature: "virtual System.Void Stop(System.String profileId, EFT.ExitStatus exitStatus, System.Single exitTime)",
+            MetadataToken: "0x06008100",
+            BackingKind: Core.Metadata.Il2CppBackingKind.NativeMethod,
+            NativeRva: "0x1A2B30",
+            SharedRvaCount: 1,
+            SharedBodyGuard: SharedBodyGuardStatus.NotShared,
+            CallerCount: 2,
+            IsInlined: false,
+            InlinedCallerCount: 0,
+            DirectCalls: null,
+            IsPdataInlinedLeaf: false,
+            IsSharedNativeBody: false,
+            IsGenericSharedBody: false,
+            Verdict: PatchabilityVerdict.Patchable);
+
+        var callerCand2A = callerCand1 with
+        {
+            DeclaringType = "EFT.OverloadHost",
+            MethodName = "Dispatch",
+            Signature = "System.Void Dispatch(Alpha.Packet p)",
+            MetadataToken = "0x06008101",
+            IsSharedNativeBody = true,
+            SharedRvaCount = 2,
+            SharedBodyGuard = SharedBodyGuardStatus.Win64SlotGuarded,
+            Verdict = PatchabilityVerdict.SharedNativeBody,
+        };
+        var callerCand2B = callerCand2A with
+        {
+            Signature = "System.Void Dispatch(Beta.Packet p)",
+            MetadataToken = "0x06008102",
+        };
+
+        var memberReport = new InspectReport(
+            Query: "EFT.AbstractGame.get_InRaid",
+            Found: true,
+            TargetKind: InspectTargetKind.Member,
+            Capabilities: new ScanCapabilities(true, false, true, true),
+            Type: inspectedType,
+            Methods:
+            [
+                new InspectedMethodInfo(
+                    Name: "get_InRaid",
+                    Signature: "System.Boolean get_InRaid()",
+                    MetadataToken: "0x06007001",
+                    ObfuscatedName: null,
+                    IsStatic: false,
+                    IsVirtual: false,
+                    IsAbstract: false,
+                    IsConstructor: false,
+                    GenericArity: 0,
+                    BackingKind: Core.Metadata.Il2CppBackingKind.NativeMethod,
+                    HasNegativeOverloadPriority: false,
+                    CallerCount: 0,
+                    InlinedInto: new InspectedInlinedIntoInfo(
+                        Count: 3,
+                        DirectCalls: 0,
+                        Callers:
+                        [
+                            "EFT.LocalGame.Stop(String, ExitStatus, Single)",
+                            "EFT.OverloadHost.Dispatch(Packet)",
+                            "sub_1060F40",
+                        ],
+                        ForwardsTo: null),
+                    NativeBody: new InspectedNativeBodyInfo(
+                        Rva: "0x190020",
+                        SharedRvaCount: 2,
+                        Sharers: ["EFT.AbstractGame.get_InRaid", "EFT.ClientPlayer.get_IsAlive"],
+                        SharedBodyGuard: SharedBodyGuardStatus.Win64SlotGuarded,
+                        HasPdataUnwindEntry: false,
+                        IsPdataInlinedLeaf: false),
+                    IsInlined: true,
+                    IsSharedNativeBody: true,
+                    IsGenericSharedBody: false,
+                    Verdict: PatchabilityVerdict.InlinedByCallers,
+                    PatchNotes: ["AOT-inlined into 3 native callers (0 direct calls); patch non-inlined EFT callers instead."],
+                    OneHopCallers:
+                    [
+                        new InspectedCallerResolution(
+                            RawDescription: "EFT.LocalGame.Stop(String, ExitStatus, Single)",
+                            Relation: CallerRelationKind.InlinedCaller,
+                            Status: CallerResolutionStatus.Resolved,
+                            AmbiguousOverload: false,
+                            IsGlobalEngineOrBcl: false,
+                            NativeRva: "0x1A2B30",
+                            Candidates: [callerCand1],
+                            Notes: string.Empty),
+                        new InspectedCallerResolution(
+                            RawDescription: "EFT.OverloadHost.Dispatch(Packet)",
+                            Relation: CallerRelationKind.InlinedCaller,
+                            Status: CallerResolutionStatus.AmbiguousOverload,
+                            AmbiguousOverload: true,
+                            IsGlobalEngineOrBcl: false,
+                            NativeRva: null,
+                            Candidates: [callerCand2A, callerCand2B],
+                            Notes: "Unqualified short parameter names matched 2 overloads on 'EFT.OverloadHost'."),
+                        new InspectedCallerResolution(
+                            RawDescription: "sub_1060F40",
+                            Relation: CallerRelationKind.InlinedCaller,
+                            Status: CallerResolutionStatus.NativeSubroutine,
+                            AmbiguousOverload: false,
+                            IsGlobalEngineOrBcl: false,
+                            NativeRva: "0x1060F40",
+                            Candidates: [],
+                            Notes: "Unmapped native C++ subroutine in GameAssembly.dll."),
+                    ]),
+            ]);
+
+        var notFoundReport = new InspectReport(
+            Query: "UnknownNamespace.UnknownType",
+            Found: false,
+            TargetKind: InspectTargetKind.NotFound,
+            Capabilities: new ScanCapabilities(true, false, false, false),
+            Type: null,
+            Methods: [],
+            Notes: "Type or member 'UnknownNamespace.UnknownType' was not found in SPT 5.0 assemblies.");
+
+        string RenderInspectJson(InspectReport r)
+        {
+            using var sw = new StringWriter();
+            ReportFormatter.Format(r, ReportFormat.Json, sw);
+            return sw.ToString();
+        }
+
+        string[] validPayloads =
+        [
+            RenderInspectJson(memberReport),
+            RenderInspectJson(notFoundReport),
+        ];
+
+        foreach (var validJson in validPayloads)
+        {
+            AssertValidAgainstDraft202012Schema(schemaDoc.RootElement, schemaPath, validJson);
+        }
+
+        var baseNode = JsonNode.Parse(validPayloads[0])!.AsObject();
+
+        var wrongVersion = baseNode.DeepClone().AsObject();
+        wrongVersion["schemaVersion"] = 2;
+
+        var wrongCommand = baseNode.DeepClone().AsObject();
+        wrongCommand["command"] = "scan";
+
+        var extraRoot = baseNode.DeepClone().AsObject();
+        extraRoot["unexpectedRootField"] = true;
+
+        var extraTypeProp = baseNode.DeepClone().AsObject();
+        extraTypeProp["type"]!.AsObject()["extraTypeProp"] = "bad";
+
+        var badVerdict = baseNode.DeepClone().AsObject();
+        badVerdict["methods"]![0]!.AsObject()["verdict"] = "TotallySafe";
+
+        var badGuard = baseNode.DeepClone().AsObject();
+        badGuard["methods"]![0]!["nativeBody"]!.AsObject()["sharedBodyGuard"] = "UnknownGuard";
+
+        var missingAmbiguousFlag = baseNode.DeepClone().AsObject();
+        missingAmbiguousFlag["methods"]![0]!["oneHopCallers"]![1]!.AsObject().Remove("ambiguousOverload");
+
+        foreach (var badJson in new[]
+                 {
+                     wrongVersion.ToJsonString(),
+                     wrongCommand.ToJsonString(),
+                     extraRoot.ToJsonString(),
+                     extraTypeProp.ToJsonString(),
+                     badVerdict.ToJsonString(),
+                     badGuard.ToJsonString(),
+                     missingAmbiguousFlag.ToJsonString(),
+                 })
+        {
+            AssertInvalidAgainstDraft202012Schema(schemaDoc.RootElement, schemaPath, badJson);
+        }
+    }
+
     private static string RenderDoctorJson(DoctorReport report)
     {
         using var sw = new StringWriter();

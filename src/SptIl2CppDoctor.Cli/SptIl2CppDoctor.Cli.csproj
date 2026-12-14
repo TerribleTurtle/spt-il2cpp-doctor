@@ -8,8 +8,8 @@
     <PackAsTool Condition="'$(PublishSingleFile)' != 'true'">true</PackAsTool>
     <ToolCommandName>spt-il2cpp-doctor</ToolCommandName>
     <PackageReadmeFile>README.md</PackageReadmeFile>
-    <PackageTags>spt;sptushonka;escapefromtushonka;il2cpp;bepinex;bepinxdx;harmony;modulepatch;classinjector;unity6;cli;dotnet-tool;static-analysis;sarif</PackageTags>
-    <Description>Offline, read-only .NET 10 porting CLI for migrating SPT 4.1 client mods to SPT 5.0 (companion to SPTushonka / BepInXDX Unity 6 IL2CPP): catches manifest traps, ClassInjector and native Newtonsoft JSON bugs, 4.1-to-5.0 binary API diffs, obfuscated symbol anchors, and Harmony/ModulePatch detour issues before launching the game, in text, Markdown, JSON, and SARIF 2.1.0.</Description>
+    <PackageTags>spt;sptushonka;escapefromtushonka;il2cpp;bepinex;bepinxdx;harmony;modulepatch;classinjector;unity6;cli;dotnet-tool;inspect;static-analysis;sarif</PackageTags>
+    <Description>Offline, read-only .NET 10 companion CLI for SPT 5.0 (SPTushonka / BepInXDX) Unity 6 IL2CPP client mods with 4.1-to-5.0 upgrading built in: inspect SPT 5.0 interop types, native RVAs, SharedBodyGuard coverage, and 1-hop [InlinedInto] callers offline, catch C# IL2CPP, JSON, ClassInjector, manifest, and Harmony/ModulePatch traps via scan and explain, and map 4.1 API diffs and obfuscated symbols in text, Markdown, JSON, and SARIF 2.1.0.</Description>
   </PropertyGroup>
 
   <ItemGroup>

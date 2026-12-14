@@ -61,6 +61,24 @@ public static class ReportFormatter
         }
     }
 
+    public static void Format(InspectReport report, ReportFormat format, TextWriter writer)
+    {
+        ArgumentNullException.ThrowIfNull(report);
+        ArgumentNullException.ThrowIfNull(writer);
+
+        switch (format)
+        {
+            case ReportFormat.Text:
+                InspectReportRenderer.RenderText(report, writer);
+                break;
+            case ReportFormat.Json:
+                InspectReportRenderer.RenderJson(report, writer);
+                break;
+            default:
+                throw new ArgumentOutOfRangeException(nameof(format), format, "inspect supports only Text and Json formats.");
+        }
+    }
+
     internal static string GetCertaintyHeadingTitle(DiagnosticCertainty certainty) =>
         certainty switch
         {
