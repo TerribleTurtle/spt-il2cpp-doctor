@@ -7,6 +7,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 ## [Unreleased]
 
 ### Changed
+- Move `SPTIL020` (`ClassInjectionAnalyzer`) `OperationBlock` flow collection into `SymbolStart` and evaluate single-type/non-delegating constructors in `SymbolEnd` (deferring only cross-type or unanalyzed-partial chains to `CompilationEnd`), cutting `ClassInjectionAnalyzer` full-compilation latency by `19%`–`45%` and allocations by `23%`–`34%` on large SPT 5.0 mods (`Fika.Core`, `SAIN`, `UIFixes`) while surfacing single-file IDE `SPTIL020` squiggles without waiting for `CompilationEnd`.
+- Harden `SPTIL020`, `SPTIL021`, and `DerivedConstructorBodyCodeFixProvider` edge-case tests across partial classes, nested `Il2CppObjectBase` subclasses and wrappers, inherited `const` lookups (`FlattenHierarchy`/`DeclaredOnly`/`IgnoreCase`), multi-constructor `BatchFixer` runs, and `WeakReference<Compilation>` GC collectibility (`219/219` tests passing).
 - Deduplicate `BepInDependency` SemVer range and legacy SPT/AKI GUID parsing by sharing `internal static` helpers from `BepInDependencyAnalyzer` with `BepInDependencyCodeFixProvider` over `InternalsVisibleTo` (zero new public types; `Microsoft.CodeAnalysis.CSharp.Workspaces` remains isolated to `SptIl2CppDoctor.CodeFixes`).
 - Extract shared path canonicalization and outside-repo `-CorpusDir` guard helpers (`Resolve-FullPathFromPwd`, `Resolve-CanonicalPath`, `Resolve-ExternalCorpusRoot`) into `tools/Common-PathGuards.ps1` and dot-source it across `tools/refresh-upstream.ps1`, `tools/run-corpus-scorecard.ps1`, and `tools/sync-corpus.ps1`.
 

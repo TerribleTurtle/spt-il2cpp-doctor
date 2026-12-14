@@ -100,47 +100,24 @@ public sealed class ClassInjectionAnalyzer : DiagnosticAnalyzer
                 LazyThreadSafetyMode.ExecutionAndPublication);
 
             var derivedBodyFlows = new ConcurrentDictionary<IMethodSymbol, BodyFlowNode>(SymbolEqualityComparer.Default);
-            var sptil020Candidates = new ConcurrentBag<(INamedTypeSymbol ContainingType, IMethodSymbol Constructor)>();
+            var deferredSptil020Candidates = new ConcurrentBag<(INamedTypeSymbol ContainingType, IMethodSymbol Constructor)>();
 
-            compilationContext.RegisterOperationBlockAction(opBlockContext =>
+            compilationContext.RegisterSymbolStartAction(
+                symbolStartContext => AnalyzeNamedTypeStart(
+                    symbolStartContext,
+                    derivedBodyFlows,
+                    deferredSptil020Candidates,
+                    lazyPrivateProbe),
+                SymbolKind.NamedType);
+
+            compilationContext.RegisterCompilationEndAction(endContext =>
             {
-                if (opBlockContext.OwningSymbol is not IMethodSymbol method ||
-                    method.ContainingType is not { } containingType ||
-                    !Il2CppSymbols.IsManagedIl2CppSubclass(containingType, opBlockContext.Compilation))
+                if (deferredSptil020Candidates.IsEmpty)
                 {
                     return;
                 }
 
-                var originalMethod = method.OriginalDefinition;
-                derivedBodyFlows[originalMethod] = BuildBodyFlowForBlocks(opBlockContext.OperationBlocks);
-
-                foreach (var block in opBlockContext.OperationBlocks)
-                {
-                    foreach (var localFunc in block.Descendants().OfType<ILocalFunctionOperation>())
-                    {
-                        derivedBodyFlows[localFunc.Symbol.OriginalDefinition] = BuildBodyFlow(localFunc.Body);
-                    }
-                }
-
-                if (!containingType.IsGenericType &&
-                    method.MethodKind == MethodKind.Constructor &&
-                    !method.IsStatic &&
-                    !method.IsImplicitlyDeclared &&
-                    !IsSingleIntPtrParameterConstructor(method))
-                {
-                    var initializer = FindConstructorInitializerInvocation(opBlockContext.OperationBlocks);
-                    if (initializer is not null &&
-                        !initializer.IsImplicit &&
-                        PassesDerivedConstructorPointerToIntPtrParameter(initializer))
-                    {
-                        sptil020Candidates.Add((containingType, method));
-                    }
-                }
-            });
-
-            compilationContext.RegisterCompilationEndAction(endContext =>
-            {
-                foreach (var (containingType, ctor) in sptil020Candidates)
+                foreach (var (containingType, ctor) in deferredSptil020Candidates)
                 {
                     var activeStack = new HashSet<IMethodSymbol>(SymbolEqualityComparer.Default);
                     if (!EvaluateBodyFlowCall(
@@ -159,14 +136,14 @@ public sealed class ClassInjectionAnalyzer : DiagnosticAnalyzer
                     }
                 }
             });
-
-            compilationContext.RegisterSymbolStartAction(
-                AnalyzeNamedTypeStart,
-                SymbolKind.NamedType);
         });
     }
 
-    private static void AnalyzeNamedTypeStart(SymbolStartAnalysisContext symbolStartContext)
+    private static void AnalyzeNamedTypeStart(
+        SymbolStartAnalysisContext symbolStartContext,
+        ConcurrentDictionary<IMethodSymbol, BodyFlowNode> derivedBodyFlows,
+        ConcurrentBag<(INamedTypeSymbol ContainingType, IMethodSymbol Constructor)> deferredSptil020Candidates,
+        Lazy<CSharpCompilation> lazyPrivateProbe)
     {
         if (symbolStartContext.Symbol is not INamedTypeSymbol namedType ||
             !Il2CppSymbols.IsManagedIl2CppSubclass(namedType, symbolStartContext.Compilation))
@@ -175,24 +152,65 @@ public sealed class ClassInjectionAnalyzer : DiagnosticAnalyzer
         }
 
         var methodOperations = new ConcurrentDictionary<IMethodSymbol, ImmutableArray<IOperation>>(SymbolEqualityComparer.Default);
+        var localSptil020Candidates = new ConcurrentBag<IMethodSymbol>();
 
         symbolStartContext.RegisterOperationBlockAction(
             opBlockContext =>
             {
-                if (opBlockContext.OwningSymbol is IMethodSymbol method)
+                if (opBlockContext.OwningSymbol is not IMethodSymbol method ||
+                    method.ContainingType is not { } containingType ||
+                    !SymbolEqualityComparer.Default.Equals(containingType.OriginalDefinition, namedType.OriginalDefinition))
                 {
-                    methodOperations[method.OriginalDefinition] = opBlockContext.OperationBlocks;
+                    return;
+                }
+
+                var originalMethod = method.OriginalDefinition;
+                methodOperations[originalMethod] = opBlockContext.OperationBlocks;
+                derivedBodyFlows[originalMethod] = BuildBodyFlowForBlocks(opBlockContext.OperationBlocks);
+
+                foreach (var block in opBlockContext.OperationBlocks)
+                {
+                    foreach (var localFunc in block.Descendants().OfType<ILocalFunctionOperation>())
+                    {
+                        derivedBodyFlows[localFunc.Symbol.OriginalDefinition] = BuildBodyFlow(localFunc.Body);
+                    }
+                }
+
+                if (!namedType.IsGenericType &&
+                    method.MethodKind == MethodKind.Constructor &&
+                    !method.IsStatic &&
+                    !method.IsImplicitlyDeclared &&
+                    !IsSingleIntPtrParameterConstructor(method))
+                {
+                    var initializer = FindConstructorInitializerInvocation(opBlockContext.OperationBlocks);
+                    if (initializer is not null &&
+                        !initializer.IsImplicit &&
+                        PassesDerivedConstructorPointerToIntPtrParameter(initializer))
+                    {
+                        localSptil020Candidates.Add(method);
+                    }
                 }
             });
 
         symbolStartContext.RegisterSymbolEndAction(
-            symbolEndContext => AnalyzeManagedSubclass(symbolEndContext, namedType, methodOperations));
+            symbolEndContext => AnalyzeManagedSubclass(
+                symbolEndContext,
+                namedType,
+                methodOperations,
+                derivedBodyFlows,
+                localSptil020Candidates,
+                deferredSptil020Candidates,
+                lazyPrivateProbe));
     }
 
     private static void AnalyzeManagedSubclass(
         SymbolAnalysisContext context,
         INamedTypeSymbol namedType,
-        ConcurrentDictionary<IMethodSymbol, ImmutableArray<IOperation>> methodOperations)
+        ConcurrentDictionary<IMethodSymbol, ImmutableArray<IOperation>> methodOperations,
+        ConcurrentDictionary<IMethodSymbol, BodyFlowNode> derivedBodyFlows,
+        ConcurrentBag<IMethodSymbol> localSptil020Candidates,
+        ConcurrentBag<(INamedTypeSymbol ContainingType, IMethodSymbol Constructor)> deferredSptil020Candidates,
+        Lazy<CSharpCompilation> lazyPrivateProbe)
     {
         if (namedType.IsGenericType)
         {
@@ -214,6 +232,13 @@ public sealed class ClassInjectionAnalyzer : DiagnosticAnalyzer
         }
 
         AnalyzeDerivedConstructorPointerFlows(context, namedType, methodOperations);
+        AnalyzeLocalSptil020Candidates(
+            context,
+            namedType,
+            derivedBodyFlows,
+            localSptil020Candidates,
+            deferredSptil020Candidates,
+            lazyPrivateProbe);
         AnalyzeExportedInstanceMethods(context, namedType);
     }
 
@@ -1767,6 +1792,190 @@ public sealed class ClassInjectionAnalyzer : DiagnosticAnalyzer
         };
     }
 
+    private enum LocalBodyFlowOutcome
+    {
+        False = 0,
+        True = 1,
+        NeedsCrossTypeResolution = 2,
+    }
+
+    private static void AnalyzeLocalSptil020Candidates(
+        SymbolAnalysisContext context,
+        INamedTypeSymbol namedType,
+        ConcurrentDictionary<IMethodSymbol, BodyFlowNode> derivedBodyFlows,
+        ConcurrentBag<IMethodSymbol> localSptil020Candidates,
+        ConcurrentBag<(INamedTypeSymbol ContainingType, IMethodSymbol Constructor)> deferredSptil020Candidates,
+        Lazy<CSharpCompilation> lazyPrivateProbe)
+    {
+        if (localSptil020Candidates.IsEmpty)
+        {
+            return;
+        }
+
+        foreach (var ctor in localSptil020Candidates)
+        {
+            var activeStack = new HashSet<IMethodSymbol>(SymbolEqualityComparer.Default);
+            var outcome = EvaluateBodyFlowCallLocally(
+                ctor.OriginalDefinition,
+                namedType.OriginalDefinition,
+                derivedBodyFlows,
+                context.Compilation,
+                lazyPrivateProbe,
+                activeStack);
+
+            if (outcome == LocalBodyFlowOutcome.False)
+            {
+                context.ReportDiagnostic(
+                    Diagnostic.Create(
+                        DiagnosticDescriptors.Sptil020MissingDerivedConstructorBody,
+                        Il2CppSymbols.GetPrimaryLocation(ctor),
+                        FormatConstructorSignature(namedType, ctor),
+                        namedType.Name));
+            }
+            else if (outcome == LocalBodyFlowOutcome.NeedsCrossTypeResolution)
+            {
+                deferredSptil020Candidates.Add((namedType, ctor));
+            }
+        }
+    }
+
+    private static LocalBodyFlowOutcome EvaluateBodyFlowCallLocally(
+        IMethodSymbol method,
+        INamedTypeSymbol currentType,
+        ConcurrentDictionary<IMethodSymbol, BodyFlowNode> derivedBodyFlows,
+        Compilation compilation,
+        Lazy<CSharpCompilation> lazyPrivateProbe,
+        HashSet<IMethodSymbol> activeStack)
+    {
+        var original = method.OriginalDefinition;
+        if (!activeStack.Add(original))
+        {
+            return LocalBodyFlowOutcome.False;
+        }
+
+        try
+        {
+            if (SymbolEqualityComparer.Default.Equals(original.ContainingType?.OriginalDefinition, currentType))
+            {
+                if (derivedBodyFlows.TryGetValue(original, out var flow))
+                {
+                    return EvaluateBodyFlowNodeLocally(flow, currentType, derivedBodyFlows, compilation, lazyPrivateProbe, activeStack);
+                }
+
+                // In single-file IDE semantic analysis (GetAnalyzerSemanticDiagnosticsAsync), a sibling partial file's
+                // method body may not have executed its OperationBlockAction yet; defer to CompilationEnd instead of FP.
+                return !original.DeclaringSyntaxReferences.IsEmpty
+                    ? LocalBodyFlowOutcome.NeedsCrossTypeResolution
+                    : LocalBodyFlowOutcome.False;
+            }
+
+            if (!SymbolEqualityComparer.Default.Equals(original.ContainingAssembly, compilation.Assembly))
+            {
+                return IsExternalManagedMultiArgConstructor(original, compilation, lazyPrivateProbe)
+                    ? LocalBodyFlowOutcome.True
+                    : LocalBodyFlowOutcome.False;
+            }
+
+            return LocalBodyFlowOutcome.NeedsCrossTypeResolution;
+        }
+        finally
+        {
+            activeStack.Remove(original);
+        }
+    }
+
+    private static LocalBodyFlowOutcome EvaluateBodyFlowNodeLocally(
+        BodyFlowNode node,
+        INamedTypeSymbol currentType,
+        ConcurrentDictionary<IMethodSymbol, BodyFlowNode> derivedBodyFlows,
+        Compilation compilation,
+        Lazy<CSharpCompilation> lazyPrivateProbe,
+        HashSet<IMethodSymbol> activeStack)
+    {
+        switch (node)
+        {
+            case BodyFlowNode.ConstantNode constant:
+                return constant.Value ? LocalBodyFlowOutcome.True : LocalBodyFlowOutcome.False;
+
+            case BodyFlowNode.CallNode call:
+                return EvaluateBodyFlowCallLocally(
+                    call.Target,
+                    currentType,
+                    derivedBodyFlows,
+                    compilation,
+                    lazyPrivateProbe,
+                    activeStack);
+
+            case BodyFlowNode.AnyNode any:
+            {
+                var sawDeferred = false;
+                foreach (var item in any.Items)
+                {
+                    var itemOutcome = EvaluateBodyFlowNodeLocally(
+                        item,
+                        currentType,
+                        derivedBodyFlows,
+                        compilation,
+                        lazyPrivateProbe,
+                        activeStack);
+                    if (itemOutcome == LocalBodyFlowOutcome.True)
+                    {
+                        return LocalBodyFlowOutcome.True;
+                    }
+
+                    if (itemOutcome == LocalBodyFlowOutcome.NeedsCrossTypeResolution)
+                    {
+                        sawDeferred = true;
+                    }
+                }
+
+                return sawDeferred ? LocalBodyFlowOutcome.NeedsCrossTypeResolution : LocalBodyFlowOutcome.False;
+            }
+
+            case BodyFlowNode.AllNode all:
+            {
+                var sawDeferred = false;
+                foreach (var item in all.Items)
+                {
+                    var itemOutcome = EvaluateBodyFlowNodeLocally(
+                        item,
+                        currentType,
+                        derivedBodyFlows,
+                        compilation,
+                        lazyPrivateProbe,
+                        activeStack);
+                    if (itemOutcome == LocalBodyFlowOutcome.False)
+                    {
+                        return LocalBodyFlowOutcome.False;
+                    }
+
+                    if (itemOutcome == LocalBodyFlowOutcome.NeedsCrossTypeResolution)
+                    {
+                        sawDeferred = true;
+                    }
+                }
+
+                return sawDeferred ? LocalBodyFlowOutcome.NeedsCrossTypeResolution : LocalBodyFlowOutcome.True;
+            }
+
+            default:
+                return LocalBodyFlowOutcome.False;
+        }
+    }
+
+    private static bool IsExternalManagedMultiArgConstructor(
+        IMethodSymbol original,
+        Compilation compilation,
+        Lazy<CSharpCompilation> lazyPrivateProbe)
+    {
+        return !SymbolEqualityComparer.Default.Equals(original.ContainingAssembly, compilation.Assembly) &&
+               original.MethodKind == MethodKind.Constructor &&
+               original.ContainingType is { TypeKind: not TypeKind.Error } owner &&
+               original.Parameters.Length > 1 &&
+               !IsSingleIntPtrParameterConstructor(original) &&
+               !Il2CppSymbols.IsIl2CppGeneratedWrapper(owner, compilation, lazyPrivateProbe.Value);
+    }
+
     private static bool EvaluateBodyFlowCall(
         IMethodSymbol method,
         ConcurrentDictionary<IMethodSymbol, BodyFlowNode> derivedBodyFlows,
@@ -1787,17 +1996,7 @@ public sealed class ClassInjectionAnalyzer : DiagnosticAnalyzer
                 return EvaluateBodyFlowNode(flow, derivedBodyFlows, compilation, lazyPrivateProbe, activeStack);
             }
 
-            if (!SymbolEqualityComparer.Default.Equals(original.ContainingAssembly, compilation.Assembly) &&
-                original.MethodKind == MethodKind.Constructor &&
-                original.ContainingType is { TypeKind: not TypeKind.Error } owner &&
-                original.Parameters.Length > 1 &&
-                !IsSingleIntPtrParameterConstructor(original) &&
-                !Il2CppSymbols.IsIl2CppGeneratedWrapper(owner, compilation, lazyPrivateProbe.Value))
-            {
-                return true;
-            }
-
-            return false;
+            return IsExternalManagedMultiArgConstructor(original, compilation, lazyPrivateProbe);
         }
         finally
         {

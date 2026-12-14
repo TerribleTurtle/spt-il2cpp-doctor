@@ -1253,4 +1253,125 @@ public sealed class CodeFixProviderTests
         Assert.Contains("ClassInjector.DerivedConstructorBody(this);", fixedText, StringComparison.Ordinal);
         Assert.Contains("InitState(value);", fixedText, StringComparison.Ordinal);
     }
+
+    [Fact]
+    public async Task Sptil020_BatchFixer_MultiCtorPartialAndNestedClasses_FixesAllBlockCtorsAndSkipsUnfixableSibling()
+    {
+        const string partialPart0 = """
+            using System;
+            using Il2CppInterop.Runtime.Injection;
+
+            namespace SampleMod;
+
+            public sealed partial class SplitMultiCtorWrapper : Il2CppSystem.Object
+            {
+                private readonly int _id;
+
+                public SplitMultiCtorWrapper(IntPtr ptr) : base(ptr) { }
+
+                // Fixable ctor in part 0
+                public SplitMultiCtorWrapper(int id)
+                    : base(ClassInjector.DerivedConstructorPointer<SplitMultiCtorWrapper>())
+                {
+                    _id = id;
+                }
+            }
+            """;
+
+        const string partialPart1 = """
+            using System;
+
+            namespace SampleMod;
+
+            public sealed partial class SplitMultiCtorWrapper
+            {
+                private readonly string? _label;
+
+                // Fixable ctor in part 1 (no using Il2CppInterop.Runtime.Injection)
+                public SplitMultiCtorWrapper(string label)
+                    : base(Il2CppInterop.Runtime.Injection.ClassInjector.DerivedConstructorPointer<SplitMultiCtorWrapper>())
+                {
+                    _label = label;
+                }
+            }
+
+            public static class NestedFixHost
+            {
+                public sealed class NestedMultiCtorWrapper : Il2CppSystem.Object
+                {
+                    private readonly int _a;
+
+                    public NestedMultiCtorWrapper(IntPtr ptr) : base(ptr) { }
+
+                    /// <summary>Empty block ctor.</summary>
+                    public NestedMultiCtorWrapper()
+                        : base(Il2CppInterop.Runtime.Injection.ClassInjector.DerivedConstructorPointer<NestedMultiCtorWrapper>()) { }
+
+                    // Non-empty block ctor
+                    public NestedMultiCtorWrapper(int a)
+                        : base(Il2CppInterop.Runtime.Injection.ClassInjector.DerivedConstructorPointer<NestedMultiCtorWrapper>())
+                    {
+                        _a = a;
+                    }
+                }
+            }
+            """;
+
+        // Solution-wide FixAll fixes all 4 fixable ctors across split partial files and nested classes with zero compilation errors.
+        var fixedDocs = await CodeFixTestHarness.ApplyBatchFixAllMultiDocumentAsync(
+            [partialPart0, partialPart1],
+            new ClassInjectionAnalyzer(),
+            new DerivedConstructorBodyCodeFixProvider(),
+            FixAllScope.Solution,
+            expectedInitialDiagnostics: 4);
+
+        Assert.Equal(2, fixedDocs.Count);
+        Assert.Equal(1, fixedDocs[0].Split("ClassInjector.DerivedConstructorBody(this);", StringSplitOptions.None).Length - 1);
+        Assert.Equal(3, fixedDocs[1].Split("Il2CppInterop.Runtime.Injection.ClassInjector.DerivedConstructorBody(this);", StringSplitOptions.None).Length - 1);
+        Assert.DoesNotContain("using Il2CppInterop.Runtime.Injection;", fixedDocs[1], StringComparison.Ordinal);
+        Assert.Contains("/// <summary>Empty block ctor.</summary>", fixedDocs[1], StringComparison.Ordinal);
+
+        // Mixed file with fixable block ctor + unfixable expression-bodied ctor in same nested class: offers fix only for the block ctor.
+        const string mixedSource = """
+            using System;
+            using Il2CppInterop.Runtime.Injection;
+
+            namespace SampleMod;
+
+            public static class MixedHost
+            {
+                public sealed class MixedNestedWrapper : Il2CppSystem.Object
+                {
+                    private readonly int _a;
+                    private readonly bool _b;
+
+                    public MixedNestedWrapper(IntPtr ptr) : base(ptr) { }
+
+                    public MixedNestedWrapper(int a)
+                        : base(ClassInjector.DerivedConstructorPointer<MixedNestedWrapper>())
+                    {
+                        _a = a;
+                    }
+
+                    public MixedNestedWrapper(bool b)
+                        : base(ClassInjector.DerivedConstructorPointer<MixedNestedWrapper>())
+                        => _b = b;
+                }
+            }
+            """;
+
+        var blockCtorActions = await CodeFixTestHarness.GetRegisteredCodeActionsAsync(
+            mixedSource,
+            new ClassInjectionAnalyzer(),
+            new DerivedConstructorBodyCodeFixProvider(),
+            diagnosticIndex: 0);
+        Assert.Single(blockCtorActions);
+
+        var exprCtorActions = await CodeFixTestHarness.GetRegisteredCodeActionsAsync(
+            mixedSource,
+            new ClassInjectionAnalyzer(),
+            new DerivedConstructorBodyCodeFixProvider(),
+            diagnosticIndex: 1);
+        Assert.Empty(exprCtorActions);
+    }
 }
