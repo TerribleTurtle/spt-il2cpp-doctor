@@ -840,6 +840,7 @@ public sealed class LocalCorpusAnalyzerTests
         new NativeJsonModelAnalyzer(),
         new ManagedJsonOnIl2CppAnalyzer(),
         new Il2CppThreadScopeAnalyzer(),
+        new Il2CppFieldReflectionAnalyzer(),
         new BepInExPluginBaseSuppressor(),
         new Il2CppUnusedMemberSuppressor(),
         new AnalyzerTestHarness.UpstreamBepInEx002StubAnalyzer(),

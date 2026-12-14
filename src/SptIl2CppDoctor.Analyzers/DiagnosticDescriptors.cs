@@ -207,6 +207,16 @@ internal static class DiagnosticDescriptors
         helpLinkUri: RulesDocBaseUri + "#sptil020",
         customTags: WellKnownDiagnosticTags.CompilationEnd);
 
+    public static readonly DiagnosticDescriptor Sptil021ClrFieldReflectionOnIl2CppWrapper = new(
+        id: "SPTIL021",
+        title: "CLR field reflection misses properties generated for IL2CPP wrapper fields",
+        messageFormat: "{0}",
+        category: "Reflection",
+        defaultSeverity: DiagnosticSeverity.Warning,
+        isEnabledByDefault: true,
+        description: "Il2CppInterop converts all instance and static native fields on generated Il2CppObjectBase wrapper classes into C# properties backed by NativeFieldInfoPtr_*/NativeFieldOffset_* offsets, so Harmony AccessTools field lookups and System.Type field reflection return null or empty results at runtime; access the generated wrapper property directly (or via AccessTools.Property / Type.GetProperty).",
+        helpLinkUri: RulesDocBaseUri + "#sptil021");
+
     public static readonly SuppressionDescriptor Sptsup01SuppressBepInEx002OnBasePlugin = new(
         id: "SPTSUP01",
         suppressedDiagnosticId: "BepInEx002",

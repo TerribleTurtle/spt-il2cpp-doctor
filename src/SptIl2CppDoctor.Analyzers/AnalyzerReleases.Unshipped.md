@@ -25,3 +25,4 @@ SPTIL017 | ClassInjection | Error | ClassInjectionAnalyzer
 SPTIL018 | Serialization | Error | ManagedJsonOnIl2CppAnalyzer
 SPTIL019 | Threading | Warning | Il2CppThreadScopeAnalyzer
 SPTIL020 | ClassInjection | Error | ClassInjectionAnalyzer
+SPTIL021 | Reflection | Warning | Il2CppFieldReflectionAnalyzer

@@ -252,7 +252,7 @@ internal static class Il2CppSymbols
         return false;
     }
 
-    private static bool IsIl2CppGeneratedFieldName(string fieldName)
+    public static bool IsIl2CppGeneratedFieldName(string fieldName)
     {
         return fieldName.StartsWith("NativeMethodInfoPtr_", StringComparison.Ordinal) ||
                fieldName.StartsWith("NativeFieldInfoPtr_", StringComparison.Ordinal) ||

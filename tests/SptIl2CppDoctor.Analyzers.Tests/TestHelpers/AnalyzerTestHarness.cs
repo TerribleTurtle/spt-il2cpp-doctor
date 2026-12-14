@@ -288,6 +288,15 @@ internal static class AnalyzerTestHarness
                 }
             }
 
+            namespace Il2CppInterop.Runtime
+            {
+                public static class Il2CppType
+                {
+                    public static Il2CppSystem.Type Of<T>() => new Il2CppSystem.Type(IntPtr.Zero);
+                    public static Il2CppSystem.Type From(System.Type type) => new Il2CppSystem.Type(IntPtr.Zero);
+                }
+            }
+
             namespace Il2CppSystem
             {
                 using Il2CppInterop.Runtime.InteropTypes;
@@ -295,6 +304,15 @@ internal static class AnalyzerTestHarness
                 public class Object : Il2CppObjectBase
                 {
                     public Object(IntPtr pointer) : base(pointer) { }
+                }
+
+                public class Type : Object
+                {
+                    public Type(IntPtr pointer) : base(pointer) { }
+                    public object? GetField(string name) => null;
+                    public object? GetField(string name, int bindingAttr) => null;
+                    public object[] GetFields() => Array.Empty<object>();
+                    public object[] GetFields(int bindingAttr) => Array.Empty<object>();
                 }
 
                 public class ValueType : Object
@@ -570,6 +588,9 @@ internal static class AnalyzerTestHarness
 
                 public static class AccessTools
                 {
+                    public delegate ref F FieldRef<in T, F>(T instance);
+                    public delegate ref F FieldRef<F>();
+
                     public static readonly BindingFlags all = BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance | BindingFlags.Static;
                     public static readonly BindingFlags allDeclared = all | BindingFlags.DeclaredOnly;
 
@@ -589,6 +610,25 @@ internal static class AnalyzerTestHarness
                     public static ConstructorInfo? Constructor(Type type, Type[]? parameters = null, bool searchForStatic = false) => null;
                     public static ConstructorInfo? DeclaredConstructor(Type type, Type[]? parameters = null, bool searchForStatic = false) => null;
                     public static MethodInfo? EnumeratorMoveNext(MethodBase method) => null;
+                    public static FieldInfo? Field(Type type, string name) => null;
+                    public static FieldInfo? Field(string typeColonFieldname) => null;
+                    public static FieldInfo? DeclaredField(Type type, string name) => null;
+                    public static FieldInfo? DeclaredField(Type type, int idx) => null;
+                    public static FieldInfo? DeclaredField(string typeColonFieldname) => null;
+                    public static FieldRef<T, F> FieldRefAccess<T, F>(string fieldName) => default!;
+                    public static FieldRef<T, F> FieldRefAccess<T, F>(FieldInfo fieldInfo) => default!;
+                    public static ref F FieldRefAccess<T, F>(T instance, string fieldName) => throw new NotImplementedException();
+                    public static ref F FieldRefAccess<T, F>(T instance, FieldInfo fieldInfo) => throw new NotImplementedException();
+                    public static FieldRef<object, F> FieldRefAccess<F>(Type instanceType, string fieldName) => default!;
+                    public static FieldRef<object, F> FieldRefAccess<F>(string typeColonFieldname) => default!;
+                    public static ref F StaticFieldRefAccess<T, F>(string fieldName) => throw new NotImplementedException();
+                    public static ref F StaticFieldRefAccess<T, F>(FieldInfo fieldInfo) => throw new NotImplementedException();
+                    public static ref F StaticFieldRefAccess<F>(Type type, string fieldName) => throw new NotImplementedException();
+                    public static ref F StaticFieldRefAccess<F>(string typeColonFieldname) => throw new NotImplementedException();
+                    public static FieldRef<F> StaticFieldRefAccess<F>(FieldInfo fieldInfo) => default!;
+                    public static System.Collections.Generic.List<FieldInfo> GetDeclaredFields(Type type) => new();
+                    public static System.Collections.Generic.List<string> GetFieldNames(Type type) => new();
+                    public static System.Collections.Generic.List<string> GetFieldNames(object instance) => new();
                 }
             }
             """));
