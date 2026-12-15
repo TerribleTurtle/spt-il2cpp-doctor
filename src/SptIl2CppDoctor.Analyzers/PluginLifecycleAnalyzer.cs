@@ -42,18 +42,22 @@ public sealed class PluginLifecycleAnalyzer : DiagnosticAnalyzer
                 return;
             }
 
-            compilationContext.RegisterSymbolAction(AnalyzeNamedType, SymbolKind.NamedType);
+            var deferOverlapping = CoexistencePolicy.ShouldDeferOverlappingRules(compilationContext);
+            compilationContext.RegisterSymbolAction(
+                symbolContext => AnalyzeNamedType(symbolContext, deferOverlapping),
+                SymbolKind.NamedType);
         });
     }
 
-    private static void AnalyzeNamedType(SymbolAnalysisContext context)
+    private static void AnalyzeNamedType(SymbolAnalysisContext context, bool deferOverlapping)
     {
         if (context.Symbol is not INamedTypeSymbol namedType || namedType.TypeKind != TypeKind.Class)
         {
             return;
         }
 
-        if (Il2CppSymbols.HasAttribute(namedType, "BepInEx", "BepInPlugin") &&
+        if (!deferOverlapping &&
+            Il2CppSymbols.HasAttribute(namedType, "BepInEx", "BepInPlugin") &&
             InheritsMonoBaseUnityPlugin(namedType))
         {
             context.ReportDiagnostic(

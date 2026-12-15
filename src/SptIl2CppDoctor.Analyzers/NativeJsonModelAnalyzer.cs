@@ -27,15 +27,21 @@ public sealed class NativeJsonModelAnalyzer : DiagnosticAnalyzer
                 return;
             }
 
-            compilationContext.RegisterSymbolAction(AnalyzeNamedType, SymbolKind.NamedType);
+            var deferOverlapping = CoexistencePolicy.ShouldDeferOverlappingRules(compilationContext);
+
+            compilationContext.RegisterSymbolAction(
+                symbolContext => AnalyzeNamedType(symbolContext, deferOverlapping),
+                SymbolKind.NamedType);
         });
     }
 
-    private static void AnalyzeNamedType(SymbolAnalysisContext context)
+    private static void AnalyzeNamedType(SymbolAnalysisContext context, bool deferOverlapping)
     {
+        // In deferred mode, skip EFT.InventoryLogic.ItemTemplate subclasses (covered by upstream SPT0302)
+        // while keeping the remaining 7 EFT native-Newtonsoft model hierarchies.
         if (context.Symbol is not INamedTypeSymbol namedType ||
             !Il2CppSymbols.IsManagedIl2CppSubclass(namedType, context.Compilation) ||
-            !Il2CppSymbols.TryFindNativeNewtonsoftModelBase(namedType, out var modelBase))
+            !Il2CppSymbols.TryFindNativeNewtonsoftModelBase(namedType, out var modelBase, excludeItemTemplate: deferOverlapping))
         {
             return;
         }

@@ -27,9 +27,7 @@ public sealed class HarmonyPatchSafetyAnalyzer : DiagnosticAnalyzer
             "PatchTranspiler",
             "PatchTranspilerAttribute",
             "PatchILManipulator",
-            "PatchILManipulatorAttribute",
-            "PatchReverse",
-            "PatchReverseAttribute");
+            "PatchILManipulatorAttribute");
 
     private static readonly ImmutableHashSet<string> ActiveSptHandlerAttributeNames =
         ImmutableHashSet.Create(
@@ -47,9 +45,7 @@ public sealed class HarmonyPatchSafetyAnalyzer : DiagnosticAnalyzer
             "HarmonyTranspiler",
             "HarmonyTranspilerAttribute",
             "HarmonyILManipulator",
-            "HarmonyILManipulatorAttribute",
-            "HarmonyReversePatch",
-            "HarmonyReversePatchAttribute");
+            "HarmonyILManipulatorAttribute");
 
     private static readonly ImmutableHashSet<string> ActiveHarmonyHandlerAttributeNames =
         ImmutableHashSet.Create(
@@ -67,6 +63,7 @@ public sealed class HarmonyPatchSafetyAnalyzer : DiagnosticAnalyzer
             IMethodSymbol method,
             bool isSignatureChecked,
             bool hasRemovedSptAttribute,
+            bool hasUnresolvedPatchReverse,
             bool hasUnsupportedHarmonyIlAttribute,
             string? badAttributeDisplayName,
             Location badAttributeLocation)
@@ -74,6 +71,7 @@ public sealed class HarmonyPatchSafetyAnalyzer : DiagnosticAnalyzer
             Method = method;
             IsSignatureChecked = isSignatureChecked;
             HasRemovedSptAttribute = hasRemovedSptAttribute;
+            HasUnresolvedPatchReverse = hasUnresolvedPatchReverse;
             HasUnsupportedHarmonyIlAttribute = hasUnsupportedHarmonyIlAttribute;
             BadAttributeDisplayName = badAttributeDisplayName;
             BadAttributeLocation = badAttributeLocation;
@@ -82,6 +80,7 @@ public sealed class HarmonyPatchSafetyAnalyzer : DiagnosticAnalyzer
         public IMethodSymbol Method { get; }
         public bool IsSignatureChecked { get; }
         public bool HasRemovedSptAttribute { get; }
+        public bool HasUnresolvedPatchReverse { get; }
         public bool HasUnsupportedHarmonyIlAttribute { get; }
         public string? BadAttributeDisplayName { get; }
         public Location BadAttributeLocation { get; }
@@ -113,19 +112,21 @@ public sealed class HarmonyPatchSafetyAnalyzer : DiagnosticAnalyzer
                 return;
             }
 
+            var deferOverlapping = CoexistencePolicy.ShouldDeferOverlappingRules(compilationContext);
             var lazyPrivateProbe = new Lazy<CSharpCompilation>(
                 () => Il2CppSymbols.CreatePrivateMetadataProbe(compilationContext.Compilation),
                 LazyThreadSafetyMode.ExecutionAndPublication);
 
             compilationContext.RegisterSymbolStartAction(
-                symbolStartCtx => AnalyzeNamedTypeStart(symbolStartCtx, lazyPrivateProbe),
+                symbolStartCtx => AnalyzeNamedTypeStart(symbolStartCtx, lazyPrivateProbe, deferOverlapping),
                 SymbolKind.NamedType);
         });
     }
 
     private static void AnalyzeNamedTypeStart(
         SymbolStartAnalysisContext symbolStartContext,
-        Lazy<CSharpCompilation> lazyPrivateProbe)
+        Lazy<CSharpCompilation> lazyPrivateProbe,
+        bool deferOverlapping)
     {
         if (symbolStartContext.Symbol is not INamedTypeSymbol namedType ||
             namedType.TypeKind != TypeKind.Class)
@@ -173,7 +174,8 @@ public sealed class HarmonyPatchSafetyAnalyzer : DiagnosticAnalyzer
                 classHarmonyAttrs,
                 methodBlocks,
                 memberInitializers,
-                lazyPrivateProbe);
+                lazyPrivateProbe,
+                deferOverlapping);
         });
     }
 
@@ -184,12 +186,16 @@ public sealed class HarmonyPatchSafetyAnalyzer : DiagnosticAnalyzer
         List<AttributeData> classHarmonyAttrs,
         ConcurrentDictionary<IMethodSymbol, ImmutableArray<IOperation>> methodBlocks,
         ConcurrentDictionary<ISymbol, IOperation> memberInitializers,
-        Lazy<CSharpCompilation> lazyPrivateProbe)
+        Lazy<CSharpCompilation> lazyPrivateProbe,
+        bool deferOverlapping)
     {
         if (isModulePatch)
         {
             var handlers = CollectHandlersForType(namedType, isHarmonyClass: false, context.CancellationToken);
-            ReportRemovedSptAttributes(context, namedType, handlers);
+            if (!deferOverlapping)
+            {
+                ReportRemovedSptAttributes(context, namedType, handlers);
+            }
 
             // Abstract base ModulePatch helpers without GetTargetMethod() do not execute directly
             var getTargetMethod = FindDeclaredGetTargetMethod(namedType);
@@ -207,12 +213,11 @@ public sealed class HarmonyPatchSafetyAnalyzer : DiagnosticAnalyzer
                 methodBlocks,
                 memberInitializers);
 
-            var reportedClassLevelIlAttributes = false;
-            EvaluatePatchUnit(context, namedType, target, handlers, lazyPrivateProbe, ref reportedClassLevelIlAttributes);
+            EvaluatePatchUnit(context, namedType, target, handlers, lazyPrivateProbe, deferOverlapping);
             return;
         }
 
-        AnalyzeHarmonyType(context, namedType, classHarmonyAttrs, methodBlocks, memberInitializers, lazyPrivateProbe);
+        AnalyzeHarmonyType(context, namedType, classHarmonyAttrs, methodBlocks, memberInitializers, lazyPrivateProbe, deferOverlapping);
     }
 
     private static void AnalyzeHarmonyType(
@@ -221,7 +226,8 @@ public sealed class HarmonyPatchSafetyAnalyzer : DiagnosticAnalyzer
         List<AttributeData> classHarmonyAttrs,
         ConcurrentDictionary<IMethodSymbol, ImmutableArray<IOperation>> methodBlocks,
         ConcurrentDictionary<ISymbol, IOperation> memberInitializers,
-        Lazy<CSharpCompilation> lazyPrivateProbe)
+        Lazy<CSharpCompilation> lazyPrivateProbe,
+        bool deferOverlapping)
     {
         IMethodSymbol? harmonyTargetMethod = null;
         var hasPluralTargetMethods = false;
@@ -269,14 +275,16 @@ public sealed class HarmonyPatchSafetyAnalyzer : DiagnosticAnalyzer
                                  hasPluralTargetMethods;
 
         var allHandlers = CollectHandlersForType(namedType, isHarmonyClass: isHarmonyContainer, context.CancellationToken);
-        ReportRemovedSptAttributes(context, namedType, allHandlers);
+        if (!deferOverlapping)
+        {
+            ReportRemovedSptAttributes(context, namedType, allHandlers);
+        }
 
         if (!isHarmonyContainer || hasPluralTargetMethods)
         {
             return;
         }
 
-        var reportedClassLevelIlAttributes = false;
         HashSet<IMethodSymbol>? methodScopedHandlers = null;
 
         if (hasMethodLevelHarmonyPatch)
@@ -330,7 +338,7 @@ public sealed class HarmonyPatchSafetyAnalyzer : DiagnosticAnalyzer
                     target,
                     unitHandlers,
                     lazyPrivateProbe,
-                    ref reportedClassLevelIlAttributes);
+                    deferOverlapping);
             }
         }
 
@@ -356,7 +364,7 @@ public sealed class HarmonyPatchSafetyAnalyzer : DiagnosticAnalyzer
                     target,
                     classScopedHandlers,
                     lazyPrivateProbe,
-                    ref reportedClassLevelIlAttributes);
+                    deferOverlapping);
             }
 
             return;
@@ -378,7 +386,7 @@ public sealed class HarmonyPatchSafetyAnalyzer : DiagnosticAnalyzer
                 classTarget,
                 classScopedHandlers,
                 lazyPrivateProbe,
-                ref reportedClassLevelIlAttributes);
+                deferOverlapping);
         }
     }
 
@@ -389,18 +397,26 @@ public sealed class HarmonyPatchSafetyAnalyzer : DiagnosticAnalyzer
     {
         foreach (var handler in handlers)
         {
-            if (!handler.HasRemovedSptAttribute)
+            if (handler.HasRemovedSptAttribute)
             {
-                continue;
+                var message =
+                    $"Patch method '{patchType.Name}.{handler.Method.Name}' uses removed [{handler.BadAttributeDisplayName}]; IL transpilers and ILManipulators were removed in SPT 5.0 IL2CPP — rewrite with [PatchPrefix], [PatchPostfix], or [PatchFinalizer]";
+                context.ReportDiagnostic(
+                    Diagnostic.Create(
+                        DiagnosticDescriptors.Sptil004RemovedOrUnsupportedPatchKind,
+                        handler.BadAttributeLocation,
+                        message));
             }
-
-            var message =
-                $"Patch method '{patchType.Name}.{handler.Method.Name}' uses removed [{handler.BadAttributeDisplayName}]; IL transpilers, ILManipulators, and reverse patches were removed in SPT 5.0 IL2CPP — rewrite with [PatchPrefix], [PatchPostfix], or [PatchFinalizer]";
-            context.ReportDiagnostic(
-                Diagnostic.Create(
-                    DiagnosticDescriptors.Sptil004RemovedOrUnsupportedPatchKind,
-                    handler.BadAttributeLocation,
-                    message));
+            else if (handler.HasUnresolvedPatchReverse)
+            {
+                var message =
+                    $"Patch method '{patchType.Name}.{handler.Method.Name}' uses unresolved [{handler.BadAttributeDisplayName}]; upgrade SPTushonka.Modules to a build that ships PatchReverseAttribute (or use [HarmonyReversePatch])";
+                context.ReportDiagnostic(
+                    Diagnostic.Create(
+                        DiagnosticDescriptors.Sptil004RemovedOrUnsupportedPatchKind,
+                        handler.BadAttributeLocation,
+                        message));
+            }
         }
     }
 
@@ -410,7 +426,7 @@ public sealed class HarmonyPatchSafetyAnalyzer : DiagnosticAnalyzer
         ResolvedPatchTarget target,
         IReadOnlyList<PatchHandlerEntry> handlers,
         Lazy<CSharpCompilation> lazyPrivateProbe,
-        ref bool reportedClassLevelIlAttributes)
+        bool deferOverlapping)
     {
         if (target.TargetType is null ||
             !Il2CppSymbols.IsIl2CppTarget(context.Compilation, lazyPrivateProbe.Value, target.TargetType, target.TargetMethod))
@@ -422,70 +438,52 @@ public sealed class HarmonyPatchSafetyAnalyzer : DiagnosticAnalyzer
             ? FormatMethodDisplay(target.TargetType, target.TargetMethod)
             : FormatTypeDisplay(target.TargetType);
 
-        // Class-level [HarmonyReversePatch] on an IL2CPP target (report once per patch class)
-        if (!reportedClassLevelIlAttributes)
+        // 1. Handler checks requiring an IL2CPP target type (SPTIL004 Harmony transpiler/ILManipulator, SPTIL005 ___field, SPTIL006 signatures)
+        if (!deferOverlapping)
         {
-            reportedClassLevelIlAttributes = true;
-            foreach (var classAttr in patchType.GetAttributes())
+            foreach (var handler in handlers)
             {
-                if (IsUnsupportedHarmonyIlAttribute(classAttr.AttributeClass))
+                if (!handler.HasRemovedSptAttribute && !handler.HasUnresolvedPatchReverse && handler.HasUnsupportedHarmonyIlAttribute)
                 {
-                    var attrName = TrimAttributeSuffix(classAttr.AttributeClass!.Name);
-                    var loc = GetAttributeOrSymbolLocation(classAttr, patchType, context.CancellationToken);
                     var message =
-                        $"Patch class '{patchType.Name}' applies [{attrName}] to IL2CPP target '{targetDisplay}', which has no original CIL body; rewrite with [HarmonyPrefix], [HarmonyPostfix], or [HarmonyFinalizer]";
+                        $"Patch method '{patchType.Name}.{handler.Method.Name}' applies [{handler.BadAttributeDisplayName}] to IL2CPP target '{targetDisplay}', which has no original CIL body; rewrite with [HarmonyPrefix], [HarmonyPostfix], or [HarmonyFinalizer]";
                     context.ReportDiagnostic(
                         Diagnostic.Create(
                             DiagnosticDescriptors.Sptil004RemovedOrUnsupportedPatchKind,
-                            loc,
+                            handler.BadAttributeLocation,
                             message));
                 }
-            }
-        }
 
-        // 1. Handler checks requiring an IL2CPP target type (SPTIL004 Harmony transpiler/reverse patch, SPTIL005 ___field, SPTIL006 signatures)
-        foreach (var handler in handlers)
-        {
-            if (!handler.HasRemovedSptAttribute && handler.HasUnsupportedHarmonyIlAttribute)
-            {
-                var message =
-                    $"Patch method '{patchType.Name}.{handler.Method.Name}' applies [{handler.BadAttributeDisplayName}] to IL2CPP target '{targetDisplay}', which has no original CIL body; rewrite with [HarmonyPrefix], [HarmonyPostfix], or [HarmonyFinalizer]";
-                context.ReportDiagnostic(
-                    Diagnostic.Create(
-                        DiagnosticDescriptors.Sptil004RemovedOrUnsupportedPatchKind,
-                        handler.BadAttributeLocation,
-                        message));
-            }
-
-            foreach (var parameter in handler.Method.Parameters)
-            {
-                if (parameter.Name.Length > 3 && parameter.Name.StartsWith("___", StringComparison.Ordinal))
+                foreach (var parameter in handler.Method.Parameters)
                 {
-                    var fieldName = parameter.Name.Substring(3);
-                    context.ReportDiagnostic(
-                        Diagnostic.Create(
-                            DiagnosticDescriptors.Sptil005TripleUnderscoreFieldInjection,
-                            Il2CppSymbols.GetPrimaryLocation(parameter),
-                            patchType.Name,
-                            handler.Method.Name,
-                            parameter.Name,
-                            targetDisplay,
-                            fieldName));
-                    continue;
-                }
+                    if (parameter.Name.Length > 3 && parameter.Name.StartsWith("___", StringComparison.Ordinal))
+                    {
+                        var fieldName = parameter.Name.Substring(3);
+                        context.ReportDiagnostic(
+                            Diagnostic.Create(
+                                DiagnosticDescriptors.Sptil005TripleUnderscoreFieldInjection,
+                                Il2CppSymbols.GetPrimaryLocation(parameter),
+                                patchType.Name,
+                                handler.Method.Name,
+                                parameter.Name,
+                                targetDisplay,
+                                fieldName));
+                        continue;
+                    }
 
-                if (!handler.IsSignatureChecked || target.TargetMethod is null)
-                {
-                    continue;
-                }
+                    if (!handler.IsSignatureChecked || target.TargetMethod is null)
+                    {
+                        continue;
+                    }
 
-                CheckPatchParameterSignature(
-                    context,
-                    patchType,
-                    handler.Method,
-                    parameter,
-                    target,
-                    targetDisplay);
+                    CheckPatchParameterSignature(
+                        context,
+                        patchType,
+                        handler.Method,
+                        parameter,
+                        target,
+                        targetDisplay);
+                }
             }
         }
 
@@ -498,6 +496,7 @@ public sealed class HarmonyPatchSafetyAnalyzer : DiagnosticAnalyzer
         var declaringType = target.TargetType;
 
         // 2. SPTIL007: strictly [OverloadResolutionPriority(-1)] synthetic overloads and NativeFieldInfoPtr_*/NativeFieldOffset_* field accessors
+        // In deferred mode, skip generated field accessors (covered by upstream SPT0010) while keeping synthetic adapters.
         if (PatchTargetResolver.HasNegativeOverloadResolutionPriority(targetMethod))
         {
             var msg =
@@ -508,7 +507,8 @@ public sealed class HarmonyPatchSafetyAnalyzer : DiagnosticAnalyzer
                     target.ProviderLocation,
                     msg));
         }
-        else if (IsGeneratedIl2CppFieldAccessor(
+        else if (!deferOverlapping &&
+                 IsGeneratedIl2CppFieldAccessor(
                      Il2CppSymbols.ResolveTypeWithPrivateMembers(context.Compilation, lazyPrivateProbe.Value, declaringType),
                      targetMethod))
         {
@@ -521,11 +521,14 @@ public sealed class HarmonyPatchSafetyAnalyzer : DiagnosticAnalyzer
                     msg));
         }
 
-        // 3. SPTIL008: [InlinedInto] compile-time check (Count > 0 or DirectCalls == 0)
-        CheckInlinedTarget(context, target.ProviderLocation, targetMethod, targetDisplay);
+        if (!deferOverlapping)
+        {
+            // 3. SPTIL008: [InlinedInto] compile-time check (Count > 0 or DirectCalls == 0)
+            CheckInlinedTarget(context, target.ProviderLocation, targetMethod, targetDisplay);
 
-        // 4. SPTIL009: generic method or reference-type generic Il2CppObjectBase class shared body
-        CheckGenericSharedBody(context, target.ProviderLocation, declaringType, targetMethod, targetDisplay);
+            // 4. SPTIL009: generic method or reference-type generic Il2CppObjectBase class shared body
+            CheckGenericSharedBody(context, target.ProviderLocation, declaringType, targetMethod, targetDisplay);
+        }
     }
 
     private static void CheckPatchParameterSignature(
@@ -1733,6 +1736,7 @@ public sealed class HarmonyPatchSafetyAnalyzer : DiagnosticAnalyzer
             foreach (var attr in method.GetAttributes())
             {
                 if (IsRemovedSptPatchAttribute(attr.AttributeClass) ||
+                    IsUnresolvedPatchReverseAttribute(attr.AttributeClass) ||
                     Il2CppSymbols.IsExactType(attr.AttributeClass, "HarmonyLib", "HarmonyPatch") ||
                     Il2CppSymbols.IsExactType(attr.AttributeClass, "HarmonyLib", "HarmonyTargetMethod") ||
                     Il2CppSymbols.IsExactType(attr.AttributeClass, "HarmonyLib", "HarmonyTargetMethods"))
@@ -1763,6 +1767,7 @@ public sealed class HarmonyPatchSafetyAnalyzer : DiagnosticAnalyzer
 
             var isSigChecked = false;
             var hasRemovedSpt = false;
+            var hasUnresolvedPatchReverse = false;
             var hasUnsupportedHarmony = false;
             string? badAttrName = null;
             Location? badAttrLoc = null;
@@ -1781,6 +1786,12 @@ public sealed class HarmonyPatchSafetyAnalyzer : DiagnosticAnalyzer
                     badAttrName ??= TrimAttributeSuffix(attrClass.Name);
                     badAttrLoc ??= GetAttributeOrSymbolLocation(attr, method, cancellationToken);
                 }
+                else if (IsUnresolvedPatchReverseAttribute(attrClass))
+                {
+                    hasUnresolvedPatchReverse = true;
+                    badAttrName ??= TrimAttributeSuffix(attrClass.Name);
+                    badAttrLoc ??= GetAttributeOrSymbolLocation(attr, method, cancellationToken);
+                }
                 else if (IsUnsupportedHarmonyIlAttribute(attrClass))
                 {
                     hasUnsupportedHarmony = true;
@@ -1793,13 +1804,13 @@ public sealed class HarmonyPatchSafetyAnalyzer : DiagnosticAnalyzer
                 }
             }
 
-            if (isHarmonyClass && !isSigChecked && !hasRemovedSpt && !hasUnsupportedHarmony)
+            if (isHarmonyClass && !isSigChecked && !hasRemovedSpt && !hasUnresolvedPatchReverse && !hasUnsupportedHarmony)
             {
                 if (method.Name is "Prefix" or "Postfix" or "Finalizer")
                 {
                     isSigChecked = true;
                 }
-                else if (method.Name is "Transpiler" or "ReversePatch" or "ILManipulator")
+                else if (method.Name is "Transpiler" or "ILManipulator")
                 {
                     hasUnsupportedHarmony = true;
                     badAttrName = "Harmony" + method.Name;
@@ -1807,12 +1818,13 @@ public sealed class HarmonyPatchSafetyAnalyzer : DiagnosticAnalyzer
                 }
             }
 
-            if (isSigChecked || hasRemovedSpt || hasUnsupportedHarmony)
+            if (isSigChecked || hasRemovedSpt || hasUnresolvedPatchReverse || hasUnsupportedHarmony)
             {
                 list.Add(new PatchHandlerEntry(
                     method,
                     isSigChecked,
                     hasRemovedSpt,
+                    hasUnresolvedPatchReverse,
                     hasUnsupportedHarmony,
                     badAttrName,
                     badAttrLoc ?? Il2CppSymbols.GetPrimaryLocation(method)));
@@ -1838,6 +1850,22 @@ public sealed class HarmonyPatchSafetyAnalyzer : DiagnosticAnalyzer
         return attrClass.TypeKind == TypeKind.Error
             ? Il2CppSymbols.IsSptPatchingOrGlobalErrorNamespace(attrClass.ContainingNamespace)
             : Il2CppSymbols.IsSptPatchingNamespace(attrClass.ContainingNamespace);
+    }
+
+    private static bool IsUnresolvedPatchReverseAttribute(INamedTypeSymbol? attrClass)
+    {
+        if (attrClass is null || attrClass.ContainingType is not null || attrClass.TypeKind != TypeKind.Error)
+        {
+            return false;
+        }
+
+        if (attrClass.Name is not ("PatchReverse" or "PatchReverseAttribute") &&
+            attrClass.MetadataName is not ("PatchReverse" or "PatchReverseAttribute"))
+        {
+            return false;
+        }
+
+        return Il2CppSymbols.IsSptPatchingOrGlobalErrorNamespace(attrClass.ContainingNamespace);
     }
 
     private static bool IsActiveSptHandlerAttribute(INamedTypeSymbol? attrClass)

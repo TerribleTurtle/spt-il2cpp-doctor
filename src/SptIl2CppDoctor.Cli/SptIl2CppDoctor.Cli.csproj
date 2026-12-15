@@ -9,7 +9,7 @@
     <ToolCommandName>spt-il2cpp-doctor</ToolCommandName>
     <PackageReadmeFile>README.md</PackageReadmeFile>
     <PackageTags>spt;sptushonka;escapefromtushonka;il2cpp;bepinex;bepinxdx;harmony;modulepatch;classinjector;unity6;cli;dotnet-tool;inspect;static-analysis;sarif</PackageTags>
-    <Description>Offline, read-only .NET 10 companion CLI for SPT 5.0 (SPTushonka / BepInXDX) Unity 6 IL2CPP client mods with 4.1-to-5.0 upgrading built in: inspect SPT 5.0 interop types, native RVAs, SharedBodyGuard coverage, and 1-hop [InlinedInto] callers offline, catch C# IL2CPP, JSON, ClassInjector, manifest, and Harmony/ModulePatch traps via scan and explain, and map 4.1 API diffs and obfuscated symbols in text, Markdown, JSON, and SARIF 2.1.0. Pair with SptIl2CppDoctor.Analyzers for live Visual Studio/Rider diagnostics and Alt+Enter CodeFixes.</Description>
+    <Description>Offline, read-only .NET 10 companion CLI for SPT 5.0 (SPTushonka / BepInXDX) Unity 6 IL2CPP client mods with 4.1-to-5.0 upgrading built in: inspect SPT 5.0 interop types, native RVAs, SharedBodyGuard coverage, and 1-hop [InlinedInto] callers offline, run full-fidelity 36-rule C# IL2CPP (including [GameClass] support), JSON, ClassInjector, manifest, and Harmony/ModulePatch scans via scan and explain alongside SPTushonka.Analyzers.IL2CPP, and map 4.1 API diffs and obfuscated symbols in text, Markdown, JSON, and SARIF 2.1.0. Pair with SptIl2CppDoctor.Analyzers for live Visual Studio/Rider diagnostics and Alt+Enter CodeFixes.</Description>
   </PropertyGroup>
 
   <ItemGroup>

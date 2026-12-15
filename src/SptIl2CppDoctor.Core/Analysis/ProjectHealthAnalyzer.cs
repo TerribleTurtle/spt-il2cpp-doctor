@@ -789,7 +789,8 @@ public static partial class ProjectHealthAnalyzer
                 continue;
             }
 
-            if (pkgId.StartsWith("SPTushonka.", StringComparison.OrdinalIgnoreCase))
+            if (pkgId.StartsWith("SPTushonka.", StringComparison.OrdinalIgnoreCase) &&
+                !pkgId.StartsWith("SPTushonka.Analyzers.", StringComparison.OrdinalIgnoreCase))
             {
                 CheckPrePatchMajorMinorGate(project, pkgId, pkgVersion, pkgXmlPath, pkgLine, pkgCol, expectedSptVersion, diagnostics);
             }
@@ -933,7 +934,7 @@ public static partial class ProjectHealthAnalyzer
                     Severity: DoctorSeverity.Warning,
                     Certainty: DiagnosticCertainty.ConfirmedTrap,
                     Message: $"No nuget.config found for '{project.ProjectName}'; SPT 5.0 packages require 'https://{SptFeedHost}/v3/index.json' with <packageSourceMapping> to prevent nuget.bepinex.dev shadowing.",
-                    RecommendedFix: "Add a nuget.config mapping BepInEx.*, Il2CppInterop.*, UnityEngine.Modules.IL2CPP, EscapeFromTushonka.*, and SPTushonka.Modules (or SPTushonka.*) to nuget.sp-tushonka.com.",
+                    RecommendedFix: "Add a nuget.config mapping BepInEx.*, Il2CppInterop.*, UnityEngine.Modules.IL2CPP, EscapeFromTushonka.*, and SPTushonka.* to nuget.sp-tushonka.com.",
                     AssemblyName: project.ProjectName,
                     AssemblyPath: null,
                     SourceType: "nuget.config",
@@ -988,7 +989,7 @@ public static partial class ProjectHealthAnalyzer
                     Severity: DoctorSeverity.Warning,
                     Certainty: DiagnosticCertainty.ConfirmedTrap,
                     Message: $"nuget.config '{leafConfigPath}' omits <packageSourceMapping>; higher bleeding-edge BepInEx/Il2CppInterop builds from nuget.bepinex.dev can shadow SPT 5.0 packages.",
-                    RecommendedFix: "Add <packageSourceMapping> routing BepInEx.*, Il2CppInterop.*, UnityEngine.Modules.IL2CPP, EscapeFromTushonka.*, and SPTushonka.Modules (or SPTushonka.*) exclusively to SP-Tushonka.",
+                    RecommendedFix: "Add <packageSourceMapping> routing BepInEx.*, Il2CppInterop.*, UnityEngine.Modules.IL2CPP, EscapeFromTushonka.*, and SPTushonka.* exclusively to SP-Tushonka.",
                     AssemblyName: project.ProjectName,
                     AssemblyPath: null,
                     SourceType: "nuget.config",
@@ -1017,6 +1018,11 @@ public static partial class ProjectHealthAnalyzer
         if (requireSptushonkaModulesMapping)
         {
             probeIds.Add("SPTushonka.Modules");
+        }
+
+        if (packageRefs.Any(static p => p.Id.Equals("EscapeFromTushonka.GameLibs", StringComparison.OrdinalIgnoreCase)))
+        {
+            probeIds.Add("SPTushonka.Analyzers.IL2CPP");
         }
 
         foreach (var (pkgId, _, _, _, _) in packageRefs)
@@ -1050,7 +1056,7 @@ public static partial class ProjectHealthAnalyzer
                 Severity: DoctorSeverity.Warning,
                 Certainty: DiagnosticCertainty.ConfirmedTrap,
                 Message: $"nuget.config '<packageSourceMapping>' does not route [{string.Join(", ", unmappedOrShadowed)}] exclusively to '{SptFeedHost}' (unmapped or shadowed by another source pattern).",
-                RecommendedFix: "Map BepInEx.* (or BepInEx.Unity.IL2CPP), Il2CppInterop.*, UnityEngine.Modules.IL2CPP, EscapeFromTushonka.*, and SPTushonka.Modules (or SPTushonka.*) exclusively to your nuget.sp-tushonka.com source.",
+                RecommendedFix: "Map BepInEx.* (or BepInEx.Unity.IL2CPP), Il2CppInterop.*, UnityEngine.Modules.IL2CPP, EscapeFromTushonka.*, and SPTushonka.* exclusively to your nuget.sp-tushonka.com source.",
                 AssemblyName: project.ProjectName,
                 AssemblyPath: null,
                 SourceType: "nuget.config",

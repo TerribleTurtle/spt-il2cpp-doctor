@@ -406,9 +406,38 @@ public sealed class HarmonyPatchSafetyAnalyzerTests
             [new HarmonyPatchSafetyAnalyzer()]);
 
         var sptil004 = diagnostics.Where(static d => d.Id == "SPTIL004").ToArray();
-        Assert.Equal(9, sptil004.Length);
+        Assert.Equal(6, sptil004.Length);
         Assert.All(sptil004, static d => Assert.Equal(DiagnosticSeverity.Error, d.Severity));
+        Assert.Contains(
+            sptil004,
+            static d => d.GetMessage(CultureInfo.InvariantCulture).Contains("BadReverse", StringComparison.Ordinal) &&
+                        d.GetMessage(CultureInfo.InvariantCulture).Contains("upgrade SPTushonka.Modules", StringComparison.Ordinal));
+        Assert.DoesNotContain(sptil004, static d => d.GetMessage(CultureInfo.InvariantCulture).Contains("ExplicitReverse", StringComparison.Ordinal));
+        Assert.DoesNotContain(sptil004, static d => d.GetMessage(CultureInfo.InvariantCulture).Contains(".ReversePatch", StringComparison.Ordinal));
+        Assert.DoesNotContain(sptil004, static d => d.GetMessage(CultureInfo.InvariantCulture).Contains("ClassLevelHarmonyReversePatch", StringComparison.Ordinal));
         Assert.DoesNotContain(sptil004, static d => d.GetMessage(CultureInfo.InvariantCulture).Contains("UnrelatedVendorAttribute", StringComparison.Ordinal));
+
+        // When SPTushonka.Modules ships PatchReverseAttribute (post-9f2232dd), resolved [PatchReverse] is also clean
+        var upgradedPatchReverseRef = AnalyzerTestHarness.CompileInteropStubReference(
+            "SPTushonka.Modules.UpgradedPatchReverse",
+            """
+            using System;
+            namespace SPTushonka.Reflection.Patching
+            {
+                [AttributeUsage(AttributeTargets.Method)]
+                public sealed class PatchReverseAttribute : Attribute { }
+            }
+            """);
+        var upgradedCompilation = AnalyzerTestHarness.CreateModCompilation(
+            source,
+            includeBepInExIl2Cpp: true,
+            extraReferences: [FullInteropRef.Value, upgradedPatchReverseRef]);
+        var upgradedDiagnostics = await AnalyzerTestHarness.RunAnalyzersAsync(
+            upgradedCompilation,
+            [new HarmonyPatchSafetyAnalyzer()]);
+        var upgradedSptil004 = upgradedDiagnostics.Where(static d => d.Id == "SPTIL004").ToArray();
+        Assert.Equal(5, upgradedSptil004.Length);
+        Assert.DoesNotContain(upgradedSptil004, static d => d.GetMessage(CultureInfo.InvariantCulture).Contains("BadReverse", StringComparison.Ordinal));
     }
 
     [Fact]
@@ -1414,9 +1443,8 @@ public sealed class HarmonyPatchSafetyAnalyzerTests
         var sptil006 = diagnostics.Where(static d => d.Id == "SPTIL006").ToArray();
         var sptil008 = diagnostics.Where(static d => d.Id == "SPTIL008").ToArray();
 
-        // Single class-level SPTIL004 on MixedScopeReversePatchSingleSptil004 (no duplicate!)
-        Assert.Single(sptil004);
-        Assert.Contains("MixedScopeReversePatchSingleSptil004", sptil004[0].GetMessage(CultureInfo.InvariantCulture));
+        // Class-level [HarmonyReversePatch] is valid in SPT 5.0 IL2CPP and must not emit SPTIL004
+        Assert.Empty(sptil004);
 
         // Exactly 4 SPTIL006 errors (2 bad private payload, 1 bad outer generic arg, 1 mixed-scope class-level Prefix)
         Assert.Equal(4, sptil006.Length);
@@ -1639,6 +1667,81 @@ public sealed class HarmonyPatchSafetyAnalyzerTests
         Assert.Contains(diagnostics, static d => d.GetMessage(CultureInfo.InvariantCulture).Contains("BadUnboundInvariantListPatch", StringComparison.Ordinal));
         Assert.Contains(diagnostics, static d => d.GetMessage(CultureInfo.InvariantCulture).Contains("BadUnboundArraySiblingPatch", StringComparison.Ordinal));
         Assert.Contains(diagnostics, static d => d.GetMessage(CultureInfo.InvariantCulture).Contains("BadUnboundGroupingDifferentValueTypeArgPatch", StringComparison.Ordinal));
+    }
+
+    [Theory]
+    [InlineData("auto", false, false)]
+    [InlineData("auto", true, true)]
+    [InlineData("full", true, false)]
+    [InlineData("defer", false, true)]
+    public async Task Sptil007_CoexistenceNarrowing_SkipsFieldAccessorsWhenDeferred_AndKeepsSyntheticOverloads(
+        string mode,
+        bool includeUpstreamGameClassAttribute,
+        bool expectDeferred)
+    {
+        const string modSource = """
+            using System;
+            using System.Reflection;
+            using EFT;
+            using HarmonyLib;
+            using SPTushonka.Reflection.Patching;
+
+            namespace SampleMod;
+
+            // Synthetic [OverloadResolutionPriority(-1)] overload — MUST stay active in all modes
+            public sealed class SyntheticOverloadPatch : ModulePatch
+            {
+                protected override MethodBase? GetTargetMethod() =>
+                    AccessTools.Method(typeof(GameWorld), nameof(GameWorld.RunCallback), new[] { typeof(Action) });
+
+                [PatchPrefix]
+                private static void Prefix() { }
+            }
+
+            // Generated IL2CPP field accessor (NativeFieldInfoPtr_SomeField) — skipped in deferred mode (SPT0010)
+            public sealed class FieldAccessorPatch : ModulePatch
+            {
+                protected override MethodBase? GetTargetMethod() =>
+                    AccessTools.PropertyGetter(typeof(GameWorld), nameof(GameWorld.SomeField));
+
+                [PatchPrefix]
+                private static void Prefix() { }
+            }
+            """;
+
+        var sources = includeUpstreamGameClassAttribute
+            ? new[] { modSource, AnalyzerTestHarness.UpstreamGameClassAttributesStubSource }
+            : new[] { modSource };
+
+        var compilation = AnalyzerTestHarness.CreateMultiFileModCompilation(
+            sources,
+            includeBepInExIl2Cpp: true,
+            extraReferences: [FullInteropRef.Value]);
+
+        var diagnostics = await AnalyzerTestHarness.RunAnalyzersAsync(
+            compilation,
+            [new HarmonyPatchSafetyAnalyzer()],
+            globalOptions: AnalyzerTestHarness.CreateCoexistenceGlobalOptions(mode));
+
+        var sptil007 = diagnostics.Where(static d => d.Id == "SPTIL007").ToArray();
+        Assert.Contains(
+            sptil007,
+            static d => d.GetMessage(CultureInfo.InvariantCulture).Contains("OverloadResolutionPriority(-1)", StringComparison.Ordinal));
+
+        if (expectDeferred)
+        {
+            Assert.Single(sptil007);
+            Assert.DoesNotContain(
+                sptil007,
+                static d => d.GetMessage(CultureInfo.InvariantCulture).Contains("field accessor", StringComparison.Ordinal));
+        }
+        else
+        {
+            Assert.Equal(2, sptil007.Length);
+            Assert.Contains(
+                sptil007,
+                static d => d.GetMessage(CultureInfo.InvariantCulture).Contains("field accessor", StringComparison.Ordinal));
+        }
     }
 
     private static int ReplaceAsciiTokenInPlace(byte[] buffer, string search, string replacement)

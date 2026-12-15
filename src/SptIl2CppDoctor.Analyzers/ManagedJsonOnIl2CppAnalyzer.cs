@@ -37,18 +37,23 @@ public sealed class ManagedJsonOnIl2CppAnalyzer : DiagnosticAnalyzer
                 return;
             }
 
+            var deferOverlapping = CoexistencePolicy.ShouldDeferOverlappingRules(compilationContext);
+
             compilationContext.RegisterOperationAction(
-                AnalyzeInvocation,
+                opContext => AnalyzeInvocation(opContext, deferOverlapping),
                 OperationKind.Invocation);
         });
     }
 
-    private static void AnalyzeInvocation(OperationAnalysisContext context)
+    private static void AnalyzeInvocation(OperationAnalysisContext context, bool deferOverlapping)
     {
         var invocation = (IInvocationOperation)context.Operation;
         var targetMethod = invocation.TargetMethod;
         var serializerKind = ClassifyManagedJsonCall(targetMethod);
-        if (serializerKind == SerializerKind.None)
+        // In deferred mode, skip System.Text.Json.JsonSerializer (covered by upstream SPT0105)
+        // while keeping managed Newtonsoft.Json (JsonConvert.*, JObject/JToken.FromObject/ToObject).
+        if (serializerKind == SerializerKind.None ||
+            (deferOverlapping && serializerKind == SerializerKind.SystemTextJson))
         {
             return;
         }

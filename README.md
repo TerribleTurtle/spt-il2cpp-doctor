@@ -7,7 +7,7 @@
 
 Roslyn IDE companion (`SptIl2CppDoctor.Analyzers` with `Alt+Enter` CodeFixes) and offline `.NET 10` CLI (`SptIl2CppDoctor.Cli`) for writing, auditing, and upgrading SPT 5.0 (`BepInXDX`, Unity 6 IL2CPP) client mods, with SPT 4.1-to-5.0 migration built in. Read-only on mod and game files.
 
-**Verified against SPT 5.0 baseline:** `Il2CppInterop.Runtime` `1.6.23` · `BepInEx.Unity.IL2CPP` `6.0.0-be.83` · `EscapeFromTushonka.GameLibs` `1.3.5.1-48982.3` (`scan` and `inspect` warn offline if your local SPT 5.0 `BepInEx/core` DLLs drift).
+**Verified against SPT 5.0 baseline:** `Il2CppInterop.Runtime` `1.6.25` · `BepInEx.Unity.IL2CPP` `6.0.0-be.86` · `EscapeFromTushonka.GameLibs` `1.3.5.1-48982.7` · `SPTushonka.Analyzers.IL2CPP` `1.3.5.1-48982.7` (`scan` and `inspect` warn offline if your local SPT 5.0 `BepInEx/core` DLLs drift).
 
 Quick read-only try (`.NET 10`, zero install; [all install options: IDE Analyzers, Windows Zip, Global CLI](#install--clean-uninstall-020-preview4)):
 ```powershell
@@ -30,7 +30,7 @@ SPT 5.0 client mods run on [`SP-Tushonka/BepInXDX`](https://github.com/SP-Tushon
 
 | Area | `spt-il2cpp-doctor` (IDE / CLI / CI) | `BepInXDX` + `SP-Tushonka/Il2CppInterop` (Runtime) |
 | :--- | :--- | :--- |
-| `Source, JSON & manifests` | Live Visual Studio / Rider squiggles, `Alt+Enter` CodeFixes (`SPTIL003`, `SPTIL010`, `SPTIL012`, `SPTIL014`, `SPTIL019`, `SPTIL020`), suppressors (`SPTSUP01`-`SPTSUP02`), native/managed JSON checks (`SPTIL016`, `SPTIL018`), and `.csproj`/`nuget.config` rules. | CoreCLR 10 host and plugin loader; executes compiled plugins rather than Roslyn source analyzers or manifest linters. |
+| `Source, JSON & manifests` | Live Visual Studio / Rider squiggles, `Alt+Enter` CodeFixes (`SPTIL003`, `SPTIL010`, `SPTIL012`, `SPTIL014`, `SPTIL019`, `SPTIL020`), suppressors (`SPTSUP01`-`SPTSUP02`), native/managed JSON checks (`SPTIL016`, `SPTIL018`), and `.csproj`/`nuget.config` rules (`SPTushonka.*` mapping); auto-defers overlapping IDE rules when `SPTushonka.Analyzers.IL2CPP` is active. | CoreCLR 10 host and plugin loader plus official `SPTushonka.Analyzers.IL2CPP` (`[GameClass]` source generator and `SPT0001`-`SPT0404` Roslyn rules pulled transitively via `EscapeFromTushonka.GameLibs`). |
 | `Offline target inspection` | `inspect <TypeOrMember>` prints `[ObfuscatedName]`, base/interface chains, `ValueType` box status, RVA sharers, `SharedBodyGuard` coverage, `.pdata` leaf status, and 1-hop `[InlinedInto]` caller verdicts without booting the game. | Generates `BepInEx/interop/*.dll` and `MethodAddressToToken.db` from `GameAssembly.dll`. |
 | `Detour & signature checks` | Static `[HarmonyPatch]` / `ModulePatch` signature, inlining (`SPTIL008`), generic (`SPTIL009`), and shared-RVA (`SHARED_NATIVE_BODY`) checks at compile and CI time. | Logs `[Warning:Il2CppInterop]` on live detours (`PatchSignatureCheck`, `SharedBodyCheck`), including reflection-computed targets, and applies `SharedBodyGuard` where register slots distinguish sharers. |
 | `4.1 -> 5.0 upgrades` | Built-in binary API diffs (`MOVED_ASSEMBLY`, `MISSING_TYPE`, `MISSING_MEMBER`) and inline or standalone `map-symbols` neighbor anchoring for `method_N` / `smethod_N` / `vmethod_N`. | Runs against the installed SPT 5.0 build. |
@@ -119,6 +119,8 @@ Add live Visual Studio, Rider, and `dotnet build` diagnostics (`SPTIL001`-`SPTIL
   <PackageReference Include="SptIl2CppDoctor.Analyzers" Version="0.2.0-preview.4" PrivateAssets="all" />
 </ItemGroup>
 ```
+**Coexistence with `SPTushonka.Analyzers.IL2CPP` (`SptIl2CppDoctorCoexistenceMode`):** `EscapeFromTushonka.GameLibs` transitively installs official `SPTushonka.Analyzers.IL2CPP` (so map `SPTushonka.*` in `nuget.config`, not only `SPTushonka.Modules`). By default (`<SptIl2CppDoctorCoexistenceMode>auto</SptIl2CppDoctorCoexistenceMode>`), `SptIl2CppDoctor.Analyzers` detects `SPTushonka.Analyzers.IL2CPP` automatically, defers 10 full-overlap IDE rules (`SPTIL001`, `004`, `005`, `006`, `008`, `009`, `010`, `011`, `019`, `020`), and narrows 6 partial-overlap rules (`SPTIL007`, `013`, `016`, `017`, `018`, `021`) to unique gap-filling subsets while keeping unique rules (`SPTIL002`, `003`+CodeFix, `012`+CodeFix, `014`+CodeFix, `015`), `SPTSUP01`-`SPTSUP02`, and offline CLI `scan` (all 36 rules) active. Because several upstream `SPT*` rules default to `Warning`/`Hint` where `SPTIL*` defaults to `Error`/`Warning` (and `auto` still defers if upstream `SPT*` rules are disabled in `.editorconfig`), set `<SptIl2CppDoctorCoexistenceMode>full</SptIl2CppDoctorCoexistenceMode>` (or elevate upstream IDs with `<WarningsAsErrors>`) if you want strict build-breaking errors; set `defer` to force narrowed mode explicitly. See the full coexistence matrix in [docs/RULES.md](https://github.com/TerribleTurtle/spt-il2cpp-doctor/blob/main/docs/RULES.md#coexistence-with-sptushonkaanalyzersil2cpp).
+
 Uninstall: Delete the `<PackageReference Include="SptIl2CppDoctor.Analyzers" ... />` line from your `.csproj`.
 
 ### 2. Standalone Windows Zip (No `.NET` SDK Required)
@@ -186,7 +188,7 @@ After clearing static findings, boot SPT 5.0 under `BepInXDX` and check these 5 
 
 ## Privacy, Security & Build from Source
 
-`spt-il2cpp-doctor` is free, open-source ([MIT](https://github.com/TerribleTurtle/spt-il2cpp-doctor/blob/main/LICENSE)), unobfuscated, offline (zero network calls or telemetry), and read-only on mod and game files (`-o` and `--sarif` block paths overlapping scanned inputs or SPT directories). Release notes live in [CHANGELOG.md](https://github.com/TerribleTurtle/spt-il2cpp-doctor/blob/main/CHANGELOG.md).
+`spt-il2cpp-doctor` is an independent, free, open-source ([MIT](https://github.com/TerribleTurtle/spt-il2cpp-doctor/blob/main/LICENSE)) community tool—not affiliated with or endorsed by the SPT (`SP-Tushonka`) or `BepInEx` teams. It is unobfuscated, offline (zero network calls or telemetry), and read-only on mod and game files (`-o` and `--sarif` block paths overlapping scanned inputs or SPT directories). Release notes live in [CHANGELOG.md](https://github.com/TerribleTurtle/spt-il2cpp-doctor/blob/main/CHANGELOG.md). Need help, hit a false positive, or want to contribute? Open a [GitHub Issue](https://github.com/TerribleTurtle/spt-il2cpp-doctor/issues) or read [CONTRIBUTING.md](https://github.com/TerribleTurtle/spt-il2cpp-doctor/blob/main/CONTRIBUTING.md).
 
 ```powershell
 dotnet build -warnaserror

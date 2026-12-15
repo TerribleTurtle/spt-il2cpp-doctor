@@ -919,4 +919,275 @@ public sealed class GreenfieldSpt5AnalyzersTests
 
         Assert.Empty(diagnostics);
     }
+
+    // =========================================================================
+    // Wave 3 Coexistence Narrowing — SPTIL016 & SPTIL018
+    // =========================================================================
+
+    [Theory]
+    [InlineData("auto", false, false)]
+    [InlineData("auto", true, true)]
+    [InlineData("full", true, false)]
+    [InlineData("defer", false, true)]
+    public async Task Sptil016_CoexistenceNarrowing_SkipsItemTemplateWhenDeferred_AndRetainsOtherSevenEftBases(
+        string mode,
+        bool includeUpstreamGameClassAttribute,
+        bool expectDeferred)
+    {
+        const string eightEftBasesStubSource = """
+            using System;
+            using Il2CppInterop.Runtime.InteropTypes;
+
+            namespace EFT.InventoryLogic
+            {
+                public class ItemTemplate : Il2CppSystem.Object
+                {
+                    public ItemTemplate(IntPtr ptr) : base(ptr) { }
+                }
+
+                public class WeaponTemplate : ItemTemplate
+                {
+                    public WeaponTemplate(IntPtr ptr) : base(ptr) { }
+                }
+
+                namespace Operations
+                {
+                    public class BaseInventoryCommand : Il2CppSystem.Object
+                    {
+                        public BaseInventoryCommand(IntPtr ptr) : base(ptr) { }
+                    }
+
+                    public class CommandWithOwner : Il2CppSystem.Object
+                    {
+                        public CommandWithOwner(IntPtr ptr) : base(ptr) { }
+                    }
+                }
+            }
+
+            namespace EFT.Quests
+            {
+                public class Condition : Il2CppSystem.Object
+                {
+                    public Condition(IntPtr ptr) : base(ptr) { }
+                }
+            }
+
+            namespace EFT.Hideout
+            {
+                public class Requirement : Il2CppSystem.Object
+                {
+                    public Requirement(IntPtr ptr) : base(ptr) { }
+                }
+            }
+
+            namespace EFT.Dialogs
+            {
+                public class DialogAction : Il2CppSystem.Object
+                {
+                    public DialogAction(IntPtr ptr) : base(ptr) { }
+                }
+
+                public class DialogCondition : Il2CppSystem.Object
+                {
+                    public DialogCondition(IntPtr ptr) : base(ptr) { }
+                }
+
+                public class BackendDialogNodeConditionData : Il2CppSystem.Object
+                {
+                    public BackendDialogNodeConditionData(IntPtr ptr) : base(ptr) { }
+                }
+            }
+            """;
+
+        var eftBasesRef = AnalyzerTestHarness.CompileInteropStubReference(
+            "EightEftNativeJsonBases",
+            eightEftBasesStubSource);
+
+        const string source = """
+            using System;
+            using EFT.Dialogs;
+            using EFT.Hideout;
+            using EFT.InventoryLogic;
+            using EFT.InventoryLogic.Operations;
+            using EFT.Quests;
+
+            namespace SampleMod;
+
+            // Skipped in deferred mode (upstream SPT0302): direct & indirect ItemTemplate subclasses
+            public sealed class CustomDirectTemplate : ItemTemplate
+            {
+                public CustomDirectTemplate(IntPtr ptr) : base(ptr) { }
+                public int DirectSlots;
+            }
+
+            public sealed class CustomWeaponTemplate : WeaponTemplate
+            {
+                public CustomWeaponTemplate(IntPtr ptr) : base(ptr) { }
+                public float CustomErgonomics { get; set; }
+            }
+
+            // Kept in ALL modes: remaining 7 EFT native-Newtonsoft bases
+            public sealed class CustomBaseCommand : BaseInventoryCommand
+            {
+                public CustomBaseCommand(IntPtr ptr) : base(ptr) { }
+                public string BaseTag = "";
+            }
+
+            public sealed class CustomOwnerCommand : CommandWithOwner
+            {
+                public CustomOwnerCommand(IntPtr ptr) : base(ptr) { }
+                public string OwnerTag = "";
+            }
+
+            public sealed class CustomQuestCondition : Condition
+            {
+                public CustomQuestCondition(IntPtr ptr) : base(ptr) { }
+                public float TargetTime { get; set; }
+            }
+
+            public sealed class CustomHideoutReq : Requirement
+            {
+                public CustomHideoutReq(IntPtr ptr) : base(ptr) { }
+                public int Level;
+            }
+
+            public sealed class CustomDialogAction : DialogAction
+            {
+                public CustomDialogAction(IntPtr ptr) : base(ptr) { }
+                public bool Trigger;
+            }
+
+            public sealed class CustomDialogCondition : DialogCondition
+            {
+                public CustomDialogCondition(IntPtr ptr) : base(ptr) { }
+                public int MinRep;
+            }
+
+            public sealed class CustomBackendDialogNode : BackendDialogNodeConditionData
+            {
+                public CustomBackendDialogNode(IntPtr ptr) : base(ptr) { }
+                public string NodeKey = "";
+            }
+            """;
+
+        var sources = includeUpstreamGameClassAttribute
+            ? new[] { source, AnalyzerTestHarness.UpstreamGameClassAttributesStubSource }
+            : new[] { source };
+
+        var compilation = AnalyzerTestHarness.CreateMultiFileModCompilation(
+            sources,
+            includeBepInExIl2Cpp: true,
+            extraReferences: [eftBasesRef]);
+
+        Assert.Empty(compilation.GetDiagnostics().Where(static d => d.Severity == DiagnosticSeverity.Error));
+
+        var diagnostics = await AnalyzerTestHarness.RunAnalyzersAsync(
+            compilation,
+            [new NativeJsonModelAnalyzer()],
+            globalOptions: AnalyzerTestHarness.CreateCoexistenceGlobalOptions(mode));
+
+        var sptil016 = diagnostics.Where(static d => d.Id == "SPTIL016").ToArray();
+        var messages = sptil016.Select(static d => d.GetMessage(CultureInfo.InvariantCulture)).ToArray();
+
+        // All 7 non-ItemTemplate bases MUST fire in every mode
+        string[] alwaysActiveFields =
+        [
+            "CustomBaseCommand.BaseTag",
+            "CustomOwnerCommand.OwnerTag",
+            "CustomQuestCondition.TargetTime",
+            "CustomHideoutReq.Level",
+            "CustomDialogAction.Trigger",
+            "CustomDialogCondition.MinRep",
+            "CustomBackendDialogNode.NodeKey",
+        ];
+
+        foreach (var field in alwaysActiveFields)
+        {
+            Assert.Contains(messages, m => m.Contains(field, StringComparison.Ordinal));
+        }
+
+        if (expectDeferred)
+        {
+            Assert.Equal(7, sptil016.Length);
+            Assert.DoesNotContain(messages, static m => m.Contains("CustomDirectTemplate.DirectSlots", StringComparison.Ordinal));
+            Assert.DoesNotContain(messages, static m => m.Contains("CustomWeaponTemplate.CustomErgonomics", StringComparison.Ordinal));
+        }
+        else
+        {
+            Assert.Equal(9, sptil016.Length);
+            Assert.Contains(messages, static m => m.Contains("CustomDirectTemplate.DirectSlots", StringComparison.Ordinal));
+            Assert.Contains(messages, static m => m.Contains("CustomWeaponTemplate.CustomErgonomics", StringComparison.Ordinal));
+        }
+    }
+
+    [Theory]
+    [InlineData("auto", false, false)]
+    [InlineData("auto", true, true)]
+    [InlineData("full", true, false)]
+    [InlineData("defer", false, true)]
+    public async Task Sptil018_CoexistenceNarrowing_SkipsSystemTextJsonWhenDeferred_AndKeepsManagedNewtonsoft(
+        string mode,
+        bool includeUpstreamGameClassAttribute,
+        bool expectDeferred)
+    {
+        const string source = """
+            using System.Text.Json;
+            using EFT;
+            using Newtonsoft.Json;
+            using Newtonsoft.Json.Linq;
+
+            namespace SampleMod;
+
+            public static class MixedManagedJsonUsage
+            {
+                public static void Run(Player player, RaidSettings settings, string json, JToken token)
+                {
+                    // System.Text.Json.JsonSerializer — skipped in deferred mode (upstream SPT0105)
+                    _ = System.Text.Json.JsonSerializer.Serialize(player);
+                    _ = System.Text.Json.JsonSerializer.Deserialize<Player>(json);
+                    _ = System.Text.Json.JsonSerializer.SerializeToUtf8Bytes(settings);
+
+                    // Managed Newtonsoft.Json — MUST stay active in all modes
+                    _ = JsonConvert.SerializeObject(settings);
+                    _ = JsonConvert.DeserializeObject<RaidSettings>(json);
+                    JsonConvert.PopulateObject(json, settings);
+                    _ = JObject.FromObject(settings);
+                    _ = JToken.FromObject(settings);
+                    _ = token.ToObject<RaidSettings>();
+                }
+            }
+            """;
+
+        var sources = includeUpstreamGameClassAttribute
+            ? new[] { source, AnalyzerTestHarness.UpstreamGameClassAttributesStubSource }
+            : new[] { source };
+
+        var compilation = AnalyzerTestHarness.CreateMultiFileModCompilation(
+            sources,
+            includeBepInExIl2Cpp: true,
+            extraReferences: [SharedStubRef.Value, ManagedNewtonsoftRef.Value]);
+
+        Assert.Empty(compilation.GetDiagnostics().Where(static d => d.Severity == DiagnosticSeverity.Error));
+
+        var diagnostics = await AnalyzerTestHarness.RunAnalyzersAsync(
+            compilation,
+            [new ManagedJsonOnIl2CppAnalyzer()],
+            globalOptions: AnalyzerTestHarness.CreateCoexistenceGlobalOptions(mode));
+
+        var sptil018 = diagnostics.Where(static d => d.Id == "SPTIL018").ToArray();
+        var messages = sptil018.Select(static d => d.GetMessage(CultureInfo.InvariantCulture)).ToArray();
+
+        Assert.Equal(6, messages.Count(static m => m.Contains("managed Newtonsoft.Json", StringComparison.Ordinal)));
+
+        if (expectDeferred)
+        {
+            Assert.Equal(6, sptil018.Length);
+            Assert.DoesNotContain(messages, static m => m.Contains("System.Text.Json", StringComparison.Ordinal));
+        }
+        else
+        {
+            Assert.Equal(9, sptil018.Length);
+            Assert.Equal(3, messages.Count(static m => m.Contains("System.Text.Json", StringComparison.Ordinal)));
+        }
+    }
 }

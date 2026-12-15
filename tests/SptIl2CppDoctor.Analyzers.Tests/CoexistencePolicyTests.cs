@@ -1,0 +1,685 @@
+using System.Collections.Immutable;
+using System.Globalization;
+using Microsoft.CodeAnalysis;
+using Microsoft.CodeAnalysis.CSharp;
+using Microsoft.CodeAnalysis.Diagnostics;
+using SptIl2CppDoctor.Analyzers.Tests.TestHelpers;
+using SptIl2CppDoctor.CodeFixes;
+using Xunit;
+
+namespace SptIl2CppDoctor.Analyzers.Tests;
+
+public sealed class CoexistencePolicyTests
+{
+    private static readonly string[] TenDeferredRuleIds =
+    [
+        "SPTIL001",
+        "SPTIL004",
+        "SPTIL005",
+        "SPTIL006",
+        "SPTIL008",
+        "SPTIL009",
+        "SPTIL010",
+        "SPTIL011",
+        "SPTIL019",
+        "SPTIL020",
+    ];
+
+    private static readonly string[] FiveUniqueAlwaysActiveRuleIds =
+    [
+        "SPTIL002",
+        "SPTIL003",
+        "SPTIL012",
+        "SPTIL014",
+        "SPTIL015",
+    ];
+
+    private const string CoexistenceInteropStubSource = """
+        using System;
+        using System.Runtime.CompilerServices;
+        using Il2CppInterop.Common.Attributes;
+        using Il2CppInterop.Runtime.InteropTypes;
+
+        namespace System.Runtime.CompilerServices
+        {
+            [AttributeUsage(AttributeTargets.Method | AttributeTargets.Constructor | AttributeTargets.Property, Inherited = false)]
+            internal sealed class OverloadResolutionPriorityAttribute : Attribute
+            {
+                public OverloadResolutionPriorityAttribute(int priority) => Priority = priority;
+                public int Priority { get; }
+            }
+        }
+
+        namespace SPTushonka.Reflection.Patching
+        {
+            [AttributeUsage(AttributeTargets.Method)]
+            public sealed class PatchTranspilerAttribute : Attribute { }
+        }
+
+        namespace SPTushonka.Reflection.Il2Cpp
+        {
+            public static class MainThread
+            {
+                public static Il2CppThreadScope AttachToIl2Cpp() => default;
+
+                public readonly struct Il2CppThreadScope : IDisposable
+                {
+                    public void Dispose() { }
+                }
+            }
+        }
+
+        namespace EFT
+        {
+            public class NativeConstructorItem : Il2CppSystem.Object
+            {
+                private static readonly IntPtr NativeMethodInfoPtr__ctor = new IntPtr(1);
+                public NativeConstructorItem(IntPtr ptr) : base(ptr) => _ = NativeMethodInfoPtr__ctor;
+                public NativeConstructorItem(int id) : base(IntPtr.Zero) => _ = id;
+            }
+
+            public sealed class MongoID : Il2CppSystem.ValueType
+            {
+                public MongoID(IntPtr ptr) : base(ptr) { }
+                public ulong _counter { get; set; }
+                public MongoID Clone() => new MongoID(IntPtr.Zero);
+            }
+
+            public class CompositeDisposable : Il2CppSystem.Object
+            {
+                private static readonly IntPtr NativeMethodInfoPtr_Add = new IntPtr(1);
+                public CompositeDisposable(IntPtr ptr) : base(ptr) { }
+                public void AddDisposable(Il2CppSystem.Action destroy) => _ = NativeMethodInfoPtr_Add;
+                public T AddDisposable<T>(T disposable) => disposable;
+            }
+
+            public class Player : UnityEngine.MonoBehaviour
+            {
+                private static readonly IntPtr NativeMethodInfoPtr_Init = new IntPtr(1);
+                public Player(IntPtr ptr) : base(ptr) { }
+
+                public void Init() => _ = NativeMethodInfoPtr_Init;
+
+                [InlinedInto(new[] { "EFT.Player.Update" }, 2, 0, null)]
+                public void InlinedCheck() { }
+
+                public void GenericStep<T>(T item) => _ = item;
+
+                public void SendNativeTag(Il2CppSystem.Object tag) => _ = tag;
+
+                [OverloadResolutionPriority(-1)]
+                public void SendNativeTag(string tag) => _ = tag;
+            }
+        }
+        """;
+
+    private static readonly Lazy<PortableExecutableReference> CoexistenceInteropRef = new(() =>
+        AnalyzerTestHarness.CompileInteropStubReference("CoexistenceInteropStubs", CoexistenceInteropStubSource));
+
+    private const string CoexistenceModPrimarySource = """
+        using System;
+        using System.Collections.Generic;
+        using System.Reflection;
+        using BepInEx;
+        using BepInEx.Unity.IL2CPP;
+        using EFT;
+        using HarmonyLib;
+        using Il2CppInterop.Runtime.Injection;
+        using SPTushonka.Reflection.Il2Cpp;
+        using SPTushonka.Reflection.Patching;
+        using UnityEngine;
+
+        namespace CoexistenceProbeMod;
+
+        // SPTIL001 (deferred)
+        [BepInPlugin("com.author.legacy", "LegacyMono", "1.0.0")]
+        public sealed class LegacyMonoPlugin : BaseUnityPlugin
+        {
+        }
+
+        // SPTIL002 + SPTIL003 + SPTSUP01 (unique, never deferred)
+        [BepInPlugin("com.author.active", "ActiveIl2Cpp", "1.0.0")]
+        [BepInDependency("com.SPT.Core", "5.0.0")]
+        public sealed class ActiveIl2CppPlugin : BasePlugin
+        {
+            public override void Load() { }
+            private void Awake() { }
+        }
+
+        // SPTIL004 (deferred: HarmonyTranspiler + removed PatchTranspiler)
+        [HarmonyPatch(typeof(Player), nameof(Player.Init))]
+        public static class BadHarmonyTranspilerPatch
+        {
+            [HarmonyTranspiler]
+            public static IEnumerable<object> Transpiler(IEnumerable<object> instructions) => instructions;
+        }
+
+        public sealed class BadRemovedSptTranspilerPatch : ModulePatch
+        {
+            protected override MethodBase? GetTargetMethod() => typeof(Player).GetMethod(nameof(Player.Init));
+
+            [PatchTranspiler]
+            private static IEnumerable<object> PatchTranspiler(IEnumerable<object> instructions) => instructions;
+        }
+
+        // SPTIL005 + SPTIL006 + SPTSUP02 (005 & 006 deferred; SPTSUP02 never deferred)
+        public sealed class BadFieldAndVoidResultPatch : ModulePatch
+        {
+            protected override MethodBase? GetTargetMethod() => typeof(Player).GetMethod(nameof(Player.Init));
+
+            [PatchPostfix]
+            private static void Postfix(int ___hiddenHealth, int __result)
+            {
+                _ = ___hiddenHealth;
+                _ = __result;
+            }
+        }
+
+        // SPTIL008 (deferred)
+        public sealed class BadInlinedTargetPatch : ModulePatch
+        {
+            protected override MethodBase? GetTargetMethod() => typeof(Player).GetMethod(nameof(Player.InlinedCheck));
+
+            [PatchPrefix]
+            private static bool Prefix() => true;
+        }
+
+        // SPTIL009 (deferred)
+        public sealed class BadGenericTargetPatch : ModulePatch
+        {
+            protected override MethodBase? GetTargetMethod() => typeof(Player).GetMethod(nameof(Player.GenericStep));
+
+            [PatchPrefix]
+            private static bool Prefix() => true;
+        }
+
+        // SPTIL010 (deferred) + SPTIL012 & SPTSUP02 (unique, never deferred)
+        public sealed class MissingPtrCtorAndBadCallback : MonoBehaviour
+        {
+            public MissingPtrCtorAndBadCallback(int tag)
+                : base(ClassInjector.DerivedConstructorPointer<MissingPtrCtorAndBadCallback>())
+            {
+                ClassInjector.DerivedConstructorBody(this);
+                _ = tag;
+            }
+
+            private void LateUpdate() { }
+
+            private void Update(List<int> badManagedList) => _ = badManagedList;
+        }
+
+        // SPTIL011 + local SPTIL020 (both deferred)
+        public sealed class MissingBodyAndInvokeBase : NativeConstructorItem
+        {
+            public MissingBodyAndInvokeBase(IntPtr ptr) : base(ptr) { }
+
+            public MissingBodyAndInvokeBase(int id)
+                : base(ClassInjector.DerivedConstructorPointer<MissingBodyAndInvokeBase>())
+            {
+                _ = id;
+            }
+        }
+
+        // Cross-file CompilationEnd SPTIL020 (deferred)
+        public sealed class CrossFileMissingBodyDerived : CrossFileMissingBodyBase
+        {
+            public CrossFileMissingBodyDerived(IntPtr ptr) : base(ptr) { }
+
+            public CrossFileMissingBodyDerived(string tag)
+                : base(ClassInjector.DerivedConstructorPointer<CrossFileMissingBodyDerived>(), tag)
+            {
+            }
+        }
+
+        // SPTIL007 ([OverloadResolutionPriority(-1)] synthetic wrapper — stays active in deferred mode)
+        public sealed class SyntheticOverloadTargetPatch : ModulePatch
+        {
+            protected override MethodBase? GetTargetMethod() =>
+                typeof(Player).GetMethod(nameof(Player.SendNativeTag), new[] { typeof(string) });
+
+            [PatchPrefix]
+            private static bool Prefix() => true;
+        }
+
+        // SPTIL017 (ZeroOrDefaultIntPtr base pointer — stays active in deferred mode)
+        public sealed class ZeroPointerBaseBehaviour : MonoBehaviour
+        {
+            public ZeroPointerBaseBehaviour(IntPtr ptr) : base(ptr) { }
+
+            public ZeroPointerBaseBehaviour() : base(IntPtr.Zero) { }
+        }
+
+        // SPTIL014 + SPTIL015 (unique, never deferred) + SPTIL019 (deferred)
+        public static class RuntimeFootgunAndThreadScopeTriggers
+        {
+            public static void Execute(CompositeDisposable ui, MongoID sourceId)
+            {
+                ui.AddDisposable(() => { });
+
+                var aliasedCopy = sourceId;
+                aliasedCopy._counter = 99UL;
+
+                MainThread.AttachToIl2Cpp();
+            }
+        }
+        """;
+
+    private const string CoexistenceModSecondaryBaseSource = """
+        using System;
+
+        namespace CoexistenceProbeMod;
+
+        public abstract class CrossFileMissingBodyBase : Il2CppSystem.Object
+        {
+            protected CrossFileMissingBodyBase(IntPtr ptr) : base(ptr) { }
+
+            protected CrossFileMissingBodyBase(IntPtr ptr, string tag) : base(ptr)
+            {
+                _ = tag;
+            }
+        }
+        """;
+
+    private static ImmutableArray<DiagnosticAnalyzer> CreateAnalyzersUnderTest(bool includeSuppressorStubs = false)
+    {
+        var list = new List<DiagnosticAnalyzer>
+        {
+            new PluginLifecycleAnalyzer(),
+            new BepInDependencyAnalyzer(),
+            new HarmonyPatchSafetyAnalyzer(),
+            new ClassInjectionAnalyzer(),
+            new AddDisposableAnalyzer(),
+            new Il2CppValueTypeMutationAnalyzer(),
+            new Il2CppThreadScopeAnalyzer(),
+        };
+
+        if (includeSuppressorStubs)
+        {
+            list.Add(new AnalyzerTestHarness.UpstreamBepInEx002StubAnalyzer());
+            list.Add(new AnalyzerTestHarness.UpstreamIde0051StubAnalyzer());
+            list.Add(new BepInExPluginBaseSuppressor());
+            list.Add(new Il2CppUnusedMemberSuppressor());
+        }
+
+        return [.. list];
+    }
+
+    private static CSharpCompilation CreateProbeCompilation(
+        bool includeUpstreamGameClassAttribute,
+        IEnumerable<string>? additionalSources = null,
+        IEnumerable<MetadataReference>? additionalReferences = null)
+    {
+        var sources = new List<string> { CoexistenceModPrimarySource, CoexistenceModSecondaryBaseSource };
+        if (includeUpstreamGameClassAttribute)
+        {
+            sources.Add(AnalyzerTestHarness.UpstreamGameClassAttributesStubSource);
+        }
+
+        if (additionalSources is not null)
+        {
+            sources.AddRange(additionalSources);
+        }
+
+        var refs = new List<MetadataReference> { CoexistenceInteropRef.Value };
+        if (additionalReferences is not null)
+        {
+            refs.AddRange(additionalReferences);
+        }
+
+        var compilation = AnalyzerTestHarness.CreateMultiFileModCompilation(
+            sources,
+            includeBepInExIl2Cpp: true,
+            includeLegacyMonoBepInEx: true,
+            extraReferences: refs);
+
+        var compilerErrors = compilation.GetDiagnostics()
+            .Where(static d => d.Severity == DiagnosticSeverity.Error)
+            .ToArray();
+        Assert.Empty(compilerErrors);
+
+        return compilation;
+    }
+
+    [Theory]
+    [InlineData(null, false, false)]
+    [InlineData(null, true, true)]
+    [InlineData("", false, false)]
+    [InlineData("   ", true, true)]
+    [InlineData("auto", false, false)]
+    [InlineData("  Auto  ", true, true)]
+    [InlineData("full", false, false)]
+    [InlineData("  FULL  ", true, false)]
+    [InlineData("defer", false, true)]
+    [InlineData("  Defer  ", true, true)]
+    [InlineData("unknown-mode", false, false)]
+    [InlineData("unknown-mode", true, true)]
+    public async Task CoexistenceMode_Matrix_ControlsTenOverlappingRules_WhilePreservingFiveUniqueRulesAndSuppressors(
+        string? rawModeValue,
+        bool hasUpstreamGameClassAttribute,
+        bool expectDeferred)
+    {
+        var compilation = CreateProbeCompilation(includeUpstreamGameClassAttribute: hasUpstreamGameClassAttribute);
+        var globalOptions = rawModeValue is null
+            ? null
+            : AnalyzerTestHarness.CreateCoexistenceGlobalOptions(rawModeValue);
+
+        var diagnostics = await AnalyzerTestHarness.RunAnalyzersAsync(
+            compilation,
+            CreateAnalyzersUnderTest(includeSuppressorStubs: true),
+            reportSuppressedDiagnostics: false,
+            globalOptions: globalOptions);
+
+        var emittedIds = diagnostics.Select(static d => d.Id).ToHashSet(StringComparer.Ordinal);
+
+        if (expectDeferred)
+        {
+            foreach (var deferredId in TenDeferredRuleIds)
+            {
+                Assert.DoesNotContain(deferredId, emittedIds);
+            }
+        }
+        else
+        {
+            foreach (var deferredId in TenDeferredRuleIds)
+            {
+                Assert.Contains(deferredId, emittedIds);
+            }
+
+            // Both local and CompilationEnd cross-file SPTIL020 diagnostics fire when not deferred
+            Assert.Equal(2, diagnostics.Count(static d => d.Id == "SPTIL020"));
+        }
+
+        // All 5 unique rules NEVER defer in any mode
+        foreach (var uniqueId in FiveUniqueAlwaysActiveRuleIds)
+        {
+            Assert.Contains(uniqueId, emittedIds);
+        }
+
+        // Sibling non-deferred rules inside HarmonyPatchSafetyAnalyzer (SPTIL007) and ClassInjectionAnalyzer (SPTIL017) stay active
+        Assert.Contains("SPTIL007", emittedIds);
+        Assert.Contains("SPTIL017", emittedIds);
+
+        // SPTSUP01 and SPTSUP02 remain active in every mode:
+        // - ActiveIl2CppPlugin's BepInEx002 is suppressed (0 BepInEx002 diagnostics remain)
+        // - BadFieldAndVoidResultPatch.Postfix and MissingPtrCtorAndBadCallback.LateUpdate IDE0051 are suppressed,
+        //   while non-callback private methods (ActiveIl2CppPlugin.Awake) stay unsuppressed
+        Assert.DoesNotContain(diagnostics, static d => d.Id == "BepInEx002");
+        var remainingIde0051Messages = diagnostics
+            .Where(static d => d.Id == "IDE0051")
+            .Select(static d => d.GetMessage(CultureInfo.InvariantCulture))
+            .ToArray();
+        Assert.Contains(remainingIde0051Messages, static m => m.Contains("ActiveIl2CppPlugin.Awake", StringComparison.Ordinal));
+        Assert.DoesNotContain(remainingIde0051Messages, static m => m.Contains("BadFieldAndVoidResultPatch.Postfix", StringComparison.Ordinal));
+        Assert.DoesNotContain(remainingIde0051Messages, static m => m.Contains("MissingPtrCtorAndBadCallback.LateUpdate", StringComparison.Ordinal));
+
+        // Verify single-file IDE semantic analysis also respects deferral on SPTIL020
+        var withAnalyzers = compilation.WithAnalyzers(
+            [new ClassInjectionAnalyzer()],
+            new CompilationWithAnalyzersOptions(
+                options: AnalyzerTestHarness.CreateAnalyzerOptions(globalOptions),
+                onAnalyzerException: null,
+                concurrentAnalysis: true,
+                logAnalyzerExecutionTime: false,
+                reportSuppressedDiagnostics: false));
+        var primarySemanticModel = compilation.GetSemanticModel(compilation.SyntaxTrees[0]);
+        var semanticDiags = await withAnalyzers.GetAnalyzerSemanticDiagnosticsAsync(
+            primarySemanticModel,
+            filterSpan: null,
+            CancellationToken.None);
+
+        if (expectDeferred)
+        {
+            Assert.DoesNotContain(semanticDiags, static d => d.Id is "SPTIL010" or "SPTIL011" or "SPTIL020");
+            Assert.Contains(semanticDiags, static d => d.Id == "SPTIL012");
+        }
+        else
+        {
+            Assert.Contains(semanticDiags, static d => d.Id == "SPTIL010");
+            Assert.Contains(semanticDiags, static d => d.Id == "SPTIL011");
+            Assert.Contains(semanticDiags, static d => d.Id == "SPTIL020");
+            Assert.Contains(semanticDiags, static d => d.Id == "SPTIL012");
+        }
+    }
+
+    [Fact]
+    public async Task AutoMode_IgnoresWrongNamespaceGameClass_AndEmbeddedAttributeInInternalsVisibleToDependency()
+    {
+        const string wrongNamespaceAttrSource = """
+            namespace CustomVendor.GameClasses
+            {
+                [System.AttributeUsage(System.AttributeTargets.Class)]
+                public sealed class GameClassAttribute : System.Attribute { }
+            }
+            """;
+
+        const string upstreamBuiltDependencyWithIvt = """
+            using System.Runtime.CompilerServices;
+
+            [assembly: InternalsVisibleTo("SampleClientMod")]
+
+            namespace Microsoft.CodeAnalysis
+            {
+                internal sealed partial class EmbeddedAttribute : System.Attribute { }
+            }
+
+            namespace SPTushonka.GameClasses
+            {
+                [Microsoft.CodeAnalysis.Embedded]
+                [System.AttributeUsage(System.AttributeTargets.Class, Inherited = false)]
+                internal sealed class GameClassAttribute : System.Attribute { }
+            }
+            """;
+
+        var ivtDependencyRef = AnalyzerTestHarness.CompileInteropStubReference(
+            "UpstreamBuiltHelperMod",
+            upstreamBuiltDependencyWithIvt);
+
+        var compilation = CreateProbeCompilation(
+            includeUpstreamGameClassAttribute: false,
+            additionalSources: [wrongNamespaceAttrSource],
+            additionalReferences: [ivtDependencyRef]);
+
+        var diagnostics = await AnalyzerTestHarness.RunAnalyzersAsync(
+            compilation,
+            CreateAnalyzersUnderTest());
+
+        var emittedIds = diagnostics.Select(static d => d.Id).ToHashSet(StringComparer.Ordinal);
+        foreach (var deferredId in TenDeferredRuleIds)
+        {
+            Assert.Contains(deferredId, emittedIds);
+        }
+    }
+
+    [Fact]
+    public async Task CodeFixes_OfferZeroCompetingLightbulbsForDeferredRules_WorkInFullMode_AndKeepUniqueFixesActiveWhenDeferred()
+    {
+        const string sptil010And020Source = """
+            using System;
+            using Il2CppInterop.Runtime.Injection;
+            using UnityEngine;
+
+            namespace SampleMod;
+
+            public sealed class MissingCtorAndBodyBehaviour : MonoBehaviour
+            {
+                public MissingCtorAndBodyBehaviour(int tag)
+                    : base(ClassInjector.DerivedConstructorPointer<MissingCtorAndBodyBehaviour>())
+                {
+                    _ = tag;
+                }
+            }
+            """;
+
+        const string sptil019Source = """
+            using SPTushonka.Reflection.Il2Cpp;
+
+            namespace SampleMod;
+
+            public static class WorkerHelper
+            {
+                private static int _counter;
+
+                public static void Run()
+                {
+                    MainThread.AttachToIl2Cpp();
+                    _counter++;
+                }
+            }
+            """;
+
+        const string sptil003UniqueSource = """
+            using BepInEx;
+            using BepInEx.Unity.IL2CPP;
+
+            namespace SampleMod;
+
+            [BepInPlugin("com.author.mod", "Mod", "1.0.0")]
+            [BepInDependency("com.SPT.Core", "5.0.0")]
+            public sealed class SamplePlugin : BasePlugin
+            {
+                public override void Load() { }
+            }
+            """;
+
+        var autoOptions = AnalyzerTestHarness.CreateCoexistenceGlobalOptions("auto");
+        var deferOptions = AnalyzerTestHarness.CreateCoexistenceGlobalOptions("defer");
+        var fullOptions = AnalyzerTestHarness.CreateCoexistenceGlobalOptions("full");
+
+        // 1. Auto mode with upstream GameClassAttribute present: zero diagnostics and zero offered CodeActions for SPTIL010, SPTIL019, SPTIL020
+        var (diags010Auto, actions010Auto) = await CodeFixTestHarness.ProbeOfferedFixesAsync(
+            [sptil010And020Source, AnalyzerTestHarness.UpstreamGameClassAttributesStubSource],
+            new ClassInjectionAnalyzer(),
+            new IntPtrConstructorCodeFixProvider(),
+            extraReferences: [CoexistenceInteropRef.Value],
+            globalOptions: autoOptions);
+        Assert.Empty(diags010Auto);
+        Assert.Empty(actions010Auto);
+
+        var (diags020Auto, actions020Auto) = await CodeFixTestHarness.ProbeOfferedFixesAsync(
+            [sptil010And020Source, AnalyzerTestHarness.UpstreamGameClassAttributesStubSource],
+            new ClassInjectionAnalyzer(),
+            new DerivedConstructorBodyCodeFixProvider(),
+            extraReferences: [CoexistenceInteropRef.Value],
+            globalOptions: autoOptions);
+        Assert.Empty(diags020Auto);
+        Assert.Empty(actions020Auto);
+
+        var (diags019Auto, actions019Auto) = await CodeFixTestHarness.ProbeOfferedFixesAsync(
+            [sptil019Source, AnalyzerTestHarness.UpstreamGameClassAttributesStubSource],
+            new Il2CppThreadScopeAnalyzer(),
+            new AttachToIl2CppUsingCodeFixProvider(),
+            extraReferences: [CoexistenceInteropRef.Value],
+            globalOptions: autoOptions);
+        Assert.Empty(diags019Auto);
+        Assert.Empty(actions019Auto);
+
+        // 2. Explicit defer mode without GameClassAttribute: zero diagnostics and zero offered CodeActions for SPTIL010, SPTIL019, SPTIL020
+        var (diags010Defer, actions010Defer) = await CodeFixTestHarness.ProbeOfferedFixesAsync(
+            [sptil010And020Source],
+            new ClassInjectionAnalyzer(),
+            new IntPtrConstructorCodeFixProvider(),
+            extraReferences: [CoexistenceInteropRef.Value],
+            globalOptions: deferOptions);
+        Assert.Empty(diags010Defer);
+        Assert.Empty(actions010Defer);
+
+        var (diags019Defer, actions019Defer) = await CodeFixTestHarness.ProbeOfferedFixesAsync(
+            [sptil019Source],
+            new Il2CppThreadScopeAnalyzer(),
+            new AttachToIl2CppUsingCodeFixProvider(),
+            extraReferences: [CoexistenceInteropRef.Value],
+            globalOptions: deferOptions);
+        Assert.Empty(diags019Defer);
+        Assert.Empty(actions019Defer);
+
+        // 3. Full mode WITH GameClassAttribute present: ungated SPTIL010, SPTIL019, SPTIL020 CodeFixes apply cleanly
+        var fixed010Full = await CodeFixTestHarness.ApplySingleFixAsync(
+            sptil010And020Source,
+            new ClassInjectionAnalyzer(),
+            new IntPtrConstructorCodeFixProvider(),
+            extraReferences: [CoexistenceInteropRef.Value],
+            globalOptions: fullOptions,
+            extraSources: [AnalyzerTestHarness.UpstreamGameClassAttributesStubSource]);
+        Assert.Contains("public MissingCtorAndBodyBehaviour(IntPtr ptr) : base(ptr)", fixed010Full, StringComparison.Ordinal);
+
+        var fixed020Full = await CodeFixTestHarness.ApplySingleFixAsync(
+            fixed010Full,
+            new ClassInjectionAnalyzer(),
+            new DerivedConstructorBodyCodeFixProvider(),
+            extraReferences: [CoexistenceInteropRef.Value],
+            globalOptions: fullOptions,
+            extraSources: [AnalyzerTestHarness.UpstreamGameClassAttributesStubSource]);
+        Assert.Contains("ClassInjector.DerivedConstructorBody(this);", fixed020Full, StringComparison.Ordinal);
+
+        var fixed019Full = await CodeFixTestHarness.ApplySingleFixAsync(
+            sptil019Source,
+            new Il2CppThreadScopeAnalyzer(),
+            new AttachToIl2CppUsingCodeFixProvider(),
+            extraReferences: [CoexistenceInteropRef.Value],
+            globalOptions: fullOptions,
+            extraSources: [AnalyzerTestHarness.UpstreamGameClassAttributesStubSource]);
+        Assert.Contains("using var", fixed019Full, StringComparison.Ordinal);
+
+        // 4. Unique rule CodeFix (SPTIL003) applies cleanly even in defer mode with GameClassAttribute present
+        var fixed003Defer = await CodeFixTestHarness.ApplySingleFixAsync(
+            sptil003UniqueSource,
+            new BepInDependencyAnalyzer(),
+            new BepInDependencyCodeFixProvider(),
+            globalOptions: deferOptions,
+            extraSources: [AnalyzerTestHarness.UpstreamGameClassAttributesStubSource]);
+        Assert.Contains("\"com.sptushonka.core\"", fixed003Defer, StringComparison.Ordinal);
+        Assert.Contains("\">=5.0.0\"", fixed003Defer, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task UnresolvedPatchReverse_Sptil004_DefersInDetectedAutoAndDefer_AndFiresInFullAndUndetectedAuto()
+    {
+        const string unresolvedPatchReverseSource = """
+            using System.Reflection;
+            using EFT;
+            using SPTushonka.Reflection.Patching;
+
+            namespace SampleMod;
+
+            public sealed class UnresolvedReverseModulePatch : ModulePatch
+            {
+                protected override MethodBase? GetTargetMethod() => typeof(Player).GetMethod(nameof(Player.Init));
+
+                [PatchReverse]
+                private static void ReverseStub() { }
+            }
+            """;
+
+        var withUpstreamAttr = AnalyzerTestHarness.CreateMultiFileModCompilation(
+            [unresolvedPatchReverseSource, AnalyzerTestHarness.UpstreamGameClassAttributesStubSource],
+            includeBepInExIl2Cpp: true,
+            extraReferences: [CoexistenceInteropRef.Value]);
+
+        var withoutUpstreamAttr = AnalyzerTestHarness.CreateModCompilation(
+            unresolvedPatchReverseSource,
+            includeBepInExIl2Cpp: true,
+            extraReferences: [CoexistenceInteropRef.Value]);
+
+        var autoDetectedDiags = await AnalyzerTestHarness.RunAnalyzersAsync(
+            withUpstreamAttr,
+            [new HarmonyPatchSafetyAnalyzer()]);
+        Assert.DoesNotContain(autoDetectedDiags, static d => d.Id == "SPTIL004");
+
+        var deferDiags = await AnalyzerTestHarness.RunAnalyzersAsync(
+            withoutUpstreamAttr,
+            [new HarmonyPatchSafetyAnalyzer()],
+            globalOptions: AnalyzerTestHarness.CreateCoexistenceGlobalOptions("defer"));
+        Assert.DoesNotContain(deferDiags, static d => d.Id == "SPTIL004");
+
+        var fullDiags = await AnalyzerTestHarness.RunAnalyzersAsync(
+            withUpstreamAttr,
+            [new HarmonyPatchSafetyAnalyzer()],
+            globalOptions: AnalyzerTestHarness.CreateCoexistenceGlobalOptions("full"));
+        Assert.Contains(fullDiags, static d => d.Id == "SPTIL004");
+
+        var autoUndetectedDiags = await AnalyzerTestHarness.RunAnalyzersAsync(
+            withoutUpstreamAttr,
+            [new HarmonyPatchSafetyAnalyzer()]);
+        Assert.Contains(autoUndetectedDiags, static d => d.Id == "SPTIL004");
+    }
+}

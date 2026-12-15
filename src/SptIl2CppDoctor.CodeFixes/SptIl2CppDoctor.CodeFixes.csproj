@@ -12,7 +12,7 @@
     <NoPackageAnalysis>true</NoPackageAnalysis>
     <PackageReadmeFile>README.md</PackageReadmeFile>
     <PackageTags>spt;sptushonka;escapefromtushonka;il2cpp;bepinex;bepinxdx;harmony;modulepatch;classinjector;unity6;roslyn;analyzer;codefix;static-analysis</PackageTags>
-    <Description>Roslyn IDE companion for SPT 5.0 (SPTushonka / BepInXDX) Unity 6 IL2CPP client mods: ships 11 Roslyn analyzers covering 21 rules (SPTIL001-SPTIL021), 6 deterministic Alt+Enter BatchFixer CodeFixes (SPTIL003, SPTIL010, SPTIL012, SPTIL014, SPTIL019, SPTIL020), and 2 IDE diagnostic suppressors (SPTSUP01-SPTSUP02) catching BasePlugin lifecycle, ClassInjector, Il2CppObjectBase cast, ValueType box-aliasing, native and managed JSON, MainThread attachment, CLR field reflection, and Harmony/ModulePatch traps at compile time. Pair with SptIl2CppDoctor.Cli for offline inspect, binary detour/API scans, and 4.1 symbol mapping.</Description>
+    <Description>Roslyn IDE companion for SPT 5.0 (SPTushonka / BepInXDX) Unity 6 IL2CPP client mods: ships 11 Roslyn analyzers covering 21 rules (SPTIL001-SPTIL021), 6 deterministic Alt+Enter BatchFixer CodeFixes (SPTIL003, SPTIL010, SPTIL012, SPTIL014, SPTIL019, SPTIL020), and 2 IDE diagnostic suppressors (SPTSUP01-SPTSUP02) catching BasePlugin lifecycle, ClassInjector, Il2CppObjectBase cast, ValueType box-aliasing, native and managed JSON, MainThread attachment, CLR field reflection, and Harmony/ModulePatch traps at compile time. Coexists automatically with official SPTushonka.Analyzers.IL2CPP via SptIl2CppDoctorCoexistenceMode (auto/full/defer, default auto). Pair with SptIl2CppDoctor.Cli for offline inspect, full 36-rule binary detour/API scans, and 4.1 symbol mapping.</Description>
   </PropertyGroup>
 
   <ItemGroup>
@@ -27,6 +27,8 @@
   <ItemGroup>
     <None Include="$(OutputPath)SptIl2CppDoctor.Analyzers.dll" Pack="true" PackagePath="analyzers/dotnet/cs" Visible="false" />
     <None Include="$(OutputPath)$(AssemblyName).dll" Pack="true" PackagePath="analyzers/dotnet/cs" Visible="false" />
+    <None Remove="buildTransitive/SptIl2CppDoctor.Analyzers.targets" />
+    <None Include="buildTransitive/SptIl2CppDoctor.Analyzers.targets" Pack="true" PackagePath="buildTransitive/" Visible="false" />
     <None Include="../../README.md" Pack="true" PackagePath="/" Visible="false" />
     <None Include="../../LICENSE" Pack="true" PackagePath="/" Visible="false" />
   </ItemGroup>

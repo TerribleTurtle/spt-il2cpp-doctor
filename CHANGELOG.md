@@ -6,6 +6,19 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+### Added
+- Add automatic Option A coexistence with official `SPTushonka.Analyzers.IL2CPP` via evaluation-time `buildTransitive/SptIl2CppDoctor.Analyzers.targets` and `<SptIl2CppDoctorCoexistenceMode>` (`auto` | `full` | `defer`, default `auto`): auto-defers 10 full-overlap IDE rules (`SPTIL001`, `004`, `005`, `006`, `008`, `009`, `010`, `011`, `019`, `020`) and narrows 6 partial-overlap IDE rules (`SPTIL007`, `013`, `016`, `017`, `018`, `021`) to unique gap-filling subsets when `SPTushonka.GameClasses.GameClassAttribute` is present, while keeping unique rules (`SPTIL002`, `003`+CodeFix, `012`+CodeFix, `014`+CodeFix, `015`), `SPTSUP01`–`SPTSUP02`, and full 36-rule offline CLI `scan` active.
+- Support `[SPTushonka.GameClasses.GameClass]` types and manual subclasses across Roslyn analyzers (`SPTIL010`/`011`/`012`/`017`/`020`) and offline CLI `scan` (exact upstream-shaped stub injection when `SPTushonka.Analyzers.IL2CPP` or `EscapeFromTushonka.GameLibs` is referenced).
+- Expand `tools/refresh-upstream.ps1`, `.github/scripts/sync-upstream-issue.ps1`, and `.github/workflows/upstream-watch.yml` (every 2 hours with drift-fingerprint deduplication) to track `SPTushonka.Analyzers.IL2CPP` rules/`GameClassAttributes.g.cs` and `SP-Tushonka/wiki` pages.
+- Add [CONTRIBUTING.md](https://github.com/TerribleTurtle/spt-il2cpp-doctor/blob/main/CONTRIBUTING.md) and a low-friction bug/false-positive GitHub Issue form (`.github/ISSUE_TEMPLATE/bug-report.yml`) with blank issues kept enabled.
+
+### Changed
+- Refresh `tools/upstream-baseline.json`, [README.md](https://github.com/TerribleTurtle/spt-il2cpp-doctor/blob/main/README.md), [docs/RULES.md](https://github.com/TerribleTurtle/spt-il2cpp-doctor/blob/main/docs/RULES.md), [skills/spt-il2cpp-porting/SKILL.md](https://github.com/TerribleTurtle/spt-il2cpp-doctor/blob/main/skills/spt-il2cpp-porting/SKILL.md), and NuGet package descriptions for `Il2CppInterop.Runtime` `1.6.25`, `BepInEx.Unity.IL2CPP` `6.0.0-be.86`, `EscapeFromTushonka.GameLibs` `1.3.5.1-48982.7`, `SPTushonka.Analyzers.IL2CPP` `1.3.5.1-48982.7`, `UnityEngine.Modules.IL2CPP` `6000.5.48982.4`, and `SPTushonka.Modules` `5.0.0-pre.202612152000`, plus coexistence matrix/severity opt-outs and independent community attribution.
+
+### Fixed
+- Exempt `SPTushonka.Analyzers.*` from `PREPATCH_VERSION_GATE` and probe transitive `SPTushonka.Analyzers.IL2CPP` in `NUGET_SOURCE_MAPPING` when `EscapeFromTushonka.GameLibs` is referenced (recommending wildcard `SPTushonka.*`).
+- Drop resolved reverse patches (`[HarmonyReversePatch]`, convention `ReversePatch`, and resolved `[PatchReverse]`) from `SPTIL004` across Engine A and Engine B while retaining an `"upgrade SPTushonka.Modules"` hint on unresolved `TypeKind.Error` `[PatchReverse]`.
+
 ## [0.2.0-preview.4] - 2026-12-14
 
 ### Added

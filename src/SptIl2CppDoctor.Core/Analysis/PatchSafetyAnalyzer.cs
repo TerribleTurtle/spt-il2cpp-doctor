@@ -16,7 +16,6 @@ public static class PatchSafetyAnalyzer
     {
         "PatchTranspilerAttribute",
         "PatchILManipulatorAttribute",
-        "PatchReverseAttribute",
     };
 
     private static readonly HashSet<string> HarmonyIlUnsupportedAttributes = new(StringComparer.Ordinal)
@@ -25,8 +24,6 @@ public static class PatchSafetyAnalyzer
         "HarmonyTranspilerAttribute",
         "HarmonyILManipulator",
         "HarmonyILManipulatorAttribute",
-        "HarmonyReversePatch",
-        "HarmonyReversePatchAttribute",
     };
 
     private static readonly HashSet<string> ActivePatchHandlerAttributes = new(StringComparer.Ordinal)
@@ -140,7 +137,7 @@ public static class PatchSafetyAnalyzer
                             RuleId: RuleIds.Sptil004RemovedPatchKind,
                             Severity: DiagnosticSeverity.Error,
                             Certainty: DiagnosticCertainty.ConfirmedTrap,
-                            Message: $"Patch method '{unit.PatchType.FullName}.{handler.Method.Name}' uses removed [{handler.RemovedOrUnsupportedAttributeName}]; IL transpilers and reverse patches do not exist in SPT 5.0 IL2CPP.",
+                            Message: $"Patch method '{unit.PatchType.FullName}.{handler.Method.Name}' uses removed [{handler.RemovedOrUnsupportedAttributeName}]; IL transpilers and ILManipulators do not exist in SPT 5.0 IL2CPP.",
                             RecommendedFix: "Rewrite using [PatchPrefix], [PatchPostfix], or [PatchFinalizer].",
                             AssemblyName: modAsm.ShortAssemblyName,
                             AssemblyPath: modAsm.FilePath,
@@ -284,7 +281,7 @@ public static class PatchSafetyAnalyzer
                             Severity: DiagnosticSeverity.Error,
                             Certainty: DiagnosticCertainty.ConfirmedTrap,
                             Message: $"Patch method '{unit.PatchType.FullName}.{handler.Method.Name}' applies [{handler.RemovedOrUnsupportedAttributeName}] to IL2CPP target '{targetType.FullName}.{targetMethod.Name}', which has no original CIL body.",
-                            RecommendedFix: "Replace IL transpiler/reverse patch with [PatchPrefix], [PatchPostfix], or [PatchFinalizer].",
+                            RecommendedFix: "Replace IL transpiler/ILManipulator with [PatchPrefix], [PatchPostfix], or [PatchFinalizer].",
                             AssemblyName: modAsm.ShortAssemblyName,
                             AssemblyPath: modAsm.FilePath,
                             SourceType: unit.PatchType.FullName,
@@ -1294,7 +1291,7 @@ public static class PatchSafetyAnalyzer
                 {
                     isSigChecked = true;
                 }
-                else if (indexedMethod.Name is "Transpiler" or "ReversePatch" or "ILManipulator")
+                else if (indexedMethod.Name is "Transpiler" or "ILManipulator")
                 {
                     hasUnsupportedHarmony = true;
                     badAttrName = $"Harmony{indexedMethod.Name}";

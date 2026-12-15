@@ -1,9 +1,11 @@
 using System.Collections.Immutable;
+using System.Text;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CodeActions;
 using Microsoft.CodeAnalysis.CodeFixes;
 using Microsoft.CodeAnalysis.CSharp;
 using Microsoft.CodeAnalysis.Diagnostics;
+using Microsoft.CodeAnalysis.Text;
 using Xunit;
 
 namespace SptIl2CppDoctor.Analyzers.Tests.TestHelpers;
@@ -16,9 +18,14 @@ internal static class CodeFixTestHarness
         CodeFixProvider fixProvider,
         IEnumerable<MetadataReference>? extraReferences = null,
         int diagnosticIndex = 0,
-        int expectedRemainingAnalyzerDiagnostics = 0)
+        int expectedRemainingAnalyzerDiagnostics = 0,
+        IReadOnlyDictionary<string, string>? globalOptions = null,
+        IReadOnlyList<string>? extraSources = null)
     {
-        using var workspace = CreateWorkspace([source], extraReferences, out var projectId, out var documentIds);
+        IReadOnlyList<string> allSources = extraSources is { Count: > 0 }
+            ? [source, .. extraSources]
+            : [source];
+        using var workspace = CreateWorkspace(allSources, extraReferences, globalOptions, out var projectId, out var documentIds);
         var solution = workspace.CurrentSolution;
         var project = solution.GetProject(projectId)!;
         var document = solution.GetDocument(documentIds[0])!;
@@ -26,7 +33,10 @@ internal static class CodeFixTestHarness
         var initialCompilation = (CSharpCompilation)(await project.GetCompilationAsync().ConfigureAwait(false))!;
         AssertZeroSyntaxDiagnostics(initialCompilation, "before CodeFix");
 
-        var initialAnalyzerDiagnostics = (await AnalyzerTestHarness.RunAnalyzersAsync(initialCompilation, [analyzer]).ConfigureAwait(false))
+        var initialAnalyzerDiagnostics = (await AnalyzerTestHarness.RunAnalyzersAsync(
+                initialCompilation,
+                [analyzer],
+                globalOptions: globalOptions).ConfigureAwait(false))
             .Where(d => fixProvider.FixableDiagnosticIds.Contains(d.Id))
             .OrderBy(static d => d.Location.SourceSpan.Start)
             .ToArray();
@@ -57,7 +67,10 @@ internal static class CodeFixTestHarness
         var updatedCompilation = (CSharpCompilation)(await updatedProject.GetCompilationAsync().ConfigureAwait(false))!;
         AssertZeroCompilerDiagnostics(updatedCompilation, $"after single CodeFix '{codeAction.Title}':\n{updatedText}");
 
-        var postAnalyzerDiagnostics = (await AnalyzerTestHarness.RunAnalyzersAsync(updatedCompilation, [analyzer]).ConfigureAwait(false))
+        var postAnalyzerDiagnostics = (await AnalyzerTestHarness.RunAnalyzersAsync(
+                updatedCompilation,
+                [analyzer],
+                globalOptions: globalOptions).ConfigureAwait(false))
             .Where(d => fixProvider.FixableDiagnosticIds.Contains(d.Id))
             .ToArray();
         Assert.Equal(expectedRemainingAnalyzerDiagnostics, postAnalyzerDiagnostics.Length);
@@ -70,16 +83,24 @@ internal static class CodeFixTestHarness
         DiagnosticAnalyzer analyzer,
         CodeFixProvider fixProvider,
         IEnumerable<MetadataReference>? extraReferences = null,
-        int diagnosticIndex = 0)
+        int diagnosticIndex = 0,
+        IReadOnlyDictionary<string, string>? globalOptions = null,
+        IReadOnlyList<string>? extraSources = null)
     {
-        using var workspace = CreateWorkspace([source], extraReferences, out var projectId, out var documentIds);
+        IReadOnlyList<string> allSources = extraSources is { Count: > 0 }
+            ? [source, .. extraSources]
+            : [source];
+        using var workspace = CreateWorkspace(allSources, extraReferences, globalOptions, out var projectId, out var documentIds);
         var project = workspace.CurrentSolution.GetProject(projectId)!;
         var document = workspace.CurrentSolution.GetDocument(documentIds[0])!;
 
         var compilation = (CSharpCompilation)(await project.GetCompilationAsync().ConfigureAwait(false))!;
         AssertZeroSyntaxDiagnostics(compilation, "before CodeFix check");
 
-        var diagnostics = (await AnalyzerTestHarness.RunAnalyzersAsync(compilation, [analyzer]).ConfigureAwait(false))
+        var diagnostics = (await AnalyzerTestHarness.RunAnalyzersAsync(
+                compilation,
+                [analyzer],
+                globalOptions: globalOptions).ConfigureAwait(false))
             .Where(d => fixProvider.FixableDiagnosticIds.Contains(d.Id))
             .OrderBy(static d => d.Location.SourceSpan.Start)
             .ToArray();
@@ -96,12 +117,53 @@ internal static class CodeFixTestHarness
         return actions;
     }
 
+    public static async Task<(Diagnostic[] FixableDiagnostics, List<CodeAction> OfferedActions)> ProbeOfferedFixesAsync(
+        IReadOnlyList<string> sources,
+        DiagnosticAnalyzer analyzer,
+        CodeFixProvider fixProvider,
+        IEnumerable<MetadataReference>? extraReferences = null,
+        IReadOnlyDictionary<string, string>? globalOptions = null)
+    {
+        using var workspace = CreateWorkspace(sources, extraReferences, globalOptions, out var projectId, out _);
+        var project = workspace.CurrentSolution.GetProject(projectId)!;
+        var compilation = (CSharpCompilation)(await project.GetCompilationAsync().ConfigureAwait(false))!;
+        AssertZeroSyntaxDiagnostics(compilation, "before ProbeOfferedFixesAsync");
+
+        var diagnostics = (await AnalyzerTestHarness.RunAnalyzersAsync(
+                compilation,
+                [analyzer],
+                globalOptions: globalOptions).ConfigureAwait(false))
+            .Where(d => fixProvider.FixableDiagnosticIds.Contains(d.Id))
+            .OrderBy(static d => d.Location.SourceSpan.Start)
+            .ToArray();
+
+        var actions = new List<CodeAction>();
+        foreach (var diagnostic in diagnostics)
+        {
+            var doc = workspace.CurrentSolution.GetDocument(diagnostic.Location.SourceTree);
+            if (doc is null)
+            {
+                continue;
+            }
+
+            var context = new CodeFixContext(
+                doc,
+                diagnostic,
+                (action, _) => actions.Add(action),
+                CancellationToken.None);
+            await fixProvider.RegisterCodeFixesAsync(context).ConfigureAwait(false);
+        }
+
+        return (diagnostics, actions);
+    }
+
     public static async Task<string> ApplyBatchFixAllAsync(
         string source,
         DiagnosticAnalyzer analyzer,
         CodeFixProvider fixProvider,
         IEnumerable<MetadataReference>? extraReferences = null,
-        int expectedInitialDiagnostics = -1)
+        int expectedInitialDiagnostics = -1,
+        IReadOnlyDictionary<string, string>? globalOptions = null)
     {
         var results = await ApplyBatchFixAllMultiDocumentAsync(
             [source],
@@ -109,7 +171,8 @@ internal static class CodeFixTestHarness
             fixProvider,
             FixAllScope.Document,
             extraReferences,
-            expectedInitialDiagnostics).ConfigureAwait(false);
+            expectedInitialDiagnostics,
+            globalOptions).ConfigureAwait(false);
 
         return Assert.Single(results);
     }
@@ -120,18 +183,22 @@ internal static class CodeFixTestHarness
         CodeFixProvider fixProvider,
         FixAllScope scope = FixAllScope.Solution,
         IEnumerable<MetadataReference>? extraReferences = null,
-        int expectedInitialDiagnostics = -1)
+        int expectedInitialDiagnostics = -1,
+        IReadOnlyDictionary<string, string>? globalOptions = null)
     {
         var fixAllProvider = fixProvider.GetFixAllProvider();
         Assert.Same(WellKnownFixAllProviders.BatchFixer, fixAllProvider);
 
-        using var workspace = CreateWorkspace(sources, extraReferences, out var projectId, out var documentIds);
+        using var workspace = CreateWorkspace(sources, extraReferences, globalOptions, out var projectId, out var documentIds);
         var project = workspace.CurrentSolution.GetProject(projectId)!;
 
         var initialCompilation = (CSharpCompilation)(await project.GetCompilationAsync().ConfigureAwait(false))!;
         AssertZeroSyntaxDiagnostics(initialCompilation, "before BatchFixer");
 
-        var initialDiagnostics = (await AnalyzerTestHarness.RunAnalyzersAsync(initialCompilation, [analyzer]).ConfigureAwait(false))
+        var initialDiagnostics = (await AnalyzerTestHarness.RunAnalyzersAsync(
+                initialCompilation,
+                [analyzer],
+                globalOptions: globalOptions).ConfigureAwait(false))
             .Where(d => fixProvider.FixableDiagnosticIds.Contains(d.Id))
             .OrderBy(static d => d.Location.SourceTree?.FilePath, StringComparer.Ordinal)
             .ThenBy(static d => d.Location.SourceSpan.Start)
@@ -154,7 +221,7 @@ internal static class CodeFixTestHarness
         var seedAction = Assert.Single(seedActions);
         Assert.False(string.IsNullOrWhiteSpace(seedAction.EquivalenceKey));
 
-        var diagnosticProvider = new AnalyzerFixAllDiagnosticProvider(analyzer, fixProvider.FixableDiagnosticIds);
+        var diagnosticProvider = new AnalyzerFixAllDiagnosticProvider(analyzer, fixProvider.FixableDiagnosticIds, globalOptions);
         var fixAllContext = new FixAllContext(
             triggerDoc,
             fixProvider,
@@ -182,7 +249,10 @@ internal static class CodeFixTestHarness
             updatedCompilation,
             $"after BatchFixer ({scope}):\n{string.Join("\n--- NEXT DOC ---\n", updatedTexts)}");
 
-        var postDiagnostics = (await AnalyzerTestHarness.RunAnalyzersAsync(updatedCompilation, [analyzer]).ConfigureAwait(false))
+        var postDiagnostics = (await AnalyzerTestHarness.RunAnalyzersAsync(
+                updatedCompilation,
+                [analyzer],
+                globalOptions: globalOptions).ConfigureAwait(false))
             .Where(d => fixProvider.FixableDiagnosticIds.Contains(d.Id))
             .ToArray();
         Assert.True(
@@ -195,6 +265,7 @@ internal static class CodeFixTestHarness
     private static AdhocWorkspace CreateWorkspace(
         IReadOnlyList<string> sources,
         IEnumerable<MetadataReference>? extraReferences,
+        IReadOnlyDictionary<string, string>? globalOptions,
         out ProjectId projectId,
         out IReadOnlyList<DocumentId> documentIds)
     {
@@ -220,13 +291,30 @@ internal static class CodeFixTestHarness
             compilationOptions: compilationOptions,
             metadataReferences: templateCompilation.References);
 
+        if (globalOptions is { Count: > 0 })
+        {
+            var sb = new StringBuilder();
+            sb.AppendLine("is_global = true");
+            foreach (var kvp in globalOptions)
+            {
+                sb.Append(kvp.Key).Append(" = ").AppendLine(kvp.Value);
+            }
+
+            var configDocInfo = DocumentInfo.Create(
+                DocumentId.CreateNewId(projectId, debugName: ".globalconfig"),
+                name: ".globalconfig",
+                loader: TextLoader.From(TextAndVersion.Create(SourceText.From(sb.ToString()), VersionStamp.Create())),
+                filePath: "/.globalconfig");
+            projectInfo = projectInfo.WithAnalyzerConfigDocuments([configDocInfo]);
+        }
+
         workspace.AddProject(projectInfo);
 
         var ids = new List<DocumentId>(sources.Count);
         for (var i = 0; i < sources.Count; i++)
         {
             var fileName = $"Source{i}.cs";
-            var doc = workspace.AddDocument(projectId, fileName, Microsoft.CodeAnalysis.Text.SourceText.From(sources[i]));
+            var doc = workspace.AddDocument(projectId, fileName, SourceText.From(sources[i]));
             ids.Add(doc.Id);
         }
 
@@ -268,11 +356,16 @@ internal static class CodeFixTestHarness
     {
         private readonly DiagnosticAnalyzer _analyzer;
         private readonly ImmutableHashSet<string> _fixableIds;
+        private readonly IReadOnlyDictionary<string, string>? _globalOptions;
 
-        public AnalyzerFixAllDiagnosticProvider(DiagnosticAnalyzer analyzer, ImmutableArray<string> fixableIds)
+        public AnalyzerFixAllDiagnosticProvider(
+            DiagnosticAnalyzer analyzer,
+            ImmutableArray<string> fixableIds,
+            IReadOnlyDictionary<string, string>? globalOptions)
         {
             _analyzer = analyzer;
             _fixableIds = fixableIds.ToImmutableHashSet(StringComparer.Ordinal);
+            _globalOptions = globalOptions;
         }
 
         public override async Task<IEnumerable<Diagnostic>> GetDocumentDiagnosticsAsync(Document document, CancellationToken cancellationToken)
@@ -300,7 +393,10 @@ internal static class CodeFixTestHarness
         private async Task<ImmutableArray<Diagnostic>> GetProjectDiagnosticsInternalAsync(Project project, bool includeDocumentLocations)
         {
             var compilation = (CSharpCompilation)(await project.GetCompilationAsync().ConfigureAwait(false))!;
-            var diags = await AnalyzerTestHarness.RunAnalyzersAsync(compilation, [_analyzer]).ConfigureAwait(false);
+            var diags = await AnalyzerTestHarness.RunAnalyzersAsync(
+                compilation,
+                [_analyzer],
+                globalOptions: _globalOptions).ConfigureAwait(false);
             return diags
                 .Where(d => _fixableIds.Contains(d.Id) &&
                             (includeDocumentLocations ? d.Location.IsInSource : !d.Location.IsInSource))

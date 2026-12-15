@@ -402,11 +402,34 @@ internal static class Il2CppSymbols
                ImplementsInterface(namedType, "Il2CppInterop.Runtime.InteropTypes", "IIl2CppObjectBase");
     }
 
+    public static bool HasGameClassAttribute(INamedTypeSymbol? type)
+    {
+        if (type is null || type.TypeKind != TypeKind.Class)
+        {
+            return false;
+        }
+
+        foreach (var attr in type.GetAttributes())
+        {
+            if (IsExactType(attr.AttributeClass, "SPTushonka.GameClasses", "GameClassAttribute"))
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
     public static bool HasPublicIntPtrConstructor(INamedTypeSymbol? type)
     {
         if (type is null || type.TypeKind != TypeKind.Class)
         {
             return false;
+        }
+
+        if (HasGameClassAttribute(type))
+        {
+            return true;
         }
 
         foreach (var ctor in type.InstanceConstructors)
@@ -496,7 +519,10 @@ internal static class Il2CppSymbols
                IsExactType(original, "Il2CppInterop.Runtime.InteropTypes.Fields", "Il2CppReferenceField`1");
     }
 
-    public static bool TryFindNativeNewtonsoftModelBase(INamedTypeSymbol? type, out INamedTypeSymbol? matchedBase)
+    public static bool TryFindNativeNewtonsoftModelBase(
+        INamedTypeSymbol? type,
+        out INamedTypeSymbol? matchedBase,
+        bool excludeItemTemplate = false)
     {
         for (var current = type?.BaseType; current is not null; current = current.BaseType)
         {
@@ -506,6 +532,14 @@ internal static class Il2CppSymbols
                 var candidate = NativeNewtonsoftModelBases[i];
                 if (IsExactType(original, candidate.Namespace, candidate.MetadataName))
                 {
+                    if (excludeItemTemplate &&
+                        string.Equals(candidate.Namespace, "EFT.InventoryLogic", StringComparison.Ordinal) &&
+                        string.Equals(candidate.MetadataName, "ItemTemplate", StringComparison.Ordinal))
+                    {
+                        matchedBase = null;
+                        return false;
+                    }
+
                     matchedBase = current;
                     return true;
                 }

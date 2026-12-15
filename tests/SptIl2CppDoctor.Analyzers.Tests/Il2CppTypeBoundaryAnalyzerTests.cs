@@ -443,4 +443,170 @@ public sealed class Il2CppTypeBoundaryAnalyzerTests
             Assert.Contains("Unbox", d.GetMessage(CultureInfo.InvariantCulture), StringComparison.Ordinal);
         });
     }
+
+    [Theory]
+    [InlineData("auto", false, false)]
+    [InlineData("auto", true, true)]
+    [InlineData("full", true, false)]
+    [InlineData("defer", false, true)]
+    public async Task Sptil013_CoexistenceNarrowing_SkipsUpstreamSubsetsWhenDeferred_AndRetainsUniqueGapFillingCases(
+        string mode,
+        bool includeUpstreamGameClassAttribute,
+        bool expectDeferred)
+    {
+        const string narrowingStubSource = """
+            using Il2CppInterop.Common.Attributes;
+            using Il2CppInterop.Runtime.InteropTypes;
+
+            namespace EFT.InventoryLogic
+            {
+                public interface IContainerResizeResult : IIl2CppObjectBase { }
+
+                public struct NoContainerResizeResult : IContainerResizeResult
+                {
+                    public int Code;
+                }
+
+                [OriginalName("Assembly-CSharp.dll", "EFT.InventoryLogic", "GeneratedDamageStruct")]
+                public struct GeneratedDamageStruct
+                {
+                    public float Amount;
+                }
+
+                [OriginalName("Assembly-CSharp.dll", "EFT.InventoryLogic", "GeneratedCaliberEnum")]
+                public enum GeneratedCaliberEnum
+                {
+                    NineMm = 1,
+                }
+            }
+            """;
+
+        var narrowingStubRef = AnalyzerTestHarness.CompileInteropStubReference(
+            "NarrowingTypeBoundaryStubs",
+            narrowingStubSource);
+
+        const string source = """
+            using System;
+            using System.Collections.Generic;
+            using EFT;
+            using EFT.InventoryLogic;
+            using Il2CppInterop.Runtime.InteropTypes;
+            using Il2CppInterop.Runtime.InteropTypes.Arrays;
+
+            namespace SampleMod;
+
+            public struct ModLocalStruct
+            {
+                public int Value;
+            }
+
+            public static class NarrowingMatrixCasts
+            {
+                public static void Inspect(
+                    Il2CppSystem.Object boxed,
+                    IIl2CppObjectBase anyIface,
+                    IContainerResizeResult resizeIface,
+                    IKillable killable,
+                    UnsealedAudioClip audioClip,
+                    Il2CppSystem.Collections.Generic.Dictionary<string, Item> il2cppDict)
+                {
+                    // --- Upstream-covered subsets (skipped in deferred mode: SPT0101 + SPT0102) ---
+                    // 1-2. Generic IL2CPP class & interface (SPT0101)
+                    if (boxed is GenericContainer<Item>) { }
+                    if (boxed is Il2CppSystem.Collections.Generic.IEnumerable<Item>) { }
+
+                    // 3-5. Il2CppArrayBase family (SPT0101)
+                    var bytes = anyIface as Il2CppStructArray<byte>;
+                    if (boxed is Il2CppStringArray) { }
+                    if (boxed is Il2CppArrayBase<int>) { }
+
+                    // 6-8. IIl2CppObjectBase-interface -> IL2CPP-generated struct/enum (SPT0102)
+                    if (resizeIface is NoContainerResizeResult resizeStruct) { _ = resizeStruct; }
+                    if (killable is GeneratedDamageStruct) { }
+                    if (killable is GeneratedCaliberEnum) { }
+
+                    // --- Unique gap-filling subsets (MUST stay active in all modes) ---
+                    // 9-11. IIl2CppObjectBase-interface -> BCL primitive / BCL struct / mod-local struct
+                    if (resizeIface is int) { }
+                    if (resizeIface is Guid) { }
+                    if (resizeIface is ModLocalStruct) { }
+
+                    // 12-15. Non-interface (Il2CppSystem.Object) -> boxed value types (primitive, IL2CPP struct/enum)
+                    if ((object)boxed is int boxedInt) { _ = boxedInt; }
+                    if ((object)boxed is GeneratedDamageStruct boxedGenStruct) { _ = boxedGenStruct; }
+                    if ((object)boxed is GeneratedCaliberEnum boxedGenEnum) { _ = boxedGenEnum; }
+                    if ((object)boxed is NoContainerResizeResult boxedResize) { _ = boxedResize; }
+
+                    // 16. Managed CLR T[] array
+                    if (anyIface is byte[]) { }
+
+                    // 17-20. Unimplemented unsealed interface & unbridged System.* interfaces
+                    if (killable is UnsealedAudioClip clip) { _ = clip; }
+                    var radio = audioClip as IUnrelatedRadio;
+                    if (audioClip is IDisposable disp) { disp.Dispose(); }
+                    if (il2cppDict is IDictionary<string, Item> managedDict) { _ = managedDict; }
+                    _ = bytes;
+                    _ = radio;
+                }
+            }
+            """;
+
+        var sources = includeUpstreamGameClassAttribute
+            ? new[] { source, AnalyzerTestHarness.UpstreamGameClassAttributesStubSource }
+            : new[] { source };
+
+        var compilation = AnalyzerTestHarness.CreateMultiFileModCompilation(
+            sources,
+            includeBepInExIl2Cpp: true,
+            extraReferences: [SyntheticIl2CppTypesReference.Value, narrowingStubRef]);
+
+        Assert.Empty(compilation.GetDiagnostics().Where(static d => d.Severity == DiagnosticSeverity.Error));
+
+        var diagnostics = await AnalyzerTestHarness.RunAnalyzersAsync(
+            compilation,
+            [new Il2CppTypeBoundaryAnalyzer()],
+            globalOptions: AnalyzerTestHarness.CreateCoexistenceGlobalOptions(mode));
+
+        var sptil013 = diagnostics.Where(static d => d.Id == "SPTIL013").ToArray();
+        var messages = sptil013.Select(static d => d.GetMessage(CultureInfo.InvariantCulture)).ToArray();
+
+        // Unique 12 diagnostics MUST stay active in every mode
+        Assert.Contains(messages, static m => m.Contains("'int' from 'IContainerResizeResult'", StringComparison.Ordinal));
+        Assert.Contains(messages, static m => m.Contains("'Guid' from 'IContainerResizeResult'", StringComparison.Ordinal));
+        Assert.Contains(messages, static m => m.Contains("'ModLocalStruct' from 'IContainerResizeResult'", StringComparison.Ordinal));
+        Assert.Contains(messages, static m => m.Contains("'int' from 'Object'", StringComparison.Ordinal));
+        Assert.Contains(messages, static m => m.Contains("'GeneratedDamageStruct' from 'Object'", StringComparison.Ordinal));
+        Assert.Contains(messages, static m => m.Contains("'GeneratedCaliberEnum' from 'Object'", StringComparison.Ordinal));
+        Assert.Contains(messages, static m => m.Contains("'NoContainerResizeResult' from 'Object'", StringComparison.Ordinal));
+        Assert.Contains(messages, static m => m.Contains("managed CLR array 'byte[]'", StringComparison.Ordinal));
+        Assert.Contains(messages, static m => m.Contains("UnsealedAudioClip", StringComparison.Ordinal));
+        Assert.Contains(messages, static m => m.Contains("IUnrelatedRadio", StringComparison.Ordinal));
+        Assert.Contains(messages, static m => m.Contains("IDisposable", StringComparison.Ordinal));
+        Assert.Contains(messages, static m => m.Contains("IDictionary<string, Item>", StringComparison.Ordinal));
+
+        if (expectDeferred)
+        {
+            Assert.Equal(12, sptil013.Length);
+            Assert.DoesNotContain(messages, static m => m.Contains("GenericContainer<Item>", StringComparison.Ordinal));
+            Assert.DoesNotContain(messages, static m => m.Contains("IEnumerable<Item>", StringComparison.Ordinal));
+            Assert.DoesNotContain(messages, static m => m.Contains("array wrapper 'Il2CppStructArray<byte>'", StringComparison.Ordinal));
+            Assert.DoesNotContain(messages, static m => m.Contains("array wrapper 'Il2CppStringArray'", StringComparison.Ordinal));
+            Assert.DoesNotContain(messages, static m => m.Contains("array wrapper 'Il2CppArrayBase<int>'", StringComparison.Ordinal));
+            Assert.DoesNotContain(messages, static m => m.Contains("'NoContainerResizeResult' from 'IContainerResizeResult'", StringComparison.Ordinal));
+            Assert.DoesNotContain(messages, static m => m.Contains("'GeneratedDamageStruct' from 'IKillable'", StringComparison.Ordinal));
+            Assert.DoesNotContain(messages, static m => m.Contains("'GeneratedCaliberEnum' from 'IKillable'", StringComparison.Ordinal));
+        }
+        else
+        {
+            Assert.Equal(20, sptil013.Length);
+            Assert.Contains(messages, static m => m.Contains("GenericContainer<Item>", StringComparison.Ordinal));
+            Assert.Contains(messages, static m => m.Contains("IEnumerable<Item>", StringComparison.Ordinal));
+            Assert.Contains(messages, static m => m.Contains("array wrapper 'Il2CppStructArray<byte>'", StringComparison.Ordinal));
+            Assert.Contains(messages, static m => m.Contains("array wrapper 'Il2CppStringArray'", StringComparison.Ordinal));
+            Assert.Contains(messages, static m => m.Contains("array wrapper 'Il2CppArrayBase<int>'", StringComparison.Ordinal));
+            Assert.Contains(messages, static m => m.Contains("'NoContainerResizeResult' from 'IContainerResizeResult'", StringComparison.Ordinal));
+            Assert.Contains(messages, static m => m.Contains("'GeneratedDamageStruct' from 'IKillable'", StringComparison.Ordinal));
+            Assert.Contains(messages, static m => m.Contains("'GeneratedCaliberEnum' from 'IKillable'", StringComparison.Ordinal));
+        }
+    }
 }
