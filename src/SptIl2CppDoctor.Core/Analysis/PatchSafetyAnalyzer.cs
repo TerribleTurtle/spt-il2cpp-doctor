@@ -636,7 +636,7 @@ public static class PatchSafetyAnalyzer
                     Severity: DiagnosticSeverity.Error,
                     Certainty: DiagnosticCertainty.ConfirmedTrap,
                     Message: $"Patch method '{unit.PatchType.FullName}.{handler.Method.Name}' uses [{handler.RemovedOrUnsupportedAttributeName}] in an IL2CPP plugin assembly.",
-                    RecommendedFix: "Replace IL transpiler/reverse patch with [PatchPrefix], [PatchPostfix], or [PatchFinalizer].",
+                    RecommendedFix: "Replace IL transpiler or ILManipulator with [PatchPrefix], [PatchPostfix], or [PatchFinalizer].",
                     AssemblyName: modAsm.ShortAssemblyName,
                     AssemblyPath: modAsm.FilePath,
                     SourceType: unit.PatchType.FullName,

@@ -94,12 +94,12 @@ When `SptIl2CppDoctor.Analyzers` runs inside an IDE or `dotnet build` alongside 
 | `SPTIL017` | `Error` | Narrowed | `SPT0305` | `Warning` | Keeps `UnityEngine.Object` `: base()`, `IntPtr.Zero`/`default`, and `int` -> `nint` widening |
 | `SPTIL018` | `Error` | Narrowed | `SPT0105` | `Hint` (`Info`) | Keeps managed `Newtonsoft.Json` (`JsonConvert.*`, `JObject`/`JToken`) |
 | `SPTIL019` | `Warning` | Deferred | `SPT0201` | `Warning` (CodeFix) | Handled upstream; no competing `SPTIL019` lightbulb |
-| `SPTIL020` | `Error` | Deferred | `SPT0305` | `Warning` | Handled upstream; no competing `SPTIL020` lightbulb |
+| `SPTIL020` | `Error` | Deferred | `SPT0305` | `Warning` | Handled upstream (`SPT0305` has no CodeFix; use `full` mode to keep `SPTIL020` + its `DerivedConstructorBody(this)` CodeFix) |
 | `SPTIL021` | `Warning` | Narrowed | `SPT0008` | `Warning` (CodeFix) | Keeps bulk `GetDeclaredFields`/`GetFieldNames`/`GetFields`, `TypeInfo.*`, `IReflect.*`, `RuntimeReflectionExtensions` |
 
 - **Always active:** `SPTIL002`, `SPTIL003` (+ CodeFix), `SPTIL012` (+ CodeFix), `SPTIL014` (+ CodeFix), `SPTIL015`, `SPTSUP01`–`SPTSUP02`, and all 36 CLI `scan` rules. CodeFixes for deferred rules emit zero competing lightbulbs because no `SPTIL*` diagnostic is raised.
 
-> **Severity & `.editorconfig` note:** Several upstream `SPT*` diagnostics default to lower severity than their `SPTIL*` counterparts (`SPT0304`/`SPT0005`/`SPT0007`/`SPT0301`/`SPT0305` are `Warning` vs `Error`; `SPT0004`/`SPT0306`/`SPT0105` are `Hint` / `Info` vs `Warning` / `Error`), and `auto` mode still defers if you disable upstream `SPT*` rules in `.editorconfig`. To keep strict build-breaking errors or override disabled upstream rules, set `<SptIl2CppDoctorCoexistenceMode>full</SptIl2CppDoctorCoexistenceMode>` (or elevate upstream IDs with `<WarningsAsErrors>`).
+> **Severity & `.editorconfig` note:** Several upstream `SPT*` diagnostics default to lower severity than their `SPTIL*` counterparts (`SPT0304`/`SPT0005`/`SPT0007`/`SPT0010`/`SPT0101`/`SPT0102`/`SPT0301`/`SPT0305` are `Warning` vs `Error`; `SPT0004`/`SPT0306`/`SPT0105` are `Hint` / `Info` vs `Warning` / `Error`), and `auto` mode still defers if you disable upstream `SPT*` rules in `.editorconfig`. To keep strict build-breaking errors or override disabled upstream rules, set `<SptIl2CppDoctorCoexistenceMode>full</SptIl2CppDoctorCoexistenceMode>` (or elevate upstream IDs with `<WarningsAsErrors>`).
 
 ---
 
@@ -206,7 +206,7 @@ public sealed class HotkeyBehaviour : MonoBehaviour
 ### SPTIL004
 **IL transpilers and `ILManipulator`s cannot patch IL2CPP targets**
 - **Category:** `Patching` · **Severity:** `Error` · **Certainty:** `ConfirmedTrap` · **Engine:** `Engine A + Engine B`
-- **Trigger:** A patch class or method uses `[PatchTranspiler]`, `[PatchILManipulator]`, `[HarmonyTranspiler]`, `[HarmonyILManipulator]`, or convention `Transpiler`/`ILManipulator` against an IL2CPP-backed target type. Reverse patches (`[HarmonyReversePatch]`, convention `ReversePatch`, and resolved `[PatchReverse]`) are allowed; an unresolved `[PatchReverse]` against an older `SPTushonka.Modules` build that omits `PatchReverseAttribute` reports an `"upgrade SPTushonka.Modules"` hint in Engine B.
+- **Trigger:** A patch class or method uses `[PatchTranspiler]`, `[PatchILManipulator]`, `[HarmonyTranspiler]`, `[HarmonyILManipulator]`, or convention `Transpiler`/`ILManipulator` against an IL2CPP-backed target type. Reverse patches (`[HarmonyReversePatch]`, convention `ReversePatch`, and resolved `[PatchReverse]`) are allowed; an unresolved `[PatchReverse]` against an older `SPTushonka.Modules` build that omits `PatchReverseAttribute` still emits `SPTIL004` (`Error`) with an `"upgrade SPTushonka.Modules"` message in Engine B (`full` mode and CLI `scan`; deferred in `auto`/`defer` mode).
 - **Why it breaks in SPT 5.0 IL2CPP:** EFT's game logic was AOT-compiled by Unity IL2CPP into native x64 machine code inside `GameAssembly.dll`. Interop DLL methods only contain thin `il2cpp_runtime_invoke` stubs rather than original CIL instructions, so CIL transpilers and `ILManipulator`s have no game instructions to rewrite and `SPTushonka.Reflection` removed `[PatchTranspiler]` and `[PatchILManipulator]`.
 
 **Before:**
