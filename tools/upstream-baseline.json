@@ -12,7 +12,7 @@
         "localRelativePath": "BepInEx/plugins/sptushonka/SPTushonka.Common.dll",
         "localCompareMode": "gitCommit",
         "linkedGitHubRepo": "SP-Tushonka/modules",
-        "impact": "Local SPT 5.0 install & Tier-1 modules"
+        "impact": "Local SPT 5.0 install, Tier-1 modules & 5.0 pre-release cadence"
       },
       {
         "id": "EscapeFromTushonka.GameLibs",
@@ -21,7 +21,7 @@
         "localRelativePath": "EscapeFromTarkov.exe",
         "localCompareMode": "eftBuildPrefix",
         "linkedGitHubRepo": null,
-        "impact": "Local SPT 5.0 install & EFT API baseline"
+        "impact": "Local SPT 5.0 install, EFT API baseline & spt-data-diff BSG data"
       },
       {
         "id": "Il2CppInterop.Runtime",
@@ -130,6 +130,71 @@
       "SPT/PassSptNullableHelpers.cs": "22936195aa5f3f139bc0f1f299f48822cb603998",
       "SPT/PassSptUnsealClasses.cs": "ec647d011a7acf02dd1418f0887397c5d290bcb2",
       "SPT/PassSptValueTypeHelpers.cs": "bc390bb7aba7e20f0b01975e5b57526c1fb6a35e"
+    },
+    "harmonySupportDirectoryPrefix": "Il2CppInterop.HarmonySupport/",
+    "harmonySupportCount": 5,
+    "harmonySupportAggregateSha256": "d95ec7de4fb02aa251a2532cc1ece0d36a607d4f85970bd3405282c78a68654f",
+    "harmonySupport": {
+      "HarmonyBackendComponent.cs": "8966141374dd437d7fbceb3dc4cf6e384fea6293",
+      "Il2CppDetourMethodPatcher.cs": "35150846e96319a5feb681b357eafd4ca924793a",
+      "PatchSignatureCheck.cs": "1b966eca1b45f961f108ce0ca0c1130f59a12de7",
+      "SharedBodyCheck.cs": "22f4b45e7dbd7624c0b43cc483ed2136df88dd26",
+      "SharedBodyGuard.cs": "d648a3bbc031e5629d70f246bdbaa9b2ab98b5ac"
+    },
+    "runtimeInjectionDirectoryPrefix": "Il2CppInterop.Runtime/Injection/",
+    "runtimeInjectionCount": 22,
+    "runtimeInjectionAggregateSha256": "f6c3deb35cf8f784a00492bb8f5f556355f56128e65419738f33f29bb3690bec",
+    "runtimeInjection": {
+      "ClassInjector.Constructors.cs": "e38845441c90ea850af703d6452dfb63cf394b20",
+      "ClassInjector.cs": "d5792220df3e574772a26f837f4c5e9a44a43092",
+      "ClassInjector.Debug.cs": "458105b636b0a34211574548ac734d71bf6a1608",
+      "CustomAttributeSupport.cs": "b9b21253aa5c5090beb4688725869c24f0221c6f",
+      "DetourProvider.cs": "24ce64baaab34f85e697afd474e0c55f05f31751",
+      "EngineImports.cs": "d8b203a475ec47c99ad36e4fee8749ec8b15ddb9",
+      "EnumInjector.cs": "2b5ef18ee214d5df34460a5eae5608d1a1323901",
+      "ExactTypeChecks.cs": "ac664225e4bd977bbb45207ab1bab5ebff2b1eca",
+      "Hook.cs": "6689be72c095ba042ba24d10da58b62330e5b49c",
+      "Hooks/Class_FromIl2CppType_Hook.cs": "b0649e24baaa0de82b4b5ff83d106768719d63ea",
+      "Hooks/Class_FromName_Hook.cs": "0c09a48856ff25a7b34a83ce5cade7e01b49fbf5",
+      "Hooks/Class_GetFieldDefaultValue_Hook.cs": "5d665332ec88e1d4e7f2b8343704b8be763b0ab4",
+      "Hooks/GenericMethod_GetMethod_Hook.cs": "9539865436e4334922c99938653c9ca0c33328ad",
+      "Hooks/GenericMethod_GetMethod_Unity6_Hook.cs": "539b5313a145b6ca1f3dacef502b06674f01cc76",
+      "Hooks/MetadataCache_GetTypeInfoFromTypeDefinitionIndex_Hook.cs": "c929a3912be8b58ab32e944ebc3657e68289953b",
+      "InjectedScriptNames.cs": "f59003df131a51c14c170143a205255ac60f9885",
+      "InjectorHelpers.cs": "4f234c57046680b27b2d41bd08fd40213e8006fc",
+      "ManagedReferenceRoots.cs": "28fd94d0efa3cd7d925bd72061bdd0cb7988ac00",
+      "MirroredAttributes.cs": "d7d78324d38c84f3d5b899e74df92752246f0a44",
+      "ReflectedAttributes.cs": "9ddd371601d574c0c24bc12aa845823e1cbad8fc",
+      "SealedBases.cs": "e2452e3f521730a93c98062425aa96bf3adafc7b",
+      "TrampolineHelpers.cs": "229171d0f3d6aba5fe2f00c8ffbbe2544ad8b573"
+    }
+  },
+  "modulesSurfaces": {
+    "repo": "SP-Tushonka/modules",
+    "branch": "5.0x-dev",
+    "watchedPrefixes": [
+      "SPTushonka.PrePatch/",
+      "SPTushonka.Reflection/Il2Cpp/",
+      "SPTushonka.Reflection/Patching/"
+    ],
+    "filesCount": 15,
+    "filesAggregateSha256": "55376ae26f1041392e8ec8c362dbf7dab692988be239b66ae9b0cc6c2af6993b",
+    "files": {
+      "SPTushonka.PrePatch/Loader/Il2CppProbe.cs": "d22b07106f21016336f87362e7c2cb006244ba7f",
+      "SPTushonka.PrePatch/Loader/LoaderLogListener.cs": "641a08494805dd8056f7748213864f6f7d051a8f",
+      "SPTushonka.PrePatch/Tushonka/StartupChecks.cs": "645d1f2647a440d5d4c87e6fa5e6891ae6d39c15",
+      "SPTushonka.PrePatch/TushonkaPrePatcher.cs": "6e3dc97abbcf40b54bc2676a6bc95b37ce00f0d2",
+      "SPTushonka.Reflection/Il2Cpp/Il2CppAssets.cs": "0d6b0b5acf3cf38465ab4944d90580386639169c",
+      "SPTushonka.Reflection/Il2Cpp/Il2CppBaseCall.cs": "78784d47d82219d089b6560fbc99ec3229133b34",
+      "SPTushonka.Reflection/Il2Cpp/Il2CppConversions.cs": "d95d4729d6b3ef4236eb4a5f57671c13ea245c21",
+      "SPTushonka.Reflection/Il2Cpp/Il2CppInjection.cs": "05828f1c086a576a5d3f35baca6a8b3d57e390f3",
+      "SPTushonka.Reflection/Il2Cpp/Il2CppMethods.cs": "3e01de084f9d8107f7d05ccfc25fa0aa80cbd980",
+      "SPTushonka.Reflection/Il2Cpp/Il2CppTaskExtensions.cs": "495a112f56c8657a7aadc36b5a04455a5820be4b",
+      "SPTushonka.Reflection/Il2Cpp/MainThread.cs": "3fe34f384954d5e9081ffd46a61383cfbda48353",
+      "SPTushonka.Reflection/Patching/ModulePatch.cs": "b26f7a5f0698d931f05d64764c1e33e9c8e86ed0",
+      "SPTushonka.Reflection/Patching/PatchAttributes.cs": "bbdb8df57488a9b7cc2eadc580ae0c5a3128da66",
+      "SPTushonka.Reflection/Patching/PatchException.cs": "faf9eb0564356885c45bbd3d355979c312186b8f",
+      "SPTushonka.Reflection/Patching/PatchManager.cs": "76bad8f14c34e86166a1a027d05818b1d621b7c2"
     }
   }
 }
