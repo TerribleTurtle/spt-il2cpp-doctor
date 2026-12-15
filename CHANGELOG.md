@@ -6,6 +6,21 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+## [0.2.0-preview.4] - 2026-12-14
+
+### Added
+- Add short-name and nested-type `Did you mean:` suggestions to `spt-il2cpp-doctor inspect` when a queried type or member is not found (`InteropUniverse.SuggestSimilarTypeNames`), plus TTY-only ANSI color styling for `inspect`, `map-symbols`, and `explain` (honoring `NO_COLOR`, `TERM=dumb`, and redirected output).
+- Default `scan` and `check-project` to `.` when no target path is provided, reject explicit empty/whitespace targets with exit code `2`, and suggest quoted `spt-il2cpp-doctor scan <path>` commands for path-like unknown first arguments while skipping `-`-prefixed option tokens.
+- Track `[JsonIgnore]` `IsFiltered` and `FilteredOutDiagnostics` metadata on `DoctorReport.Slice` so zero-match filtered runs report `FILTERED CLEAN` (with hidden-count notices) and degraded/partial zero-diagnostic runs report `PARTIAL CLEAN` instead of unqualified `CLEAN`, with zero changes to JSON or SARIF v1 schemas.
+
+### Changed
+- Tighten `README.md` onboarding with a top-fold `Pick Your Workflow` table, an unfiltered `dnx` quick-try preview, clearer `--spt5-dir` / `$env:SPT5_DIR` guidance, and accurate `--fail-on warn` + `--certainty ConfirmedTrap` CI gating notes across `README.md`, `docs/RULES.md`, and `--help` (warning that `--certainty ConfirmedTrap` also excludes `Error`-level `ApiDiffHandoff` rules such as `MISSING_TYPE` and `MISSING_MEMBER`).
+- Guard `-o`/`--out` and `--sarif` overlap-refusal hints with format-aware outside-folder examples (`../report.txt`, `../report.md`, `../report.json`, `../report.sarif`) that are omitted whenever the example path would still fall inside a nested or adjacent protected directory.
+- Deduplicate PE type-name scanning in `InteropUniverse` (`ScanTypeNamesOnly`) and share `BuildInteropCheckScopeSummary` degraded-scope logic across `DoctorReport` and `InspectReport`.
+
+### Verification
+- `257/257` unit tests passing (`dotnet build -warnaserror`, `dotnet test --no-build`, `dotnet pack --no-build`).
+
 ## [0.2.0-preview.3] - 2026-12-14
 
 ### Added
