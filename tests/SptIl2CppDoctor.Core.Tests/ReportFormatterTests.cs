@@ -802,6 +802,295 @@ public sealed class ReportFormatterTests
         }
     }
 
+    [Fact]
+    public void FilteredAndDegradedZeroDiagnosticReports_DoNotPrintUnqualifiedClean_AndKeepJsonV1Clean()
+    {
+        var rawWithNonTraps = new DoctorReport(
+            Command: "scan",
+            ScannedAssemblies: [@"C:\mods\SampleMod\SampleMod.csproj"],
+            Capabilities: new ScanCapabilities(
+                InteropAssembliesLoaded: true,
+                ReferenceStubsOnly: false,
+                MethodAddressDbLoaded: true,
+                PdataLoaded: true),
+            PatchResolution: null,
+            Diagnostics:
+            [
+                new DoctorDiagnostic(
+                    RuleId: RuleIds.MovedAssembly,
+                    Severity: DiagnosticSeverity.Warning,
+                    Certainty: DiagnosticCertainty.ApiDiffHandoff,
+                    Message: "Type moved.",
+                    RecommendedFix: "Update reference.",
+                    AssemblyName: "SampleMod",
+                    AssemblyPath: @"C:\mods\SampleMod\SampleMod.dll",
+                    SourceType: null,
+                    SourceMember: null,
+                    TargetAssembly: "PlayerEnums",
+                    TargetType: "EFT.EPlayerSide",
+                    TargetMember: null),
+                new DoctorDiagnostic(
+                    RuleId: RuleIds.UnbuiltProjectAssembly,
+                    Severity: DiagnosticSeverity.Info,
+                    Certainty: DiagnosticCertainty.ManualCheck,
+                    Message: "Unbuilt project.",
+                    RecommendedFix: "Run dotnet build.",
+                    AssemblyName: "SampleMod",
+                    AssemblyPath: null,
+                    SourceType: null,
+                    SourceMember: null,
+                    TargetAssembly: null,
+                    TargetType: null,
+                    TargetMember: null,
+                    FilePath: @"C:\mods\SampleMod\SampleMod.csproj"),
+            ]);
+
+        // 1. Filtered zero-match slice must say FILTERED CLEAN (not unqualified CLEAN), report hidden count, color Status yellow, and preserve v1 JSON
+        var filteredOnlyTraps = rawWithNonTraps.Slice(
+            certainties: new HashSet<DiagnosticCertainty> { DiagnosticCertainty.ConfirmedTrap });
+
+        Assert.True(filteredOnlyTraps.IsFiltered);
+        Assert.Equal(2, filteredOnlyTraps.FilteredOutDiagnostics);
+
+        foreach (var format in new[] { ReportFormat.Text, ReportFormat.Markdown })
+        {
+            var rendered = Render(filteredOnlyTraps, format, baseDirectory: @"C:\mods");
+            Assert.Contains("FILTERED CLEAN", rendered, StringComparison.Ordinal);
+            Assert.DoesNotContain("Status: CLEAN (", rendered, StringComparison.Ordinal);
+            Assert.Contains("2 other diagnostic(s) hidden", rendered, StringComparison.Ordinal);
+            Assert.Contains("2 hidden diagnostic(s)", rendered, StringComparison.Ordinal);
+            Assert.DoesNotContain("remaining diagnostic(s)", rendered, StringComparison.Ordinal);
+            Assert.Contains("--certainty", rendered, StringComparison.Ordinal);
+        }
+
+        using (var ansiFilteredWriter = new StringWriter())
+        {
+            TextReportRenderer.Render(filteredOnlyTraps, ansiFilteredWriter, baseDirectory: @"C:\mods", useAnsi: true);
+            Assert.Contains("\u001b[33mStatus:\u001b[0m FILTERED CLEAN", ansiFilteredWriter.ToString(), StringComparison.Ordinal);
+        }
+
+        var filteredJson = Render(filteredOnlyTraps, ReportFormat.Json);
+        using (var jsonDoc = JsonDocument.Parse(filteredJson))
+        {
+            Assert.False(jsonDoc.RootElement.TryGetProperty("isFiltered", out _));
+            Assert.False(jsonDoc.RootElement.TryGetProperty("filteredOutDiagnostics", out _));
+        }
+
+        // 2. Degraded scan (no --spt5-dir) with 0 diagnostics must say PARTIAL CLEAN (not unqualified CLEAN) and suggest --spt5-dir
+        var degradedZero = new DoctorReport(
+            Command: "scan",
+            ScannedAssemblies: [@"C:\mods\SampleMod\SampleMod.csproj"],
+            Capabilities: new ScanCapabilities(false, false, false, false),
+            PatchResolution: null,
+            Diagnostics: []);
+
+        foreach (var format in new[] { ReportFormat.Text, ReportFormat.Markdown })
+        {
+            var rendered = Render(degradedZero, format, baseDirectory: @"C:\mods");
+            Assert.Contains("PARTIAL CLEAN", rendered, StringComparison.Ordinal);
+            Assert.DoesNotContain("Status: CLEAN (", rendered, StringComparison.Ordinal);
+            Assert.Contains("--spt5-dir", rendered, StringComparison.Ordinal);
+        }
+
+        using (var ansiDegradedWriter = new StringWriter())
+        {
+            TextReportRenderer.Render(degradedZero, ansiDegradedWriter, baseDirectory: @"C:\mods", useAnsi: true);
+            Assert.Contains("\u001b[33mStatus:\u001b[0m PARTIAL CLEAN", ansiDegradedWriter.ToString(), StringComparison.Ordinal);
+        }
+
+        // 3. check-project with 0 diagnostics (no --spt5-dir needed) and full scan with 0 diagnostics remain unqualified CLEAN
+        var cleanProject = new DoctorReport(
+            Command: "check-project",
+            ScannedAssemblies: [@"C:\mods\SampleMod\SampleMod.csproj"],
+            Capabilities: new ScanCapabilities(false, false, false, false),
+            PatchResolution: null,
+            Diagnostics: []);
+        Assert.Contains("Status: CLEAN (0 diagnostics", Render(cleanProject, ReportFormat.Text, baseDirectory: @"C:\mods"), StringComparison.Ordinal);
+
+        var cleanFullScan = new DoctorReport(
+            Command: "scan",
+            ScannedAssemblies: [@"C:\mods\SampleMod\SampleMod.csproj"],
+            Capabilities: new ScanCapabilities(true, false, true, true),
+            PatchResolution: null,
+            Diagnostics: []);
+        using (var ansiCleanWriter = new StringWriter())
+        {
+            TextReportRenderer.Render(cleanFullScan, ansiCleanWriter, baseDirectory: @"C:\mods", useAnsi: true);
+            Assert.Contains("\u001b[32mStatus:\u001b[0m CLEAN (0 diagnostics", ansiCleanWriter.ToString(), StringComparison.Ordinal);
+        }
+    }
+
+    [Fact]
+    public void PartialZeroDiagnosticReports_UnifyStatusWithCheckScope_AndDeduplicateZeroMatchFilterLine()
+    {
+        var partialCases = new (string Command, string[] Targets, ScanCapabilities Caps, string ExpectedStatusFragment, string ExpectedNextFragment)[]
+        {
+            ("scan", [@"C:\mods\Mod\Mod.dll"], new ScanCapabilities(true, true, false, false), "reference stubs only", "--spt5-dir"),
+            ("scan", [@"C:\mods\Mod\Mod.dll"], new ScanCapabilities(true, false, false, true), "MethodAddressToToken.db not loaded", "shared native RVA checks"),
+            ("scan", [@"C:\mods\Mod\Mod.dll"], new ScanCapabilities(true, false, true, false), "GameAssembly.dll .pdata not loaded", "leaf-function inlining checks"),
+            ("scan", [@"C:\mods\Mod\Mod.dll"], new ScanCapabilities(true, false, false, false), "MethodAddressToToken.db and GameAssembly.dll .pdata not loaded", "shared native RVA and leaf-function inlining checks"),
+            ("scan", [@"C:\mods\Mod\Mod.csproj"], new ScanCapabilities(true, false, false, false), "no compiled mod .dll scanned", "dotnet build"),
+            ("diff-api", [@"C:\mods\Mod\Mod.dll"], new ScanCapabilities(true, true, false, false), "reference stubs only", "runtime BepInEx/interop DLLs"),
+        };
+
+        foreach (var (command, targets, caps, expectedStatus, expectedNext) in partialCases)
+        {
+            var report = new DoctorReport(command, targets, caps, null, []);
+            foreach (var format in new[] { ReportFormat.Text, ReportFormat.Markdown })
+            {
+                var rendered = Render(report, format, baseDirectory: @"C:\mods");
+                Assert.Contains("PARTIAL CLEAN", rendered, StringComparison.Ordinal);
+                Assert.Contains(expectedStatus, rendered, StringComparison.Ordinal);
+                Assert.Contains(expectedNext, rendered, StringComparison.Ordinal);
+                Assert.DoesNotContain("Status: CLEAN (", rendered, StringComparison.Ordinal);
+                Assert.DoesNotContain("**Status:** CLEAN (", rendered, StringComparison.Ordinal);
+            }
+
+            using var ansiWriter = new StringWriter();
+            TextReportRenderer.Render(report, ansiWriter, baseDirectory: @"C:\mods", useAnsi: true);
+            Assert.Contains("\u001b[33mStatus:\u001b[0m PARTIAL CLEAN", ansiWriter.ToString(), StringComparison.Ordinal);
+        }
+
+        // Full diff-api without .db/.pdata is NOT partial and remains green CLEAN
+        var fullDiffApi = new DoctorReport(
+            "diff-api",
+            [@"C:\mods\Mod\Mod.dll"],
+            new ScanCapabilities(true, false, false, false),
+            null,
+            []);
+        using (var ansiDiffWriter = new StringWriter())
+        {
+            TextReportRenderer.Render(fullDiffApi, ansiDiffWriter, baseDirectory: @"C:\mods", useAnsi: true);
+            Assert.Contains("\u001b[32mStatus:\u001b[0m CLEAN (0 diagnostics", ansiDiffWriter.ToString(), StringComparison.Ordinal);
+        }
+
+        // 0-match filtered report must emit the hidden-by-filter notice once (no duplicate Filter: header line)
+        var raw = new DoctorReport(
+            Command: "scan",
+            ScannedAssemblies: [@"C:\mods\Mod\Mod.dll"],
+            Capabilities: new ScanCapabilities(true, true, false, false),
+            PatchResolution: null,
+            Diagnostics:
+            [
+                new DoctorDiagnostic(
+                    RuleId: RuleIds.MovedAssembly,
+                    Severity: DiagnosticSeverity.Warning,
+                    Certainty: DiagnosticCertainty.ApiDiffHandoff,
+                    Message: "Type moved.",
+                    RecommendedFix: "Update reference.",
+                    AssemblyName: "Mod",
+                    AssemblyPath: @"C:\mods\Mod\Mod.dll",
+                    SourceType: null,
+                    SourceMember: null,
+                    TargetAssembly: "PlayerEnums",
+                    TargetType: "EFT.EPlayerSide",
+                    TargetMember: null),
+            ]);
+
+        var zeroMatchFiltered = raw.Slice(certainties: new HashSet<DiagnosticCertainty> { DiagnosticCertainty.ConfirmedTrap });
+        var textFiltered = Render(zeroMatchFiltered, ReportFormat.Text, baseDirectory: @"C:\mods");
+        var mdFiltered = Render(zeroMatchFiltered, ReportFormat.Markdown, baseDirectory: @"C:\mods");
+
+        Assert.Equal(1, CountOccurrences(textFiltered, "hidden by --certainty/--rule"));
+        Assert.DoesNotContain("Filter:", textFiltered, StringComparison.Ordinal);
+        Assert.Contains("--spt5-dir", textFiltered, StringComparison.Ordinal);
+
+        Assert.Equal(1, CountOccurrences(mdFiltered, "hidden by `--certainty`/`--rule`"));
+        Assert.DoesNotContain("- **Filter:**", mdFiltered, StringComparison.Ordinal);
+        Assert.Contains("--spt5-dir", mdFiltered, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void SymbolReportRenderer_StylesTitleAndConfidenceBandsWhenAnsiEnabled_AndEmitsZeroAnsiOnPlainWriter()
+    {
+        var report = new SymbolMappingReport(
+            TargetQuery: "EFT.LocalGame",
+            Entries:
+            [
+                new SymbolMappingEntry(
+                    QuerySymbol: "EFT.LocalGame.smethod_1",
+                    SourceType: "EFT.LocalGame",
+                    SourceMethod: "smethod_1",
+                    SourceSignature: "Void smethod_1()",
+                    LeftNeighborAnchor: "Start",
+                    RightNeighborAnchor: "Stop",
+                    SharedAnchorCount: 2,
+                    Confidence: SymbolConfidenceBand.High,
+                    BestMatch: new SymbolCandidateMatch("Assembly-CSharp", "EFT.LocalGame", "RunInit", "Void RunInit()", 95.0, false, null, false, 2),
+                    Candidates: [],
+                    Notes: string.Empty),
+                new SymbolMappingEntry(
+                    QuerySymbol: "EFT.LocalGame.smethod_2",
+                    SourceType: "EFT.LocalGame",
+                    SourceMethod: "smethod_2",
+                    SourceSignature: "Void smethod_2()",
+                    LeftNeighborAnchor: "Start",
+                    RightNeighborAnchor: "Stop",
+                    SharedAnchorCount: 1,
+                    Confidence: SymbolConfidenceBand.Medium,
+                    BestMatch: new SymbolCandidateMatch("Assembly-CSharp", "EFT.LocalGame", "RunTick", "Void RunTick()", 72.0, false, null, false, 1),
+                    Candidates: [],
+                    Notes: string.Empty),
+                new SymbolMappingEntry(
+                    QuerySymbol: "EFT.LocalGame.smethod_3",
+                    SourceType: "EFT.LocalGame",
+                    SourceMethod: "smethod_3",
+                    SourceSignature: "Void smethod_3()",
+                    LeftNeighborAnchor: "Start",
+                    RightNeighborAnchor: "Stop",
+                    SharedAnchorCount: 1,
+                    Confidence: SymbolConfidenceBand.Ambiguous,
+                    BestMatch: null,
+                    Candidates:
+                    [
+                        new SymbolCandidateMatch("Assembly-CSharp", "EFT.LocalGame", "AltA", "Void AltA()", 60.0, false, null, false, 1),
+                        new SymbolCandidateMatch("Assembly-CSharp", "EFT.LocalGame", "AltB", "Void AltB()", 60.0, false, null, false, 1),
+                    ],
+                    Notes: string.Empty),
+                new SymbolMappingEntry(
+                    QuerySymbol: "EFT.LocalGame.smethod_4",
+                    SourceType: "EFT.LocalGame",
+                    SourceMethod: "smethod_4",
+                    SourceSignature: "Void smethod_4()",
+                    LeftNeighborAnchor: null,
+                    RightNeighborAnchor: null,
+                    SharedAnchorCount: 0,
+                    Confidence: SymbolConfidenceBand.Unmatched,
+                    BestMatch: null,
+                    Candidates: [],
+                    Notes: string.Empty),
+            ]);
+
+        using var plainWriter = new StringWriter();
+        SymbolReportRenderer.RenderText(report, plainWriter);
+        var plain = plainWriter.ToString();
+        Assert.DoesNotContain("\u001b[", plain, StringComparison.Ordinal);
+        Assert.Contains("[High] EFT.LocalGame.smethod_1", plain, StringComparison.Ordinal);
+        Assert.Contains("[Unmatched] EFT.LocalGame.smethod_4", plain, StringComparison.Ordinal);
+
+        using var ansiWriter = new StringWriter();
+        SymbolReportRenderer.RenderText(report, ansiWriter, useAnsi: true);
+        var ansi = ansiWriter.ToString();
+        Assert.Contains("\u001b[1mspt-il2cpp-doctor", ansi, StringComparison.Ordinal);
+        Assert.Contains("\u001b[32m[High]\u001b[0m", ansi, StringComparison.Ordinal);
+        Assert.Contains("\u001b[33m[Medium]\u001b[0m", ansi, StringComparison.Ordinal);
+        Assert.Contains("\u001b[33m[Ambiguous]\u001b[0m", ansi, StringComparison.Ordinal);
+        Assert.Contains("\u001b[31m[Unmatched]\u001b[0m", ansi, StringComparison.Ordinal);
+    }
+
+    private static int CountOccurrences(string haystack, string needle)
+    {
+        var count = 0;
+        var index = 0;
+        while ((index = haystack.IndexOf(needle, index, StringComparison.Ordinal)) >= 0)
+        {
+            count++;
+            index += needle.Length;
+        }
+
+        return count;
+    }
+
     private static void AssertNoRawHeaderTokens(string rendered)
     {
         Assert.DoesNotContain("Capabilities:", rendered, StringComparison.Ordinal);

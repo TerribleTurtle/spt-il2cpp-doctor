@@ -217,7 +217,10 @@ public static class InteropInspector
         }
         else
         {
-            note = $"Type or member '{originalQuery}' was not found in SPT 5.0 assemblies.";
+            var suggestions = BuildNotFoundSuggestions(normalizedSymbol, universe);
+            note = suggestions.Count > 0
+                ? $"Type or member '{originalQuery}' was not found in SPT 5.0 assemblies. Did you mean: {string.Join(", ", suggestions)}?"
+                : $"Type or member '{originalQuery}' was not found in SPT 5.0 assemblies.";
         }
 
         return new InspectReport(
@@ -229,6 +232,89 @@ public static class InteropInspector
             Methods: [],
             Notes: note,
             UpstreamBaseline: universe.UpstreamBaseline);
+    }
+
+    private static IReadOnlyList<string> BuildNotFoundSuggestions(string normalizedSymbol, InteropUniverse universe)
+    {
+        var directSuggestions = universe.SuggestSimilarTypeNames(normalizedSymbol, maxResults: 5);
+        if (directSuggestions.Count > 0)
+        {
+            return directSuggestions;
+        }
+
+        var memberSplit = normalizedSymbol;
+        var hasParamTail = false;
+        var rawParams = string.Empty;
+        IReadOnlyList<string>? paramTokens = null;
+        if (TrySplitTrailingParameterList(normalizedSymbol, out var strippedPrefix, out var parsedRawParams))
+        {
+            memberSplit = strippedPrefix;
+            hasParamTail = true;
+            rawParams = parsedRawParams;
+            paramTokens = SplitBracketAwareParameters(parsedRawParams);
+        }
+
+        string typePart;
+        string memberPart;
+        string memberJoinSuffix;
+        if (memberSplit.EndsWith("..ctor", StringComparison.Ordinal) && memberSplit.Length > 6)
+        {
+            typePart = memberSplit[..^6];
+            memberPart = ".ctor";
+            memberJoinSuffix = "..ctor";
+        }
+        else if (memberSplit.EndsWith("..cctor", StringComparison.Ordinal) && memberSplit.Length > 7)
+        {
+            typePart = memberSplit[..^7];
+            memberPart = ".cctor";
+            memberJoinSuffix = "..cctor";
+        }
+        else
+        {
+            var lastDot = memberSplit.LastIndexOf('.');
+            if (lastDot <= 0 || lastDot >= memberSplit.Length - 1)
+            {
+                return [];
+            }
+
+            typePart = memberSplit[..lastDot];
+            memberPart = memberSplit[(lastDot + 1)..];
+            memberJoinSuffix = $".{memberPart}";
+        }
+
+        var typeCandidates = universe.SuggestSimilarTypeNames(typePart, maxResults: 5);
+        if (typeCandidates.Count == 0)
+        {
+            return [];
+        }
+
+        var verified = new List<string>(typeCandidates.Count);
+        foreach (var candidateType in typeCandidates)
+        {
+            if (universe.ResolveType(null, candidateType, out _) is not { } resolved)
+            {
+                continue;
+            }
+
+            if (hasParamTail)
+            {
+                var methods = FindMatchingMemberMethods(resolved, memberPart, includePropertyFallback: false);
+                if (methods.Any(m => MatchesParameterList(m.Parameters, paramTokens!)))
+                {
+                    verified.Add($"{candidateType}{memberJoinSuffix}({rawParams})");
+                }
+                else if (TypeDeclaresAnyMember(resolved, memberPart))
+                {
+                    verified.Add($"{candidateType}{memberJoinSuffix}");
+                }
+            }
+            else if (TypeDeclaresAnyMember(resolved, memberPart))
+            {
+                verified.Add($"{candidateType}{memberJoinSuffix}");
+            }
+        }
+
+        return verified.Count > 0 ? verified : typeCandidates;
     }
 
     private static InspectedTypeInfo BuildInspectedTypeInfo(

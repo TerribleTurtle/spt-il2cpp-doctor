@@ -78,12 +78,23 @@ public static class TextReportRenderer
             $"Summary: errors={report.ErrorCount}, warnings={report.WarningCount}, info={report.InfoCount} | " +
             $"ConfirmedTrap={report.ConfirmedTrapCount}, ApiDiffHandoff={report.ApiDiffHandoffCount}, ManualCheck={report.ManualCheckCount}");
 
+        if (report.FilteredOutDiagnostics > 0 && (report.Diagnostics.Count > 0 || report.OmittedDiagnostics > 0))
+        {
+            writer.WriteLine(
+                Style($"Filter: {report.FilteredOutDiagnostics} other diagnostic(s) hidden by --certainty/--rule.", AnsiDim, ansi));
+        }
+
         if (report.Diagnostics.Count == 0)
         {
             if (report.OmittedDiagnostics > 0)
             {
                 writer.WriteLine(
                     $"0 of {report.TotalDiagnostics} matching diagnostic(s) shown (--limit 0 summary-only; {report.OmittedDiagnostics} omitted).");
+            }
+            else if (report.FilteredOutDiagnostics > 0)
+            {
+                writer.WriteLine(
+                    $"0 matching diagnostic(s) shown ({report.FilteredOutDiagnostics} other diagnostic(s) hidden by --certainty/--rule).");
             }
             else
             {
@@ -153,9 +164,10 @@ public static class TextReportRenderer
 
         var (status, next) = ReportFormatter.BuildStatusAndNextFooter(report);
         writer.WriteLine();
+        var isCautionClean = report.TotalDiagnostics == 0 && (report.FilteredOutDiagnostics > 0 || isDegradedScope);
         var statusColor = report.ConfirmedTrapCount > 0
             ? AnsiRed
-            : report.ApiDiffHandoffCount > 0
+            : report.ApiDiffHandoffCount > 0 || isCautionClean
                 ? AnsiYellow
                 : AnsiGreen;
         writer.WriteLine($"{Style("Status:", statusColor, ansi)} {status}");

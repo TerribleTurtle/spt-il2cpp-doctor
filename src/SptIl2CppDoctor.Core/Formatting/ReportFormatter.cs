@@ -138,6 +138,8 @@ public static class ReportFormatter
         ArgumentNullException.ThrowIfNull(report);
 
         var cap = report.Capabilities;
+        var scopeState = report.GetCheckScopeState();
+        var isDegraded = scopeState != CheckScopeState.Full;
 
         if (string.Equals(report.Command, "check-project", StringComparison.OrdinalIgnoreCase))
         {
@@ -145,42 +147,33 @@ public static class ReportFormatter
             {
                 return (
                     "Project & manifest checks only (no SPT 5.0 interop loaded; binary and native checks not run by check-project).",
-                    false);
+                    isDegraded);
             }
 
             return cap.ReferenceStubsOnly
-                ? ("Project & manifest checks with SPT 5.0 reference stubs (binary and native checks not run by check-project).", false)
-                : ("Project & manifest checks with SPT 5.0 interop metadata (binary and native checks not run by check-project).", false);
+                ? ("Project & manifest checks with SPT 5.0 reference stubs (binary and native checks not run by check-project).", isDegraded)
+                : ("Project & manifest checks with SPT 5.0 interop metadata (binary and native checks not run by check-project).", isDegraded);
         }
 
         if (string.Equals(report.Command, "diff-api", StringComparison.OrdinalIgnoreCase))
         {
-            if (!cap.InteropAssembliesLoaded)
+            return scopeState switch
             {
-                return (
+                CheckScopeState.DegradedNoInterop => (
                     "Degraded — no SPT 5.0 interop assemblies loaded; pass --spt5-dir <SPT5.0 root> to diff against SPT 5.0 APIs.",
-                    true);
-            }
-
-            return cap.ReferenceStubsOnly
-                ? ("Partial SPT 5.0 API diff (reference stubs only; pass full --spt5-dir <SPT5.0 root> for runtime BepInEx/interop DLLs).", true)
-                : ("Full SPT 5.0 API diff (interop assemblies loaded).", false);
+                    isDegraded),
+                CheckScopeState.PartialReferenceStubs => (
+                    "Partial SPT 5.0 API diff (reference stubs only; pass full --spt5-dir <SPT5.0 root> for runtime BepInEx/interop DLLs).",
+                    isDegraded),
+                _ => ("Full SPT 5.0 API diff (interop assemblies loaded).", isDegraded),
+            };
         }
 
-        if (cap.InteropAssembliesLoaded &&
-            !cap.ReferenceStubsOnly &&
-            !cap.MethodAddressDbLoaded &&
-            !cap.PdataLoaded)
+        if (scopeState == CheckScopeState.PartialUnbuiltProject)
         {
-            var hasCompiledDll = report.PatchResolution is not null ||
-                                 report.ScannedAssemblies.Any(static p => p.EndsWith(".dll", StringComparison.OrdinalIgnoreCase));
-
-            if (!hasCompiledDll && report.ScannedAssemblies.Count > 0)
-            {
-                return report.HasMatchedRule(RuleIds.UnbuiltProjectAssembly)
-                    ? ("Partial SPT 5.0 checks (interop DLLs loaded; no compiled mod .dll found — run 'dotnet build' for MethodAddressToToken.db and GameAssembly.dll .pdata checks).", true)
-                    : ("Partial SPT 5.0 checks (interop DLLs loaded; no compiled mod .dll scanned — build a client .dll for MethodAddressToToken.db and GameAssembly.dll .pdata checks).", true);
-            }
+            return report.HasMatchedRule(RuleIds.UnbuiltProjectAssembly)
+                ? ("Partial SPT 5.0 checks (interop DLLs loaded; no compiled mod .dll found — run 'dotnet build' for MethodAddressToToken.db and GameAssembly.dll .pdata checks).", isDegraded)
+                : ("Partial SPT 5.0 checks (interop DLLs loaded; no compiled mod .dll scanned — build a client .dll for MethodAddressToToken.db and GameAssembly.dll .pdata checks).", isDegraded);
         }
 
         return BuildInteropCheckScopeSummary(cap);
@@ -203,47 +196,33 @@ public static class ReportFormatter
 
             if (loadedMaps is null)
             {
-                return (
-                    "Partial SPT 5.0 checks (reference stubs only; MethodAddressToToken.db and GameAssembly.dll .pdata not loaded — pass full --spt5-dir <SPT5.0 root> for runtime interop and inlining checks).",
-                    true);
+                return ("Partial SPT 5.0 checks (reference stubs only; MethodAddressToToken.db and GameAssembly.dll .pdata not loaded — pass full --spt5-dir <SPT5.0 root> for runtime interop and inlining checks).", true);
             }
 
             if (missingMaps is null)
             {
-                return (
-                    $"Partial SPT 5.0 checks (reference stubs only with {loadedMaps}; pass full --spt5-dir <SPT5.0 root> for runtime BepInEx/interop DLLs).",
-                    true);
+                return ($"Partial SPT 5.0 checks (reference stubs only with {loadedMaps}; pass full --spt5-dir <SPT5.0 root> for runtime BepInEx/interop DLLs).", true);
             }
 
-            return (
-                $"Partial SPT 5.0 checks (reference stubs only with {loadedMaps}; {missingMaps} not loaded — pass full --spt5-dir <SPT5.0 root> for runtime interop and native checks).",
-                true);
+            return ($"Partial SPT 5.0 checks (reference stubs only with {loadedMaps}; {missingMaps} not loaded — pass full --spt5-dir <SPT5.0 root> for runtime interop and native checks).", true);
         }
 
         if (cap.MethodAddressDbLoaded && cap.PdataLoaded)
         {
-            return (
-                "Full SPT 5.0 checks (interop DLLs, MethodAddressToToken.db, and GameAssembly.dll .pdata).",
-                false);
+            return ("Full SPT 5.0 checks (interop DLLs, MethodAddressToToken.db, and GameAssembly.dll .pdata).", false);
         }
 
         if (cap.MethodAddressDbLoaded)
         {
-            return (
-                "Partial SPT 5.0 checks (interop DLLs and MethodAddressToToken.db; GameAssembly.dll .pdata not loaded — leaf-function inlining checks skipped).",
-                true);
+            return ("Partial SPT 5.0 checks (interop DLLs and MethodAddressToToken.db; GameAssembly.dll .pdata not loaded — leaf-function inlining checks skipped).", true);
         }
 
         if (cap.PdataLoaded)
         {
-            return (
-                "Partial SPT 5.0 checks (interop DLLs and GameAssembly.dll .pdata; MethodAddressToToken.db not loaded — shared native RVA checks skipped).",
-                true);
+            return ("Partial SPT 5.0 checks (interop DLLs and GameAssembly.dll .pdata; MethodAddressToToken.db not loaded — shared native RVA checks skipped).", true);
         }
 
-        return (
-            "Partial SPT 5.0 checks (interop DLLs only; MethodAddressToToken.db and GameAssembly.dll .pdata not loaded — pass full --spt5-dir <SPT5.0 root> for RVA and inlining checks).",
-            true);
+        return ("Partial SPT 5.0 checks (interop DLLs only; MethodAddressToToken.db and GameAssembly.dll .pdata not loaded — pass full --spt5-dir <SPT5.0 root> for RVA and inlining checks).", true);
     }
 
     internal static string BuildPatchResolutionSummary(PatchResolutionSummary pr, ScanCapabilities capabilities)

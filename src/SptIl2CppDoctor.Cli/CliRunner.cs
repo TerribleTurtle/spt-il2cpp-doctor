@@ -8,6 +8,14 @@ namespace SptIl2CppDoctor.Cli;
 
 public static class CliRunner
 {
+    private const string AnsiReset = "\u001b[0m";
+    private const string AnsiBold = "\u001b[1m";
+    private const string AnsiDim = "\u001b[2m";
+    private const string AnsiRed = "\u001b[31m";
+    private const string AnsiGreen = "\u001b[32m";
+    private const string AnsiYellow = "\u001b[33m";
+    private const string AnsiCyan = "\u001b[36m";
+
     private static readonly UTF8Encoding Utf8NoBom = new(encoderShouldEmitUTF8Identifier: false);
 
     private static readonly HashSet<string> ProtectedOutputExtensions = new(StringComparer.OrdinalIgnoreCase)
@@ -131,7 +139,8 @@ public static class CliRunner
                 isMapSymbolsTarget: false,
                 spt5Dir: null,
                 spt4Dir: null,
-                extraProtectedDirs: envProtectedDirs);
+                extraProtectedDirs: envProtectedDirs,
+                exampleOutsidePath: GetExampleOutsideOutputPath(cmd.Format));
 
             var outFull = ResolvePath(trimmedOut, baseDir);
             using var buffer = new StringWriter();
@@ -166,7 +175,8 @@ public static class CliRunner
                 isMapSymbolsTarget: true,
                 spt5Dir: spt5Full,
                 spt4Dir: spt4Full,
-                extraProtectedDirs: envProtectedDirs);
+                extraProtectedDirs: envProtectedDirs,
+                exampleOutsidePath: GetExampleOutsideOutputPath(cmd.Format));
         }
 
         if (!Directory.Exists(spt4Full))
@@ -224,7 +234,8 @@ public static class CliRunner
                 isMapSymbolsTarget: false,
                 spt5Dir: spt5Full,
                 spt4Dir: null,
-                extraProtectedDirs: envProtectedDirs);
+                extraProtectedDirs: envProtectedDirs,
+                exampleOutsidePath: GetExampleOutsideOutputPath(cmd.Format));
         }
 
         if (!Directory.Exists(spt5Full))
@@ -280,7 +291,8 @@ public static class CliRunner
                 isMapSymbolsTarget: false,
                 spt5Dir: spt5Full,
                 spt4Dir: spt4Full,
-                extraProtectedDirs: envProtectedDirs);
+                extraProtectedDirs: envProtectedDirs,
+                exampleOutsidePath: GetExampleOutsideOutputPath(cmd.Format));
         }
 
         if (cmd.SarifPath is not null)
@@ -293,7 +305,8 @@ public static class CliRunner
                 isMapSymbolsTarget: false,
                 spt5Dir: spt5Full,
                 spt4Dir: spt4Full,
-                extraProtectedDirs: envProtectedDirs);
+                extraProtectedDirs: envProtectedDirs,
+                exampleOutsidePath: GetExampleOutsideOutputPath(ReportFormat.Sarif));
         }
 
         if (spt5Full is not null && !Directory.Exists(spt5Full))
@@ -426,7 +439,8 @@ public static class CliRunner
         bool isMapSymbolsTarget,
         string? spt5Dir,
         string? spt4Dir,
-        IReadOnlyList<(string Path, string Label)>? extraProtectedDirs = null)
+        IReadOnlyList<(string Path, string Label)>? extraProtectedDirs = null,
+        string exampleOutsidePath = "../report.txt")
     {
         if (string.IsNullOrWhiteSpace(rawOutputPath))
         {
@@ -476,14 +490,23 @@ public static class CliRunner
                 $"Refusing to write '{optionLabel}' to protected source, manifest, or binary path '{rawOutputPath}'.");
         }
 
+        Func<string?> resolveSafeExample = () => ResolveSafeExampleOutsidePath(
+            exampleOutsidePath,
+            baseDir,
+            targetArg,
+            isMapSymbolsTarget,
+            spt5Dir,
+            spt4Dir,
+            extraProtectedDirs);
+
         if (!string.IsNullOrWhiteSpace(spt5Dir))
         {
-            EnsureNotInsideProtectedDirectory(rawOutputPath, optionLabel, fullOutputPath, canonicalOutputPath, spt5Dir, baseDir, "--spt5-dir");
+            EnsureNotInsideProtectedDirectory(rawOutputPath, optionLabel, fullOutputPath, canonicalOutputPath, spt5Dir, baseDir, "--spt5-dir", resolveSafeExample);
         }
 
         if (!string.IsNullOrWhiteSpace(spt4Dir))
         {
-            EnsureNotInsideProtectedDirectory(rawOutputPath, optionLabel, fullOutputPath, canonicalOutputPath, spt4Dir, baseDir, "--spt4-dir");
+            EnsureNotInsideProtectedDirectory(rawOutputPath, optionLabel, fullOutputPath, canonicalOutputPath, spt4Dir, baseDir, "--spt4-dir", resolveSafeExample);
         }
 
         if (extraProtectedDirs is not null)
@@ -492,7 +515,7 @@ public static class CliRunner
             {
                 if (!string.IsNullOrWhiteSpace(extraPath))
                 {
-                    EnsureNotInsideProtectedDirectory(rawOutputPath, optionLabel, fullOutputPath, canonicalOutputPath, extraPath, baseDir, extraLabel);
+                    EnsureNotInsideProtectedDirectory(rawOutputPath, optionLabel, fullOutputPath, canonicalOutputPath, extraPath, baseDir, extraLabel, resolveSafeExample);
                 }
             }
         }
@@ -506,8 +529,129 @@ public static class CliRunner
                 canonicalOutputPath,
                 targetArg,
                 isMapSymbolsTarget,
-                baseDir);
+                baseDir,
+                resolveSafeExample);
         }
+    }
+
+    private static string GetExampleOutsideOutputPath(ReportFormat format) =>
+        format switch
+        {
+            ReportFormat.Sarif => "../report.sarif",
+            ReportFormat.Json => "../report.json",
+            ReportFormat.Markdown => "../report.md",
+            _ => "../report.txt",
+        };
+
+    private static string? ResolveSafeExampleOutsidePath(
+        string? exampleOutsidePath,
+        string baseDir,
+        string? targetArg,
+        bool isMapSymbolsTarget,
+        string? spt5Dir,
+        string? spt4Dir,
+        IReadOnlyList<(string Path, string Label)>? extraProtectedDirs)
+    {
+        if (string.IsNullOrWhiteSpace(exampleOutsidePath))
+        {
+            return null;
+        }
+
+        string fullExample;
+        string canonicalExample;
+        try
+        {
+            fullExample = ResolvePath(exampleOutsidePath, baseDir);
+            canonicalExample = ResolveCanonicalPath(exampleOutsidePath, baseDir);
+        }
+        catch (Exception ex) when (ex is ArgumentException or NotSupportedException or PathTooLongException or CliUsageException)
+        {
+            return null;
+        }
+
+        if (!string.IsNullOrWhiteSpace(spt5Dir) &&
+            IsPathInsideProtectedDirectory(fullExample, canonicalExample, spt5Dir, baseDir))
+        {
+            return null;
+        }
+
+        if (!string.IsNullOrWhiteSpace(spt4Dir) &&
+            IsPathInsideProtectedDirectory(fullExample, canonicalExample, spt4Dir, baseDir))
+        {
+            return null;
+        }
+
+        if (extraProtectedDirs is not null)
+        {
+            foreach (var (extraPath, _) in extraProtectedDirs)
+            {
+                if (!string.IsNullOrWhiteSpace(extraPath) &&
+                    IsPathInsideProtectedDirectory(fullExample, canonicalExample, extraPath, baseDir))
+                {
+                    return null;
+                }
+            }
+        }
+
+        if (!string.IsNullOrWhiteSpace(targetArg))
+        {
+            string fullTarget;
+            string canonicalTarget;
+            try
+            {
+                fullTarget = ResolvePath(targetArg, baseDir);
+                canonicalTarget = ResolveCanonicalPath(targetArg, baseDir);
+            }
+            catch (Exception ex) when (ex is ArgumentException or NotSupportedException or PathTooLongException or CliUsageException)
+            {
+                return isMapSymbolsTarget ? exampleOutsidePath : null;
+            }
+
+            if (!(isMapSymbolsTarget &&
+                  !File.Exists(fullTarget) &&
+                  !Directory.Exists(fullTarget) &&
+                  !targetArg.EndsWith(".dll", StringComparison.OrdinalIgnoreCase)))
+            {
+                var cmp = GetPlatformPathComparison();
+                var normExampleFull = TrimNonRootTrailingSeparator(fullExample);
+                var normExampleCanon = TrimNonRootTrailingSeparator(canonicalExample);
+                var normTargetFull = TrimNonRootTrailingSeparator(fullTarget);
+                var normTargetCanon = TrimNonRootTrailingSeparator(canonicalTarget);
+
+                if (string.Equals(normExampleFull, normTargetFull, cmp) ||
+                    string.Equals(normExampleCanon, normTargetCanon, cmp))
+                {
+                    return null;
+                }
+
+                if (File.Exists(fullTarget) || File.Exists(canonicalTarget))
+                {
+                    if (IsProjectOrSolutionManifestPath(fullTarget) || IsProjectOrSolutionManifestPath(canonicalTarget))
+                    {
+                        var manifestDir = Path.GetDirectoryName(fullTarget);
+                        if (!string.IsNullOrWhiteSpace(manifestDir) &&
+                            IsPathInsideProtectedDirectory(fullExample, canonicalExample, manifestDir, baseDir))
+                        {
+                            return null;
+                        }
+
+                        var canonicalManifestDir = Path.GetDirectoryName(canonicalTarget);
+                        if (!string.IsNullOrWhiteSpace(canonicalManifestDir) &&
+                            !string.Equals(canonicalManifestDir, manifestDir, cmp) &&
+                            IsPathInsideProtectedDirectory(fullExample, canonicalExample, canonicalManifestDir, baseDir))
+                        {
+                            return null;
+                        }
+                    }
+                }
+                else if (IsPathInsideProtectedDirectory(fullExample, canonicalExample, fullTarget, baseDir))
+                {
+                    return null;
+                }
+            }
+        }
+
+        return exampleOutsidePath;
     }
 
     private static void ValidateAgainstTargetBoundary(
@@ -517,7 +661,8 @@ public static class CliRunner
         string canonicalOutputPath,
         string targetArg,
         bool isMapSymbolsTarget,
-        string baseDir)
+        string baseDir,
+        Func<string?> resolveSafeExampleOutsidePath)
     {
         string fullTarget;
         string canonicalTarget;
@@ -571,7 +716,8 @@ public static class CliRunner
                         canonicalOutputPath,
                         manifestDir,
                         baseDir,
-                        "scanned project directory");
+                        "scanned project directory",
+                        resolveSafeExampleOutsidePath);
                 }
 
                 var canonicalManifestDir = Path.GetDirectoryName(canonicalTarget);
@@ -585,7 +731,8 @@ public static class CliRunner
                         canonicalOutputPath,
                         canonicalManifestDir,
                         baseDir,
-                        "scanned project directory");
+                        "scanned project directory",
+                        resolveSafeExampleOutsidePath);
                 }
             }
 
@@ -600,7 +747,23 @@ public static class CliRunner
             canonicalOutputPath,
             fullTarget,
             baseDir,
-            "input target directory");
+            "input target directory",
+            resolveSafeExampleOutsidePath);
+    }
+
+    private static bool IsPathInsideProtectedDirectory(
+        string fullCandidatePath,
+        string canonicalCandidatePath,
+        string protectedDirRaw,
+        string baseDir)
+    {
+        var fullProtected = ResolvePath(protectedDirRaw, baseDir);
+        var canonicalProtected = ResolveCanonicalPath(protectedDirRaw, baseDir);
+
+        return IsSameOrChildPath(fullCandidatePath, fullProtected) ||
+               IsSameOrChildPath(canonicalCandidatePath, canonicalProtected) ||
+               IsSameOrChildPath(canonicalCandidatePath, fullProtected) ||
+               IsSameOrChildPath(fullCandidatePath, canonicalProtected);
     }
 
     private static void EnsureNotInsideProtectedDirectory(
@@ -610,18 +773,18 @@ public static class CliRunner
         string canonicalOutputPath,
         string protectedDirRaw,
         string baseDir,
-        string boundaryDescription)
+        string boundaryDescription,
+        Func<string?> resolveSafeExampleOutsidePath)
     {
-        var fullProtected = ResolvePath(protectedDirRaw, baseDir);
-        var canonicalProtected = ResolveCanonicalPath(protectedDirRaw, baseDir);
-
-        if (IsSameOrChildPath(fullOutputPath, fullProtected) ||
-            IsSameOrChildPath(canonicalOutputPath, canonicalProtected) ||
-            IsSameOrChildPath(canonicalOutputPath, fullProtected) ||
-            IsSameOrChildPath(fullOutputPath, canonicalProtected))
+        if (IsPathInsideProtectedDirectory(fullOutputPath, canonicalOutputPath, protectedDirRaw, baseDir))
         {
+            var safeExample = resolveSafeExampleOutsidePath();
+            var hintSuffix = safeExample is not null
+                ? $", e.g. '{safeExample}'"
+                : string.Empty;
             throw new CliUsageException(
-                $"Refusing to write '{optionLabel}' ('{rawOutputPath}') inside {boundaryDescription} '{protectedDirRaw}'.");
+                $"Refusing to write '{optionLabel}' ('{rawOutputPath}') inside {boundaryDescription} '{protectedDirRaw}' " +
+                $"(CLI is read-only on mod and game folders; write outside instead{hintSuffix}).");
         }
     }
 
@@ -974,11 +1137,12 @@ public static class CliRunner
         return false;
     }
 
-    private static void RenderExplainOutput(
+    internal static void RenderExplainOutput(
         IReadOnlyList<RuleDescriptor> rules,
         bool isSingleRuleQuery,
         ReportFormat format,
-        TextWriter writer)
+        TextWriter writer,
+        bool? useAnsi = null)
     {
         if (format == ReportFormat.Json)
         {
@@ -1015,21 +1179,26 @@ public static class CliRunner
             return;
         }
 
+        var ansi = useAnsi ?? TextReportRenderer.ShouldUseAnsiColor(writer);
+
         if (isSingleRuleQuery && rules.Count == 1)
         {
             var r = rules[0];
-            writer.WriteLine($"{r.Id} [{r.DefaultSeverity} | {r.DefaultCertainty} | {r.Category}]");
+            var idText = Style(r.Id, AnsiBold, ansi);
+            var sevText = Style(r.DefaultSeverity.ToString(), GetSeverityAnsiColor(r.DefaultSeverity), ansi);
+            var certText = Style(r.DefaultCertainty.ToString(), GetCertaintyAnsiColor(r.DefaultCertainty), ansi);
+            writer.WriteLine($"{idText} [{sevText} | {certText} | {r.Category}]");
             writer.WriteLine($"Summary: {r.ShortDescription}");
-            writer.WriteLine($"Fix:     {r.DefaultRecommendedFix}");
+            writer.WriteLine($"{Style("Fix:", AnsiGreen, ansi)}     {r.DefaultRecommendedFix}");
             if (!string.IsNullOrWhiteSpace(r.HelpUri))
             {
-                writer.WriteLine($"Docs:    {r.HelpUri}");
+                writer.WriteLine($"{Style("Docs:", AnsiCyan, ansi)}    {r.HelpUri}");
             }
 
             if (!string.IsNullOrWhiteSpace(r.BeforeSnippet))
             {
                 writer.WriteLine();
-                writer.WriteLine("Before:");
+                writer.WriteLine(Style("Before:", AnsiYellow, ansi));
                 foreach (var line in r.BeforeSnippet.Split('\n'))
                 {
                     writer.WriteLine($"  {line.TrimEnd('\r')}");
@@ -1039,7 +1208,7 @@ public static class CliRunner
             if (!string.IsNullOrWhiteSpace(r.AfterSnippet))
             {
                 writer.WriteLine();
-                writer.WriteLine("After:");
+                writer.WriteLine(Style("After:", AnsiGreen, ansi));
                 foreach (var line in r.AfterSnippet.Split('\n'))
                 {
                     writer.WriteLine($"  {line.TrimEnd('\r')}");
@@ -1049,16 +1218,38 @@ public static class CliRunner
             return;
         }
 
-        writer.WriteLine($"spt-il2cpp-doctor v{DoctorReport.CurrentToolVersion} :: explain ({rules.Count} rules)");
+        writer.WriteLine(Style($"spt-il2cpp-doctor v{DoctorReport.CurrentToolVersion} :: explain ({rules.Count} rules)", AnsiBold, ansi));
         writer.WriteLine();
         foreach (var r in rules)
         {
-            writer.WriteLine($"{r.Id,-27} [{r.DefaultSeverity,-7} | {r.DefaultCertainty,-14} | {r.Category,-14}] {r.ShortDescription}");
+            var idCol = Style($"{r.Id,-27}", AnsiBold, ansi);
+            var sevCol = Style($"{r.DefaultSeverity,-7}", GetSeverityAnsiColor(r.DefaultSeverity), ansi);
+            var certCol = Style($"{r.DefaultCertainty,-14}", GetCertaintyAnsiColor(r.DefaultCertainty), ansi);
+            writer.WriteLine($"{idCol} [{sevCol} | {certCol} | {r.Category,-14}] {r.ShortDescription}");
         }
 
         writer.WriteLine();
-        writer.WriteLine("Run 'spt-il2cpp-doctor explain <RULE_ID>' for detailed fix guidance and Before/After C# examples.");
+        writer.WriteLine(Style("Run 'spt-il2cpp-doctor explain <RULE_ID>' for detailed fix guidance and Before/After C# examples.", AnsiDim, ansi));
     }
+
+    private static string Style(string text, string ansiCode, bool enabled) =>
+        enabled ? $"{ansiCode}{text}{AnsiReset}" : text;
+
+    private static string GetSeverityAnsiColor(DiagnosticSeverity severity) =>
+        severity switch
+        {
+            DiagnosticSeverity.Error => AnsiRed,
+            DiagnosticSeverity.Warning => AnsiYellow,
+            _ => AnsiCyan,
+        };
+
+    private static string GetCertaintyAnsiColor(DiagnosticCertainty certainty) =>
+        certainty switch
+        {
+            DiagnosticCertainty.ConfirmedTrap => AnsiRed,
+            DiagnosticCertainty.ApiDiffHandoff => AnsiYellow,
+            _ => AnsiCyan,
+        };
 
     private static void WriteUsage(TextWriter writer, string? topic)
     {
@@ -1072,10 +1263,11 @@ public static class CliRunner
                 writer.WriteLine("  Run unified project/manifest checks, compiled .dll patch/API checks, and in-memory Roslyn IL2CPP analyzers.");
                 writer.WriteLine();
                 writer.WriteLine("Usage:");
-                writer.WriteLine("  spt-il2cpp-doctor scan <sln|slnx|csproj|dll|dir> [options]");
+                writer.WriteLine("  spt-il2cpp-doctor scan [sln|slnx|csproj|dll|dir] [options]  (target defaults to '.')");
                 WriteAnalyzeOptionsBlock(writer);
                 writer.WriteLine();
                 writer.WriteLine("Examples:");
+                writer.WriteLine("  spt-il2cpp-doctor scan --spt5-dir D:\\SPT5.0");
                 writer.WriteLine("  spt-il2cpp-doctor scan ./MyMod.sln --spt5-dir D:\\SPT5.0");
                 writer.WriteLine("  spt-il2cpp-doctor scan ./MyMod.csproj --certainty ConfirmedTrap --limit 10 --format json");
                 writer.WriteLine("  spt-il2cpp-doctor scan ./MyMod.sln -o ../porting-report.md --sarif ../results.sarif");
@@ -1086,12 +1278,13 @@ public static class CliRunner
                 writer.WriteLine("  Audit .sln/.slnx/.csproj TargetFramework (net10.0), nuget.config source mappings, server package traps, and legacy GUID/data paths.");
                 writer.WriteLine();
                 writer.WriteLine("Usage:");
-                writer.WriteLine("  spt-il2cpp-doctor check-project <sln|slnx|csproj|dir> [options]");
+                writer.WriteLine("  spt-il2cpp-doctor check-project [sln|slnx|csproj|dir] [options]  (target defaults to '.')");
                 WriteAnalyzeOptionsBlock(writer, supportsSpt4: false);
                 writer.WriteLine();
                 writer.WriteLine("Examples:");
+                writer.WriteLine("  spt-il2cpp-doctor check-project");
                 writer.WriteLine("  spt-il2cpp-doctor check-project ./MyMod.csproj");
-                writer.WriteLine("  spt-il2cpp-doctor check-project . --spt5-dir D:\\SPT5.0 --format json");
+                writer.WriteLine("  spt-il2cpp-doctor check-project --spt5-dir D:\\SPT5.0 --format json");
                 break;
 
             case "check-patches":
@@ -1167,6 +1360,11 @@ public static class CliRunner
                 writer.WriteLine("Usage:");
                 writer.WriteLine("  spt-il2cpp-doctor explain [ruleId] [--format text|json] [-o <file>]");
                 writer.WriteLine();
+                writer.WriteLine("Options:");
+                writer.WriteLine("  -f, --format <fmt>       Output format: text or json (inferred from -o .json)");
+                writer.WriteLine("  -o, --out <file>         Write rule reference to file (guarded against protected file/SPT-dir overlap)");
+                writer.WriteLine("  -h, --help               Show command help");
+                writer.WriteLine();
                 writer.WriteLine("Examples:");
                 writer.WriteLine("  spt-il2cpp-doctor explain");
                 writer.WriteLine("  spt-il2cpp-doctor explain SPTIL015");
@@ -1175,9 +1373,9 @@ public static class CliRunner
 
             default:
                 writer.WriteLine("Commands:");
-                writer.WriteLine("  scan <path>              Unified SPT 5.0 manifest, binary detour/API, and Roslyn IL2CPP scan");
+                writer.WriteLine("  scan [path]              Unified SPT 5.0 manifest, binary detour/API, and Roslyn IL2CPP scan (defaults to '.')");
                 writer.WriteLine("  inspect <type|member>    Inspect SPT 5.0 type/method metadata, RVAs, SharedBodyGuard, & 1-hop callers");
-                writer.WriteLine("  check-project <path>     Check .sln/.slnx/.csproj TFM, nuget.config mappings, and manifest traps");
+                writer.WriteLine("  check-project [path]     Check .sln/.slnx/.csproj TFM, nuget.config mappings, and manifest traps (defaults to '.')");
                 writer.WriteLine("  check-patches <dll|dir>  Check Harmony & ModulePatch targets for inlining, shared RVAs, and signatures");
                 writer.WriteLine($"  explain [ruleId]         List all {RuleCatalog.All.Count} diagnostic rules or explain a specific rule ID");
                 writer.WriteLine("  diff-api <dll|dir>       Diff compiled 4.1/5.0 mod references against SPT 5.0 interop & split assemblies");
@@ -1212,7 +1410,7 @@ public static class CliRunner
         else
         {
             writer.WriteLine("  0  Clean run (or findings below --fail-on threshold)");
-            writer.WriteLine("  1  Diagnostics breached --fail-on threshold (default: error)");
+            writer.WriteLine("  1  Diagnostics breached --fail-on threshold (default: error; use --fail-on warn to also fail on warnings like SPTIL008 and MOVED_ASSEMBLY; note: --certainty ConfirmedTrap excludes all ApiDiffHandoff rules, including Error-level MISSING_TYPE/MISSING_MEMBER)");
             writer.WriteLine("  2  Invalid CLI usage, unsafe output path, or unreadable target/SPT directory");
         }
     }

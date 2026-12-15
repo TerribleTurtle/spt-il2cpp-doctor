@@ -13,6 +13,10 @@
   </PropertyGroup>
 
   <ItemGroup>
+    <InternalsVisibleTo Include="SptIl2CppDoctor.Core.Tests" />
+  </ItemGroup>
+
+  <ItemGroup>
     <ProjectReference Include="..\SptIl2CppDoctor.Core\SptIl2CppDoctor.Core.csproj" />
   </ItemGroup>
 

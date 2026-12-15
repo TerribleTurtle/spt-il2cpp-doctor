@@ -113,8 +113,15 @@ public static class CliOptionsParser
         var command = first;
         if (!IsKnownCommand(command))
         {
+            if (LooksLikePathTarget(command))
+            {
+                var suggestedTarget = QuoteIfWhitespace(command);
+                throw new CliUsageException(
+                    $"Unknown command '{command}'. Did you mean 'spt-il2cpp-doctor scan {suggestedTarget}'? Run 'spt-il2cpp-doctor --help' for all commands.");
+            }
+
             throw new CliUsageException(
-                $"Unknown command '{command}'. Expected 'scan', 'check-project', 'check-patches', 'diff-api', 'map-symbols', 'inspect', or 'explain'.");
+                $"Unknown command '{command}'. Expected 'scan', 'check-project', 'check-patches', 'diff-api', 'map-symbols', 'inspect', or 'explain'. Run 'spt-il2cpp-doctor --help' for usage.");
         }
 
         var isAnalyzeCommand = command is "scan" or "check-project" or "check-patches" or "diff-api";
@@ -321,8 +328,14 @@ public static class CliOptionsParser
         if (command == "explain")
         {
             string? canonicalRuleId = null;
-            if (!string.IsNullOrWhiteSpace(targetArg))
+            if (targetArg is not null)
             {
+                if (string.IsNullOrWhiteSpace(targetArg))
+                {
+                    throw new CliUsageException(
+                        $"Rule ID argument for 'explain' cannot be empty. Run 'spt-il2cpp-doctor explain' to list all {RuleCatalog.All.Count} rules.");
+                }
+
                 if (!RuleCatalog.TryGet(targetArg, out var descriptor))
                 {
                     throw new CliUsageException(
@@ -335,9 +348,28 @@ public static class CliOptionsParser
             return new ExplainCliCommand(canonicalRuleId, resolvedFormat, outputPath);
         }
 
-        if (string.IsNullOrWhiteSpace(targetArg))
+        if (targetArg is null)
         {
-            throw new CliUsageException($"Missing required target argument for '{command}'.");
+            if (command is "scan" or "check-project")
+            {
+                targetArg = ".";
+            }
+            else
+            {
+                throw new CliUsageException(
+                    $"Missing required target argument for '{command}'. Run 'spt-il2cpp-doctor {command} --help' for usage.");
+            }
+        }
+        else if (string.IsNullOrWhiteSpace(targetArg))
+        {
+            if (command is "scan" or "check-project")
+            {
+                throw new CliUsageException(
+                    $"Target argument for '{command}' cannot be empty. Omit the target to default to '.', or pass a valid path.");
+            }
+
+            throw new CliUsageException(
+                $"Target argument for '{command}' cannot be empty. Run 'spt-il2cpp-doctor {command} --help' for usage.");
         }
 
         if (command == "map-symbols")
@@ -411,6 +443,27 @@ public static class CliOptionsParser
 
     public static bool IsKnownCommand(string? command) =>
         command is "scan" or "check-project" or "check-patches" or "diff-api" or "map-symbols" or "inspect" or "explain";
+
+    private static bool LooksLikePathTarget(string token)
+    {
+        if (string.IsNullOrWhiteSpace(token) || token.StartsWith('-'))
+        {
+            return false;
+        }
+
+        return token is "." or ".." ||
+               token.Contains('/') ||
+               token.Contains('\\') ||
+               token.EndsWith(".sln", StringComparison.OrdinalIgnoreCase) ||
+               token.EndsWith(".slnx", StringComparison.OrdinalIgnoreCase) ||
+               token.EndsWith(".csproj", StringComparison.OrdinalIgnoreCase) ||
+               token.EndsWith(".dll", StringComparison.OrdinalIgnoreCase);
+    }
+
+    private static string QuoteIfWhitespace(string token) =>
+        token.Any(char.IsWhiteSpace)
+            ? $"\"{token.Replace("\"", "\\\"", StringComparison.Ordinal)}\""
+            : token;
 
     internal static Func<string, string?> BuildHermeticEnvironmentReader(Func<string, string?>? customReader)
     {

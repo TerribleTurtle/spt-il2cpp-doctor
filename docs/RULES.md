@@ -7,7 +7,9 @@ Every diagnostic carries both a **Severity** (`Error`, `Warning`, `Info`) and a 
 - **`ApiDiffHandoff`**: SPT 4.1 (`EFT 0.16.9` / `Unity 2022`) type, member, or assembly relocated or removed in SPT 5.0 (`EFT 1.3.5.1` / `Unity 6`).
 - **`ManualCheck`**: Dynamic reflection target or missing optional binary artifact requiring quick verification in `BepInEx/LogOutput.log` or a local `--spt5-dir` scan.
 
-> **CLI lookup:** Run `spt-il2cpp-doctor explain` to list all rules in your terminal, `spt-il2cpp-doctor explain <RULE_ID> [--format json]` for structured rule guidance on demand, or `spt-il2cpp-doctor inspect <TypeOrMember> --spt5-dir <dir> [--format json]` to inspect SPT 5.0 type/method metadata, RVA sharers, `SharedBodyGuard` slot-check status, `.pdata` leaf status, and 1-hop `[InlinedInto]` caller patchability offline.
+CLI exit gating defaults to `--fail-on error` (exit `1` on `Error` diagnostics); pass `--fail-on warn` in CI to also fail on warnings (including warning-level `ConfirmedTrap` rules like `SPTIL008` and `ApiDiffHandoff` warnings like `MOVED_ASSEMBLY`). Adding `--certainty ConfirmedTrap` scopes exit gating to `ConfirmedTrap` only and also hides `Error`-level `ApiDiffHandoff` rules (`MISSING_TYPE`, `MISSING_MEMBER`, `LEGACY_FRAMEWORK`), so run `--fail-on error` separately (or omit `--certainty`) if CI should still block on missing APIs.
+
+> **CLI lookup:** Run `spt-il2cpp-doctor explain` to list all rules in your terminal, `spt-il2cpp-doctor explain <RULE_ID> [--format json]` for structured rule guidance on demand, or `spt-il2cpp-doctor inspect <TypeOrMember> --spt5-dir <dir> [--format json]` (or `$env:SPT5_DIR`) to inspect SPT 5.0 type/method metadata, RVA sharers, `SharedBodyGuard` slot-check status, `.pdata` leaf status, and 1-hop `[InlinedInto]` caller patchability offline.
 
 ---
 
@@ -471,7 +473,7 @@ nextId._counter++;
 - **Category:** `Serialization` · **Severity:** `Warning` · **Certainty:** `ConfirmedTrap` · **Engine:** `Engine B (Roslyn)`
 - **Trigger:** A managed subclass of an EFT model serialized by EFT's native IL2CPP `Newtonsoft.Json` pipeline (`BaseInventoryCommand`, `CommandWithOwner`, `EFT.Quests.Condition`, `ItemTemplate`, `EFT.Hideout.Requirement`, `DialogAction`, `DialogCondition`, `BackendDialogNodeConditionData`) declares an exported plain C# field or auto-property (unless marked `[NonSerialized]`, `[JsonIgnore]`, or `[HideFromIl2Cpp]`, or declared `private` without JSON attributes).
 - **Why it breaks in SPT 5.0 IL2CPP:** EFT's client-server inventory commands, quest conditions, and hideout requirements are serialized by the native C++ `Newtonsoft.Json` compiled inside `GameAssembly.dll`. That serializer reflects over the native `Il2CppClass` field table and cannot see managed CoreCLR fields or auto-properties unless they are registered via `ClassInjector` `Il2CppStringField`, `Il2CppValueField<T>`, or `Il2CppReferenceField<T>`. Plain C# fields serialize as empty `{}` payloads without throwing an exception.
-- **Note (`Il2CppInterop 1.6.23+`):** Attach `[Il2CppAttribute<T>]` (targeting an IL2CPP interop attribute type) only on `Il2Cpp*Field` declarations—plain C# fields are skipped by `ClassInjector` attribute reflection.
+- **Note (`Il2CppInterop 1.6.23+`):** Attach `[Il2CppAttribute<T>]` (targeting an IL2CPP interop attribute type) only on `Il2Cpp*Field` declarations; plain C# fields are skipped by `ClassInjector` attribute reflection.
 
 **Before:**
 ```csharp
@@ -597,7 +599,7 @@ Task.Run(() =>
 - **Trigger:** A non-single-`(IntPtr)` constructor on a managed `Il2CppObjectBase` subclass passes `ClassInjector.DerivedConstructorPointer<T>()` to an `IntPtr` initializer parameter (`: base(...)` or `: this(...)`) without definitely calling `ClassInjector.DerivedConstructorBody(this)` (directly, via a same-compilation `: this(...)`/`: base(...)` chain, or via a `this`-bound instance helper). Unlike `SPTIL011`, this applies to every native base including `Il2CppSystem.Object` and `UnityEngine.MonoBehaviour`.
 - **Why it breaks in SPT 5.0 IL2CPP:** `ClassInjector.DerivedConstructorPointer<T>()` only allocates raw native IL2CPP object memory. Omitting `ClassInjector.DerivedConstructorBody(this)` skips `Il2Cpp*Field` descriptor wiring and skips `GCHandle.Alloc` / `AssignGcHandle`, causing `NullReferenceException` on injected fields and dangling or lost managed wrapper identity when native code calls virtual overrides.
 - **IDE CodeFix (`Alt+Enter` / Fix All):** Inserts `ClassInjector.DerivedConstructorBody(this);` as statement `0` of block-bodied constructors using local name qualification (zero top-of-file `using` edits, `BatchFixer`-enabled) while preserving coexisting `SPTIL011` warnings and cleanly declining primary, expression-bodied, and partial-branch constructors.
-- **IDE Timing Note:** `SPTIL020` evaluates cross-file constructor and helper call chains at compilation-end (`RegisterCompilationEndAction`), so in large solutions IDE squiggles refresh on background compilation completion or build.
+- **IDE Timing Note:** `SPTIL020` evaluates single-type constructors immediately at `SymbolEnd` for live single-file IDE squiggles, deferring only cross-type or partial-class constructor/helper chains to compilation-end (`RegisterCompilationEndAction`).
 
 **Before:**
 ```csharp

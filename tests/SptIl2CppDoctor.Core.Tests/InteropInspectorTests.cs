@@ -1112,4 +1112,310 @@ public sealed class InteropInspectorTests
             }
         }
     }
+
+    [Fact]
+    public void Inspect_NotFoundShortTypeName_SuggestsQualifiedCandidates_AndSupportsAnsiVerdictColors()
+    {
+        var tempRoot = Path.Combine(Path.GetTempPath(), $"spt_inspect_ux_{Guid.NewGuid():N}");
+        try
+        {
+            var interopDir = Path.Combine(tempRoot, "BepInEx", "interop");
+            Directory.CreateDirectory(interopDir);
+
+            SyntheticAssemblyCompiler.WriteAssembly(
+                interopDir,
+                "Assembly-CSharp",
+                CommonInteropAttributesAndBaseTypesSource +
+                """
+                namespace EFT
+                {
+                    public class SamplePlayer : Il2CppInterop.Runtime.InteropTypes.Il2CppObjectBase
+                    {
+                        private static readonly IntPtr NativeMethodInfoPtr_HealthyMethod = new IntPtr(1);
+                        private static readonly IntPtr NativeMethodInfoPtr_InlinedMethod = new IntPtr(2);
+
+                        public SamplePlayer(IntPtr p) : base(p) { }
+                        [Il2CppInterop.Common.Attributes.CallerCount(2)]
+                        public void HealthyMethod() { _ = NativeMethodInfoPtr_HealthyMethod; }
+
+                        [Il2CppInterop.Common.Attributes.CallerCount(0)]
+                        [Il2CppInterop.Common.Attributes.InlinedInto(new[] { "EFT.SamplePlayer.HealthyMethod()" }, 1, 0, null)]
+                        public void InlinedMethod() { _ = NativeMethodInfoPtr_InlinedMethod; }
+                    }
+                }
+                """);
+
+            using var universe = InteropUniverse.Open(tempRoot, loadNativeMaps: false);
+
+            // 1. Short unqualified type name suggests full namespace-qualified type in Notes
+            var shortTypeMiss = InteropInspector.Inspect("SamplePlayer", universe);
+            Assert.False(shortTypeMiss.Found);
+            Assert.NotNull(shortTypeMiss.Notes);
+            Assert.Contains("Did you mean:", shortTypeMiss.Notes, StringComparison.Ordinal);
+            Assert.Contains("EFT.SamplePlayer", shortTypeMiss.Notes, StringComparison.Ordinal);
+
+            // 2. Short unqualified Type.Member query suggests full Type.Member candidate in Notes
+            var shortMemberMiss = InteropInspector.Inspect("SamplePlayer.HealthyMethod", universe);
+            Assert.False(shortMemberMiss.Found);
+            Assert.NotNull(shortMemberMiss.Notes);
+            Assert.Contains("Did you mean:", shortMemberMiss.Notes, StringComparison.Ordinal);
+            Assert.Contains("EFT.SamplePlayer.HealthyMethod", shortMemberMiss.Notes, StringComparison.Ordinal);
+
+            // 3. InspectReportRenderer emits ANSI verdict colors only when useAnsi is enabled (zero ANSI on plain StringWriter)
+            var foundReport = InteropInspector.Inspect("EFT.SamplePlayer", universe);
+            Assert.True(foundReport.Found);
+
+            using (var plainWriter = new StringWriter())
+            {
+                InspectReportRenderer.RenderText(foundReport, plainWriter);
+                Assert.DoesNotContain("\u001b[", plainWriter.ToString(), StringComparison.Ordinal);
+            }
+
+            using (var ansiWriter = new StringWriter())
+            {
+                InspectReportRenderer.RenderText(foundReport, ansiWriter, useAnsi: true);
+                var ansi = ansiWriter.ToString();
+                Assert.Contains("\u001b[32m[Patchable]\u001b[0m", ansi, StringComparison.Ordinal);
+                Assert.Contains("\u001b[31m[InlinedByCallers]\u001b[0m", ansi, StringComparison.Ordinal);
+            }
+        }
+        finally
+        {
+            if (Directory.Exists(tempRoot))
+            {
+                Directory.Delete(tempRoot, recursive: true);
+            }
+        }
+    }
+
+    [Fact]
+    public void Inspect_NotFoundSuggestions_NeverFabricateMissingMembers_SupportCtors_AndFindNestedPlusLeaves()
+    {
+        var tempRoot = Path.Combine(Path.GetTempPath(), $"spt_inspect_suggest_{Guid.NewGuid():N}");
+        try
+        {
+            var interopDir = Path.Combine(tempRoot, "BepInEx", "interop");
+            Directory.CreateDirectory(interopDir);
+
+            SyntheticAssemblyCompiler.WriteAssembly(
+                interopDir,
+                "Assembly-CSharp",
+                CommonInteropAttributesAndBaseTypesSource +
+                """
+                namespace EFT
+                {
+                    public class SamplePlayer : Il2CppInterop.Runtime.InteropTypes.Il2CppObjectBase
+                    {
+                        private static readonly IntPtr NativeMethodInfoPtr_Cctor = new IntPtr(1);
+                        private static readonly IntPtr NativeMethodInfoPtr_HealthyMethod = new IntPtr(2);
+
+                        static SamplePlayer() { _ = NativeMethodInfoPtr_Cctor; }
+                        public SamplePlayer(IntPtr p) : base(p) { }
+                        public void HealthyMethod() { _ = NativeMethodInfoPtr_HealthyMethod; }
+
+                        public class HotNestedController : Il2CppInterop.Runtime.InteropTypes.Il2CppObjectBase
+                        {
+                            public HotNestedController(IntPtr p) : base(p) { }
+                        }
+                    }
+                }
+                """);
+
+            SyntheticAssemblyCompiler.WriteAssembly(
+                interopDir,
+                "SplitUiAssembly",
+                CommonInteropAttributesAndBaseTypesSource +
+                """
+                namespace EFT.UI
+                {
+                    public class TransferItemsScreen : Il2CppInterop.Runtime.InteropTypes.Il2CppObjectBase
+                    {
+                        public TransferItemsScreen(IntPtr p) : base(p) { }
+
+                        public class TransferItemsScreenController : Il2CppInterop.Runtime.InteropTypes.Il2CppObjectBase
+                        {
+                            public TransferItemsScreenController(IntPtr p) : base(p) { }
+                        }
+                    }
+                }
+                """);
+
+            using var universe = InteropUniverse.Open(tempRoot, loadNativeMaps: false);
+
+            // 1. Missing member on unqualified type suggests the real type, never fabricated Type.DoesNotExist
+            var missingMember = InteropInspector.Inspect("SamplePlayer.DoesNotExist", universe);
+            Assert.False(missingMember.Found);
+            Assert.NotNull(missingMember.Notes);
+            Assert.Contains("EFT.SamplePlayer", missingMember.Notes, StringComparison.Ordinal);
+            Assert.DoesNotContain("EFT.SamplePlayer.DoesNotExist", missingMember.Notes, StringComparison.Ordinal);
+
+            // 2. Mismatched overload params suggests the verified member without the broken parameter tail
+            var badOverload = InteropInspector.Inspect("SamplePlayer.HealthyMethod(Int32)", universe);
+            Assert.False(badOverload.Found);
+            Assert.NotNull(badOverload.Notes);
+            Assert.Contains("Did you mean: EFT.SamplePlayer.HealthyMethod?", badOverload.Notes, StringComparison.Ordinal);
+            Assert.DoesNotContain("EFT.SamplePlayer.HealthyMethod(Int32)", badOverload.Notes, StringComparison.Ordinal);
+
+            // 3. Explicit ..ctor and ..cctor suggestions preserve double-dot syntax and re-query cleanly
+            var ctorMiss = InteropInspector.Inspect("SamplePlayer..ctor", universe);
+            Assert.False(ctorMiss.Found);
+            Assert.NotNull(ctorMiss.Notes);
+            Assert.Contains("Did you mean: EFT.SamplePlayer..ctor?", ctorMiss.Notes, StringComparison.Ordinal);
+            Assert.True(InteropInspector.Inspect("EFT.SamplePlayer..ctor", universe).Found);
+
+            var cctorMiss = InteropInspector.Inspect("SamplePlayer..cctor", universe);
+            Assert.False(cctorMiss.Found);
+            Assert.NotNull(cctorMiss.Notes);
+            Assert.Contains("Did you mean: EFT.SamplePlayer..cctor?", cctorMiss.Notes, StringComparison.Ordinal);
+            Assert.True(InteropInspector.Inspect("EFT.SamplePlayer..cctor", universe).Found);
+
+            // 4. Nested '+' leaf queries work for both hot Assembly-CSharp and unloaded split assemblies
+            var hotNestedLeaf = InteropInspector.Inspect("HotNestedController", universe);
+            Assert.False(hotNestedLeaf.Found);
+            Assert.Contains("EFT.SamplePlayer+HotNestedController", hotNestedLeaf.Notes!, StringComparison.Ordinal);
+
+            var splitNestedLeaf = InteropInspector.Inspect("TransferItemsScreenController", universe);
+            Assert.False(splitNestedLeaf.Found);
+            Assert.Contains("EFT.UI.TransferItemsScreen+TransferItemsScreenController", splitNestedLeaf.Notes!, StringComparison.Ordinal);
+
+            // 5. Outer.Inner (dot-alias) and Outer+Inner suffix queries suggest canonical Namespace.Outer+Inner
+            var dotAliasSuffix = InteropInspector.Inspect("TransferItemsScreen.TransferItemsScreenController", universe);
+            Assert.False(dotAliasSuffix.Found);
+            Assert.Contains("EFT.UI.TransferItemsScreen+TransferItemsScreenController", dotAliasSuffix.Notes!, StringComparison.Ordinal);
+
+            var plusSuffix = InteropInspector.Inspect("TransferItemsScreen+TransferItemsScreenController", universe);
+            Assert.False(plusSuffix.Found);
+            Assert.Contains("EFT.UI.TransferItemsScreen+TransferItemsScreenController", plusSuffix.Notes!, StringComparison.Ordinal);
+        }
+        finally
+        {
+            if (Directory.Exists(tempRoot))
+            {
+                Directory.Delete(tempRoot, recursive: true);
+            }
+        }
+    }
+
+    [Fact]
+    public void InspectReportRenderer_StylesAmbiguousOverloadTagAndCandidateVerdictsWhenAnsiEnabled()
+    {
+        var report = new InspectReport(
+            Query: "EFT.Host.Target",
+            Found: true,
+            TargetKind: InspectTargetKind.Member,
+            Capabilities: new ScanCapabilities(true, false, true, true),
+            Type: new InspectedTypeInfo(
+                AssemblyName: "Assembly-CSharp",
+                AssemblyPath: @"D:\SPT5.0\BepInEx\interop\Assembly-CSharp.dll",
+                OriginTier: AssemblyOriginTier.Interop,
+                IsReferenceAssembly: false,
+                FullName: "EFT.Host",
+                MetadataToken: "0x02000010",
+                TypeKind: "Class",
+                IsAbstract: false,
+                IsSealed: false,
+                GenericArity: 0,
+                ObfuscatedName: null,
+                BaseChain: ["Il2CppInterop.Runtime.InteropTypes.Il2CppObjectBase"],
+                Interfaces: [],
+                IsIl2CppObjectBase: true,
+                IsNonBlittableValueTypeBox: false,
+                IsBlittableClrValueType: false,
+                HasCloneMethod: false,
+                FieldCount: 0,
+                PropertyCount: 0,
+                MethodCount: 1),
+            Methods:
+            [
+                new InspectedMethodInfo(
+                    Name: "Target",
+                    Signature: "Void Target()",
+                    MetadataToken: "0x06000020",
+                    ObfuscatedName: null,
+                    IsStatic: false,
+                    IsVirtual: false,
+                    IsAbstract: false,
+                    IsConstructor: false,
+                    GenericArity: 0,
+                    BackingKind: Il2CppBackingKind.NativeMethod,
+                    HasNegativeOverloadPriority: false,
+                    CallerCount: 0,
+                    InlinedInto: new InspectedInlinedIntoInfo(1, 0, ["EFT.OverloadHost.Dispatch(Packet)"], null),
+                    NativeBody: new InspectedNativeBodyInfo("0x1000", 1, [], SharedBodyGuardStatus.NotShared, true, false),
+                    IsInlined: true,
+                    IsSharedNativeBody: false,
+                    IsGenericSharedBody: false,
+                    Verdict: PatchabilityVerdict.InlinedByCallers,
+                    PatchNotes: [],
+                    OneHopCallers:
+                    [
+                        new InspectedCallerResolution(
+                            RawDescription: "EFT.OverloadHost.Dispatch(Packet)",
+                            Relation: CallerRelationKind.InlinedCaller,
+                            Status: CallerResolutionStatus.AmbiguousOverload,
+                            AmbiguousOverload: true,
+                            IsGlobalEngineOrBcl: false,
+                            NativeRva: null,
+                            Candidates:
+                            [
+                                new InspectedCallerCandidate(
+                                    AssemblyName: "Assembly-CSharp",
+                                    DeclaringType: "EFT.OverloadHost",
+                                    MethodName: "Dispatch",
+                                    Signature: "Void Dispatch(Alpha.Packet)",
+                                    MetadataToken: "0x06000021",
+                                    BackingKind: Il2CppBackingKind.NativeMethod,
+                                    NativeRva: "0x2000",
+                                    SharedRvaCount: 1,
+                                    SharedBodyGuard: SharedBodyGuardStatus.NotShared,
+                                    CallerCount: 2,
+                                    IsInlined: false,
+                                    InlinedCallerCount: 0,
+                                    DirectCalls: null,
+                                    IsPdataInlinedLeaf: false,
+                                    IsSharedNativeBody: false,
+                                    IsGenericSharedBody: false,
+                                    Verdict: PatchabilityVerdict.Patchable),
+                                new InspectedCallerCandidate(
+                                    AssemblyName: "Assembly-CSharp",
+                                    DeclaringType: "EFT.OverloadHost",
+                                    MethodName: "Dispatch",
+                                    Signature: "Void Dispatch(Beta.Packet)",
+                                    MetadataToken: "0x06000022",
+                                    BackingKind: Il2CppBackingKind.NativeMethod,
+                                    NativeRva: "0x2010",
+                                    SharedRvaCount: 2,
+                                    SharedBodyGuard: SharedBodyGuardStatus.Unguarded,
+                                    CallerCount: 1,
+                                    IsInlined: false,
+                                    InlinedCallerCount: 0,
+                                    DirectCalls: null,
+                                    IsPdataInlinedLeaf: false,
+                                    IsSharedNativeBody: true,
+                                    IsGenericSharedBody: false,
+                                    Verdict: PatchabilityVerdict.SharedNativeBody),
+                            ],
+                            Notes: string.Empty),
+                    ]),
+            ]);
+
+        using (var plainWriter = new StringWriter())
+        {
+            InspectReportRenderer.RenderText(report, plainWriter);
+            var plain = plainWriter.ToString();
+            Assert.DoesNotContain("\u001b[", plain, StringComparison.Ordinal);
+            Assert.Contains("[AMBIGUOUS OVERLOAD]", plain, StringComparison.Ordinal);
+            Assert.Contains("* [Patchable]", plain, StringComparison.Ordinal);
+            Assert.Contains("* [SharedNativeBody]", plain, StringComparison.Ordinal);
+        }
+
+        using (var ansiWriter = new StringWriter())
+        {
+            InspectReportRenderer.RenderText(report, ansiWriter, useAnsi: true);
+            var ansi = ansiWriter.ToString();
+            Assert.Contains("\u001b[33m[AMBIGUOUS OVERLOAD]\u001b[0m", ansi, StringComparison.Ordinal);
+            Assert.Contains("* \u001b[32m[Patchable]\u001b[0m", ansi, StringComparison.Ordinal);
+            Assert.Contains("* \u001b[33m[SharedNativeBody]\u001b[0m", ansi, StringComparison.Ordinal);
+        }
+    }
 }

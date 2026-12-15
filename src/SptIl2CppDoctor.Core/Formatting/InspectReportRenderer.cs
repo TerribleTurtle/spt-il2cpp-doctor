@@ -7,18 +7,26 @@ namespace SptIl2CppDoctor.Core.Formatting;
 
 public static class InspectReportRenderer
 {
-    public static void RenderText(InspectReport report, TextWriter writer)
+    private const string AnsiReset = "\u001b[0m";
+    private const string AnsiBold = "\u001b[1m";
+    private const string AnsiRed = "\u001b[31m";
+    private const string AnsiGreen = "\u001b[32m";
+    private const string AnsiYellow = "\u001b[33m";
+
+    public static void RenderText(InspectReport report, TextWriter writer, bool? useAnsi = null)
     {
         ArgumentNullException.ThrowIfNull(report);
         ArgumentNullException.ThrowIfNull(writer);
 
-        writer.WriteLine($"spt-il2cpp-doctor v{report.ToolVersion} :: {report.Command}");
+        var ansi = useAnsi ?? TextReportRenderer.ShouldUseAnsiColor(writer);
+
+        writer.WriteLine(Style($"spt-il2cpp-doctor v{report.ToolVersion} :: {report.Command}", AnsiBold, ansi));
         writer.WriteLine($"Query: {report.Query}");
-        var (checkScope, _) = ReportFormatter.BuildCheckScopeSummary(report);
-        writer.WriteLine($"Check scope: {checkScope}");
+        var (checkScope, isDegradedScope) = ReportFormatter.BuildCheckScopeSummary(report);
+        writer.WriteLine($"Check scope: {Style(checkScope, AnsiYellow, ansi && isDegradedScope)}");
         if (ReportFormatter.BuildUpstreamBaselineNotice(report.UpstreamBaseline) is { } baselineNotice)
         {
-            writer.WriteLine($"Upstream baseline: {baselineNotice}");
+            writer.WriteLine($"Upstream baseline: {Style(baselineNotice, AnsiYellow, ansi)}");
         }
 
         if (report.Type is { } t)
@@ -53,7 +61,7 @@ public static class InspectReportRenderer
         if (!report.Found)
         {
             writer.WriteLine();
-            writer.WriteLine($"Status: NOT FOUND ({report.TargetKind})");
+            writer.WriteLine($"{Style("Status:", AnsiRed, ansi)} NOT FOUND ({report.TargetKind})");
             if (!string.IsNullOrWhiteSpace(report.Notes))
             {
                 writer.WriteLine($"Note: {report.Notes}");
@@ -94,7 +102,8 @@ public static class InspectReportRenderer
         {
             var obfTag = !string.IsNullOrWhiteSpace(m.ObfuscatedName) ? $" [ObfuscatedName(\"{m.ObfuscatedName}\")]" : string.Empty;
             var prioTag = m.HasNegativeOverloadPriority ? " [OverloadResolutionPriority(-1)]" : string.Empty;
-            writer.WriteLine($"[{m.Verdict}] {m.Signature} (token={m.MetadataToken}, backing={m.BackingKind}){obfTag}{prioTag}");
+            var verdictTag = Style($"[{m.Verdict}]", GetVerdictAnsiColor(m.Verdict), ansi);
+            writer.WriteLine($"{verdictTag} {m.Signature} (token={m.MetadataToken}, backing={m.BackingKind}){obfTag}{prioTag}");
 
             var rvaLabel = m.NativeBody.Rva ?? "<unmapped>";
             var pdataLabel = m.NativeBody.HasPdataUnwindEntry switch
@@ -137,14 +146,15 @@ public static class InspectReportRenderer
                 foreach (var hop in m.OneHopCallers)
                 {
                     var engineTag = hop.IsGlobalEngineOrBcl ? " [GlobalEngine/BCL]" : string.Empty;
-                    var ambigTag = hop.AmbiguousOverload ? " [AMBIGUOUS OVERLOAD]" : string.Empty;
+                    var ambigTag = hop.AmbiguousOverload ? $" {Style("[AMBIGUOUS OVERLOAD]", AnsiYellow, ansi)}" : string.Empty;
 
                     if (hop.Status == CallerResolutionStatus.Resolved && hop.Candidates.Count == 1)
                     {
                         var c = hop.Candidates[0];
                         var rvaPart = c.NativeRva is not null ? $", rva={c.NativeRva}" : string.Empty;
+                        var candVerdict = Style($"[{c.Verdict}]", GetVerdictAnsiColor(c.Verdict), ansi);
                         writer.WriteLine(
-                            $"    - ({hop.Relation}) {hop.RawDescription} -> [{c.Verdict}] [{c.AssemblyName}]{c.DeclaringType}.{c.MethodName} " +
+                            $"    - ({hop.Relation}) {hop.RawDescription} -> {candVerdict} [{c.AssemblyName}]{c.DeclaringType}.{c.MethodName} " +
                             $"(token={c.MetadataToken}{rvaPart}){engineTag}");
                         if (!string.IsNullOrWhiteSpace(hop.Notes))
                         {
@@ -156,8 +166,9 @@ public static class InspectReportRenderer
                         writer.WriteLine($"    - ({hop.Relation}) {hop.RawDescription}{ambigTag}{engineTag}");
                         foreach (var c in hop.Candidates)
                         {
+                            var candVerdict = Style($"[{c.Verdict}]", GetVerdictAnsiColor(c.Verdict), ansi);
                             writer.WriteLine(
-                                $"      * [{c.Verdict}] [{c.AssemblyName}]{c.DeclaringType} :: {c.Signature} (token={c.MetadataToken})");
+                                $"      * {candVerdict} [{c.AssemblyName}]{c.DeclaringType} :: {c.Signature} (token={c.MetadataToken})");
                         }
                     }
                     else
@@ -481,4 +492,18 @@ public static class InspectReportRenderer
     }
 
     private static string FormatBool(bool value) => value ? "true" : "false";
+
+    private static string Style(string text, string ansiCode, bool enabled) =>
+        enabled ? $"{ansiCode}{text}{AnsiReset}" : text;
+
+    private static string GetVerdictAnsiColor(PatchabilityVerdict verdict) =>
+        verdict switch
+        {
+            PatchabilityVerdict.Patchable or PatchabilityVerdict.ManagedWrapperOrUnstripped => AnsiGreen,
+            PatchabilityVerdict.InlinedByCallers
+                or PatchabilityVerdict.UnpatchableFieldAccessor
+                or PatchabilityVerdict.UnpatchableSyntheticOverload
+                or PatchabilityVerdict.UnpatchableAbstractOrNoBody => AnsiRed,
+            _ => AnsiYellow,
+        };
 }
