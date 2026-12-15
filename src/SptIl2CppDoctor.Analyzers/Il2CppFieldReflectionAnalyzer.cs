@@ -72,11 +72,13 @@ public sealed class Il2CppFieldReflectionAnalyzer : DiagnosticAnalyzer
                 return;
             }
 
+            var deferOverlapping = CoexistencePolicy.ShouldDeferOverlappingRules(compilationContext);
             var lazyPrivateProbe = new Lazy<CSharpCompilation>(
-                () => Il2CppSymbols.CreatePrivateMetadataProbe(compilation));
+                () => Il2CppSymbols.CreatePrivateMetadataProbe(compilation),
+                LazyThreadSafetyMode.ExecutionAndPublication);
 
             compilationContext.RegisterOperationAction(
-                opContext => AnalyzeInvocation(opContext, compilation, lazyPrivateProbe),
+                opContext => AnalyzeInvocation(opContext, compilation, lazyPrivateProbe, deferOverlapping),
                 OperationKind.Invocation);
         });
     }
@@ -84,10 +86,11 @@ public sealed class Il2CppFieldReflectionAnalyzer : DiagnosticAnalyzer
     private static void AnalyzeInvocation(
         OperationAnalysisContext context,
         Compilation compilation,
-        Lazy<CSharpCompilation> lazyPrivateProbe)
+        Lazy<CSharpCompilation> lazyPrivateProbe,
+        bool deferOverlapping)
     {
         var invocation = (IInvocationOperation)context.Operation;
-        if (!TryExtractFieldLookupQuery(invocation, compilation, out var query))
+        if (!TryExtractFieldLookupQuery(invocation, compilation, deferOverlapping, out var query))
         {
             return;
         }
@@ -179,6 +182,7 @@ public sealed class Il2CppFieldReflectionAnalyzer : DiagnosticAnalyzer
     private static bool TryExtractFieldLookupQuery(
         IInvocationOperation invocation,
         Compilation compilation,
+        bool deferOverlapping,
         out FieldLookupQuery query)
     {
         query = default;
@@ -191,7 +195,7 @@ public sealed class Il2CppFieldReflectionAnalyzer : DiagnosticAnalyzer
 
         if (Il2CppSymbols.IsExactType(containingType, "HarmonyLib", "AccessTools"))
         {
-            return TryExtractAccessToolsQuery(invocation, targetMethod, compilation, out query);
+            return TryExtractAccessToolsQuery(invocation, targetMethod, compilation, deferOverlapping, out query);
         }
 
         // Exact BCL reflection types only (explicitly excludes Il2CppSystem.Type).
@@ -199,7 +203,7 @@ public sealed class Il2CppFieldReflectionAnalyzer : DiagnosticAnalyzer
             Il2CppSymbols.IsExactType(containingType, "System.Reflection", "TypeInfo") ||
             Il2CppSymbols.IsExactType(containingType, "System.Reflection", "IReflect"))
         {
-            return TryExtractSystemTypeOrReflectQuery(invocation, targetMethod, containingType, compilation, out query);
+            return TryExtractSystemTypeOrReflectQuery(invocation, targetMethod, containingType, compilation, deferOverlapping, out query);
         }
 
         if (Il2CppSymbols.IsExactType(containingType, "System.Reflection", "RuntimeReflectionExtensions"))
@@ -214,6 +218,7 @@ public sealed class Il2CppFieldReflectionAnalyzer : DiagnosticAnalyzer
         IInvocationOperation invocation,
         IMethodSymbol targetMethod,
         Compilation compilation,
+        bool deferOverlapping,
         out FieldLookupQuery query)
     {
         query = default;
@@ -227,6 +232,10 @@ public sealed class Il2CppFieldReflectionAnalyzer : DiagnosticAnalyzer
             case "Field":
             case "DeclaredField":
             {
+                if (deferOverlapping)
+                {
+                    return false;
+                }
                 var isDeclaredOnly = string.Equals(name, "DeclaredField", StringComparison.Ordinal);
 
                 // AccessTools.Field(string typeColonFieldname) / DeclaredField(string)
@@ -283,6 +292,11 @@ public sealed class Il2CppFieldReflectionAnalyzer : DiagnosticAnalyzer
             case "FieldRefAccess":
             case "StaticFieldRefAccess":
             {
+                if (deferOverlapping)
+                {
+                    return false;
+                }
+
                 var isStaticOnly = string.Equals(name, "StaticFieldRefAccess", StringComparison.Ordinal);
 
                 // Generic <T, F>(...) overloads: T is the declaring type.
@@ -402,6 +416,7 @@ public sealed class Il2CppFieldReflectionAnalyzer : DiagnosticAnalyzer
         IMethodSymbol targetMethod,
         INamedTypeSymbol containingType,
         Compilation compilation,
+        bool deferOverlapping,
         out FieldLookupQuery query)
     {
         query = default;
@@ -415,6 +430,16 @@ public sealed class Il2CppFieldReflectionAnalyzer : DiagnosticAnalyzer
         var isGetDeclaredField = string.Equals(name, "GetDeclaredField", StringComparison.Ordinal);
         var isGetFields = string.Equals(name, "GetFields", StringComparison.Ordinal);
         if (!isGetField && !isGetDeclaredField && !isGetFields)
+        {
+            return false;
+        }
+
+        // In deferred mode, skip System.Type.GetField (covered by upstream SPT0008),
+        // keeping Type.GetFields, TypeInfo.* (even inherited GetField on TypeInfo receiver), and IReflect.*.
+        if (deferOverlapping &&
+            isGetField &&
+            Il2CppSymbols.IsExactType(containingType, "System", "Type") &&
+            !Il2CppSymbols.IsExactType(invocation.Instance.Type, "System.Reflection", "TypeInfo"))
         {
             return false;
         }

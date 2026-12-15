@@ -297,9 +297,20 @@ public sealed class LocalCorpusOracleTests
             {
                 _output.WriteLine($"Fika check-project: [{d.Severity}][{d.Certainty}] {d.RuleId}: {d.Message}");
             }
-            Assert.Empty(projReport.Diagnostics);
+            var fikaNuGetConfig = File.ReadAllText(Path.Combine(Path.GetDirectoryName(fikaSlnxPath)!, "nuget.config"));
+            var fikaExpectsAnalyzersMappingWarning = !fikaNuGetConfig.Contains("SPTushonka.*", StringComparison.OrdinalIgnoreCase);
+            if (fikaExpectsAnalyzersMappingWarning)
+            {
+                var nugetWarn = Assert.Single(projReport.Diagnostics);
+                Assert.Equal(RuleIds.NuGetSourceMapping, nugetWarn.RuleId);
+                Assert.Contains("SPTushonka.Analyzers.IL2CPP", nugetWarn.Message, StringComparison.Ordinal);
+            }
+            else
+            {
+                Assert.Empty(projReport.Diagnostics);
+            }
 
-            // Unified scan on Fika-Plugin.slnx chains check-project (0 FPs) + check-patches (13 warnings, 0 errors) + diff-api (0 FPs) + Engine B Roslyn (1 SPTIL010 + 6 SPTIL012, 0 false errors, 0 duplicate SPTIL008/009 warnings)
+            // Unified scan on Fika-Plugin.slnx chains check-project + check-patches (13 warnings, 0 errors) + diff-api (0 FPs) + Engine B Roslyn (1 SPTIL010 + 6 SPTIL012, 0 false errors, 0 duplicate SPTIL008/009 warnings)
             var fikaScan = UnifiedEngineScanner.Scan(fikaSlnxPath, spt5Dir);
             foreach (var d in fikaScan.Diagnostics.Where(static x => x.Severity != DiagnosticSeverity.Info))
             {
@@ -313,7 +324,7 @@ public sealed class LocalCorpusOracleTests
                 fikaScan.Diagnostics,
                 static d => d.Severity == DiagnosticSeverity.Error &&
                             d.RuleId is not (RuleIds.Sptil010MissingIntPtrConstructor or RuleIds.Sptil012UnsupportedIl2CppExportSignature));
-            Assert.Equal(13, fikaScan.WarningCount);
+            Assert.Equal(fikaExpectsAnalyzersMappingWarning ? 14 : 13, fikaScan.WarningCount);
         }
 
         // 2. Unified scan across all 6 shipped SPT 5.0 Tier-1 modules -> 0 errors and 0 warnings

@@ -12,7 +12,7 @@
     <NoPackageAnalysis>true</NoPackageAnalysis>
     <PackageReadmeFile>README.md</PackageReadmeFile>
     <PackageTags>spt;sptushonka;escapefromtushonka;il2cpp;bepinex;bepinxdx;harmony;modulepatch;classinjector;unity6;roslyn;analyzer;codefix;static-analysis</PackageTags>
-    <Description>Roslyn IDE companion for SPT 5.0 (SPTushonka / BepInXDX) Unity 6 IL2CPP client mods: ships 11 Roslyn analyzers covering 21 rules (SPTIL001-SPTIL021), 6 deterministic Alt+Enter BatchFixer CodeFixes (SPTIL003, SPTIL010, SPTIL012, SPTIL014, SPTIL019, SPTIL020), and 2 IDE diagnostic suppressors (SPTSUP01-SPTSUP02) catching BasePlugin lifecycle, ClassInjector, Il2CppObjectBase cast, ValueType box-aliasing, native and managed JSON, MainThread attachment, CLR field reflection, and Harmony/ModulePatch traps at compile time. Pair with SptIl2CppDoctor.Cli for offline inspect, binary detour/API scans, and 4.1 symbol mapping.</Description>
+    <Description>Optional gap-filling Roslyn IDE companion for SPT 5.0 (SPTushonka / BepInXDX) Unity 6 IL2CPP client mods. Start with official SPTushonka.Analyzers.IL2CPP first (bundled transitively by EscapeFromTushonka.GameLibs on nuget.sp-tushonka.com for [GameClass] generation and 37 SPT0001-SPT0404 rules). By default (SptIl2CppDoctorCoexistenceMode=auto), this package auto-defers 10 overlapping rules and adds 5 unique rules (SPTIL002, SPTIL003, SPTIL012, SPTIL014, SPTIL015), 6 narrowed gap-fill subsets (SPTIL007, SPTIL013, SPTIL016, SPTIL017, SPTIL018, SPTIL021), 3 active Alt+Enter BatchFixer CodeFixes (SPTIL003, SPTIL012, SPTIL014), and 2 IDE suppressors (SPTSUP01-SPTSUP02); set full mode (or use without upstream) for all 21 rules (SPTIL001-SPTIL021) and 6 CodeFixes (adds SPTIL010, SPTIL019, SPTIL020). Compile-time C# source analysis only (dormant on non-IL2CPP projects; CodeFixes edit code only on explicit Alt+Enter; no [GameClass] generator, no manifest checks, no MethodAddressToToken.db/.pdata binary scans). Pair with SptIl2CppDoctor.Cli for offline inspect, 36-rule binary/manifest scans, and 4.1-to-5.0 migration.</Description>
   </PropertyGroup>
 
   <ItemGroup>
@@ -27,6 +27,8 @@
   <ItemGroup>
     <None Include="$(OutputPath)SptIl2CppDoctor.Analyzers.dll" Pack="true" PackagePath="analyzers/dotnet/cs" Visible="false" />
     <None Include="$(OutputPath)$(AssemblyName).dll" Pack="true" PackagePath="analyzers/dotnet/cs" Visible="false" />
+    <None Remove="buildTransitive/SptIl2CppDoctor.Analyzers.targets" />
+    <None Include="buildTransitive/SptIl2CppDoctor.Analyzers.targets" Pack="true" PackagePath="buildTransitive/" Visible="false" />
     <None Include="../../README.md" Pack="true" PackagePath="/" Visible="false" />
     <None Include="../../LICENSE" Pack="true" PackagePath="/" Visible="false" />
   </ItemGroup>

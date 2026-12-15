@@ -31,31 +31,39 @@ public sealed class Il2CppTypeBoundaryAnalyzer : DiagnosticAnalyzer
                 return;
             }
 
+            var deferOverlapping = CoexistencePolicy.ShouldDeferOverlappingRules(compilationContext);
             var subtypeIndex = new SubtypeInterfaceIndex(compilationContext.Compilation);
+            var lazyPrivateProbe = new Lazy<CSharpCompilation>(
+                () => Il2CppSymbols.CreatePrivateMetadataProbe(compilationContext.Compilation),
+                LazyThreadSafetyMode.ExecutionAndPublication);
 
             compilationContext.RegisterOperationAction(
-                opCtx => AnalyzeIsType(opCtx, subtypeIndex),
+                opCtx => AnalyzeIsType(opCtx, subtypeIndex, lazyPrivateProbe, deferOverlapping),
                 OperationKind.IsType);
 
             compilationContext.RegisterOperationAction(
-                opCtx => AnalyzeTryCastConversion(opCtx, subtypeIndex),
+                opCtx => AnalyzeTryCastConversion(opCtx, subtypeIndex, lazyPrivateProbe, deferOverlapping),
                 OperationKind.Conversion);
 
             compilationContext.RegisterOperationAction(
-                opCtx => AnalyzeDeclarationPattern(opCtx, subtypeIndex),
+                opCtx => AnalyzeDeclarationPattern(opCtx, subtypeIndex, lazyPrivateProbe, deferOverlapping),
                 OperationKind.DeclarationPattern);
 
             compilationContext.RegisterOperationAction(
-                opCtx => AnalyzeTypePattern(opCtx, subtypeIndex),
+                opCtx => AnalyzeTypePattern(opCtx, subtypeIndex, lazyPrivateProbe, deferOverlapping),
                 OperationKind.TypePattern);
 
             compilationContext.RegisterOperationAction(
-                opCtx => AnalyzeRecursivePattern(opCtx, subtypeIndex),
+                opCtx => AnalyzeRecursivePattern(opCtx, subtypeIndex, lazyPrivateProbe, deferOverlapping),
                 OperationKind.RecursivePattern);
         });
     }
 
-    private static void AnalyzeIsType(OperationAnalysisContext context, SubtypeInterfaceIndex subtypeIndex)
+    private static void AnalyzeIsType(
+        OperationAnalysisContext context,
+        SubtypeInterfaceIndex subtypeIndex,
+        Lazy<CSharpCompilation> lazyPrivateProbe,
+        bool deferOverlapping)
     {
         var isTypeOp = (IIsTypeOperation)context.Operation;
         var sourceType = ResolveOperandIl2CppType(isTypeOp.ValueOperand);
@@ -64,10 +72,14 @@ public sealed class Il2CppTypeBoundaryAnalyzer : DiagnosticAnalyzer
             return;
         }
 
-        EvaluateTypeBoundary(context, sourceType, isTypeOp.TypeOperand, isTypeOp.Syntax.GetLocation(), subtypeIndex);
+        EvaluateTypeBoundary(context, sourceType, isTypeOp.TypeOperand, isTypeOp.Syntax.GetLocation(), subtypeIndex, lazyPrivateProbe, deferOverlapping);
     }
 
-    private static void AnalyzeTryCastConversion(OperationAnalysisContext context, SubtypeInterfaceIndex subtypeIndex)
+    private static void AnalyzeTryCastConversion(
+        OperationAnalysisContext context,
+        SubtypeInterfaceIndex subtypeIndex,
+        Lazy<CSharpCompilation> lazyPrivateProbe,
+        bool deferOverlapping)
     {
         var conversionOp = (IConversionOperation)context.Operation;
         if (!conversionOp.IsTryCast || conversionOp.IsImplicit)
@@ -81,10 +93,14 @@ public sealed class Il2CppTypeBoundaryAnalyzer : DiagnosticAnalyzer
             return;
         }
 
-        EvaluateTypeBoundary(context, sourceType, conversionOp.Type, conversionOp.Syntax.GetLocation(), subtypeIndex);
+        EvaluateTypeBoundary(context, sourceType, conversionOp.Type, conversionOp.Syntax.GetLocation(), subtypeIndex, lazyPrivateProbe, deferOverlapping);
     }
 
-    private static void AnalyzeDeclarationPattern(OperationAnalysisContext context, SubtypeInterfaceIndex subtypeIndex)
+    private static void AnalyzeDeclarationPattern(
+        OperationAnalysisContext context,
+        SubtypeInterfaceIndex subtypeIndex,
+        Lazy<CSharpCompilation> lazyPrivateProbe,
+        bool deferOverlapping)
     {
         var patternOp = (IDeclarationPatternOperation)context.Operation;
         if (patternOp.MatchesNull || patternOp.MatchedType is null)
@@ -98,10 +114,14 @@ public sealed class Il2CppTypeBoundaryAnalyzer : DiagnosticAnalyzer
             return;
         }
 
-        EvaluateTypeBoundary(context, sourceType, patternOp.MatchedType, patternOp.Syntax.GetLocation(), subtypeIndex);
+        EvaluateTypeBoundary(context, sourceType, patternOp.MatchedType, patternOp.Syntax.GetLocation(), subtypeIndex, lazyPrivateProbe, deferOverlapping);
     }
 
-    private static void AnalyzeTypePattern(OperationAnalysisContext context, SubtypeInterfaceIndex subtypeIndex)
+    private static void AnalyzeTypePattern(
+        OperationAnalysisContext context,
+        SubtypeInterfaceIndex subtypeIndex,
+        Lazy<CSharpCompilation> lazyPrivateProbe,
+        bool deferOverlapping)
     {
         var patternOp = (ITypePatternOperation)context.Operation;
         var sourceType = ResolvePatternIl2CppInputType(patternOp);
@@ -110,10 +130,14 @@ public sealed class Il2CppTypeBoundaryAnalyzer : DiagnosticAnalyzer
             return;
         }
 
-        EvaluateTypeBoundary(context, sourceType, patternOp.MatchedType, patternOp.Syntax.GetLocation(), subtypeIndex);
+        EvaluateTypeBoundary(context, sourceType, patternOp.MatchedType, patternOp.Syntax.GetLocation(), subtypeIndex, lazyPrivateProbe, deferOverlapping);
     }
 
-    private static void AnalyzeRecursivePattern(OperationAnalysisContext context, SubtypeInterfaceIndex subtypeIndex)
+    private static void AnalyzeRecursivePattern(
+        OperationAnalysisContext context,
+        SubtypeInterfaceIndex subtypeIndex,
+        Lazy<CSharpCompilation> lazyPrivateProbe,
+        bool deferOverlapping)
     {
         var patternOp = (IRecursivePatternOperation)context.Operation;
         if (patternOp.MatchedType is null ||
@@ -128,7 +152,7 @@ public sealed class Il2CppTypeBoundaryAnalyzer : DiagnosticAnalyzer
             return;
         }
 
-        EvaluateTypeBoundary(context, sourceType, patternOp.MatchedType, patternOp.Syntax.GetLocation(), subtypeIndex);
+        EvaluateTypeBoundary(context, sourceType, patternOp.MatchedType, patternOp.Syntax.GetLocation(), subtypeIndex, lazyPrivateProbe, deferOverlapping);
     }
 
     private static void EvaluateTypeBoundary(
@@ -136,7 +160,9 @@ public sealed class Il2CppTypeBoundaryAnalyzer : DiagnosticAnalyzer
         ITypeSymbol sourceType,
         ITypeSymbol? targetType,
         Location location,
-        SubtypeInterfaceIndex subtypeIndex)
+        SubtypeInterfaceIndex subtypeIndex,
+        Lazy<CSharpCompilation> lazyPrivateProbe,
+        bool deferOverlapping)
     {
         if (targetType is null || targetType.TypeKind is TypeKind.Error or TypeKind.TypeParameter)
         {
@@ -152,6 +178,12 @@ public sealed class Il2CppTypeBoundaryAnalyzer : DiagnosticAnalyzer
         // 1. Boxed primitive, enum, or blittable struct: C# 'is'/'as'/pattern ignores PassSptBoxingConversions op_Explicit
         if (targetType.IsValueType)
         {
+            if (deferOverlapping &&
+                IsUpstreamBoxedInterfaceToIl2CppValueType(sourceType, targetType, context.Compilation, lazyPrivateProbe))
+            {
+                return;
+            }
+
             var unboxedTarget = UnwrapNullableValueType(targetType);
             Report(
                 context,
@@ -160,9 +192,14 @@ public sealed class Il2CppTypeBoundaryAnalyzer : DiagnosticAnalyzer
             return;
         }
 
-        // 2. IL2CppArrayBase<T> family or managed CLR T[] array
+        // 2. IL2CppArrayBase<T> family (covered by upstream SPT0101 in deferred mode) or managed CLR T[] array
         if (IsIl2CppArrayType(targetType))
         {
+            if (deferOverlapping)
+            {
+                return;
+            }
+
             Report(
                 context,
                 location,
@@ -179,10 +216,15 @@ public sealed class Il2CppTypeBoundaryAnalyzer : DiagnosticAnalyzer
             return;
         }
 
-        // 3. Generic IL2CPP instantiation (Il2CppWrapperTypes.Resolve skips inflated generic classes)
+        // 3. Generic IL2CPP instantiation (Il2CppWrapperTypes.Resolve skips inflated generic classes; covered by upstream SPT0101 in deferred mode)
         if (targetType is INamedTypeSymbol { IsGenericType: true } genericTarget &&
             Il2CppSymbols.IsIl2CppReferenceOrInterface(genericTarget))
         {
+            if (deferOverlapping)
+            {
+                return;
+            }
+
             Report(
                 context,
                 location,
@@ -336,6 +378,34 @@ public sealed class Il2CppTypeBoundaryAnalyzer : DiagnosticAnalyzer
         }
 
         return null;
+    }
+
+    private static bool IsUpstreamBoxedInterfaceToIl2CppValueType(
+        ITypeSymbol sourceType,
+        ITypeSymbol targetType,
+        Compilation compilation,
+        Lazy<CSharpCompilation> lazyPrivateProbe)
+    {
+        if (sourceType.TypeKind != TypeKind.Interface ||
+            !Il2CppSymbols.ImplementsInterface(sourceType, "Il2CppInterop.Runtime.InteropTypes", "IIl2CppObjectBase"))
+        {
+            return false;
+        }
+
+        if (targetType is not INamedTypeSymbol namedTarget ||
+            namedTarget.TypeKind is not (TypeKind.Struct or TypeKind.Enum) ||
+            namedTarget.SpecialType != SpecialType.None)
+        {
+            return false;
+        }
+
+        if (Il2CppSymbols.IsIl2CppGeneratedWrapper(namedTarget, compilation, lazyPrivateProbe.Value))
+        {
+            return true;
+        }
+
+        return !SymbolEqualityComparer.Default.Equals(namedTarget.OriginalDefinition.ContainingAssembly, compilation.Assembly) &&
+               Il2CppSymbols.ImplementsInterface(namedTarget, "Il2CppInterop.Runtime.InteropTypes", "IIl2CppObjectBase");
     }
 
     private static ITypeSymbol UnwrapNullableValueType(ITypeSymbol valueType)

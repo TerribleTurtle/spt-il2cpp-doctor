@@ -28,7 +28,7 @@ public sealed class NuGetPackagingTests
         var repoRoot = LocateRepositoryRoot();
         var buildPropsDoc = XDocument.Load(Path.Combine(repoRoot, "Directory.Build.props"));
         var expectedVersion = buildPropsDoc.Descendants().FirstOrDefault(static e => e.Name.LocalName == "Version")?.Value;
-        Assert.Equal("0.2.0-preview.4", expectedVersion);
+        Assert.Equal("0.2.0-preview.5", expectedVersion);
         var runtimeToolVersion = DoctorReport.CurrentToolVersion;
         Assert.Equal(expectedVersion, runtimeToolVersion);
 
@@ -137,9 +137,48 @@ public sealed class NuGetPackagingTests
 
         Assert.Contains("analyzers/dotnet/cs/SptIl2CppDoctor.Analyzers.dll", entryNames);
         Assert.Contains("analyzers/dotnet/cs/SptIl2CppDoctor.CodeFixes.dll", entryNames);
+        Assert.Contains("buildTransitive/SptIl2CppDoctor.Analyzers.targets", entryNames);
         Assert.Contains("README.md", entryNames);
         Assert.Contains("LICENSE", entryNames);
         Assert.DoesNotContain(entryNames, static e => e.StartsWith("lib/", StringComparison.OrdinalIgnoreCase));
+
+        var targetsEntry = Assert.Single(
+            zip.Entries,
+            static e => e.FullName.Replace('\\', '/').Equals("buildTransitive/SptIl2CppDoctor.Analyzers.targets", StringComparison.OrdinalIgnoreCase));
+        using (var targetsStream = targetsEntry.Open())
+        using (var targetsReader = new StreamReader(targetsStream))
+        {
+            var rawTargetsXml = targetsReader.ReadToEnd();
+            Assert.DoesNotContain("@(Analyzer", rawTargetsXml, StringComparison.OrdinalIgnoreCase);
+
+            var targetsDoc = XDocument.Parse(rawTargetsXml);
+            Assert.Equal("Project", targetsDoc.Root?.Name.LocalName);
+            Assert.DoesNotContain(targetsDoc.Descendants(), static e => e.Name.LocalName == "Target");
+
+            var coexistenceProp = Assert.Single(
+                targetsDoc.Descendants(),
+                static e => e.Name.LocalName == "SptIl2CppDoctorCoexistenceMode");
+            Assert.Equal("auto", coexistenceProp.Value.Trim());
+            var condition = coexistenceProp.Attribute("Condition")?.Value ?? string.Empty;
+            Assert.Contains("$(SptIl2CppDoctorCoexistenceMode)", condition, StringComparison.Ordinal);
+
+            var compilerVisibleProps = targetsDoc.Descendants()
+                .Where(static e => e.Name.LocalName == "CompilerVisibleProperty")
+                .Select(static e => e.Attribute("Include")?.Value)
+                .ToArray();
+            Assert.Contains("SptIl2CppDoctorCoexistenceMode", compilerVisibleProps);
+        }
+
+        var readmeEntry = Assert.Single(
+            zip.Entries,
+            static e => e.FullName.Replace('\\', '/').Equals("README.md", StringComparison.OrdinalIgnoreCase));
+        using (var readmeStream = readmeEntry.Open())
+        using (var readmeReader = new StreamReader(readmeStream))
+        {
+            var packedReadme = readmeReader.ReadToEnd();
+            Assert.Contains("SptIl2CppDoctorCoexistenceMode", packedReadme, StringComparison.Ordinal);
+            Assert.Contains("SPTushonka.Analyzers.IL2CPP", packedReadme, StringComparison.Ordinal);
+        }
 
         var nuspecEntry = Assert.Single(zip.Entries, static e => e.FullName.EndsWith(".nuspec", StringComparison.OrdinalIgnoreCase));
         using var nuspecStream = nuspecEntry.Open();
@@ -153,8 +192,9 @@ public sealed class NuGetPackagingTests
         AssertExpectedSearchMetadata(
             nuspec,
             requiredTags: ["spt", "sptushonka", "escapefromtushonka", "il2cpp", "bepinex", "bepinxdx", "harmony", "modulepatch", "classinjector", "unity6", "roslyn", "analyzer", "codefix", "static-analysis"],
-            requiredDescriptionFragments: ["SPT 5.0", "BepInXDX", "CodeFixes"]);
+            requiredDescriptionFragments: ["SPT 5.0", "BepInXDX", "CodeFixes", "SPTushonka.Analyzers.IL2CPP", "SptIl2CppDoctorCoexistenceMode"]);
         AssertZeroNonNuGetOrgDependencies(nuspec);
+        Assert.DoesNotContain(nuspec.Descendants(), static e => e.Name.LocalName == "dependency");
     }
 
     private static void VerifyCliToolPackage(string nupkgPath, string expectedVersion)
@@ -173,6 +213,7 @@ public sealed class NuGetPackagingTests
         Assert.DoesNotContain(entryNames, static e => e.Contains("CodeFixes", StringComparison.OrdinalIgnoreCase));
         Assert.DoesNotContain(entryNames, static e => e.Contains("Workspaces", StringComparison.OrdinalIgnoreCase));
         Assert.DoesNotContain(entryNames, static e => e.Contains("System.Composition", StringComparison.OrdinalIgnoreCase));
+        Assert.DoesNotContain(entryNames, static e => e.StartsWith("buildTransitive/", StringComparison.OrdinalIgnoreCase));
 
         var toolSettingsEntry = zip.Entries.First(static e => e.FullName.Replace('\\', '/').Equals("tools/net10.0/any/DotnetToolSettings.xml", StringComparison.OrdinalIgnoreCase));
         using (var toolStream = toolSettingsEntry.Open())
@@ -194,7 +235,7 @@ public sealed class NuGetPackagingTests
         AssertExpectedSearchMetadata(
             nuspec,
             requiredTags: ["spt", "sptushonka", "escapefromtushonka", "il2cpp", "bepinex", "bepinxdx", "harmony", "modulepatch", "classinjector", "unity6", "cli", "dotnet-tool", "inspect", "static-analysis", "sarif"],
-            requiredDescriptionFragments: ["SPT 5.0", "BepInXDX", "inspect"]);
+            requiredDescriptionFragments: ["SPT 5.0", "BepInXDX", "inspect", "SPTushonka.Analyzers.IL2CPP"]);
         AssertZeroNonNuGetOrgDependencies(nuspec);
     }
 

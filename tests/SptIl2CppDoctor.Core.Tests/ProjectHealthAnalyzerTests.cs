@@ -33,7 +33,7 @@ public sealed class ProjectHealthAnalyzerTests
                       <package pattern="UnityEngine.Modules" />
                       <package pattern="UnityEngine.Modules.IL2CPP" />
                       <package pattern="EscapeFromTushonka.*" />
-                      <package pattern="SPTushonka.Modules" />
+                      <package pattern="SPTushonka.*" />
                     </packageSource>
                     <packageSource key="NuGet">
                       <package pattern="*" />
@@ -122,6 +122,7 @@ public sealed class ProjectHealthAnalyzerTests
                       <package pattern="Il2CppInterop.*" />
                       <package pattern="UnityEngine.*" />
                       <package pattern="EscapeFromTushonka.*" />
+                      <package pattern="SPTushonka.*" />
                     </packageSource>
                     <packageSource key="nuget.org">
                       <package pattern="*" />
@@ -1136,6 +1137,125 @@ public sealed class ProjectHealthAnalyzerTests
                 modExeDirReport.Diagnostics,
                 static d => d.RuleId == RuleIds.TargetFrameworkMismatch &&
                             d.Message.Contains("net6.0", StringComparison.Ordinal));
+        }
+        finally
+        {
+            if (Directory.Exists(tempRoot))
+            {
+                Directory.Delete(tempRoot, recursive: true);
+            }
+        }
+    }
+
+    [Fact]
+    public void Analyze_SptushonkaAnalyzersIl2Cpp_ExemptFromPrePatchGate_AndRequiredInNuGetSourceMappingForGameLibs()
+    {
+        var tempRoot = Path.Combine(Path.GetTempPath(), $"spt_proj_analyzers_coexist_{Guid.NewGuid():N}");
+        try
+        {
+            // Case 1: Direct SPTushonka.Analyzers.IL2CPP (EFT-versioned 1.3.5.1-*) + SPTushonka.* mapping -> zero diagnostics
+            var directCleanDir = Path.Combine(tempRoot, "direct_clean");
+            Directory.CreateDirectory(directCleanDir);
+            File.WriteAllText(
+                Path.Combine(directCleanDir, "nuget.config"),
+                """
+                <configuration>
+                  <packageSources>
+                    <add key="NuGet" value="https://api.nuget.org/v3/index.json" />
+                    <add key="SP-Tushonka" value="https://nuget.sp-tushonka.com/v3/index.json" />
+                  </packageSources>
+                  <packageSourceMapping>
+                    <packageSource key="SP-Tushonka">
+                      <package pattern="BepInEx.*" />
+                      <package pattern="Il2CppInterop.*" />
+                      <package pattern="UnityEngine.Modules.IL2CPP" />
+                      <package pattern="EscapeFromTushonka.*" />
+                      <package pattern="SPTushonka.*" />
+                    </packageSource>
+                    <packageSource key="NuGet">
+                      <package pattern="*" />
+                    </packageSource>
+                  </packageSourceMapping>
+                </configuration>
+                """);
+            var directCleanCsproj = Path.Combine(directCleanDir, "DirectAnalyzersMod.csproj");
+            File.WriteAllText(
+                directCleanCsproj,
+                """
+                <Project Sdk="Microsoft.NET.Sdk">
+                  <PropertyGroup>
+                    <TargetFramework>net10.0</TargetFramework>
+                  </PropertyGroup>
+                  <ItemGroup>
+                    <PackageReference Include="BepInEx.Unity.IL2CPP" Version="6.0.0-be.*" />
+                    <PackageReference Include="EscapeFromTushonka.GameLibs" Version="1.3.5.1-*" />
+                    <PackageReference Include="SPTushonka.Analyzers.IL2CPP" Version="1.3.5.1-48982.6" PrivateAssets="all" />
+                    <PackageReference Include="SPTushonka.Modules" Version="5.0.0-pre.*" />
+                  </ItemGroup>
+                </Project>
+                """);
+
+            var directCleanReport = ProjectHealthAnalyzer.Analyze(directCleanCsproj);
+            Assert.Empty(directCleanReport.Diagnostics);
+
+            // Case 2: GameLibs referenced with narrow SPTushonka.Modules-only mapping -> warns on transitive SPTushonka.Analyzers.IL2CPP
+            var narrowMapDir = Path.Combine(tempRoot, "narrow_mapping");
+            Directory.CreateDirectory(narrowMapDir);
+            File.WriteAllText(
+                Path.Combine(narrowMapDir, "nuget.config"),
+                """
+                <configuration>
+                  <packageSources>
+                    <add key="NuGet" value="https://api.nuget.org/v3/index.json" />
+                    <add key="SP-Tushonka" value="https://nuget.sp-tushonka.com/v3/index.json" />
+                  </packageSources>
+                  <packageSourceMapping>
+                    <packageSource key="SP-Tushonka">
+                      <package pattern="BepInEx.*" />
+                      <package pattern="Il2CppInterop.*" />
+                      <package pattern="UnityEngine.Modules.IL2CPP" />
+                      <package pattern="EscapeFromTushonka.*" />
+                      <package pattern="SPTushonka.Modules" />
+                    </packageSource>
+                    <packageSource key="NuGet">
+                      <package pattern="*" />
+                    </packageSource>
+                  </packageSourceMapping>
+                </configuration>
+                """);
+            WriteMinimal50Csproj(narrowMapDir);
+
+            var narrowReport = ProjectHealthAnalyzer.Analyze(Path.Combine(narrowMapDir, "Sample50Mod.csproj"));
+            var narrowDiag = Assert.Single(narrowReport.Diagnostics, static d => d.RuleId == RuleIds.NuGetSourceMapping);
+            Assert.Contains("SPTushonka.Analyzers.IL2CPP", narrowDiag.Message, StringComparison.Ordinal);
+            Assert.Contains("SPTushonka.*", narrowDiag.RecommendedFix!, StringComparison.Ordinal);
+            Assert.DoesNotContain("SPTushonka.Modules", narrowDiag.RecommendedFix!, StringComparison.Ordinal);
+
+            // Case 3: Negative control — non-analyzer SPTushonka.Modules with EFT-like 1.3.5.1-* STILL triggers PREPATCH_VERSION_GATE
+            var badModulesVerDir = Path.Combine(tempRoot, "bad_modules_ver");
+            Directory.CreateDirectory(badModulesVerDir);
+            File.Copy(Path.Combine(directCleanDir, "nuget.config"), Path.Combine(badModulesVerDir, "nuget.config"));
+            var badModulesCsproj = Path.Combine(badModulesVerDir, "BadModulesVer.csproj");
+            File.WriteAllText(
+                badModulesCsproj,
+                """
+                <Project Sdk="Microsoft.NET.Sdk">
+                  <PropertyGroup>
+                    <TargetFramework>net10.0</TargetFramework>
+                  </PropertyGroup>
+                  <ItemGroup>
+                    <PackageReference Include="BepInEx.Unity.IL2CPP" Version="6.0.0-be.*" />
+                    <PackageReference Include="EscapeFromTushonka.GameLibs" Version="1.3.5.1-*" />
+                    <PackageReference Include="SPTushonka.Modules" Version="1.3.5.1-*" />
+                  </ItemGroup>
+                </Project>
+                """);
+
+            var badModulesReport = ProjectHealthAnalyzer.Analyze(badModulesCsproj);
+            Assert.Contains(
+                badModulesReport.Diagnostics,
+                static d => d.RuleId == RuleIds.PrePatchVersionGate &&
+                            d.SourceMember == "SPTushonka.Modules");
         }
         finally
         {

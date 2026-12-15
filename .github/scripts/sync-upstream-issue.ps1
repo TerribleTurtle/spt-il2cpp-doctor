@@ -18,6 +18,9 @@ param(
     [int]$DryRunExistingIssueNumber = 0,
 
     [Parameter()]
+    [string]$DryRunExistingBodyPath,
+
+    [Parameter()]
     [string]$DryRunOutputPath
 )
 
@@ -25,6 +28,51 @@ Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 
 $script:IssueMarker = '<!-- spt-il2cpp-doctor:upstream-watch -->'
+
+function Compute-DriftFingerprint {
+    param(
+        [object[]]$RuleSurfaceRows,
+        [object[]]$EcosystemRows
+    )
+
+    $entries = [System.Collections.Generic.List[string]]::new()
+    foreach ($r in (@($RuleSurfaceRows) + @($EcosystemRows))) {
+        if ($null -eq $r) { continue }
+        if ([string]$r.status -ne 'DRIFT_DETECTED') { continue }
+        $cat = [string](Get-OptionalPropertyValue -Object $r -PropertyName 'category')
+        $sig = [string](Get-OptionalPropertyValue -Object $r -PropertyName 'signal')
+        $status = [string](Get-OptionalPropertyValue -Object $r -PropertyName 'status')
+        $exp = [string](Get-OptionalPropertyValue -Object $r -PropertyName 'expected')
+        $obs = [string](Get-OptionalPropertyValue -Object $r -PropertyName 'observed')
+        $entries.Add("${cat}|${sig}|${status}|${exp}|${obs}")
+    }
+
+    $sorted = @($entries | Sort-Object)
+    $payload = ($sorted -join "`n")
+    $bytes = [System.Text.Encoding]::UTF8.GetBytes($payload)
+    $sha256 = [System.Security.Cryptography.SHA256]::Create()
+    try {
+        $hashBytes = $sha256.ComputeHash($bytes)
+        return ([System.BitConverter]::ToString($hashBytes).Replace('-', '').ToLowerInvariant())
+    }
+    finally {
+        $sha256.Dispose()
+    }
+}
+
+function Get-IssueDriftFingerprint {
+    param([string]$Body)
+
+    if ([string]::IsNullOrWhiteSpace($Body)) {
+        return $null
+    }
+
+    if ($Body -match '<!--\s*drift-fingerprint:\s*([0-9a-fA-F]{64})\s*-->') {
+        return $Matches[1].ToLowerInvariant()
+    }
+
+    return $null
+}
 
 function Get-OptionalPropertyValue {
     param(
@@ -176,7 +224,8 @@ function Build-IssueBody {
         [Parameter(Mandatory)][string]$GeneratedAtUtc,
         [object[]]$RuleSurfaceRows,
         [object[]]$EcosystemRows,
-        [string]$SafeRunUrl
+        [string]$SafeRunUrl,
+        [Parameter(Mandatory)][string]$DriftFingerprint
     )
 
     $ruleDrifted = @($RuleSurfaceRows | Where-Object { [string]$_.status -eq 'DRIFT_DETECTED' })
@@ -186,6 +235,7 @@ function Build-IssueBody {
 
     $lines = [System.Collections.Generic.List[string]]::new()
     $lines.Add($script:IssueMarker)
+    $lines.Add("<!-- drift-fingerprint: $DriftFingerprint -->")
     $lines.Add('')
 
     if ($ruleDrifted.Count -gt 0) {
@@ -241,11 +291,11 @@ function Build-IssueBody {
     $lines.Add('')
     $lines.Add('## Refresh Checklist')
     $lines.Add('')
-    $lines.Add('1. Review any `Il2CppInterop` (`SPT-Additions.md`, generator passes, `HarmonySupport`, `Runtime/Injection`) or `SP-Tushonka/modules` (`PrePatch`/`Reflection`) changes against doctor rules. If `EscapeFromTushonka.GameLibs` bumped, also check `spt-data-diff` against the new EFT build.')
+    $lines.Add('1. Review any `Il2CppInterop` (`SPT-Additions.md`, generator passes, `HarmonySupport`, `Runtime/Injection`), `SP-Tushonka/modules` (`PrePatch`/`Reflection`), `SPTushonka.Analyzers.IL2CPP` (rules, CodeFix `*` flags, `GameClassAttributes.g.cs` hash), or `SP-Tushonka/wiki` (NuGet/IL2CPP/porting pages) changes against doctor rules and coexistence policy. If `EscapeFromTushonka.GameLibs` bumped, also check `spt-data-diff` against the new EFT build.')
     $lines.Add('2. Refresh the pinned baseline: `pwsh -NoProfile -File tools/refresh-upstream.ps1 -WriteBaseline`.')
-    $lines.Add('3. Update `README.md` baseline versions if changed and verify `dotnet build -warnaserror && dotnet test --no-build`.')
+    $lines.Add('3. Update `README.md` / `docs/RULES.md` if baseline versions or coexistence mappings changed and verify `dotnet build -warnaserror && dotnet test --no-build`.')
     $lines.Add('')
-    $lines.Add('_Managed by `.github/workflows/upstream-watch.yml`. Opens only on rule-surface or NuGet package drift, updates in place, and auto-closes once all rule-surface signals match `tools/upstream-baseline.json`._')
+    $lines.Add('_Managed by `.github/workflows/upstream-watch.yml`. Opens only on rule-surface or NuGet package drift, updates in place only when drifted signals change, and auto-closes once all rule-surface signals match `tools/upstream-baseline.json`._')
 
     return ($lines -join "`n") + "`n"
 }
@@ -318,9 +368,16 @@ $baselineUtc = Format-IsoUtc (Get-OptionalPropertyValue -Object $report -Propert
 $generatedUtc = Format-IsoUtc (Get-OptionalPropertyValue -Object $report -PropertyName 'generatedAtUtc')
 
 $existingIssueNumber = $null
+$existingIssueBody = $null
 if ($DryRun) {
     if ($DryRunExistingIssueNumber -gt 0) {
         $existingIssueNumber = $DryRunExistingIssueNumber
+        if (-not [string]::IsNullOrWhiteSpace($DryRunExistingBodyPath)) {
+            if (-not (Test-Path -LiteralPath $DryRunExistingBodyPath -PathType Leaf)) {
+                throw "DryRunExistingBodyPath file not found at '$DryRunExistingBodyPath'."
+            }
+            $existingIssueBody = Get-Content -LiteralPath $DryRunExistingBodyPath -Raw -Encoding UTF8
+        }
     }
 }
 else {
@@ -345,6 +402,7 @@ else {
     }
     if ($matchingIssues.Count -gt 0) {
         $existingIssueNumber = [int]$matchingIssues[0].number
+        $existingIssueBody = [string](Get-OptionalPropertyValue -Object $matchingIssues[0] -PropertyName 'body')
     }
 }
 
@@ -352,21 +410,33 @@ $action = 'noop'
 $title = $null
 $body = $null
 $closeComment = $null
+$currentFingerprint = $null
+$fingerprintUnchanged = $false
 
 if ($ruleSurfaceDrifted -gt 0) {
-    $title = Build-IssueTitle -RuleSurfaceDrifted $ruleSurfaceDrifted -EcosystemDrifted $ecosystemDrifted
-    $body = Build-IssueBody `
-        -BaselineCapturedAtUtc $baselineUtc `
-        -GeneratedAtUtc $generatedUtc `
-        -RuleSurfaceRows $ruleSurfaceRows `
-        -EcosystemRows $ecosystemRows `
-        -SafeRunUrl $safeRunUrl
+    $currentFingerprint = Compute-DriftFingerprint -RuleSurfaceRows $ruleSurfaceRows -EcosystemRows $ecosystemRows
+    $existingFingerprint = Get-IssueDriftFingerprint -Body $existingIssueBody
 
-    if ($null -eq $existingIssueNumber) {
-        $action = 'create'
+    if ($null -ne $existingIssueNumber -and -not [string]::IsNullOrWhiteSpace($existingFingerprint) -and $existingFingerprint -eq $currentFingerprint) {
+        $action = 'noop'
+        $fingerprintUnchanged = $true
     }
     else {
-        $action = 'update'
+        $title = Build-IssueTitle -RuleSurfaceDrifted $ruleSurfaceDrifted -EcosystemDrifted $ecosystemDrifted
+        $body = Build-IssueBody `
+            -BaselineCapturedAtUtc $baselineUtc `
+            -GeneratedAtUtc $generatedUtc `
+            -RuleSurfaceRows $ruleSurfaceRows `
+            -EcosystemRows $ecosystemRows `
+            -SafeRunUrl $safeRunUrl `
+            -DriftFingerprint $currentFingerprint
+
+        if ($null -eq $existingIssueNumber) {
+            $action = 'create'
+        }
+        else {
+            $action = 'update'
+        }
     }
 }
 elseif ($null -ne $existingIssueNumber) {
@@ -377,7 +447,8 @@ elseif ($null -ne $existingIssueNumber) {
 
 if ($DryRun) {
     $issueRef = if ($null -ne $existingIssueNumber) { "#$existingIssueNumber" } else { 'none' }
-    Write-Host "DRY-RUN: action=$action, issue=$issueRef, ruleSurfaceDrifted=$ruleSurfaceDrifted, ecosystemDrifted=$ecosystemDrifted"
+    $fpShort = if (-not [string]::IsNullOrWhiteSpace($currentFingerprint)) { $currentFingerprint.Substring(0, 12) } else { 'none' }
+    Write-Host "DRY-RUN: action=$action, issue=$issueRef, ruleSurfaceDrifted=$ruleSurfaceDrifted, ecosystemDrifted=$ecosystemDrifted, fingerprint=$fpShort, unchanged=$fingerprintUnchanged"
     if (-not [string]::IsNullOrWhiteSpace($title)) {
         Write-Host "DRY-RUN Title: $title"
     }
@@ -446,7 +517,13 @@ switch ($action) {
         Write-Host "Closed resolved upstream tracking issue #$existingIssueNumber."
     }
     'noop' {
-        Write-Host 'No upstream drift detected and no open tracking issue to close.'
+        if ($fingerprintUnchanged -and $null -ne $existingIssueNumber) {
+            $fpShort = $currentFingerprint.Substring(0, 12)
+            Write-Host "Upstream drift unchanged (fingerprint $fpShort); leaving tracking issue #$existingIssueNumber untouched."
+        }
+        else {
+            Write-Host 'No upstream drift detected and no open tracking issue to close.'
+        }
     }
 }
 

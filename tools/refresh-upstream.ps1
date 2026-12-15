@@ -507,6 +507,27 @@ function Get-LocalBinaryVersionInfo {
     }
 }
 
+function Compute-BytesSha256 {
+    param([Parameter(Mandatory)][byte[]]$Bytes)
+
+    $sha256 = [System.Security.Cryptography.SHA256]::Create()
+    try {
+        $hashBytes = $sha256.ComputeHash($Bytes)
+        return ([System.BitConverter]::ToString($hashBytes).Replace("-", "").ToLowerInvariant())
+    }
+    finally {
+        $sha256.Dispose()
+    }
+}
+
+function Compute-Utf8StringSha256 {
+    param([AllowEmptyString()][string]$Text)
+
+    $safeText = if ($null -eq $Text) { "" } else { $Text }
+    $bytes = [System.Text.Encoding]::UTF8.GetBytes($safeText)
+    return (Compute-BytesSha256 -Bytes $bytes)
+}
+
 function Compute-BlobMapAggregateSha256 {
     param([System.Collections.IDictionary]$BlobMap)
 
@@ -515,15 +536,504 @@ function Compute-BlobMapAggregateSha256 {
         $lines.Add("${key}:$($BlobMap[$key])")
     }
     $payload = ($lines -join "`n")
-    $bytes = [System.Text.Encoding]::UTF8.GetBytes($payload)
-    $sha256 = [System.Security.Cryptography.SHA256]::Create()
+    return (Compute-Utf8StringSha256 -Text $payload)
+}
+
+function Get-TreeExactBlobsMap {
+    param(
+        [Parameter(Mandatory)][object[]]$TreeEntries,
+        [Parameter(Mandatory)][string[]]$ExactPaths,
+        [Parameter(Mandatory)][string]$ContextLabel,
+        [switch]$RequireAll
+    )
+
+    $blobByPath = [System.Collections.Generic.Dictionary[string, string]]::new([System.StringComparer]::Ordinal)
+    foreach ($entry in @($TreeEntries)) {
+        if ($null -eq $entry) { continue }
+        if ([string]$entry.type -ne "blob") { continue }
+        $entryPath = [string]$entry.path
+        $entrySha = [string]$entry.sha
+        if (-not [string]::IsNullOrWhiteSpace($entryPath) -and $entrySha -match '^[0-9a-fA-F]{40}$') {
+            $blobByPath[$entryPath] = $entrySha.ToLowerInvariant()
+        }
+    }
+
+    $map = [ordered]@{}
+    $missing = [System.Collections.Generic.List[string]]::new()
+    foreach ($path in @($ExactPaths | Where-Object { -not [string]::IsNullOrWhiteSpace($_) } | Sort-Object -Unique)) {
+        $sha = $null
+        if ($blobByPath.TryGetValue($path, [ref]$sha)) {
+            $map[$path] = $sha
+        }
+        else {
+            $missing.Add($path)
+        }
+    }
+
+    if ($map.Count -eq 0) {
+        $joined = ($ExactPaths -join "', '")
+        throw "Found zero watched blobs ('$joined') in $ContextLabel."
+    }
+
+    if ($RequireAll -and $missing.Count -gt 0) {
+        throw "Missing required watched blob(s) in ${ContextLabel}: $($missing -join ', ')."
+    }
+
+    return [pscustomobject]@{
+        Files           = $map
+        Count           = $map.Count
+        MissingPaths    = @($missing.ToArray())
+        AggregateSha256 = (Compute-BlobMapAggregateSha256 -BlobMap $map)
+    }
+}
+
+function Invoke-NuGetNupkgBytes {
+    param(
+        [Parameter(Mandatory)][string]$PackageBaseUrl,
+        [Parameter(Mandatory)][string]$PackageId,
+        [Parameter(Mandatory)][string]$Version,
+        [int]$MaxBytes = 5242880,
+        [int]$RequestTimeoutSec = 20
+    )
+
+    $lowerId = $PackageId.Trim().ToLowerInvariant()
+    $lowerVer = (($Version.Trim() -split '\+', 2)[0]).ToLowerInvariant()
+    $nupkgUri = "${PackageBaseUrl}${lowerId}/${lowerVer}/${lowerId}.${lowerVer}.nupkg"
+
+    $parsedUri = $null
+    if (-not [System.Uri]::TryCreate($nupkgUri, [System.UriKind]::Absolute, [ref]$parsedUri)) {
+        throw "Invalid NuGet nupkg URL '$nupkgUri'."
+    }
+    if (-not $parsedUri.Scheme.Equals("https", [System.StringComparison]::OrdinalIgnoreCase)) {
+        throw "Refusing non-HTTPS NuGet nupkg URL '$nupkgUri'."
+    }
+
+    $httpClient = [System.Net.Http.HttpClient]::new()
     try {
-        $hashBytes = $sha256.ComputeHash($bytes)
-        return ([System.BitConverter]::ToString($hashBytes).Replace("-", "").ToLowerInvariant())
+        $httpClient.Timeout = [TimeSpan]::FromSeconds($RequestTimeoutSec)
+        $request = [System.Net.Http.HttpRequestMessage]::new([System.Net.Http.HttpMethod]::Get, $parsedUri)
+        try {
+            [void]$request.Headers.TryAddWithoutValidation("User-Agent", "spt-il2cpp-doctor-upstream-check/1.0")
+            $response = $httpClient.SendAsync($request, [System.Net.Http.HttpCompletionOption]::ResponseHeadersRead).GetAwaiter().GetResult()
+            try {
+                if (-not $response.IsSuccessStatusCode) {
+                    throw "NuGet nupkg request failed (HTTP $([int]$response.StatusCode)) for '$nupkgUri'."
+                }
+
+                $contentLen = $response.Content.Headers.ContentLength
+                if ($null -ne $contentLen -and $contentLen -gt $MaxBytes) {
+                    throw "Refusing to download '$nupkgUri': Content-Length ($contentLen bytes) exceeds $MaxBytes-byte limit."
+                }
+
+                $stream = $response.Content.ReadAsStreamAsync().GetAwaiter().GetResult()
+                try {
+                    $ms = [System.IO.MemoryStream]::new()
+                    try {
+                        $buffer = [byte[]]::new(16384)
+                        $totalRead = 0
+                        while ($true) {
+                            $read = $stream.Read($buffer, 0, $buffer.Length)
+                            if ($read -le 0) {
+                                break
+                            }
+                            $totalRead += $read
+                            if ($totalRead -gt $MaxBytes) {
+                                throw "Refusing to buffer '$nupkgUri': payload exceeded $MaxBytes-byte limit."
+                            }
+                            $ms.Write($buffer, 0, $read)
+                        }
+                        return ,$ms.ToArray()
+                    }
+                    finally {
+                        $ms.Dispose()
+                    }
+                }
+                finally {
+                    $stream.Dispose()
+                }
+            }
+            finally {
+                $response.Dispose()
+            }
+        }
+        finally {
+            $request.Dispose()
+        }
     }
     finally {
-        $sha256.Dispose()
+        $httpClient.Dispose()
     }
+}
+
+function Inspect-AnalyzersNupkgSurface {
+    param(
+        [Parameter(Mandatory)][byte[]]$NupkgBytes,
+        [Parameter(Mandatory)][string]$PackageId,
+        [Parameter(Mandatory)][string]$Version,
+        [string]$ReadmePath = "README.md",
+        [string]$AnalyzerDllPath = "analyzers/dotnet/cs/SPTushonka.Analyzers.IL2CPP.dll"
+    )
+
+    Add-Type -AssemblyName System.IO.Compression
+    [void][System.Reflection.Assembly]::Load("System.Reflection.Metadata")
+
+    $readmeSha256 = ""
+    $readmeParseFallback = $false
+    $rulesRaw = @{}
+    $resolvedDllPath = $AnalyzerDllPath
+    $gameClassAttributesSha256 = ""
+    $dllRuleIdSet = [System.Collections.Generic.SortedSet[string]]::new([System.StringComparer]::Ordinal)
+    $dllInspectWarning = $false
+
+    $ms = [System.IO.MemoryStream]::new($NupkgBytes)
+    try {
+        $zip = [System.IO.Compression.ZipArchive]::new($ms, [System.IO.Compression.ZipArchiveMode]::Read)
+        try {
+            $readmeEntry = $zip.Entries | Where-Object { $_.FullName.Equals($ReadmePath, [System.StringComparison]::OrdinalIgnoreCase) } | Select-Object -First 1
+            if ($null -eq $readmeEntry) {
+                $readmeParseFallback = $true
+                Write-Warning "'$ReadmePath' was not found inside $PackageId $Version .nupkg; falling back to SHA-only/DLL inspection."
+            }
+            else {
+                $readmeMs = [System.IO.MemoryStream]::new()
+                try {
+                    $entryStream = $readmeEntry.Open()
+                    try {
+                        $entryStream.CopyTo($readmeMs)
+                    }
+                    finally {
+                        $entryStream.Dispose()
+                    }
+                    $readmeBytes = $readmeMs.ToArray()
+                    $readmeSha256 = Compute-BytesSha256 -Bytes $readmeBytes
+                    $readmeText = [System.Text.Encoding]::UTF8.GetString($readmeBytes).TrimStart([char]0xFEFF)
+                    foreach ($line in ($readmeText -split "`r?`n")) {
+                        if ($line -match '^\|\s*(?<id>SPT\d{4})(?<star>\s*\*)?\s*\|\s*(?<level>[^|]+?)\s*\|') {
+                            $ruleId = $Matches['id'].Trim()
+                            $level = $Matches['level'].Trim()
+                            $hasStar = -not [string]::IsNullOrWhiteSpace($Matches['star'])
+                            $rulesRaw[$ruleId] = if ($hasStar) { "${level}*" } else { $level }
+                        }
+                    }
+                    if ($rulesRaw.Count -eq 0) {
+                        $readmeParseFallback = $true
+                        Write-Warning "Could not parse any SPT#### rule rows from '$ReadmePath' in $PackageId $Version; falling back to README.md SHA-256 comparison."
+                    }
+                }
+                finally {
+                    $readmeMs.Dispose()
+                }
+            }
+
+            $dllEntry = $zip.Entries | Where-Object { $_.FullName.Equals($AnalyzerDllPath, [System.StringComparison]::OrdinalIgnoreCase) } | Select-Object -First 1
+            if ($null -eq $dllEntry) {
+                $dllEntry = $zip.Entries | Where-Object {
+                    $_.FullName.StartsWith("analyzers/dotnet/cs/", [System.StringComparison]::OrdinalIgnoreCase) -and
+                    $_.FullName.EndsWith(".dll", [System.StringComparison]::OrdinalIgnoreCase) -and
+                    -not $_.FullName.EndsWith(".CodeFixes.dll", [System.StringComparison]::OrdinalIgnoreCase) -and
+                    -not $_.FullName.EndsWith(".resources.dll", [System.StringComparison]::OrdinalIgnoreCase)
+                } | Select-Object -First 1
+            }
+
+            if ($null -eq $dllEntry) {
+                $dllInspectWarning = $true
+                Write-Warning "Analyzer DLL '$AnalyzerDllPath' was not found inside $PackageId $Version .nupkg."
+            }
+            else {
+                $resolvedDllPath = $dllEntry.FullName
+                $dllMs = [System.IO.MemoryStream]::new()
+                try {
+                    $dllStream = $dllEntry.Open()
+                    try {
+                        $dllStream.CopyTo($dllMs)
+                    }
+                    finally {
+                        $dllStream.Dispose()
+                    }
+                    $dllBytes = $dllMs.ToArray()
+                    try {
+                        $peStream = [System.IO.MemoryStream]::new($dllBytes)
+                        try {
+                            $peReader = [System.Reflection.PortableExecutable.PEReader]::new($peStream)
+                            try {
+                                $mr = [System.Reflection.Metadata.PEReaderExtensions]::GetMetadataReader($peReader)
+                                $usHandle = [System.Reflection.Metadata.Ecma335.MetadataTokens]::UserStringHandle(1)
+                                $gameClassSource = $null
+                                $fallbackGameClassSource = $null
+                                while (-not $usHandle.IsNil) {
+                                    $userStr = $mr.GetUserString($usHandle)
+                                    if (-not [string]::IsNullOrEmpty($userStr)) {
+                                        if ($userStr -match '^SPT\d{4}$') {
+                                            [void]$dllRuleIdSet.Add($userStr)
+                                        }
+                                        if ($userStr.Contains("namespace SPTushonka.GameClasses", [System.StringComparison]::Ordinal) -and
+                                            $userStr.Contains("class GameClassAttribute", [System.StringComparison]::Ordinal)) {
+                                            if ($null -eq $gameClassSource -or $userStr.Length -gt $gameClassSource.Length) {
+                                                $gameClassSource = $userStr
+                                            }
+                                        }
+                                        elseif ($userStr.Contains("GameClassAttribute", [System.StringComparison]::Ordinal) -and
+                                            $userStr.Contains("System.Attribute", [System.StringComparison]::Ordinal)) {
+                                            if ($null -eq $fallbackGameClassSource -or $userStr.Length -gt $fallbackGameClassSource.Length) {
+                                                $fallbackGameClassSource = $userStr
+                                            }
+                                        }
+                                    }
+                                    $usHandle = [System.Reflection.Metadata.Ecma335.MetadataReaderExtensions]::GetNextHandle($mr, $usHandle)
+                                }
+
+                                $selectedGameClassSource = if ($null -ne $gameClassSource) { $gameClassSource } else { $fallbackGameClassSource }
+                                if (-not [string]::IsNullOrEmpty($selectedGameClassSource)) {
+                                    $gameClassAttributesSha256 = Compute-Utf8StringSha256 -Text $selectedGameClassSource
+                                }
+                                else {
+                                    Write-Warning "GameClassAttributes.g.cs source string was not found in '$resolvedDllPath' for $PackageId $Version."
+                                }
+                            }
+                            finally {
+                                $peReader.Dispose()
+                            }
+                        }
+                        finally {
+                            $peStream.Dispose()
+                        }
+                    }
+                    catch {
+                        $dllInspectWarning = $true
+                        Write-Warning "Failed to inspect metadata in '$resolvedDllPath' for $PackageId $Version ($($_.Exception.Message)); falling back to SHA-only check."
+                    }
+                }
+                finally {
+                    $dllMs.Dispose()
+                }
+            }
+        }
+        finally {
+            $zip.Dispose()
+        }
+    }
+    finally {
+        $ms.Dispose()
+    }
+
+    $rulesOrdered = [ordered]@{}
+    foreach ($k in @($rulesRaw.Keys | Sort-Object)) {
+        $rulesOrdered[$k] = $rulesRaw[$k]
+    }
+    $rulesAgg = if ($rulesOrdered.Count -gt 0) {
+        Compute-BlobMapAggregateSha256 -BlobMap $rulesOrdered
+    }
+    else {
+        ""
+    }
+
+    $dllRuleIds = @($dllRuleIdSet)
+    $dllRuleIdsAgg = if ($dllRuleIds.Count -gt 0) {
+        Compute-Utf8StringSha256 -Text ($dllRuleIds -join "`n")
+    }
+    else {
+        ""
+    }
+
+    return [pscustomobject]@{
+        PackageId                 = $PackageId
+        Version                   = $Version
+        ReadmePath                = $ReadmePath
+        ReadmeSha256              = $readmeSha256
+        ReadmeParseFallback       = $readmeParseFallback
+        AnalyzerDllPath           = $resolvedDllPath
+        GameClassAttributesSha256 = $gameClassAttributesSha256
+        Rules                     = $rulesOrdered
+        RulesCount                = $rulesOrdered.Count
+        RulesAggregateSha256      = $rulesAgg
+        DllRuleIds                = $dllRuleIds
+        DllRuleIdsCount           = $dllRuleIds.Count
+        DllRuleIdsAggregateSha256 = $dllRuleIdsAgg
+        DllInspectWarning         = $dllInspectWarning
+        SkippedDownload           = $false
+        NupkgByteLength           = $NupkgBytes.Length
+    }
+}
+
+function Add-AnalyzersSurfaceDriftRows {
+    param(
+        [Parameter(Mandatory)][AllowEmptyCollection()][System.Collections.Generic.List[object]]$Rows,
+        [Parameter(Mandatory)][object]$BaselineSurfaceCfg,
+        [Parameter(Mandatory)][bool]$BaselineWasPinned,
+        [Parameter(Mandatory)][object]$LiveSurface
+    )
+
+    $baseRulesObj = Get-OptionalPropertyValue -Object $BaselineSurfaceCfg -PropertyName "rules"
+    $baseRulesCountRaw = Get-OptionalPropertyValue -Object $BaselineSurfaceCfg -PropertyName "rulesCount"
+    $baseRulesCount = if ($null -ne $baseRulesCountRaw) { [int]$baseRulesCountRaw } else { 0 }
+    $baseRulesAgg = [string](Get-OptionalPropertyValue -Object $BaselineSurfaceCfg -PropertyName "rulesAggregateSha256")
+    $baseReadmeSha = [string](Get-OptionalPropertyValue -Object $BaselineSurfaceCfg -PropertyName "readmeSha256")
+    $baseDllIdsRaw = @(Get-OptionalPropertyValue -Object $BaselineSurfaceCfg -PropertyName "dllRuleIds" | Where-Object { -not [string]::IsNullOrWhiteSpace([string]$_) } | ForEach-Object { [string]$_ })
+    $baseDllIdsAgg = [string](Get-OptionalPropertyValue -Object $BaselineSurfaceCfg -PropertyName "dllRuleIdsAggregateSha256")
+    $baseGameClassSha = [string](Get-OptionalPropertyValue -Object $BaselineSurfaceCfg -PropertyName "gameClassAttributesSha256")
+
+    $baseRulesAggLower = if ([string]::IsNullOrWhiteSpace($baseRulesAgg)) { "" } else { $baseRulesAgg.Trim().ToLowerInvariant() }
+    $baseReadmeShaLower = if ([string]::IsNullOrWhiteSpace($baseReadmeSha)) { "" } else { $baseReadmeSha.Trim().ToLowerInvariant() }
+    $baseDllIdsAggLower = if ([string]::IsNullOrWhiteSpace($baseDllIdsAgg)) { "" } else { $baseDllIdsAgg.Trim().ToLowerInvariant() }
+    $baseGameClassShaLower = if ([string]::IsNullOrWhiteSpace($baseGameClassSha)) { "" } else { $baseGameClassSha.Trim().ToLowerInvariant() }
+
+    if ($LiveSurface.SkippedDownload) {
+        $expectedRulesLabel = "$baseRulesCount rules (README $(Format-ShortSha $baseReadmeShaLower))"
+        Add-CheckRow -Rows $Rows `
+            -Scope "Upstream" `
+            -Category "RuleSurface" `
+            -Signal "Analyzers:README+Rules" `
+            -Expected $expectedRulesLabel `
+            -Observed "$baseRulesCount rules (pinned $($LiveSurface.Version), nupkg fetch skipped)" `
+            -Status "UP_TO_DATE" `
+            -Action "None"
+
+        Add-CheckRow -Rows $Rows `
+            -Scope "Upstream" `
+            -Category "RuleSurface" `
+            -Signal "Analyzers:GameClassAttributes.g.cs" `
+            -Expected (Format-ShortSha $baseGameClassShaLower) `
+            -Observed "$(Format-ShortSha $baseGameClassShaLower) (pinned $($LiveSurface.Version), nupkg fetch skipped)" `
+            -Status "UP_TO_DATE" `
+            -Action "None"
+        return
+    }
+
+    $baseRulesMap = @{}
+    if ($null -ne $baseRulesObj) {
+        foreach ($p in $baseRulesObj.PSObject.Properties) {
+            $baseRulesMap[$p.Name] = [string]$p.Value
+        }
+    }
+
+    $liveRules = $LiveSurface.Rules
+    $liveRulesAgg = [string]$LiveSurface.RulesAggregateSha256
+    $liveReadmeSha = [string]$LiveSurface.ReadmeSha256
+    $liveDllIds = @($LiveSurface.DllRuleIds)
+    $liveDllIdsAgg = [string]$LiveSurface.DllRuleIdsAggregateSha256
+
+    $expectedRulesText = if (-not $BaselineWasPinned) {
+        "<unpinned>"
+    }
+    elseif ($baseRulesCount -gt 0) {
+        "$baseRulesCount rules (README $(Format-ShortSha $baseReadmeShaLower))"
+    }
+    else {
+        "README $(Format-ShortSha $baseReadmeShaLower)"
+    }
+
+    $diffParts = [System.Collections.Generic.List[string]]::new()
+    if (-not $LiveSurface.ReadmeParseFallback) {
+        $addedRules = @($liveRules.Keys | Where-Object { -not $baseRulesMap.ContainsKey($_) })
+        $removedRules = @($baseRulesMap.Keys | Where-Object { -not $liveRules.Contains($_) })
+        $modifiedRules = @($liveRules.Keys | Where-Object { $baseRulesMap.ContainsKey($_) -and $baseRulesMap[$_] -ne $liveRules[$_] })
+
+        if ($addedRules.Count -gt 0) {
+            $addedSummary = ($addedRules | ForEach-Object { "$_($($liveRules[$_]))" }) -join ', '
+            $diffParts.Add("+$($addedRules.Count) rules ($addedSummary)")
+        }
+        if ($removedRules.Count -gt 0) {
+            $diffParts.Add("-$($removedRules.Count) rules ($($removedRules -join ', '))")
+        }
+        if ($modifiedRules.Count -gt 0) {
+            $modSummary = ($modifiedRules | ForEach-Object { "${_}:$($baseRulesMap[$_])->$($liveRules[$_])" }) -join ', '
+            $diffParts.Add("~$($modifiedRules.Count) rules ($modSummary)")
+        }
+    }
+
+    if ($liveDllIds.Count -gt 0) {
+        $baseDllSet = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::Ordinal)
+        foreach ($id in $baseDllIdsRaw) { [void]$baseDllSet.Add($id) }
+        $liveDllSet = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::Ordinal)
+        foreach ($id in $liveDllIds) { [void]$liveDllSet.Add($id) }
+
+        $undocumentedInReadme = @()
+        if (-not $LiveSurface.ReadmeParseFallback) {
+            $undocumentedInReadme = @($liveDllIds | Where-Object { -not $liveRules.Contains($_) })
+        }
+        if ($undocumentedInReadme.Count -gt 0) {
+            $diffParts.Add("DLL-only IDs ($($undocumentedInReadme -join ', '))")
+        }
+
+        if ($BaselineWasPinned -and $baseDllSet.Count -gt 0) {
+            $dllAdded = @($liveDllIds | Where-Object { -not $baseDllSet.Contains($_) })
+            $dllRemoved = @($baseDllIdsRaw | Where-Object { -not $liveDllSet.Contains($_) })
+            if ($dllAdded.Count -gt 0 -and ($LiveSurface.ReadmeParseFallback -or $diffParts.Count -eq 0)) {
+                $diffParts.Add("DLL +$($dllAdded.Count) ($($dllAdded -join ', '))")
+            }
+            if ($dllRemoved.Count -gt 0 -and ($LiveSurface.ReadmeParseFallback -or $diffParts.Count -eq 0)) {
+                $diffParts.Add("DLL -$($dllRemoved.Count) ($($dllRemoved -join ', '))")
+            }
+        }
+    }
+
+    $readmeShaMatches = (-not [string]::IsNullOrWhiteSpace($liveReadmeSha)) -and ($baseReadmeShaLower -eq $liveReadmeSha)
+    $dllIdsMatch = ($baseDllIdsAggLower -eq $liveDllIdsAgg)
+    $rulesMatch = if ($LiveSurface.ReadmeParseFallback) {
+        $BaselineWasPinned -and ($baseRulesCount -eq 0) -and $readmeShaMatches -and $dllIdsMatch
+    }
+    else {
+        $BaselineWasPinned -and
+        ($baseRulesAggLower -eq $liveRulesAgg) -and
+        $readmeShaMatches -and
+        $dllIdsMatch -and
+        ($diffParts.Count -eq 0)
+    }
+
+    if (-not $rulesMatch -and -not $readmeShaMatches -and -not [string]::IsNullOrWhiteSpace($liveReadmeSha)) {
+        $diffParts.Add("README $(Format-ShortSha $liveReadmeSha)")
+    }
+
+    $observedRulesText = if ($LiveSurface.ReadmeParseFallback) {
+        $shaLabel = if (-not [string]::IsNullOrWhiteSpace($liveReadmeSha)) { "README $(Format-ShortSha $liveReadmeSha)" } else { "README missing" }
+        $extra = if ($liveDllIds.Count -gt 0) { ", DLL $($liveDllIds.Count) IDs" } else { "" }
+        "SHA-only fallback ($shaLabel$extra)"
+    }
+    elseif ($rulesMatch) {
+        "$($LiveSurface.RulesCount) rules (README $(Format-ShortSha $liveReadmeSha))"
+    }
+    elseif (-not $BaselineWasPinned) {
+        "$($LiveSurface.RulesCount) rules, $($LiveSurface.DllRuleIdsCount) DLL IDs (README $(Format-ShortSha $liveReadmeSha))"
+    }
+    elseif ($diffParts.Count -gt 0) {
+        "$($LiveSurface.RulesCount) rules: $($diffParts -join '; ')"
+    }
+    else {
+        "$($LiveSurface.RulesCount) rules (README $(Format-ShortSha $liveReadmeSha))"
+    }
+
+    Add-CheckRow -Rows $Rows `
+        -Scope "Upstream" `
+        -Category "RuleSurface" `
+        -Signal "Analyzers:README+Rules" `
+        -Expected $expectedRulesText `
+        -Observed $observedRulesText `
+        -Status $(if ($rulesMatch) { "UP_TO_DATE" } else { "DRIFT_DETECTED" }) `
+        -Action $(if ($rulesMatch) { "None" } else { "Review SPTushonka.Analyzers.IL2CPP rules/CodeFixes against coexistence policy; refresh baseline" })
+
+    $liveGameClassSha = [string]$LiveSurface.GameClassAttributesSha256
+    $gameClassExpected = if (-not $BaselineWasPinned -or [string]::IsNullOrWhiteSpace($baseGameClassShaLower)) {
+        "<unpinned>"
+    }
+    else {
+        Format-ShortSha $baseGameClassShaLower
+    }
+    $gameClassMatch = $BaselineWasPinned -and (-not [string]::IsNullOrWhiteSpace($liveGameClassSha)) -and ($baseGameClassShaLower -eq $liveGameClassSha)
+    $gameClassObserved = if ([string]::IsNullOrWhiteSpace($liveGameClassSha)) {
+        "<missing from analyzer DLL>"
+    }
+    else {
+        Format-ShortSha $liveGameClassSha
+    }
+
+    Add-CheckRow -Rows $Rows `
+        -Scope "Upstream" `
+        -Category "RuleSurface" `
+        -Signal "Analyzers:GameClassAttributes.g.cs" `
+        -Expected $gameClassExpected `
+        -Observed $gameClassObserved `
+        -Status $(if ($gameClassMatch) { "UP_TO_DATE" } else { "DRIFT_DETECTED" }) `
+        -Action $(if ($gameClassMatch) { "None" } else { "Verify GameClassAttribute emission (CoexistencePolicy auto-deferral & CLI stubs)" })
 }
 
 function Get-TreeCsBlobsMap {
@@ -713,6 +1223,7 @@ function Get-NuGetDriftCategory {
         "BepInEx.Unity.IL2CPP" { return "RuleSurface" }
         "SPTushonka.Modules" { return "RuleSurface" }
         "EscapeFromTushonka.GameLibs" { return "RuleSurface" }
+        "SPTushonka.Analyzers.IL2CPP" { return "RuleSurface" }
         "UnityEngine.Modules.IL2CPP" { return "RuleSurface" }
         default { return "EcosystemChatter" }
     }
@@ -895,8 +1406,71 @@ try {
     $githubCfg = Get-OptionalPropertyValue -Object $baseline -PropertyName "github"
     $surfacesCfg = Get-OptionalPropertyValue -Object $baseline -PropertyName "il2cppInteropSurfaces"
     $modulesSurfacesCfg = Get-OptionalPropertyValue -Object $baseline -PropertyName "modulesSurfaces"
+    $rawAnalyzersSurfaceCfg = Get-OptionalPropertyValue -Object $baseline -PropertyName "analyzersSurface"
+    $rawWikiSurfacesCfg = Get-OptionalPropertyValue -Object $baseline -PropertyName "wikiSurfaces"
     if ($null -eq $nugetCfg -or $null -eq $githubCfg -or $null -eq $surfacesCfg) {
         throw "Baseline '$BaselinePath' is missing required sections (nuget, github, il2cppInteropSurfaces)."
+    }
+
+    # Synthesize default SPTushonka.Analyzers.IL2CPP package, analyzersSurface, and wikiSurfaces in memory
+    # when absent from tools/upstream-baseline.json (keeps baseline unmodified until explicit -WriteBaseline).
+    $analyzersPackageId = "SPTushonka.Analyzers.IL2CPP"
+    $effectiveNuGetPackages = [System.Collections.Generic.List[object]]::new()
+    foreach ($pkg in @($nugetCfg.packages)) {
+        if ($null -ne $pkg) {
+            $effectiveNuGetPackages.Add($pkg)
+        }
+    }
+    $hasAnalyzersPkg = @($effectiveNuGetPackages | Where-Object { [string]$_.id -eq $analyzersPackageId }).Count -gt 0
+    if (-not $hasAnalyzersPkg) {
+        $effectiveNuGetPackages.Add([pscustomobject]@{
+            id                 = $analyzersPackageId
+            versionFilterRegex = "^1\."
+            latestVersion      = ""
+            localRelativePath  = $null
+            localCompareMode   = "none"
+            linkedGitHubRepo   = $null
+            impact             = "Official SPT 5.0 IL2CPP analyzers (coexistence overlap, CodeFixes & GameClassAttribute)"
+        })
+    }
+
+    $analyzersSurfaceFromBaseline = ($null -ne $rawAnalyzersSurfaceCfg)
+    $analyzersSurfaceCfg = if ($analyzersSurfaceFromBaseline) {
+        $rawAnalyzersSurfaceCfg
+    }
+    else {
+        [pscustomobject]@{
+            packageId                 = $analyzersPackageId
+            version                   = ""
+            readmePath                = "README.md"
+            readmeSha256              = ""
+            analyzerDllPath           = "analyzers/dotnet/cs/SPTushonka.Analyzers.IL2CPP.dll"
+            gameClassAttributesSha256 = ""
+            rulesCount                = 0
+            rulesAggregateSha256      = ""
+            rules                     = $null
+            dllRuleIdsCount           = 0
+            dllRuleIdsAggregateSha256 = ""
+            dllRuleIds                = @()
+        }
+    }
+
+    $wikiSurfacesCfg = if ($null -ne $rawWikiSurfacesCfg) {
+        $rawWikiSurfacesCfg
+    }
+    else {
+        [pscustomobject]@{
+            repo                 = "SP-Tushonka/wiki"
+            branch               = "main"
+            watchedPaths         = @(
+                "modding/NuGet_Packages.md",
+                "modding/SPT_50_Modding/Working_With_IL2CPP.md",
+                "modding/SPT_50_Modding/Porting_Client_Mods_41_to_50.md"
+            )
+            filesCount           = 0
+            filesAggregateSha256 = ""
+            files                = $null
+        }
     }
 
     $resolvedSpt5Dir = Resolve-OptionalExistingDir -ExplicitDir $Spt5Dir -EnvVarName "SPT5_DIR" -Label "SPT 5.0"
@@ -945,10 +1519,10 @@ try {
         }
     }
 
-    # 2. Fetch live upstream signals (NuGet v3 + GitHub commits + Il2CppInterop git tree)
+    # 2. Fetch live upstream signals (NuGet v3 + GitHub commits + Il2CppInterop/modules/wiki git trees + analyzers nupkg)
     $packageBaseUrl = Get-NuGetPackageBaseUrl -ServiceIndexUrl ([string]$nugetCfg.serviceIndexUrl) -RequestTimeoutSec $TimeoutSec
     $liveNuGet = @{}
-    foreach ($pkg in @($nugetCfg.packages)) {
+    foreach ($pkg in @($effectiveNuGetPackages)) {
         $pkgId = [string]$pkg.id
         $lowerId = $pkgId.ToLowerInvariant()
         $indexUrl = "${packageBaseUrl}${lowerId}/index.json"
@@ -957,6 +1531,80 @@ try {
         $filterRegex = [string](Get-OptionalPropertyValue -Object $pkg -PropertyName "versionFilterRegex")
         $latest = Select-LatestNuGetVersion -Versions $versions -FilterRegex $filterRegex -PackageId $pkgId
         $liveNuGet[$pkgId] = $latest
+    }
+
+    $liveAnalyzersSurface = $null
+    $analyzersSurfacePkgId = [string](Get-OptionalPropertyValue -Object $analyzersSurfaceCfg -PropertyName "packageId")
+    if ([string]::IsNullOrWhiteSpace($analyzersSurfacePkgId)) {
+        $analyzersSurfacePkgId = $analyzersPackageId
+    }
+    if ($liveNuGet.ContainsKey($analyzersSurfacePkgId)) {
+        $liveAnalyzersVer = $liveNuGet[$analyzersSurfacePkgId]
+        $analyzersPkgSpec = @($effectiveNuGetPackages | Where-Object { [string]$_.id -eq $analyzersSurfacePkgId } | Select-Object -First 1)
+        $baseAnalyzersPkgVer = if ($analyzersPkgSpec.Count -gt 0) {
+            [string](Get-OptionalPropertyValue -Object $analyzersPkgSpec[0] -PropertyName "latestVersion")
+        }
+        else {
+            ""
+        }
+        $baseSurfaceVer = [string](Get-OptionalPropertyValue -Object $analyzersSurfaceCfg -PropertyName "version")
+        $baseSurfaceReadmeSha = [string](Get-OptionalPropertyValue -Object $analyzersSurfaceCfg -PropertyName "readmeSha256")
+        $baseSurfaceGameClassSha = [string](Get-OptionalPropertyValue -Object $analyzersSurfaceCfg -PropertyName "gameClassAttributesSha256")
+        $baseSurfaceRulesCountRaw = Get-OptionalPropertyValue -Object $analyzersSurfaceCfg -PropertyName "rulesCount"
+        $baseSurfaceRulesCount = if ($null -ne $baseSurfaceRulesCountRaw) { [int]$baseSurfaceRulesCountRaw } else { 0 }
+        $baseSurfaceRulesAgg = [string](Get-OptionalPropertyValue -Object $analyzersSurfaceCfg -PropertyName "rulesAggregateSha256")
+        $readmePathCfg = [string](Get-OptionalPropertyValue -Object $analyzersSurfaceCfg -PropertyName "readmePath")
+        if ([string]::IsNullOrWhiteSpace($readmePathCfg)) { $readmePathCfg = "README.md" }
+        $analyzerDllPathCfg = [string](Get-OptionalPropertyValue -Object $analyzersSurfaceCfg -PropertyName "analyzerDllPath")
+        if ([string]::IsNullOrWhiteSpace($analyzerDllPathCfg)) { $analyzerDllPathCfg = "analyzers/dotnet/cs/SPTushonka.Analyzers.IL2CPP.dll" }
+
+        $hasPinnedRulesOrFallback = ($baseSurfaceRulesCount -eq 0) -or (-not [string]::IsNullOrWhiteSpace($baseSurfaceRulesAgg))
+        $analyzersSurfaceIsPinned = $analyzersSurfaceFromBaseline -and
+            (-not [string]::IsNullOrWhiteSpace($baseSurfaceVer)) -and
+            (-not [string]::IsNullOrWhiteSpace($baseSurfaceReadmeSha)) -and
+            (-not [string]::IsNullOrWhiteSpace($baseSurfaceGameClassSha)) -and
+            $hasPinnedRulesOrFallback
+
+        $skipAnalyzersNupkgDownload = $CheckOnly.IsPresent -and
+            $analyzersSurfaceIsPinned -and
+            (-not [string]::IsNullOrWhiteSpace($baseAnalyzersPkgVer)) -and
+            ($baseAnalyzersPkgVer -eq $liveAnalyzersVer) -and
+            ($baseSurfaceVer -eq $liveAnalyzersVer)
+
+        if ($skipAnalyzersNupkgDownload) {
+            $liveAnalyzersSurface = [pscustomobject]@{
+                PackageId                 = $analyzersSurfacePkgId
+                Version                   = $liveAnalyzersVer
+                ReadmePath                = $readmePathCfg
+                ReadmeSha256              = $baseSurfaceReadmeSha.Trim().ToLowerInvariant()
+                ReadmeParseFallback       = ($baseSurfaceRulesCount -eq 0)
+                AnalyzerDllPath           = $analyzerDllPathCfg
+                GameClassAttributesSha256 = $baseSurfaceGameClassSha.Trim().ToLowerInvariant()
+                Rules                     = [ordered]@{}
+                RulesCount                = $baseSurfaceRulesCount
+                RulesAggregateSha256      = $baseSurfaceRulesAgg.Trim().ToLowerInvariant()
+                DllRuleIds                = @()
+                DllRuleIdsCount           = 0
+                DllRuleIdsAggregateSha256 = ""
+                DllInspectWarning         = $false
+                SkippedDownload           = $true
+                NupkgByteLength           = 0
+            }
+        }
+        else {
+            $nupkgBytes = Invoke-NuGetNupkgBytes `
+                -PackageBaseUrl $packageBaseUrl `
+                -PackageId $analyzersSurfacePkgId `
+                -Version $liveAnalyzersVer `
+                -MaxBytes 5242880 `
+                -RequestTimeoutSec $TimeoutSec
+            $liveAnalyzersSurface = Inspect-AnalyzersNupkgSurface `
+                -NupkgBytes $nupkgBytes `
+                -PackageId $analyzersSurfacePkgId `
+                -Version $liveAnalyzersVer `
+                -ReadmePath $readmePathCfg `
+                -AnalyzerDllPath $analyzerDllPathCfg
+        }
     }
 
     $liveGitHub = @{}
@@ -1062,10 +1710,42 @@ try {
             -ContextLabel "'$modulesSurfaceRepo@$modulesHeadSha'"
     }
 
+    # Resolve SP-Tushonka/wiki commit -> git tree directly without adding it to github.repos
+    # (keeps wiki strictly in RuleSurface with zero EcosystemChatter rows).
+    $liveWikiSurface = $null
+    $wikiRepo = [string](Get-OptionalPropertyValue -Object $wikiSurfacesCfg -PropertyName "repo")
+    $wikiBranch = [string](Get-OptionalPropertyValue -Object $wikiSurfacesCfg -PropertyName "branch")
+    $wikiWatchedPaths = @((Get-OptionalPropertyValue -Object $wikiSurfacesCfg -PropertyName "watchedPaths") | Where-Object { -not [string]::IsNullOrWhiteSpace([string]$_) } | ForEach-Object { [string]$_ })
+    if (-not [string]::IsNullOrWhiteSpace($wikiRepo) -and -not [string]::IsNullOrWhiteSpace($wikiBranch) -and $wikiWatchedPaths.Count -gt 0) {
+        $escapedWikiBranch = [System.Uri]::EscapeDataString($wikiBranch)
+        $wikiCommitUrl = "https://api.github.com/repos/$wikiRepo/commits/$escapedWikiBranch"
+        $wikiCommitResp = Invoke-JsonApi -Uri $wikiCommitUrl -Kind "GitHub" -RequestTimeoutSec $TimeoutSec
+        $wikiHeadSha = [string](Get-OptionalPropertyValue -Object $wikiCommitResp -PropertyName "sha")
+        if ($wikiHeadSha -notmatch '^[0-9a-fA-F]{40}$') {
+            throw "GitHub commit response for '$wikiRepo@$wikiBranch' returned invalid SHA '$wikiHeadSha'."
+        }
+        $wikiHeadSha = $wikiHeadSha.ToLowerInvariant()
+
+        $wikiTreeUrl = "https://api.github.com/repos/$wikiRepo/git/trees/${wikiHeadSha}?recursive=1"
+        $wikiTreeResp = Invoke-JsonApi -Uri $wikiTreeUrl -Kind "GitHub" -RequestTimeoutSec $TimeoutSec
+        if ([bool](Get-OptionalPropertyValue -Object $wikiTreeResp -PropertyName "truncated")) {
+            throw "GitHub git tree response for '$wikiRepo@$wikiHeadSha' was truncated; cannot safely verify wiki surfaces."
+        }
+        $wikiTreeEntries = @(Get-OptionalPropertyValue -Object $wikiTreeResp -PropertyName "tree")
+        if ($wikiTreeEntries.Count -eq 0) {
+            throw "GitHub git tree response for '$wikiRepo@$wikiHeadSha' returned zero entries."
+        }
+        $liveWikiSurface = Get-TreeExactBlobsMap `
+            -TreeEntries $wikiTreeEntries `
+            -ExactPaths $wikiWatchedPaths `
+            -ContextLabel "'$wikiRepo@$wikiHeadSha'" `
+            -RequireAll:$WriteBaseline.IsPresent
+    }
+
     # Optional -WriteBaseline updates tools/upstream-baseline.json with freshly fetched upstream state
     if ($WriteBaseline) {
         $newPackages = @()
-        foreach ($pkg in @($nugetCfg.packages)) {
+        foreach ($pkg in @($effectiveNuGetPackages)) {
             $newPackages += [ordered]@{
                 id                 = [string]$pkg.id
                 versionFilterRegex = (Get-OptionalPropertyValue -Object $pkg -PropertyName "versionFilterRegex")
@@ -1141,30 +1821,63 @@ try {
                 files                = $liveModulesSurface.Files
             }
         }
+        if ($null -ne $liveAnalyzersSurface) {
+            $updatedBaseline["analyzersSurface"] = [ordered]@{
+                packageId                 = $liveAnalyzersSurface.PackageId
+                version                   = $liveAnalyzersSurface.Version
+                readmePath                = $liveAnalyzersSurface.ReadmePath
+                readmeSha256              = $liveAnalyzersSurface.ReadmeSha256
+                analyzerDllPath           = $liveAnalyzersSurface.AnalyzerDllPath
+                gameClassAttributesSha256 = $liveAnalyzersSurface.GameClassAttributesSha256
+                rulesCount                = $liveAnalyzersSurface.RulesCount
+                rulesAggregateSha256      = $liveAnalyzersSurface.RulesAggregateSha256
+                rules                     = $liveAnalyzersSurface.Rules
+                dllRuleIdsCount           = $liveAnalyzersSurface.DllRuleIdsCount
+                dllRuleIdsAggregateSha256 = $liveAnalyzersSurface.DllRuleIdsAggregateSha256
+                dllRuleIds                = $liveAnalyzersSurface.DllRuleIds
+            }
+        }
+        if ($null -ne $liveWikiSurface) {
+            $updatedBaseline["wikiSurfaces"] = [ordered]@{
+                repo                 = $wikiRepo
+                branch               = $wikiBranch
+                watchedPaths         = $wikiWatchedPaths
+                filesCount           = $liveWikiSurface.Count
+                filesAggregateSha256 = $liveWikiSurface.AggregateSha256
+                files                = $liveWikiSurface.Files
+            }
+        }
 
         $updatedBaseline | ConvertTo-Json -Depth 6 | Set-Content -LiteralPath $BaselinePath -Encoding UTF8
         Write-Host "Updated upstream baseline at '$BaselinePath'."
         $baseline = Get-Content -LiteralPath $BaselinePath -Raw -Encoding UTF8 | ConvertFrom-Json
         $nugetCfg = $baseline.nuget
+        $effectiveNuGetPackages = @($nugetCfg.packages)
         $githubCfg = $baseline.github
         $surfacesCfg = $baseline.il2cppInteropSurfaces
         $modulesSurfacesCfg = Get-OptionalPropertyValue -Object $baseline -PropertyName "modulesSurfaces"
+        $rawAnalyzersSurfaceCfg = Get-OptionalPropertyValue -Object $baseline -PropertyName "analyzersSurface"
+        $analyzersSurfaceFromBaseline = ($null -ne $rawAnalyzersSurfaceCfg)
+        if ($analyzersSurfaceFromBaseline) { $analyzersSurfaceCfg = $rawAnalyzersSurfaceCfg }
+        $rawWikiSurfacesCfg = Get-OptionalPropertyValue -Object $baseline -PropertyName "wikiSurfaces"
+        if ($null -ne $rawWikiSurfacesCfg) { $wikiSurfacesCfg = $rawWikiSurfacesCfg }
     }
 
     # 3. Compare live upstream vs baseline + optional local environment parity
     $rows = [System.Collections.Generic.List[object]]::new()
 
     # 3a. Upstream NuGet vs baseline
-    foreach ($pkg in @($nugetCfg.packages)) {
+    foreach ($pkg in @($effectiveNuGetPackages)) {
         $pkgId = [string]$pkg.id
-        $expectedVer = [string]$pkg.latestVersion
+        $expectedVer = [string](Get-OptionalPropertyValue -Object $pkg -PropertyName "latestVersion")
         $observedVer = $liveNuGet[$pkgId]
-        $isMatch = ($expectedVer -eq $observedVer)
+        $isMatch = (-not [string]::IsNullOrWhiteSpace($expectedVer)) -and ($expectedVer -eq $observedVer)
+        $expectedDisplay = if ([string]::IsNullOrWhiteSpace($expectedVer)) { "<unpinned>" } else { $expectedVer }
         Add-CheckRow -Rows $rows `
             -Scope "Upstream" `
             -Category (Get-NuGetDriftCategory -PackageId $pkgId) `
             -Signal "NuGet:$pkgId" `
-            -Expected $expectedVer `
+            -Expected $expectedDisplay `
             -Observed $observedVer `
             -Status $(if ($isMatch) { "UP_TO_DATE" } else { "DRIFT_DETECTED" }) `
             -Action $(if ($isMatch) { "None" } else { "Review $($pkg.impact); refresh baseline" })
@@ -1242,6 +1955,27 @@ try {
             -LiveSurface $liveModulesSurface
     }
 
+    if ($null -ne $liveAnalyzersSurface) {
+        Add-AnalyzersSurfaceDriftRows `
+            -Rows $rows `
+            -BaselineSurfaceCfg $analyzersSurfaceCfg `
+            -BaselineWasPinned $analyzersSurfaceFromBaseline `
+            -LiveSurface $liveAnalyzersSurface
+    }
+
+    if ($null -ne $liveWikiSurface) {
+        $baseWikiCountRaw = Get-OptionalPropertyValue -Object $wikiSurfacesCfg -PropertyName "filesCount"
+        $baseWikiCount = if ($null -ne $baseWikiCountRaw) { [int]$baseWikiCountRaw } else { 0 }
+        Add-BlobMapDriftRow `
+            -Rows $rows `
+            -Signal "Wiki:$wikiRepo" `
+            -ActionOnDrift "Review SPT 5.0 wiki guidance (NuGet/IL2CPP/porting pages changed)" `
+            -BaselineFilesObj (Get-OptionalPropertyValue -Object $wikiSurfacesCfg -PropertyName "files") `
+            -BaselineCount $baseWikiCount `
+            -BaselineAggregateSha ([string](Get-OptionalPropertyValue -Object $wikiSurfacesCfg -PropertyName "filesAggregateSha256")) `
+            -LiveSurface $liveWikiSurface
+    }
+
     # 3d. Local $env:SPT5_DIR binary parity vs live upstream
     if ($null -eq $resolvedSpt5Dir) {
         Add-CheckRow -Rows $rows `
@@ -1254,7 +1988,7 @@ try {
             -Action "Set `$env:SPT5_DIR or pass -Spt5Dir to check local SPT 5.0 DLLs"
     }
     else {
-        foreach ($pkg in @($nugetCfg.packages)) {
+        foreach ($pkg in @($effectiveNuGetPackages)) {
             $relPath = [string](Get-OptionalPropertyValue -Object $pkg -PropertyName "localRelativePath")
             $compareMode = [string](Get-OptionalPropertyValue -Object $pkg -PropertyName "localCompareMode")
             if ([string]::IsNullOrWhiteSpace($relPath) -or $compareMode -eq "none") {

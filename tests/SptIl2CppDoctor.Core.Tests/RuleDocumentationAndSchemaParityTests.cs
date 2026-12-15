@@ -267,7 +267,7 @@ public sealed class RuleDocumentationAndSchemaParityTests
         foreach (var pkg in packages.EnumerateArray())
         {
             var id = pkg.GetProperty("id").GetString();
-            if (id is "Il2CppInterop.Runtime" or "BepInEx.Unity.IL2CPP" or "EscapeFromTushonka.GameLibs")
+            if (id is "Il2CppInterop.Runtime" or "BepInEx.Unity.IL2CPP" or "EscapeFromTushonka.GameLibs" or "SPTushonka.Analyzers.IL2CPP")
             {
                 var ver = pkg.GetProperty("latestVersion").GetString();
                 Assert.False(string.IsNullOrWhiteSpace(ver), $"Missing latestVersion for {id}.");
@@ -275,7 +275,7 @@ public sealed class RuleDocumentationAndSchemaParityTests
             }
         }
 
-        Assert.Equal(3, expectedBaselineVersions.Count);
+        Assert.Equal(4, expectedBaselineVersions.Count);
 
         var readmePath = Path.Combine(repoRoot, "README.md");
         Assert.True(File.Exists(readmePath), $"Missing {readmePath}.");
@@ -288,6 +288,7 @@ public sealed class RuleDocumentationAndSchemaParityTests
         Assert.Contains($"`Il2CppInterop.Runtime` `{expectedBaselineVersions["Il2CppInterop.Runtime"]}`", baselineLine, StringComparison.Ordinal);
         Assert.Contains($"`BepInEx.Unity.IL2CPP` `{expectedBaselineVersions["BepInEx.Unity.IL2CPP"]}`", baselineLine, StringComparison.Ordinal);
         Assert.Contains($"`EscapeFromTushonka.GameLibs` `{expectedBaselineVersions["EscapeFromTushonka.GameLibs"]}`", baselineLine, StringComparison.Ordinal);
+        Assert.Contains($"`SPTushonka.Analyzers.IL2CPP` `{expectedBaselineVersions["SPTushonka.Analyzers.IL2CPP"]}`", baselineLine, StringComparison.Ordinal);
 
         var installHeading = $"## Install & Clean Uninstall (`{expectedVersion}`)";
         Assert.Contains(installHeading, readmeLines);
@@ -305,6 +306,105 @@ public sealed class RuleDocumentationAndSchemaParityTests
         Assert.Contains($"spt-il2cpp-doctor-{expectedVersion}-win-x64.zip", readmeText, StringComparison.Ordinal);
         Assert.Contains($"releases/tag/v{expectedVersion}", readmeText, StringComparison.Ordinal);
         Assert.Contains("`BepInEx/plugins/` or `user/mods/`", readmeText, StringComparison.Ordinal);
+        Assert.Contains("SptIl2CppDoctorCoexistenceMode", readmeText, StringComparison.Ordinal);
+        Assert.Contains("SPTushonka.Analyzers.IL2CPP", readmeText, StringComparison.Ordinal);
+        Assert.Contains("<WarningsAsErrors>", readmeText, StringComparison.Ordinal);
+        Assert.Contains(".editorconfig", readmeText, StringComparison.Ordinal);
+        Assert.Contains("SPTushonka.*", readmeText, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void CoexistenceDocumentation_AndUpstreamBaselineJson_AreInParity()
+    {
+        var repoRoot = FindRepositoryRoot();
+
+        // 1. Upstream baseline JSON pins SPTushonka.Analyzers.IL2CPP, analyzersSurface, and wikiSurfaces
+        var baselinePath = Path.Combine(repoRoot, "tools", "upstream-baseline.json");
+        Assert.True(File.Exists(baselinePath), $"Missing {baselinePath}.");
+        using var baselineDoc = JsonDocument.Parse(File.ReadAllText(baselinePath));
+        var root = baselineDoc.RootElement;
+
+        var packages = root.GetProperty("nuget").GetProperty("packages").EnumerateArray().ToArray();
+        var analyzersPkg = Assert.Single(
+            packages,
+            static p => string.Equals(p.GetProperty("id").GetString(), "SPTushonka.Analyzers.IL2CPP", StringComparison.Ordinal));
+        var analyzersPkgVersion = analyzersPkg.GetProperty("latestVersion").GetString();
+        Assert.False(string.IsNullOrWhiteSpace(analyzersPkgVersion));
+
+        var analyzersSurface = root.GetProperty("analyzersSurface");
+        Assert.Equal("SPTushonka.Analyzers.IL2CPP", analyzersSurface.GetProperty("packageId").GetString());
+        Assert.Equal(analyzersPkgVersion, analyzersSurface.GetProperty("version").GetString());
+        Assert.False(string.IsNullOrWhiteSpace(analyzersSurface.GetProperty("readmeSha256").GetString()));
+        Assert.False(string.IsNullOrWhiteSpace(analyzersSurface.GetProperty("gameClassAttributesSha256").GetString()));
+
+        var rulesCount = analyzersSurface.GetProperty("rulesCount").GetInt32();
+        var dllRuleIdsCount = analyzersSurface.GetProperty("dllRuleIdsCount").GetInt32();
+        Assert.True(rulesCount >= 37, $"Expected at least 37 upstream analyzer rules, got {rulesCount}.");
+        Assert.Equal(rulesCount, analyzersSurface.GetProperty("rules").EnumerateObject().Count());
+        Assert.Equal(rulesCount, dllRuleIdsCount);
+        Assert.Equal(dllRuleIdsCount, analyzersSurface.GetProperty("dllRuleIds").GetArrayLength());
+
+        var wikiSurfaces = root.GetProperty("wikiSurfaces");
+        Assert.Equal("SP-Tushonka/wiki", wikiSurfaces.GetProperty("repo").GetString());
+        Assert.Equal("main", wikiSurfaces.GetProperty("branch").GetString());
+        Assert.Equal(3, wikiSurfaces.GetProperty("filesCount").GetInt32());
+        var wikiFiles = wikiSurfaces.GetProperty("files");
+        foreach (var expectedWikiPath in new[]
+                 {
+                     "modding/NuGet_Packages.md",
+                     "modding/SPT_50_Modding/Working_With_IL2CPP.md",
+                     "modding/SPT_50_Modding/Porting_Client_Mods_41_to_50.md",
+                 })
+        {
+            Assert.True(wikiFiles.TryGetProperty(expectedWikiPath, out var shaEl), $"Missing wiki path '{expectedWikiPath}' in upstream-baseline.json.");
+            Assert.False(string.IsNullOrWhiteSpace(shaEl.GetString()));
+        }
+
+        var githubRepos = root.GetProperty("github").GetProperty("repos")
+            .EnumerateArray()
+            .Select(static r => r.GetProperty("repo").GetString())
+            .ToArray();
+        Assert.DoesNotContain("SP-Tushonka/wiki", githubRepos);
+
+        // 2. docs/RULES.md coexistence matrix, severity opt-outs, and narrowed per-rule notes
+        var rulesMdPath = Path.Combine(repoRoot, "docs", "RULES.md");
+        var rulesText = File.ReadAllText(rulesMdPath);
+        const string coexistenceHeader = "## Coexistence with `SPTushonka.Analyzers.IL2CPP`";
+        var headerIndex = rulesText.IndexOf(coexistenceHeader, StringComparison.Ordinal);
+        Assert.True(headerIndex >= 0, $"Missing '{coexistenceHeader}' section in docs/RULES.md.");
+
+        var nextSectionIndex = rulesText.IndexOf("\n## ", headerIndex + coexistenceHeader.Length, StringComparison.Ordinal);
+        var coexistenceSection = nextSectionIndex >= 0
+            ? rulesText[headerIndex..nextSectionIndex]
+            : rulesText[headerIndex..];
+
+        Assert.Contains("SptIl2CppDoctorCoexistenceMode", coexistenceSection, StringComparison.Ordinal);
+        Assert.Contains("Upstream Severity", coexistenceSection, StringComparison.Ordinal);
+        Assert.Contains("<WarningsAsErrors>", coexistenceSection, StringComparison.Ordinal);
+        Assert.Contains(".editorconfig", coexistenceSection, StringComparison.Ordinal);
+
+        string[] deferredRules = ["SPTIL001", "SPTIL004", "SPTIL005", "SPTIL006", "SPTIL008", "SPTIL009", "SPTIL010", "SPTIL011", "SPTIL019", "SPTIL020"];
+        foreach (var ruleId in deferredRules)
+        {
+            Assert.Contains($"| `{ruleId}` |", coexistenceSection, StringComparison.Ordinal);
+        }
+
+        string[] narrowedRules = ["SPTIL007", "SPTIL013", "SPTIL016", "SPTIL017", "SPTIL018", "SPTIL021"];
+        foreach (var ruleId in narrowedRules)
+        {
+            Assert.Contains($"| `{ruleId}` |", coexistenceSection, StringComparison.Ordinal);
+            var ruleHeading = $"### {ruleId}";
+            var ruleStart = rulesText.IndexOf(ruleHeading, StringComparison.Ordinal);
+            Assert.True(ruleStart >= 0, $"Missing section '{ruleHeading}' in docs/RULES.md.");
+            var ruleEnd = rulesText.IndexOf("\n### ", ruleStart + ruleHeading.Length, StringComparison.Ordinal);
+            var ruleBody = ruleEnd >= 0 ? rulesText[ruleStart..ruleEnd] : rulesText[ruleStart..];
+            Assert.Contains("**Coexistence (`auto` / `defer`):**", ruleBody, StringComparison.Ordinal);
+        }
+
+        // 3. Portable SKILL.md documents coexistence
+        var skillText = File.ReadAllText(Path.Combine(repoRoot, "skills", "spt-il2cpp-porting", "SKILL.md"));
+        Assert.Contains("SptIl2CppDoctorCoexistenceMode", skillText, StringComparison.Ordinal);
+        Assert.Contains("SPTushonka.Analyzers.IL2CPP", skillText, StringComparison.Ordinal);
     }
 
     [Fact]

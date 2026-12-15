@@ -1,0 +1,52 @@
+name: Bug report / False positive
+description: Report a false positive, CLI/analyzer bug, CodeFix issue, or missing IL2CPP trap
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for reporting! For general questions or quick help, feel free to choose **Open a blank issue** instead.
+
+  - type: dropdown
+    id: kind
+    attributes:
+      label: Issue type
+      options:
+        - False positive (valid SPT 5.0 code flagged)
+        - Bug or CLI crash
+        - Missing IL2CPP trap / rule idea
+        - IDE CodeFix issue
+    validations:
+      required: true
+
+  - type: input
+    id: version
+    attributes:
+      label: Tool version & install method
+      description: Run `spt-il2cpp-doctor --version` or check your `SptIl2CppDoctor.Analyzers` package version.
+      placeholder: "e.g. 0.2.0-preview.5 (SptIl2CppDoctor.Analyzers / dotnet tool / win-x64.zip / dnx)"
+    validations:
+      required: true
+
+  - type: input
+    id: command_or_rule
+    attributes:
+      label: Command or rule ID (optional)
+      placeholder: "e.g. SPTIL015, scan ./MyMod.sln --spt5-dir ..."
+    validations:
+      required: false
+
+  - type: textarea
+    id: repro
+    attributes:
+      label: Minimal reproduction
+      description: Paste a minimal C# snippet or CLI output. Please do not upload EFT or SPT game DLLs.
+    validations:
+      required: true
+
+  - type: textarea
+    id: expected
+    attributes:
+      label: Expected behavior (optional)
+    validations:
+      required: false

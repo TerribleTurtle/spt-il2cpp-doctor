@@ -1457,6 +1457,35 @@ public sealed class PatchSafetyAnalyzerTests
                     public static void Prefix() { }
                 }
 
+                public sealed class CleanModuleReversePatch : ModulePatch
+                {
+                    protected override MethodBase? GetTargetMethod() =>
+                        AccessTools.Method(typeof(GameWorld), nameof(GameWorld.CleanMethod), [typeof(int)]);
+
+                    [PatchReverse]
+                    public static void Reverse(GameWorld instance, int count) { }
+                }
+
+                [HarmonyPatch(typeof(GameWorld), nameof(GameWorld.CleanMethod))]
+                public static class CleanMethodHarmonyReversePatch
+                {
+                    [HarmonyReversePatch]
+                    public static void Reverse(GameWorld instance, int count) { }
+                }
+
+                [HarmonyReversePatch]
+                [HarmonyPatch(typeof(GameWorld), nameof(GameWorld.CleanMethod))]
+                public static class CleanClassHarmonyReversePatch
+                {
+                    public static void Stub(GameWorld instance, int count) { }
+                }
+
+                [HarmonyPatch(typeof(GameWorld), nameof(GameWorld.CleanMethod))]
+                public static class CleanConventionReversePatch
+                {
+                    public static void ReversePatch() { }
+                }
+
                 // SPTIL004: removed SPT [PatchTranspiler], [HarmonyTranspiler], [HarmonyILManipulator], and convention ILManipulator
                 public sealed class Sptil004ModuleTranspilerPatch : ModulePatch
                 {
@@ -1641,7 +1670,16 @@ public sealed class PatchSafetyAnalyzerTests
                 Assert.Equal(expectedRules, actualRules);
             }
 
-            foreach (var cleanType in new[] { "CleanModulePatch", "CleanMixedScopePatch", "CleanValueTypeGenericPatch" })
+            foreach (var cleanType in new[]
+            {
+                "CleanModulePatch",
+                "CleanMixedScopePatch",
+                "CleanValueTypeGenericPatch",
+                "CleanModuleReversePatch",
+                "CleanMethodHarmonyReversePatch",
+                "CleanClassHarmonyReversePatch",
+                "CleanConventionReversePatch",
+            })
             {
                 Assert.DoesNotContain(cleanType, engineAByType.Keys);
                 Assert.DoesNotContain(cleanType, engineBByType.Keys);

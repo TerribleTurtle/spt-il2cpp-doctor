@@ -575,4 +575,110 @@ public sealed class Il2CppFieldReflectionAnalyzerTests
         Assert.Contains(diagnostics, static d => d.GetMessage(CultureInfo.InvariantCulture).Contains("MaxSlots", StringComparison.Ordinal));
         Assert.Equal(2, diagnostics.Count(static d => d.GetMessage(CultureInfo.InvariantCulture).Contains("_item", StringComparison.Ordinal)));
     }
+
+    [Theory]
+    [InlineData("auto", false, false)]
+    [InlineData("auto", true, true)]
+    [InlineData("full", true, false)]
+    [InlineData("defer", false, true)]
+    public async Task Sptil021_CoexistenceNarrowing_SkipsUpstreamSingleFieldApisWhenDeferred_AndKeepsBulkTypeInfoIReflectAndRuntimeExtensions(
+        string mode,
+        bool includeUpstreamGameClassAttribute,
+        bool expectDeferred)
+    {
+        const string source = """
+            using System;
+            using System.Reflection;
+            using EFT.UI;
+            using HarmonyLib;
+
+            namespace SampleMod;
+
+            public static class FieldReflectionNarrowingMatrix
+            {
+                public static void Run(EquipmentTab tab)
+                {
+                    // --- Skipped in deferred mode (upstream SPT0008): 10 calls ---
+                    _ = AccessTools.Field(typeof(EquipmentTab), "_slotViews");
+                    _ = AccessTools.Field("EFT.UI.EquipmentTab:_slotViews");
+                    _ = AccessTools.DeclaredField(typeof(EquipmentTab), "_armbandSlot");
+                    _ = AccessTools.DeclaredField(typeof(EquipmentTab), 0);
+                    _ = AccessTools.FieldRefAccess<EquipmentTab, object>("_slotViews");
+                    _ = AccessTools.FieldRefAccess<object>(typeof(EquipmentTab), "_slotViews");
+                    _ = AccessTools.StaticFieldRefAccess<EquipmentTab, int>("_staticCount");
+                    _ = typeof(EquipmentTab).GetField("_slotViews");
+                    _ = typeof(EquipmentTab).GetField("_slotViews", BindingFlags.Instance | BindingFlags.NonPublic);
+                    _ = Type.GetType("EFT.UI.EquipmentTab")?.GetField("_armbandSlot");
+
+                    // --- Kept in ALL modes: 12 calls (bulk, TypeInfo.*, IReflect.*, RuntimeReflectionExtensions.*) ---
+                    _ = AccessTools.GetDeclaredFields(typeof(EquipmentTab));
+                    _ = AccessTools.GetFieldNames(typeof(EquipmentTab));
+                    _ = typeof(EquipmentTab).GetFields();
+                    _ = typeof(EquipmentTab).GetFields(BindingFlags.Instance | BindingFlags.NonPublic);
+                    _ = typeof(EquipmentTab).GetTypeInfo().GetDeclaredField("_slotViews");
+                    var tabInfo = typeof(EquipmentTab).GetTypeInfo();
+                    _ = tabInfo.GetField("_armbandSlot");
+                    _ = tabInfo.GetFields(BindingFlags.Instance | BindingFlags.Public);
+                    _ = ((IReflect)typeof(EquipmentTab)).GetField("_slotViews", BindingFlags.Instance | BindingFlags.NonPublic);
+                    IReflect reflectTarget = typeof(EquipmentTab);
+                    _ = reflectTarget.GetFields(BindingFlags.Instance | BindingFlags.NonPublic);
+                    _ = typeof(EquipmentTab).GetRuntimeField("_slotViews");
+                    _ = RuntimeReflectionExtensions.GetRuntimeField(typeof(EquipmentTab), "_armbandSlot");
+                    _ = typeof(EquipmentTab).GetRuntimeFields();
+                    _ = tab;
+                }
+            }
+            """;
+
+        var sources = includeUpstreamGameClassAttribute
+            ? new[] { source, AnalyzerTestHarness.UpstreamGameClassAttributesStubSource }
+            : new[] { source };
+
+        var compilation = AnalyzerTestHarness.CreateMultiFileModCompilation(
+            sources,
+            includeBepInExIl2Cpp: true,
+            extraReferences: [FullInteropRef.Value]);
+
+        Assert.Empty(compilation.GetDiagnostics().Where(static d => d.Severity == DiagnosticSeverity.Error));
+
+        var diagnostics = await AnalyzerTestHarness.RunAnalyzersAsync(
+            compilation,
+            [new Il2CppFieldReflectionAnalyzer()],
+            globalOptions: AnalyzerTestHarness.CreateCoexistenceGlobalOptions(mode));
+
+        var sptil021 = diagnostics.Where(static d => d.Id == "SPTIL021").ToArray();
+        var messages = sptil021.Select(static d => d.GetMessage(CultureInfo.InvariantCulture)).ToArray();
+
+        // All 12 gap-filling APIs MUST stay active in every mode
+        Assert.Contains(messages, static m => m.Contains("'AccessTools.GetDeclaredFields'", StringComparison.Ordinal));
+        Assert.Contains(messages, static m => m.Contains("'AccessTools.GetFieldNames'", StringComparison.Ordinal));
+        // 2x typeof(EquipmentTab).GetFields(...) + 1x tabInfo.GetFields(...) (inherited from System.Type)
+        Assert.Equal(3, messages.Count(static m => m.Contains("'Type.GetFields'", StringComparison.Ordinal)));
+        Assert.Contains(messages, static m => m.Contains("'TypeInfo.GetDeclaredField'", StringComparison.Ordinal));
+        Assert.Contains(messages, static m => m.Contains("'IReflect.GetField'", StringComparison.Ordinal));
+        Assert.Contains(messages, static m => m.Contains("'IReflect.GetFields'", StringComparison.Ordinal));
+        Assert.Equal(2, messages.Count(static m => m.Contains("'RuntimeReflectionExtensions.GetRuntimeField'", StringComparison.Ordinal)));
+        Assert.Contains(messages, static m => m.Contains("'RuntimeReflectionExtensions.GetRuntimeFields'", StringComparison.Ordinal));
+        // TypeInfo.GetField resolves to System.Type.GetField with TypeInfo receiver and MUST remain active even when deferred
+        Assert.Contains(messages, static m => m.Contains("'Type.GetField'", StringComparison.Ordinal) && m.Contains("_armbandSlot", StringComparison.Ordinal));
+
+        if (expectDeferred)
+        {
+            Assert.Equal(12, sptil021.Length);
+            Assert.DoesNotContain(messages, static m => m.Contains("'AccessTools.Field'", StringComparison.Ordinal));
+            Assert.DoesNotContain(messages, static m => m.Contains("'AccessTools.DeclaredField'", StringComparison.Ordinal));
+            Assert.DoesNotContain(messages, static m => m.Contains("'AccessTools.FieldRefAccess'", StringComparison.Ordinal));
+            Assert.DoesNotContain(messages, static m => m.Contains("'AccessTools.StaticFieldRefAccess'", StringComparison.Ordinal));
+            Assert.Single(messages, static m => m.Contains("'Type.GetField'", StringComparison.Ordinal));
+        }
+        else
+        {
+            Assert.Equal(22, sptil021.Length);
+            Assert.Equal(2, messages.Count(static m => m.Contains("'AccessTools.Field'", StringComparison.Ordinal)));
+            Assert.Equal(2, messages.Count(static m => m.Contains("'AccessTools.DeclaredField'", StringComparison.Ordinal)));
+            Assert.Equal(2, messages.Count(static m => m.Contains("'AccessTools.FieldRefAccess'", StringComparison.Ordinal)));
+            Assert.Single(messages, static m => m.Contains("'AccessTools.StaticFieldRefAccess'", StringComparison.Ordinal));
+            Assert.Equal(4, messages.Count(static m => m.Contains("'Type.GetField'", StringComparison.Ordinal)));
+        }
+    }
 }

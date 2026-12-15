@@ -38,12 +38,12 @@ internal static class DiagnosticDescriptors
 
     public static readonly DiagnosticDescriptor Sptil004RemovedOrUnsupportedPatchKind = new(
         id: "SPTIL004",
-        title: "IL transpilers, ILManipulators, and reverse patches cannot patch IL2CPP targets",
+        title: "IL transpilers and ILManipulators cannot patch IL2CPP targets",
         messageFormat: "{0}",
         category: "Patching",
         defaultSeverity: DiagnosticSeverity.Error,
         isEnabledByDefault: true,
-        description: "SPT 5.0 removed [PatchTranspiler], [PatchILManipulator], and [PatchReverse], and Harmony IL transpilers/reverse patches fail against IL2CPP native wrapper methods that lack original CIL bodies; rewrite with [PatchPrefix], [PatchPostfix], or [PatchFinalizer].",
+        description: "SPT 5.0 removed [PatchTranspiler] and [PatchILManipulator], and Harmony IL transpilers/ILManipulators fail against IL2CPP native wrapper methods that lack original CIL bodies; rewrite with [PatchPrefix], [PatchPostfix], or [PatchFinalizer].",
         helpLinkUri: RulesDocBaseUri + "#sptil004");
 
     public static readonly DiagnosticDescriptor Sptil005TripleUnderscoreFieldInjection = new(

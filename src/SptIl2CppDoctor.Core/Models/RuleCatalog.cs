@@ -82,10 +82,10 @@ public static class RuleCatalog
         Create(
             RuleIds.Sptil004RemovedPatchKind,
             "Patching",
-            "Removed IL transpiler, ILManipulator, or reverse patch attribute on IL2CPP target.",
+            "Removed IL transpiler or ILManipulator patch attribute on IL2CPP target.",
             DiagnosticSeverity.Error,
             DiagnosticCertainty.ConfirmedTrap,
-            "Replace removed IL transpilers, ILManipulators, or reverse patches with [PatchPrefix], [PatchPostfix], or [PatchFinalizer].",
+            "Replace removed IL transpilers or ILManipulators with [PatchPrefix], [PatchPostfix], or [PatchFinalizer].",
             "[PatchTranspiler]\nprivate static IEnumerable<CodeInstruction> Transpile(IEnumerable<CodeInstruction> instructions) => instructions;",
             "[PatchPrefix]\nprivate static bool Prefix(Player __instance) => true;"),
 

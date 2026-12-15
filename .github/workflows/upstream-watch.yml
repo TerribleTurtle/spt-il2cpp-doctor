@@ -2,8 +2,8 @@ name: Upstream Watch
 
 on:
   schedule:
-    # Twice weekly (Monday & Thursday at 14:17 UTC)
-    - cron: '17 14 * * 1,4'
+    # Every 2 hours at :17 UTC (covers all 6 NuGet packages, repo surfaces, and wiki)
+    - cron: '17 */2 * * *'
   workflow_dispatch:
 
 permissions: {}

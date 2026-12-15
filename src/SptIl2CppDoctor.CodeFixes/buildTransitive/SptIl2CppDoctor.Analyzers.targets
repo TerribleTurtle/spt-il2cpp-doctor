@@ -1,0 +1,9 @@
+<Project>
+  <PropertyGroup>
+    <SptIl2CppDoctorCoexistenceMode Condition="'$(SptIl2CppDoctorCoexistenceMode)' == ''">auto</SptIl2CppDoctorCoexistenceMode>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <CompilerVisibleProperty Include="SptIl2CppDoctorCoexistenceMode" />
+  </ItemGroup>
+</Project>

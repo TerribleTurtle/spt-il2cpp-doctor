@@ -1739,4 +1739,282 @@ public sealed class ClassInjectionAnalyzerTests
         Assert.Contains(diagnostics, static d => d.Id == "SPTIL021");
         return new WeakReference<Compilation>(compilation);
     }
+
+    [Fact]
+    public async Task GameClassAttribute_SkipsCtorRules_SatisfiesSptil012IntPtrCtor_AndHandlesManualSubclassesWithoutGenerator()
+    {
+        const string gameClassAttributesStub = """
+            #nullable enable
+            namespace SPTushonka.GameClasses
+            {
+                [System.AttributeUsage(System.AttributeTargets.Class, Inherited = false)]
+                internal sealed class GameClassAttribute : System.Attribute;
+
+                [System.AttributeUsage(System.AttributeTargets.Property)]
+                internal sealed class GameFieldAttribute(string? name = null) : System.Attribute
+                {
+                    public string? Name { get; } = name;
+                }
+
+                [System.AttributeUsage(System.AttributeTargets.Property)]
+                internal sealed class GameComponentAttribute(string? name = null) : System.Attribute
+                {
+                    public string? Name { get; } = name;
+                }
+            }
+            """;
+
+        const string source = """
+            using System;
+            using System.Collections.Generic;
+            using EFT;
+            using Il2CppInterop.Runtime.Injection;
+            using SPTushonka.GameClasses;
+            using UnityEngine;
+
+            namespace CustomVendor
+            {
+                [AttributeUsage(AttributeTargets.Class)]
+                public sealed class GameClassAttribute : Attribute { }
+            }
+
+            namespace SampleMod
+            {
+                [GameClass]
+                public partial class MyGameItem : GrenadeFactory
+                {
+                    [GameField("CustomName")]
+                    public partial string Label { get; set; }
+
+                    [GameComponent("CustomComp")]
+                    public partial MyGameBehaviour Attached { get; set; }
+                }
+
+                [GameClass]
+                public partial class MyGameBehaviour : MonoBehaviour
+                {
+                    // Valid callback referencing a [GameClass] type must satisfy SPTIL012 HasPublicIntPtrConstructor
+                    public void OnItemReceived(MyGameItem item) { }
+
+                    // Unsupported managed List<int> on Unity callback must STILL trigger SPTIL012 on [GameClass] types
+                    private void Update(List<int> unsupported) { }
+                }
+
+                // Manual subclass of [GameClass] without GameClassGenerator having emitted Base(IntPtr)
+                public class ManualChildItem : MyGameItem
+                {
+                    public ManualChildItem(IntPtr ptr) : base(ptr) { }
+
+                    public ManualChildItem()
+                        : base(ClassInjector.DerivedConstructorPointer<ManualChildItem>())
+                    {
+                        ClassInjector.DerivedConstructorBody(this);
+                        ClassInjector.InvokeBaseConstructor(this);
+                    }
+                }
+
+                // Primary-constructor manual subclass of [GameClass]
+                public sealed class PrimaryManualChildItem(IntPtr ptr) : MyGameItem(ptr);
+
+                // Grandchild chaining through manual subclass to [GameClass]
+                public sealed class GrandChildItem : ManualChildItem
+                {
+                    public GrandChildItem(IntPtr ptr) : base(ptr) { }
+
+                    public GrandChildItem()
+                        : base(ClassInjector.DerivedConstructorPointer<GrandChildItem>())
+                    {
+                        ClassInjector.DerivedConstructorBody(this);
+                        ClassInjector.InvokeBaseConstructor(this);
+                    }
+                }
+
+                // Broken manual subclass of [GameClass]: missing (IntPtr) ctor, missing DerivedConstructorBody and InvokeBaseConstructor
+                public sealed class BrokenManualChildItem : MyGameItem
+                {
+                    public BrokenManualChildItem(int value)
+                        : base(ClassInjector.DerivedConstructorPointer<BrokenManualChildItem>())
+                    {
+                        _ = value;
+                    }
+                }
+
+                // Negative control: wrong namespace [CustomVendor.GameClass] must still fire SPTIL010
+                [CustomVendor.GameClass]
+                public sealed class WrongNamespaceGameClass : MonoBehaviour
+                {
+                }
+            }
+            """;
+
+        var compilation = AnalyzerTestHarness.CreateMultiFileModCompilation(
+            [gameClassAttributesStub, source],
+            includeBepInExIl2Cpp: true,
+            extraReferences: [SyntheticIl2CppBasesReference.Value]);
+
+        var diagnostics = await AnalyzerTestHarness.RunAnalyzersAsync(
+            compilation,
+            [new ClassInjectionAnalyzer()],
+            globalOptions: AnalyzerTestHarness.CreateCoexistenceGlobalOptions("full"));
+
+        var sptil010 = diagnostics.Where(static d => d.Id == "SPTIL010").ToArray();
+        var sptil011 = diagnostics.Where(static d => d.Id == "SPTIL011").ToArray();
+        var sptil012 = diagnostics.Where(static d => d.Id == "SPTIL012").ToArray();
+        var sptil017 = diagnostics.Where(static d => d.Id == "SPTIL017").ToArray();
+        var sptil020 = diagnostics.Where(static d => d.Id == "SPTIL020").ToArray();
+
+        // SPTIL010 fires ONLY on BrokenManualChildItem and WrongNamespaceGameClass (zero FPs on MyGameItem, MyGameBehaviour, ManualChildItem, PrimaryManualChildItem, GrandChildItem)
+        Assert.Equal(2, sptil010.Length);
+        Assert.Contains(sptil010, static d => d.GetMessage(CultureInfo.InvariantCulture).Contains("BrokenManualChildItem", StringComparison.Ordinal));
+        Assert.Contains(sptil010, static d => d.GetMessage(CultureInfo.InvariantCulture).Contains("WrongNamespaceGameClass", StringComparison.Ordinal));
+
+        // SPTIL011 and SPTIL020 fire ONLY on BrokenManualChildItem (zero FPs on [GameClass] types or valid manual subclasses)
+        var diag011 = Assert.Single(sptil011);
+        Assert.Contains("BrokenManualChildItem", diag011.GetMessage(CultureInfo.InvariantCulture), StringComparison.Ordinal);
+
+        var diag020 = Assert.Single(sptil020);
+        Assert.Contains("BrokenManualChildItem", diag020.GetMessage(CultureInfo.InvariantCulture), StringComparison.Ordinal);
+
+        // Zero SPTIL017 FPs across [GameClass] and manual subclasses
+        Assert.Empty(sptil017);
+
+        // SPTIL012 stays active on [GameClass] (flags Update(List<int>)), while OnItemReceived(MyGameItem) stays clean
+        var diag012 = Assert.Single(sptil012);
+        Assert.Contains("MyGameBehaviour.Update", diag012.GetMessage(CultureInfo.InvariantCulture), StringComparison.Ordinal);
+
+        // Negative control under default auto mode: presence of SPTushonka.GameClasses.GameClassAttribute defers SPTIL010/011/020 while SPTIL012 still fires
+        var autoDiagnostics = await AnalyzerTestHarness.RunAnalyzersAsync(
+            compilation,
+            [new ClassInjectionAnalyzer()]);
+        Assert.DoesNotContain(autoDiagnostics, static d => d.Id is "SPTIL010" or "SPTIL011" or "SPTIL020");
+        var autoDiag012 = Assert.Single(autoDiagnostics, static d => d.Id == "SPTIL012");
+        Assert.Contains("MyGameBehaviour.Update", autoDiag012.GetMessage(CultureInfo.InvariantCulture), StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData("auto", false, false)]
+    [InlineData("auto", true, true)]
+    [InlineData("full", true, false)]
+    [InlineData("defer", false, true)]
+    public async Task Sptil017_CoexistenceNarrowing_SkipsNonUnityNonIntPtrBaseCtorWhenDeferred_AndKeepsUnityObjectZeroAndWidening(
+        string mode,
+        bool includeUpstreamGameClassAttribute,
+        bool expectDeferred)
+    {
+        const string source = """
+            using System;
+            using EFT;
+
+            namespace SampleMod;
+
+            // --- Skipped in deferred mode (upstream SPT0305): NonIntPtrBaseConstructor on non-UnityEngine.Object ---
+            public sealed class NonUnityImplicitBase : GrenadeFactory
+            {
+                public NonUnityImplicitBase(IntPtr ptr) : base(ptr) { }
+                public NonUnityImplicitBase() { }
+            }
+
+            public sealed class NonUnityExplicitBase : GrenadeFactory
+            {
+                public NonUnityExplicitBase(IntPtr ptr) : base(ptr) { }
+                public NonUnityExplicitBase() : base() { }
+            }
+
+            public sealed class NonUnityParameterizedBase : InventoryController
+            {
+                public NonUnityParameterizedBase(IntPtr ptr) : base(ptr) { }
+                public NonUnityParameterizedBase(Player p) : base(p, true) { }
+            }
+
+            // --- Kept in ALL modes: UnityEngine.Object : base() + ZeroOrDefaultIntPtr + ImplicitIntWidening ---
+            public sealed class UnityImplicitBase : Player
+            {
+                public UnityImplicitBase(IntPtr ptr) : base(ptr) { }
+                public UnityImplicitBase() { }
+            }
+
+            public sealed class UnityExplicitBase : Player
+            {
+                public UnityExplicitBase(IntPtr ptr) : base(ptr) { }
+                public UnityExplicitBase() : base() { }
+            }
+
+            public sealed class NonUnityZeroPtr : GrenadeFactory
+            {
+                public NonUnityZeroPtr(IntPtr ptr) : base(ptr) { }
+                public NonUnityZeroPtr() : base(IntPtr.Zero) { }
+            }
+
+            public sealed class NonUnityDefaultPtr : GrenadeFactory
+            {
+                public NonUnityDefaultPtr(IntPtr ptr) : base(ptr) { }
+                public NonUnityDefaultPtr(string tag) : base(default) { _ = tag; }
+            }
+
+            public sealed class NonUnityImplicitIntWidening : GrenadeFactory
+            {
+                public NonUnityImplicitIntWidening(IntPtr ptr) : base(ptr) { }
+                public NonUnityImplicitIntWidening(int rawId) : base(rawId) { }
+            }
+
+            public sealed class NonUnityThisDelegationZeroAndWidening : GrenadeFactory
+            {
+                public NonUnityThisDelegationZeroAndWidening(IntPtr ptr) : base(ptr) { }
+                public NonUnityThisDelegationZeroAndWidening() : this(IntPtr.Zero) { }
+                public NonUnityThisDelegationZeroAndWidening(int rawId) : this((IntPtr)0) { _ = rawId; }
+            }
+
+            public sealed class UnityZeroAndWidening : Player
+            {
+                public UnityZeroAndWidening(IntPtr ptr) : base(ptr) { }
+                public UnityZeroAndWidening() : base(IntPtr.Zero) { }
+                public UnityZeroAndWidening(int rawId) : base(rawId) { }
+            }
+            """;
+
+        var sources = includeUpstreamGameClassAttribute
+            ? new[] { source, AnalyzerTestHarness.UpstreamGameClassAttributesStubSource }
+            : new[] { source };
+
+        var compilation = AnalyzerTestHarness.CreateMultiFileModCompilation(
+            sources,
+            includeBepInExIl2Cpp: true,
+            extraReferences: [SyntheticIl2CppBasesReference.Value]);
+
+        Assert.Empty(compilation.GetDiagnostics().Where(static d => d.Severity == DiagnosticSeverity.Error));
+
+        var diagnostics = await AnalyzerTestHarness.RunAnalyzersAsync(
+            compilation,
+            [new ClassInjectionAnalyzer()],
+            globalOptions: AnalyzerTestHarness.CreateCoexistenceGlobalOptions(mode));
+
+        var sptil017 = diagnostics.Where(static d => d.Id == "SPTIL017").ToArray();
+        var messages = sptil017.Select(static d => d.GetMessage(CultureInfo.InvariantCulture)).ToArray();
+
+        // All 9 UnityEngine.Object / ZeroOrDefaultIntPtr / ImplicitIntWidening hits MUST stay active in every mode
+        Assert.Contains(messages, static m => m.Contains("UnityImplicitBase()", StringComparison.Ordinal));
+        Assert.Contains(messages, static m => m.Contains("UnityExplicitBase()", StringComparison.Ordinal));
+        Assert.Contains(messages, static m => m.Contains("NonUnityZeroPtr()", StringComparison.Ordinal));
+        Assert.Contains(messages, static m => m.Contains("NonUnityDefaultPtr(string)", StringComparison.Ordinal));
+        Assert.Contains(messages, static m => m.Contains("NonUnityImplicitIntWidening(int)", StringComparison.Ordinal));
+        Assert.Contains(messages, static m => m.Contains("NonUnityThisDelegationZeroAndWidening()", StringComparison.Ordinal));
+        Assert.Contains(messages, static m => m.Contains("NonUnityThisDelegationZeroAndWidening(int)", StringComparison.Ordinal));
+        Assert.Contains(messages, static m => m.Contains("UnityZeroAndWidening()", StringComparison.Ordinal));
+        Assert.Contains(messages, static m => m.Contains("UnityZeroAndWidening(int)", StringComparison.Ordinal));
+
+        if (expectDeferred)
+        {
+            Assert.Equal(9, sptil017.Length);
+            Assert.DoesNotContain(messages, static m => m.Contains("NonUnityImplicitBase()", StringComparison.Ordinal));
+            Assert.DoesNotContain(messages, static m => m.Contains("NonUnityExplicitBase()", StringComparison.Ordinal));
+            Assert.DoesNotContain(messages, static m => m.Contains("NonUnityParameterizedBase(", StringComparison.Ordinal));
+        }
+        else
+        {
+            Assert.Equal(12, sptil017.Length);
+            Assert.Contains(messages, static m => m.Contains("NonUnityImplicitBase()", StringComparison.Ordinal));
+            Assert.Contains(messages, static m => m.Contains("NonUnityExplicitBase()", StringComparison.Ordinal));
+            Assert.Contains(messages, static m => m.Contains("NonUnityParameterizedBase(", StringComparison.Ordinal));
+        }
+    }
 }

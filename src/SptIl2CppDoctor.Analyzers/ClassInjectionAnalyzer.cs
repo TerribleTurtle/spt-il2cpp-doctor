@@ -95,6 +95,7 @@ public sealed class ClassInjectionAnalyzer : DiagnosticAnalyzer
                 return;
             }
 
+            var deferOverlapping = CoexistencePolicy.ShouldDeferOverlappingRules(compilationContext);
             var lazyPrivateProbe = new Lazy<CSharpCompilation>(
                 () => Il2CppSymbols.CreatePrivateMetadataProbe(compilationContext.Compilation),
                 LazyThreadSafetyMode.ExecutionAndPublication);
@@ -107,35 +108,39 @@ public sealed class ClassInjectionAnalyzer : DiagnosticAnalyzer
                     symbolStartContext,
                     derivedBodyFlows,
                     deferredSptil020Candidates,
-                    lazyPrivateProbe),
+                    lazyPrivateProbe,
+                    deferOverlapping),
                 SymbolKind.NamedType);
 
-            compilationContext.RegisterCompilationEndAction(endContext =>
+            if (!deferOverlapping)
             {
-                if (deferredSptil020Candidates.IsEmpty)
+                compilationContext.RegisterCompilationEndAction(endContext =>
                 {
-                    return;
-                }
-
-                foreach (var (containingType, ctor) in deferredSptil020Candidates)
-                {
-                    var activeStack = new HashSet<IMethodSymbol>(SymbolEqualityComparer.Default);
-                    if (!EvaluateBodyFlowCall(
-                            ctor.OriginalDefinition,
-                            derivedBodyFlows,
-                            endContext.Compilation,
-                            lazyPrivateProbe,
-                            activeStack))
+                    if (deferredSptil020Candidates.IsEmpty)
                     {
-                        endContext.ReportDiagnostic(
-                            Diagnostic.Create(
-                                DiagnosticDescriptors.Sptil020MissingDerivedConstructorBody,
-                                Il2CppSymbols.GetPrimaryLocation(ctor),
-                                FormatConstructorSignature(containingType, ctor),
-                                containingType.Name));
+                        return;
                     }
-                }
-            });
+
+                    foreach (var (containingType, ctor) in deferredSptil020Candidates)
+                    {
+                        var activeStack = new HashSet<IMethodSymbol>(SymbolEqualityComparer.Default);
+                        if (!EvaluateBodyFlowCall(
+                                ctor.OriginalDefinition,
+                                derivedBodyFlows,
+                                endContext.Compilation,
+                                lazyPrivateProbe,
+                                activeStack))
+                        {
+                            endContext.ReportDiagnostic(
+                                Diagnostic.Create(
+                                    DiagnosticDescriptors.Sptil020MissingDerivedConstructorBody,
+                                    Il2CppSymbols.GetPrimaryLocation(ctor),
+                                    FormatConstructorSignature(containingType, ctor),
+                                    containingType.Name));
+                        }
+                    }
+                });
+            }
         });
     }
 
@@ -143,7 +148,8 @@ public sealed class ClassInjectionAnalyzer : DiagnosticAnalyzer
         SymbolStartAnalysisContext symbolStartContext,
         ConcurrentDictionary<IMethodSymbol, BodyFlowNode> derivedBodyFlows,
         ConcurrentBag<(INamedTypeSymbol ContainingType, IMethodSymbol Constructor)> deferredSptil020Candidates,
-        Lazy<CSharpCompilation> lazyPrivateProbe)
+        Lazy<CSharpCompilation> lazyPrivateProbe,
+        bool deferOverlapping)
     {
         if (symbolStartContext.Symbol is not INamedTypeSymbol namedType ||
             !Il2CppSymbols.IsManagedIl2CppSubclass(namedType, symbolStartContext.Compilation))
@@ -151,6 +157,7 @@ public sealed class ClassInjectionAnalyzer : DiagnosticAnalyzer
             return;
         }
 
+        var isGameClass = Il2CppSymbols.HasGameClassAttribute(namedType);
         var methodOperations = new ConcurrentDictionary<IMethodSymbol, ImmutableArray<IOperation>>(SymbolEqualityComparer.Default);
         var localSptil020Candidates = new ConcurrentBag<IMethodSymbol>();
 
@@ -166,6 +173,11 @@ public sealed class ClassInjectionAnalyzer : DiagnosticAnalyzer
 
                 var originalMethod = method.OriginalDefinition;
                 methodOperations[originalMethod] = opBlockContext.OperationBlocks;
+                if (deferOverlapping)
+                {
+                    return;
+                }
+
                 derivedBodyFlows[originalMethod] = BuildBodyFlowForBlocks(opBlockContext.OperationBlocks);
 
                 foreach (var block in opBlockContext.OperationBlocks)
@@ -176,18 +188,31 @@ public sealed class ClassInjectionAnalyzer : DiagnosticAnalyzer
                     }
                 }
 
-                if (!namedType.IsGenericType &&
+                if (!isGameClass &&
+                    !namedType.IsGenericType &&
                     method.MethodKind == MethodKind.Constructor &&
                     !method.IsStatic &&
                     !method.IsImplicitlyDeclared &&
                     !IsSingleIntPtrParameterConstructor(method))
                 {
                     var initializer = FindConstructorInitializerInvocation(opBlockContext.OperationBlocks);
-                    if (initializer is not null &&
-                        !initializer.IsImplicit &&
-                        PassesDerivedConstructorPointerToIntPtrParameter(initializer))
+                    if (initializer is not null)
                     {
-                        localSptil020Candidates.Add(method);
+                        if (!initializer.IsImplicit &&
+                            PassesDerivedConstructorPointerToIntPtrParameter(initializer))
+                        {
+                            localSptil020Candidates.Add(method);
+                        }
+                    }
+                    else if (Il2CppSymbols.HasGameClassAttribute(namedType.BaseType))
+                    {
+                        var rawInitializer = FindConstructorBodyInitializerOperation(opBlockContext.OperationBlocks);
+                        if (rawInitializer is not null &&
+                            !rawInitializer.IsImplicit &&
+                            ContainsDerivedConstructorPointerCall(rawInitializer))
+                        {
+                            localSptil020Candidates.Add(method);
+                        }
                     }
                 }
             });
@@ -200,7 +225,8 @@ public sealed class ClassInjectionAnalyzer : DiagnosticAnalyzer
                 derivedBodyFlows,
                 localSptil020Candidates,
                 deferredSptil020Candidates,
-                lazyPrivateProbe));
+                lazyPrivateProbe,
+                deferOverlapping));
     }
 
     private static void AnalyzeManagedSubclass(
@@ -210,35 +236,43 @@ public sealed class ClassInjectionAnalyzer : DiagnosticAnalyzer
         ConcurrentDictionary<IMethodSymbol, BodyFlowNode> derivedBodyFlows,
         ConcurrentBag<IMethodSymbol> localSptil020Candidates,
         ConcurrentBag<(INamedTypeSymbol ContainingType, IMethodSymbol Constructor)> deferredSptil020Candidates,
-        Lazy<CSharpCompilation> lazyPrivateProbe)
+        Lazy<CSharpCompilation> lazyPrivateProbe,
+        bool deferOverlapping)
     {
         if (namedType.IsGenericType)
         {
             return;
         }
 
-        if (!namedType.IsAbstract)
+        if (!Il2CppSymbols.HasGameClassAttribute(namedType))
         {
-            if (!HasValidPublicIntPtrConstructor(namedType, methodOperations))
+            if (!namedType.IsAbstract)
             {
-                context.ReportDiagnostic(
-                    Diagnostic.Create(
-                        DiagnosticDescriptors.Sptil010MissingIntPtrConstructor,
-                        Il2CppSymbols.GetPrimaryLocation(namedType),
-                        namedType.Name));
+                if (!deferOverlapping && !HasValidPublicIntPtrConstructor(namedType, methodOperations))
+                {
+                    context.ReportDiagnostic(
+                        Diagnostic.Create(
+                            DiagnosticDescriptors.Sptil010MissingIntPtrConstructor,
+                            Il2CppSymbols.GetPrimaryLocation(namedType),
+                            namedType.Name));
+                }
+
+                AnalyzeNonPointerBaseConstructors(context, namedType, methodOperations, deferOverlapping);
             }
 
-            AnalyzeNonPointerBaseConstructors(context, namedType, methodOperations);
+            if (!deferOverlapping)
+            {
+                AnalyzeDerivedConstructorPointerFlows(context, namedType, methodOperations);
+                AnalyzeLocalSptil020Candidates(
+                    context,
+                    namedType,
+                    derivedBodyFlows,
+                    localSptil020Candidates,
+                    deferredSptil020Candidates,
+                    lazyPrivateProbe);
+            }
         }
 
-        AnalyzeDerivedConstructorPointerFlows(context, namedType, methodOperations);
-        AnalyzeLocalSptil020Candidates(
-            context,
-            namedType,
-            derivedBodyFlows,
-            localSptil020Candidates,
-            deferredSptil020Candidates,
-            lazyPrivateProbe);
         AnalyzeExportedInstanceMethods(context, namedType);
     }
 
@@ -277,7 +311,13 @@ public sealed class ClassInjectionAnalyzer : DiagnosticAnalyzer
         }
 
         var initializer = FindConstructorInitializerInvocation(ctor.OriginalDefinition, methodOperations);
-        if (initializer is null || initializer.IsImplicit)
+        if (initializer is null)
+        {
+            return Il2CppSymbols.HasGameClassAttribute(ctor.ContainingType?.BaseType) &&
+                   ForwardsParameterToGameClassBaseBySyntax(ctor.OriginalDefinition, ptrParam.Name);
+        }
+
+        if (initializer.IsImplicit)
         {
             return false;
         }
@@ -332,7 +372,13 @@ public sealed class ClassInjectionAnalyzer : DiagnosticAnalyzer
             }
 
             var initializer = FindConstructorInitializerInvocation(ctor.OriginalDefinition, methodOperations);
-            if (initializer is null || initializer.IsImplicit || !ContainsDerivedConstructorPointerCall(initializer))
+            IOperation? effectiveInitializer = initializer;
+            if (effectiveInitializer is null && Il2CppSymbols.HasGameClassAttribute(namedType.BaseType))
+            {
+                effectiveInitializer = FindConstructorBodyInitializerOperation(ctor.OriginalDefinition, methodOperations);
+            }
+
+            if (effectiveInitializer is null || effectiveInitializer.IsImplicit || !ContainsDerivedConstructorPointerCall(effectiveInitializer))
             {
                 continue;
             }
@@ -353,13 +399,20 @@ public sealed class ClassInjectionAnalyzer : DiagnosticAnalyzer
     private static void AnalyzeNonPointerBaseConstructors(
         SymbolAnalysisContext context,
         INamedTypeSymbol namedType,
-        ConcurrentDictionary<IMethodSymbol, ImmutableArray<IOperation>> methodOperations)
+        ConcurrentDictionary<IMethodSymbol, ImmutableArray<IOperation>> methodOperations,
+        bool deferOverlapping)
     {
         var directBase = namedType.BaseType;
         if (directBase is null || directBase.TypeKind == TypeKind.Error)
         {
             return;
         }
+
+        // In deferred mode, skip NonIntPtrBaseConstructor ONLY on non-UnityEngine.Object subclasses (covered by upstream SPT0305),
+        // keeping UnityEngine.Object : base() plus ZeroOrDefaultIntPtr and ImplicitIntWidening everywhere.
+        var skipNonIntPtrBaseConstructor =
+            deferOverlapping &&
+            !Il2CppSymbols.InheritsFrom(namedType, "UnityEngine", "Object");
 
         foreach (var ctor in namedType.InstanceConstructors)
         {
@@ -371,7 +424,7 @@ public sealed class ClassInjectionAnalyzer : DiagnosticAnalyzer
             var initializer = FindConstructorInitializerInvocation(ctor.OriginalDefinition, methodOperations);
             if (initializer is null)
             {
-                if (!HasImplicitParameterlessBaseInitializer(ctor.OriginalDefinition, namedType))
+                if (skipNonIntPtrBaseConstructor || !HasImplicitParameterlessBaseInitializer(ctor.OriginalDefinition, namedType))
                 {
                     continue;
                 }
@@ -423,6 +476,12 @@ public sealed class ClassInjectionAnalyzer : DiagnosticAnalyzer
                     targetOwner,
                     context.Compilation,
                     out var failureKind))
+            {
+                continue;
+            }
+
+            if (skipNonIntPtrBaseConstructor &&
+                failureKind == NonPointerBaseFailureKind.NonIntPtrBaseConstructor)
             {
                 continue;
             }
@@ -732,6 +791,12 @@ public sealed class ClassInjectionAnalyzer : DiagnosticAnalyzer
             return true;
         }
 
+        if (Il2CppSymbols.HasGameClassAttribute(originalCtor.ContainingType) &&
+            IsSingleIntPtrParameterConstructor(originalCtor))
+        {
+            return true;
+        }
+
         foreach (var syntaxRef in originalCtor.DeclaringSyntaxReferences)
         {
             var syntax = syntaxRef.GetSyntax();
@@ -811,6 +876,11 @@ public sealed class ClassInjectionAnalyzer : DiagnosticAnalyzer
         if (!Il2CppSymbols.IsManagedIl2CppSubclass(targetType, compilation))
         {
             return arguments.Count == 1 && HasAccessibleSingleIntPtrConstructor(targetType);
+        }
+
+        if (!isThisInitializer && Il2CppSymbols.HasGameClassAttribute(targetType))
+        {
+            return arguments.Count == 1;
         }
 
         foreach (var candidate in targetType.InstanceConstructors)
@@ -2336,6 +2406,75 @@ public sealed class ClassInjectionAnalyzer : DiagnosticAnalyzer
         }
 
         return null;
+    }
+
+    private static IOperation? FindConstructorBodyInitializerOperation(
+        IMethodSymbol originalCtor,
+        ConcurrentDictionary<IMethodSymbol, ImmutableArray<IOperation>> methodOperations)
+    {
+        if (!methodOperations.TryGetValue(originalCtor, out var blocks))
+        {
+            return null;
+        }
+
+        return FindConstructorBodyInitializerOperation(blocks);
+    }
+
+    private static IOperation? FindConstructorBodyInitializerOperation(ImmutableArray<IOperation> blocks)
+    {
+        foreach (var block in blocks)
+        {
+            if (block is IConstructorBodyOperation { Initializer: { } initializer })
+            {
+                return initializer;
+            }
+
+            if (block.Syntax is ConstructorInitializerSyntax or PrimaryConstructorBaseTypeSyntax)
+            {
+                return block;
+            }
+        }
+
+        return null;
+    }
+
+    private static bool ForwardsParameterToGameClassBaseBySyntax(
+        IMethodSymbol originalCtor,
+        string intPtrParamName)
+    {
+        foreach (var syntaxRef in originalCtor.DeclaringSyntaxReferences)
+        {
+            var syntax = syntaxRef.GetSyntax();
+            if (syntax is ConstructorDeclarationSyntax { Initializer: { } init } &&
+                init.IsKind(SyntaxKind.BaseConstructorInitializer) &&
+                init.ArgumentList.Arguments.Count == 1)
+            {
+                var expr = UnwrapParenthesesAndIntPtrCastSyntax(init.ArgumentList.Arguments[0].Expression);
+                if (expr is IdentifierNameSyntax id &&
+                    string.Equals(id.Identifier.ValueText, intPtrParamName, StringComparison.Ordinal))
+                {
+                    return true;
+                }
+            }
+            else if (syntax is ClassDeclarationSyntax { ParameterList: not null, BaseList: { } baseList })
+            {
+                foreach (var baseEntry in baseList.Types)
+                {
+                    if (baseEntry is PrimaryConstructorBaseTypeSyntax primaryBase &&
+                        primaryBase.ArgumentList.Arguments.Count == 1)
+                    {
+                        var expr = UnwrapParenthesesAndIntPtrCastSyntax(primaryBase.ArgumentList.Arguments[0].Expression);
+                        if (expr is IdentifierNameSyntax id &&
+                            string.Equals(id.Identifier.ValueText, intPtrParamName, StringComparison.Ordinal))
+                        {
+                            return true;
+                        }
+                    }
+                }
+            }
+        }
+
+        return false;
     }
 
     private static IOperation UnwrapIdentityOrIntPtrConversion(IOperation operation)
