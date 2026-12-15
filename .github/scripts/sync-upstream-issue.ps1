@@ -45,6 +45,26 @@ function Get-OptionalPropertyValue {
     return $prop.Value
 }
 
+function Format-IsoUtc {
+    param([object]$DateValue)
+
+    if ($null -eq $DateValue) {
+        return ''
+    }
+    if ($DateValue -is [DateTime]) {
+        return $DateValue.ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ')
+    }
+    if ($DateValue -is [DateTimeOffset]) {
+        return $DateValue.ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ')
+    }
+    $text = [string]$DateValue
+    $parsed = [DateTimeOffset]::MinValue
+    if ([DateTimeOffset]::TryParse($text, [System.Globalization.CultureInfo]::InvariantCulture, [System.Globalization.DateTimeStyles]::AssumeUniversal, [ref]$parsed)) {
+        return $parsed.ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ')
+    }
+    return $text
+}
+
 function ConvertTo-MarkdownCell {
     param([string]$Text)
 
@@ -221,11 +241,11 @@ function Build-IssueBody {
     $lines.Add('')
     $lines.Add('## Refresh Checklist')
     $lines.Add('')
-    $lines.Add('1. Review any `Il2CppInterop` `SPT-Additions.md` or generator pass changes against doctor rules.')
+    $lines.Add('1. Review any `Il2CppInterop` (`SPT-Additions.md`, generator passes, `HarmonySupport`, `Runtime/Injection`) or `SP-Tushonka/modules` (`PrePatch`/`Reflection`) changes against doctor rules. If `EscapeFromTushonka.GameLibs` bumped, also check `spt-data-diff` against the new EFT build.')
     $lines.Add('2. Refresh the pinned baseline: `pwsh -NoProfile -File tools/refresh-upstream.ps1 -WriteBaseline`.')
     $lines.Add('3. Update `README.md` baseline versions if changed and verify `dotnet build -warnaserror && dotnet test --no-build`.')
     $lines.Add('')
-    $lines.Add('_Managed by `.github/workflows/upstream-watch.yml`. This issue updates in place and auto-closes once all tracked upstream signals match `tools/upstream-baseline.json`._')
+    $lines.Add('_Managed by `.github/workflows/upstream-watch.yml`. Opens only on rule-surface or NuGet package drift, updates in place, and auto-closes once all rule-surface signals match `tools/upstream-baseline.json`._')
 
     return ($lines -join "`n") + "`n"
 }
@@ -294,8 +314,8 @@ if ($null -ne $reportedEcoDrifted -and [int]$reportedEcoDrifted -ne $ecosystemDr
 }
 
 $totalUpstreamDrifted = $ruleSurfaceDrifted + $ecosystemDrifted
-$baselineUtc = [string](Get-OptionalPropertyValue -Object $report -PropertyName 'baselineCapturedAtUtc')
-$generatedUtc = [string](Get-OptionalPropertyValue -Object $report -PropertyName 'generatedAtUtc')
+$baselineUtc = Format-IsoUtc (Get-OptionalPropertyValue -Object $report -PropertyName 'baselineCapturedAtUtc')
+$generatedUtc = Format-IsoUtc (Get-OptionalPropertyValue -Object $report -PropertyName 'generatedAtUtc')
 
 $existingIssueNumber = $null
 if ($DryRun) {
@@ -333,7 +353,7 @@ $title = $null
 $body = $null
 $closeComment = $null
 
-if ($totalUpstreamDrifted -gt 0) {
+if ($ruleSurfaceDrifted -gt 0) {
     $title = Build-IssueTitle -RuleSurfaceDrifted $ruleSurfaceDrifted -EcosystemDrifted $ecosystemDrifted
     $body = Build-IssueBody `
         -BaselineCapturedAtUtc $baselineUtc `
@@ -352,7 +372,7 @@ if ($totalUpstreamDrifted -gt 0) {
 elseif ($null -ne $existingIssueNumber) {
     $action = 'close'
     $runSuffix = if (-not [string]::IsNullOrWhiteSpace($safeRunUrl)) { " ([Workflow run]($safeRunUrl))" } else { '' }
-    $closeComment = "All tracked upstream SPT 5.0 signals now match ``tools/upstream-baseline.json`` (checked ``$generatedUtc``).$runSuffix Auto-closing."
+    $closeComment = "All tracked rule-surface upstream SPT 5.0 signals now match ``tools/upstream-baseline.json`` (checked ``$generatedUtc``).$runSuffix Auto-closing."
 }
 
 if ($DryRun) {

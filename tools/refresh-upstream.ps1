@@ -507,12 +507,12 @@ function Get-LocalBinaryVersionInfo {
     }
 }
 
-function Compute-PassesAggregateSha256 {
-    param([System.Collections.IDictionary]$PassesMap)
+function Compute-BlobMapAggregateSha256 {
+    param([System.Collections.IDictionary]$BlobMap)
 
     $lines = [System.Collections.Generic.List[string]]::new()
-    foreach ($key in @($PassesMap.Keys | Sort-Object)) {
-        $lines.Add("${key}:$($PassesMap[$key])")
+    foreach ($key in @($BlobMap.Keys | Sort-Object)) {
+        $lines.Add("${key}:$($BlobMap[$key])")
     }
     $payload = ($lines -join "`n")
     $bytes = [System.Text.Encoding]::UTF8.GetBytes($payload)
@@ -524,6 +524,96 @@ function Compute-PassesAggregateSha256 {
     finally {
         $sha256.Dispose()
     }
+}
+
+function Get-TreeCsBlobsMap {
+    param(
+        [Parameter(Mandatory)][object[]]$TreeEntries,
+        [Parameter(Mandatory)][string[]]$DirectoryPrefixes,
+        [Parameter(Mandatory)][string]$ContextLabel,
+        [switch]$StripSinglePrefix
+    )
+
+    $entries = @($TreeEntries | Where-Object {
+        if ($_.type -ne "blob" -or -not $_.path.EndsWith(".cs", [System.StringComparison]::OrdinalIgnoreCase)) {
+            return $false
+        }
+        foreach ($pfx in $DirectoryPrefixes) {
+            if ($_.path.StartsWith($pfx, [System.StringComparison]::Ordinal)) {
+                return $true
+            }
+        }
+        return $false
+    } | Sort-Object -Property path)
+
+    if ($entries.Count -eq 0) {
+        $joined = ($DirectoryPrefixes -join "', '")
+        throw "Found zero .cs blobs under '$joined' in $ContextLabel."
+    }
+
+    $stripLen = if ($StripSinglePrefix -and $DirectoryPrefixes.Count -eq 1) { $DirectoryPrefixes[0].Length } else { 0 }
+    $map = [ordered]@{}
+    foreach ($e in $entries) {
+        $key = if ($stripLen -gt 0) { $e.path.Substring($stripLen) } else { [string]$e.path }
+        $map[$key] = ([string]$e.sha).ToLowerInvariant()
+    }
+
+    return [pscustomobject]@{
+        Files           = $map
+        Count           = $map.Count
+        AggregateSha256 = (Compute-BlobMapAggregateSha256 -BlobMap $map)
+    }
+}
+
+function Add-BlobMapDriftRow {
+    param(
+        [Parameter(Mandatory)][System.Collections.Generic.List[object]]$Rows,
+        [Parameter(Mandatory)][string]$Signal,
+        [Parameter(Mandatory)][string]$ActionOnDrift,
+        [object]$BaselineFilesObj,
+        [int]$BaselineCount,
+        [string]$BaselineAggregateSha,
+        [Parameter(Mandatory)][object]$LiveSurface
+    )
+
+    $baseMap = @{}
+    if ($null -ne $BaselineFilesObj) {
+        foreach ($p in $BaselineFilesObj.PSObject.Properties) {
+            $baseMap[$p.Name] = ([string]$p.Value).ToLowerInvariant()
+        }
+    }
+
+    $liveFiles = $LiveSurface.Files
+    $liveAgg = $LiveSurface.AggregateSha256
+    $added = @($liveFiles.Keys | Where-Object { -not $baseMap.ContainsKey($_) })
+    $removed = @($baseMap.Keys | Where-Object { -not $liveFiles.Contains($_) })
+    $modified = @($liveFiles.Keys | Where-Object { $baseMap.ContainsKey($_) -and $baseMap[$_] -ne $liveFiles[$_] })
+    $baseAgg = if ([string]::IsNullOrWhiteSpace($BaselineAggregateSha)) { "" } else { $BaselineAggregateSha.ToLowerInvariant() }
+    $isMatch = ($added.Count -eq 0 -and $removed.Count -eq 0 -and $modified.Count -eq 0 -and $baseAgg -eq $liveAgg)
+
+    $diffParts = [System.Collections.Generic.List[string]]::new()
+    if ($added.Count -gt 0) { $diffParts.Add("+$($added.Count) ($($added -join ', '))") }
+    if ($removed.Count -gt 0) { $diffParts.Add("-$($removed.Count) ($($removed -join ', '))") }
+    if ($modified.Count -gt 0) { $diffParts.Add("~$($modified.Count) ($($modified -join ', '))") }
+
+    $observed = if ($isMatch) {
+        "$($LiveSurface.Count) files ($(Format-ShortSha $liveAgg))"
+    }
+    elseif ($diffParts.Count -gt 0) {
+        "$($LiveSurface.Count) files: $($diffParts -join '; ')"
+    }
+    else {
+        "$($LiveSurface.Count) files ($(Format-ShortSha $liveAgg))"
+    }
+
+    Add-CheckRow -Rows $Rows `
+        -Scope "Upstream" `
+        -Category "RuleSurface" `
+        -Signal $Signal `
+        -Expected "$BaselineCount files ($(Format-ShortSha $baseAgg))" `
+        -Observed $observed `
+        -Status $(if ($isMatch) { "UP_TO_DATE" } else { "DRIFT_DETECTED" }) `
+        -Action $(if ($isMatch) { "None" } else { $ActionOnDrift })
 }
 
 function Get-GitCloneState {
@@ -620,6 +710,8 @@ function Get-NuGetDriftCategory {
 
     switch -Exact ($PackageId) {
         "Il2CppInterop.Runtime" { return "RuleSurface" }
+        "BepInEx.Unity.IL2CPP" { return "RuleSurface" }
+        "SPTushonka.Modules" { return "RuleSurface" }
         "EscapeFromTushonka.GameLibs" { return "RuleSurface" }
         "UnityEngine.Modules.IL2CPP" { return "RuleSurface" }
         default { return "EcosystemChatter" }
@@ -802,6 +894,7 @@ try {
     $nugetCfg = Get-OptionalPropertyValue -Object $baseline -PropertyName "nuget"
     $githubCfg = Get-OptionalPropertyValue -Object $baseline -PropertyName "github"
     $surfacesCfg = Get-OptionalPropertyValue -Object $baseline -PropertyName "il2cppInteropSurfaces"
+    $modulesSurfacesCfg = Get-OptionalPropertyValue -Object $baseline -PropertyName "modulesSurfaces"
     if ($null -eq $nugetCfg -or $null -eq $githubCfg -or $null -eq $surfacesCfg) {
         throw "Baseline '$BaselinePath' is missing required sections (nuget, github, il2cppInteropSurfaces)."
     }
@@ -918,20 +1011,56 @@ try {
     $liveSptAddSha = ([string]$sptAddEntry.sha).ToLowerInvariant()
 
     $passesPrefix = [string]$surfacesCfg.passesDirectoryPrefix
-    $livePasses = [ordered]@{}
-    $passEntries = @($treeEntries | Where-Object {
-        $_.type -eq "blob" -and
-        $_.path.StartsWith($passesPrefix, [System.StringComparison]::Ordinal) -and
-        $_.path.EndsWith(".cs", [System.StringComparison]::OrdinalIgnoreCase)
-    } | Sort-Object -Property path)
-    if ($passEntries.Count -eq 0) {
-        throw "Found zero .cs pass blobs under '$passesPrefix' in '$surfaceRepo@$surfaceHeadSha'."
+    $livePassesSurface = Get-TreeCsBlobsMap `
+        -TreeEntries $treeEntries `
+        -DirectoryPrefixes @($passesPrefix) `
+        -ContextLabel "'$surfaceRepo@$surfaceHeadSha'" `
+        -StripSinglePrefix
+
+    $harmonyPrefix = [string](Get-OptionalPropertyValue -Object $surfacesCfg -PropertyName "harmonySupportDirectoryPrefix")
+    $liveHarmonySurface = $null
+    if (-not [string]::IsNullOrWhiteSpace($harmonyPrefix)) {
+        $liveHarmonySurface = Get-TreeCsBlobsMap `
+            -TreeEntries $treeEntries `
+            -DirectoryPrefixes @($harmonyPrefix) `
+            -ContextLabel "'$surfaceRepo@$surfaceHeadSha'" `
+            -StripSinglePrefix
     }
-    foreach ($pe in $passEntries) {
-        $relPass = $pe.path.Substring($passesPrefix.Length)
-        $livePasses[$relPass] = ([string]$pe.sha).ToLowerInvariant()
+
+    $injectionPrefix = [string](Get-OptionalPropertyValue -Object $surfacesCfg -PropertyName "runtimeInjectionDirectoryPrefix")
+    $liveInjectionSurface = $null
+    if (-not [string]::IsNullOrWhiteSpace($injectionPrefix)) {
+        $liveInjectionSurface = Get-TreeCsBlobsMap `
+            -TreeEntries $treeEntries `
+            -DirectoryPrefixes @($injectionPrefix) `
+            -ContextLabel "'$surfaceRepo@$surfaceHeadSha'" `
+            -StripSinglePrefix
     }
-    $livePassesAggSha = Compute-PassesAggregateSha256 -PassesMap $livePasses
+
+    $liveModulesSurface = $null
+    $modulesSurfaceRepo = $null
+    $modulesWatchedPrefixes = @()
+    if ($null -ne $modulesSurfacesCfg) {
+        $modulesSurfaceRepo = [string]$modulesSurfacesCfg.repo
+        if (-not $liveGitHub.ContainsKey($modulesSurfaceRepo)) {
+            throw "Baseline modulesSurfaces.repo '$modulesSurfaceRepo' is not present in github.repos."
+        }
+        $modulesHeadSha = $liveGitHub[$modulesSurfaceRepo].HeadSha
+        $modulesTreeUrl = "https://api.github.com/repos/$modulesSurfaceRepo/git/trees/${modulesHeadSha}?recursive=1"
+        $modulesTreeResp = Invoke-JsonApi -Uri $modulesTreeUrl -Kind "GitHub" -RequestTimeoutSec $TimeoutSec
+        if ([bool](Get-OptionalPropertyValue -Object $modulesTreeResp -PropertyName "truncated")) {
+            throw "GitHub git tree response for '$modulesSurfaceRepo@$modulesHeadSha' was truncated; cannot safely verify modules surfaces."
+        }
+        $modulesTreeEntries = @(Get-OptionalPropertyValue -Object $modulesTreeResp -PropertyName "tree")
+        if ($modulesTreeEntries.Count -eq 0) {
+            throw "GitHub git tree response for '$modulesSurfaceRepo@$modulesHeadSha' returned zero entries."
+        }
+        $modulesWatchedPrefixes = @((Get-OptionalPropertyValue -Object $modulesSurfacesCfg -PropertyName "watchedPrefixes") | ForEach-Object { [string]$_ })
+        $liveModulesSurface = Get-TreeCsBlobsMap `
+            -TreeEntries $modulesTreeEntries `
+            -DirectoryPrefixes $modulesWatchedPrefixes `
+            -ContextLabel "'$modulesSurfaceRepo@$modulesHeadSha'"
+    }
 
     # Optional -WriteBaseline updates tools/upstream-baseline.json with freshly fetched upstream state
     if ($WriteBaseline) {
@@ -966,6 +1095,29 @@ try {
             $newRepos += $entry
         }
 
+        $updatedIl2CppSurfaces = [ordered]@{
+            repo                  = $surfaceRepo
+            branch                = [string]$surfacesCfg.branch
+            sptAdditionsPath      = $sptAddPath
+            sptAdditionsBlobSha   = $liveSptAddSha
+            passesDirectoryPrefix = $passesPrefix
+            passesCount           = $livePassesSurface.Count
+            passesAggregateSha256 = $livePassesSurface.AggregateSha256
+            passes                = $livePassesSurface.Files
+        }
+        if ($null -ne $liveHarmonySurface) {
+            $updatedIl2CppSurfaces["harmonySupportDirectoryPrefix"] = $harmonyPrefix
+            $updatedIl2CppSurfaces["harmonySupportCount"] = $liveHarmonySurface.Count
+            $updatedIl2CppSurfaces["harmonySupportAggregateSha256"] = $liveHarmonySurface.AggregateSha256
+            $updatedIl2CppSurfaces["harmonySupport"] = $liveHarmonySurface.Files
+        }
+        if ($null -ne $liveInjectionSurface) {
+            $updatedIl2CppSurfaces["runtimeInjectionDirectoryPrefix"] = $injectionPrefix
+            $updatedIl2CppSurfaces["runtimeInjectionCount"] = $liveInjectionSurface.Count
+            $updatedIl2CppSurfaces["runtimeInjectionAggregateSha256"] = $liveInjectionSurface.AggregateSha256
+            $updatedIl2CppSurfaces["runtimeInjection"] = $liveInjectionSurface.Files
+        }
+
         $updatedBaseline = [ordered]@{
             schemaVersion         = 1
             capturedAtUtc         = [DateTimeOffset]::UtcNow.ToString("yyyy-MM-ddTHH:mm:ssZ")
@@ -977,15 +1129,16 @@ try {
             github                = [ordered]@{
                 repos = $newRepos
             }
-            il2cppInteropSurfaces = [ordered]@{
-                repo                  = $surfaceRepo
-                branch                = [string]$surfacesCfg.branch
-                sptAdditionsPath      = $sptAddPath
-                sptAdditionsBlobSha   = $liveSptAddSha
-                passesDirectoryPrefix = $passesPrefix
-                passesCount           = $livePasses.Count
-                passesAggregateSha256 = $livePassesAggSha
-                passes                = $livePasses
+            il2cppInteropSurfaces = $updatedIl2CppSurfaces
+        }
+        if ($null -ne $liveModulesSurface) {
+            $updatedBaseline["modulesSurfaces"] = [ordered]@{
+                repo                 = $modulesSurfaceRepo
+                branch               = [string]$modulesSurfacesCfg.branch
+                watchedPrefixes      = $modulesWatchedPrefixes
+                filesCount           = $liveModulesSurface.Count
+                filesAggregateSha256 = $liveModulesSurface.AggregateSha256
+                files                = $liveModulesSurface.Files
             }
         }
 
@@ -995,6 +1148,7 @@ try {
         $nugetCfg = $baseline.nuget
         $githubCfg = $baseline.github
         $surfacesCfg = $baseline.il2cppInteropSurfaces
+        $modulesSurfacesCfg = Get-OptionalPropertyValue -Object $baseline -PropertyName "modulesSurfaces"
     }
 
     # 3. Compare live upstream vs baseline + optional local environment parity
@@ -1046,42 +1200,47 @@ try {
         -Status $(if ($sptAddMatch) { "UP_TO_DATE" } else { "DRIFT_DETECTED" }) `
         -Action $(if ($sptAddMatch) { "None" } else { "Review doctor rules (SPT-Additions.md changed)" })
 
-    $basePassesMap = @{}
-    $basePassesObj = Get-OptionalPropertyValue -Object $surfacesCfg -PropertyName "passes"
-    if ($null -ne $basePassesObj) {
-        foreach ($p in $basePassesObj.PSObject.Properties) {
-            $basePassesMap[$p.Name] = ([string]$p.Value).ToLowerInvariant()
-        }
-    }
-
-    $addedPasses = @($livePasses.Keys | Where-Object { -not $basePassesMap.ContainsKey($_) })
-    $removedPasses = @($basePassesMap.Keys | Where-Object { -not $livePasses.Contains($_) })
-    $modifiedPasses = @($livePasses.Keys | Where-Object { $basePassesMap.ContainsKey($_) -and $basePassesMap[$_] -ne $livePasses[$_] })
-    $basePassesAgg = ([string]$surfacesCfg.passesAggregateSha256).ToLowerInvariant()
-    $passesMatch = ($addedPasses.Count -eq 0 -and $removedPasses.Count -eq 0 -and $modifiedPasses.Count -eq 0 -and $basePassesAgg -eq $livePassesAggSha)
-
-    $passDiffParts = [System.Collections.Generic.List[string]]::new()
-    if ($addedPasses.Count -gt 0) { $passDiffParts.Add("+$($addedPasses.Count) ($($addedPasses -join ', '))") }
-    if ($removedPasses.Count -gt 0) { $passDiffParts.Add("-$($removedPasses.Count) ($($removedPasses -join ', '))") }
-    if ($modifiedPasses.Count -gt 0) { $passDiffParts.Add("~$($modifiedPasses.Count) ($($modifiedPasses -join ', '))") }
-    $passObs = if ($passesMatch) {
-        "$($livePasses.Count) files ($(Format-ShortSha $livePassesAggSha))"
-    }
-    elseif ($passDiffParts.Count -gt 0) {
-        "$($livePasses.Count) files: $($passDiffParts -join '; ')"
-    }
-    else {
-        "$($livePasses.Count) files ($(Format-ShortSha $livePassesAggSha))"
-    }
-
-    Add-CheckRow -Rows $rows `
-        -Scope "Upstream" `
-        -Category "RuleSurface" `
+    Add-BlobMapDriftRow `
+        -Rows $rows `
         -Signal "Il2CppInterop:Generator/Passes" `
-        -Expected "$($surfacesCfg.passesCount) files ($(Format-ShortSha $basePassesAgg))" `
-        -Observed $passObs `
-        -Status $(if ($passesMatch) { "UP_TO_DATE" } else { "DRIFT_DETECTED" }) `
-        -Action $(if ($passesMatch) { "None" } else { "Review doctor rules (generator passes changed)" })
+        -ActionOnDrift "Review doctor rules (generator passes changed)" `
+        -BaselineFilesObj (Get-OptionalPropertyValue -Object $surfacesCfg -PropertyName "passes") `
+        -BaselineCount ([int]$surfacesCfg.passesCount) `
+        -BaselineAggregateSha ([string]$surfacesCfg.passesAggregateSha256) `
+        -LiveSurface $livePassesSurface
+
+    if ($null -ne $liveHarmonySurface) {
+        Add-BlobMapDriftRow `
+            -Rows $rows `
+            -Signal "Il2CppInterop:HarmonySupport" `
+            -ActionOnDrift "Review detour/SharedBodyGuard rules (HarmonySupport changed)" `
+            -BaselineFilesObj (Get-OptionalPropertyValue -Object $surfacesCfg -PropertyName "harmonySupport") `
+            -BaselineCount ([int](Get-OptionalPropertyValue -Object $surfacesCfg -PropertyName "harmonySupportCount")) `
+            -BaselineAggregateSha ([string](Get-OptionalPropertyValue -Object $surfacesCfg -PropertyName "harmonySupportAggregateSha256")) `
+            -LiveSurface $liveHarmonySurface
+    }
+
+    if ($null -ne $liveInjectionSurface) {
+        Add-BlobMapDriftRow `
+            -Rows $rows `
+            -Signal "Il2CppInterop:Runtime/Injection" `
+            -ActionOnDrift "Review ClassInjector/attribute rules (Runtime/Injection changed)" `
+            -BaselineFilesObj (Get-OptionalPropertyValue -Object $surfacesCfg -PropertyName "runtimeInjection") `
+            -BaselineCount ([int](Get-OptionalPropertyValue -Object $surfacesCfg -PropertyName "runtimeInjectionCount")) `
+            -BaselineAggregateSha ([string](Get-OptionalPropertyValue -Object $surfacesCfg -PropertyName "runtimeInjectionAggregateSha256")) `
+            -LiveSurface $liveInjectionSurface
+    }
+
+    if ($null -ne $liveModulesSurface) {
+        Add-BlobMapDriftRow `
+            -Rows $rows `
+            -Signal "modules:PrePatch+Reflection" `
+            -ActionOnDrift "Review PrePatch/MainThread/ModulePatch rules (SP-Tushonka/modules changed)" `
+            -BaselineFilesObj (Get-OptionalPropertyValue -Object $modulesSurfacesCfg -PropertyName "files") `
+            -BaselineCount ([int](Get-OptionalPropertyValue -Object $modulesSurfacesCfg -PropertyName "filesCount")) `
+            -BaselineAggregateSha ([string](Get-OptionalPropertyValue -Object $modulesSurfacesCfg -PropertyName "filesAggregateSha256")) `
+            -LiveSurface $liveModulesSurface
+    }
 
     # 3d. Local $env:SPT5_DIR binary parity vs live upstream
     if ($null -eq $resolvedSpt5Dir) {
