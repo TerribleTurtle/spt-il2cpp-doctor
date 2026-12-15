@@ -294,8 +294,10 @@ public sealed class RuleDocumentationAndSchemaParityTests
         var expectedInstallAnchor = $"#{ComputeGitHubHeadingSlug($"Install & Clean Uninstall ({expectedVersion})")}";
         Assert.Contains(expectedInstallAnchor, readmeText, StringComparison.Ordinal);
 
-        Assert.Contains($"dnx SptIl2CppDoctor.Cli@{expectedVersion} -- scan ./MyMod.sln --certainty ConfirmedTrap", readmeText, StringComparison.Ordinal);
+        Assert.Contains("## Pick Your Workflow", readmeLines);
         Assert.Contains($"dnx SptIl2CppDoctor.Cli@{expectedVersion} -- scan ./MyMod.sln --spt5-dir", readmeText, StringComparison.Ordinal);
+        Assert.Contains("$env:SPT5_DIR", readmeText, StringComparison.Ordinal);
+        Assert.Contains("--fail-on warn", readmeText, StringComparison.Ordinal);
         Assert.Contains($"dotnet tool install --global SptIl2CppDoctor.Cli --version {expectedVersion}", readmeText, StringComparison.Ordinal);
         Assert.Contains("dotnet tool update --global SptIl2CppDoctor.Cli --prerelease", readmeText, StringComparison.Ordinal);
         Assert.Contains("dotnet tool uninstall --global SptIl2CppDoctor.Cli", readmeText, StringComparison.Ordinal);

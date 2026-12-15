@@ -28,6 +28,7 @@ public sealed class InteropUniverse : IDisposable
     private readonly ConcurrentDictionary<(string Assembly, string Type), bool> _unityMessageHostMemo = new();
     private readonly object _fullTypeDirectoryLock = new();
     private Dictionary<string, string>? _interopTypeToAssemblyMap;
+    private Dictionary<string, string>? _suggestionTypeToAssemblyMap;
 
     private InteropUniverse(
         MethodAddressDb? methodAddressDb,
@@ -336,6 +337,80 @@ public sealed class InteropUniverse : IDisposable
         return null;
     }
 
+    public IReadOnlyList<string> SuggestSimilarTypeNames(string queryTypePart, int maxResults = 5)
+    {
+        if (string.IsNullOrWhiteSpace(queryTypePart) || maxResults <= 0 || !Capabilities.InteropAssembliesLoaded)
+        {
+            return [];
+        }
+
+        var trimmed = queryTypePart.Trim().Replace('/', '+');
+        var dotAliasQuery = trimmed.Replace('+', '.');
+        var dottedSuffix = "." + trimmed;
+        var plusSuffix = "+" + trimmed;
+        var dotAliasSuffix = "." + dotAliasQuery;
+        var directory = GetOrBuildSuggestionTypeDirectory();
+
+        var scored = new List<(int Rank, int AssemblyPriority, string FullName)>();
+        foreach (var (fullName, shortAssemblyName) in directory)
+        {
+            var hasNestedPlus = fullName.Contains('+', StringComparison.Ordinal);
+            var dotAliasFullName = hasNestedPlus ? fullName.Replace('+', '.') : fullName;
+
+            int rank;
+            if (string.Equals(fullName, trimmed, StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(dotAliasFullName, dotAliasQuery, StringComparison.OrdinalIgnoreCase))
+            {
+                rank = 0;
+            }
+            else
+            {
+                var lastSep = fullName.LastIndexOfAny(['.', '+']);
+                var leaf = lastSep >= 0 && lastSep + 1 < fullName.Length
+                    ? fullName[(lastSep + 1)..]
+                    : fullName;
+
+                if (string.Equals(leaf, trimmed, StringComparison.OrdinalIgnoreCase))
+                {
+                    rank = hasNestedPlus ? 2 : 1;
+                }
+                else if (fullName.EndsWith(dottedSuffix, StringComparison.OrdinalIgnoreCase) ||
+                         fullName.EndsWith(plusSuffix, StringComparison.OrdinalIgnoreCase) ||
+                         dotAliasFullName.EndsWith(dotAliasSuffix, StringComparison.OrdinalIgnoreCase))
+                {
+                    rank = 3;
+                }
+                else
+                {
+                    continue;
+                }
+            }
+
+            var assemblyPriority = string.Equals(shortAssemblyName, "Assembly-CSharp", StringComparison.OrdinalIgnoreCase)
+                ? 0
+                : fullName.StartsWith("EFT.", StringComparison.Ordinal)
+                    ? 1
+                    : 2;
+
+            scored.Add((rank, assemblyPriority, fullName));
+        }
+
+        if (scored.Count == 0)
+        {
+            return [];
+        }
+
+        return scored
+            .OrderBy(static s => s.Rank)
+            .ThenBy(static s => s.AssemblyPriority)
+            .ThenBy(static s => s.FullName.Length)
+            .ThenBy(static s => s.FullName, StringComparer.Ordinal)
+            .Select(static s => s.FullName)
+            .Distinct(StringComparer.Ordinal)
+            .Take(maxResults)
+            .ToArray();
+    }
+
     public bool IsIl2CppObjectType(IndexedType type)
     {
         ArgumentNullException.ThrowIfNull(type);
@@ -640,39 +715,55 @@ public sealed class InteropUniverse : IDisposable
 
         lock (_fullTypeDirectoryLock)
         {
-            if (_interopTypeToAssemblyMap is not null)
-            {
-                return _interopTypeToAssemblyMap;
-            }
-
-            var map = new Dictionary<string, string>(StringComparer.Ordinal);
-            foreach (var reg in _priorityPaths)
-            {
-                if (reg.Tier != AssemblyOriginTier.Interop)
-                {
-                    continue;
-                }
-
-                // If already loaded into memory, reuse its type dictionary directly
-                if (_loadedAssemblies.TryGetValue(reg.ShortName, out var loaded) && loaded is not null)
-                {
-                    foreach (var typeName in loaded.AllTypeFullNames)
-                    {
-                        map.TryAdd(typeName, loaded.ShortAssemblyName);
-                    }
-                    continue;
-                }
-
-                // Otherwise scan ONLY top-level TypeDefinition names from the PE metadata stream without decoding attributes
-                ScanTopLevelTypeNamesOnly(reg.FilePath, reg.ShortName, map);
-            }
-
-            _interopTypeToAssemblyMap = map;
-            return map;
+            return _interopTypeToAssemblyMap ??= BuildInteropTypeDirectory(includeNested: false);
         }
     }
 
-    private static void ScanTopLevelTypeNamesOnly(string filePath, string fallbackShortName, Dictionary<string, string> map)
+    private Dictionary<string, string> GetOrBuildSuggestionTypeDirectory()
+    {
+        if (_suggestionTypeToAssemblyMap is not null)
+        {
+            return _suggestionTypeToAssemblyMap;
+        }
+
+        lock (_fullTypeDirectoryLock)
+        {
+            return _suggestionTypeToAssemblyMap ??= BuildInteropTypeDirectory(includeNested: true);
+        }
+    }
+
+    private Dictionary<string, string> BuildInteropTypeDirectory(bool includeNested)
+    {
+        var map = new Dictionary<string, string>(StringComparer.Ordinal);
+        foreach (var reg in _priorityPaths)
+        {
+            if (reg.Tier != AssemblyOriginTier.Interop)
+            {
+                continue;
+            }
+
+            // If already loaded into memory, reuse its type dictionary directly
+            if (_loadedAssemblies.TryGetValue(reg.ShortName, out var loaded) && loaded is not null)
+            {
+                foreach (var typeName in loaded.AllTypeFullNames)
+                {
+                    map.TryAdd(typeName, loaded.ShortAssemblyName);
+                }
+                continue;
+            }
+
+            // Otherwise scan TypeDefinition names directly from the PE metadata stream without decoding attributes
+            ScanTypeNamesOnly(reg.FilePath, reg.ShortName, map, includeNested);
+        }
+
+        return map;
+    }
+
+    private static void ScanTypeNamesOnly(
+        string filePath,
+        string fallbackShortName,
+        Dictionary<string, string> map,
+        bool includeNested)
     {
         try
         {
@@ -691,7 +782,8 @@ public sealed class InteropUniverse : IDisposable
             foreach (var tdHandle in mr.TypeDefinitions)
             {
                 var td = mr.GetTypeDefinition(tdHandle);
-                if (!td.GetDeclaringType().IsNil)
+                var isNested = !td.GetDeclaringType().IsNil;
+                if (isNested && !includeNested)
                 {
                     continue;
                 }
@@ -702,8 +794,17 @@ public sealed class InteropUniverse : IDisposable
                     continue;
                 }
 
-                var ns = mr.GetString(td.Namespace);
-                var fullName = string.IsNullOrEmpty(ns) ? name : $"{ns}.{name}";
+                string fullName;
+                if (isNested)
+                {
+                    fullName = MetadataNameHelper.GetTypeDefinitionFullName(mr, tdHandle);
+                }
+                else
+                {
+                    var ns = mr.GetString(td.Namespace);
+                    fullName = string.IsNullOrEmpty(ns) ? name : $"{ns}.{name}";
+                }
+
                 map.TryAdd(fullName, shortName);
             }
         }

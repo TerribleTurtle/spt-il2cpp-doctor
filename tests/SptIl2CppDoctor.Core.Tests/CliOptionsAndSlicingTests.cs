@@ -1455,6 +1455,341 @@ public sealed class CliOptionsAndSlicingTests
         }
     }
 
+    [Fact]
+    public void HumanUxDefaults_DotDefaultForScanAndCheckProject_PathLikeCommandHint_AndOverlapGuidance()
+    {
+        // 1. scan and check-project default to '.' when positional target is omitted
+        var scanDefault = Assert.IsType<AnalyzeCliCommand>(
+            CliOptionsParser.Parse(["scan"], static _ => null));
+        Assert.Equal(".", scanDefault.Target);
+
+        var scanWithFlagDefault = Assert.IsType<AnalyzeCliCommand>(
+            CliOptionsParser.Parse(["scan", "--spt5-dir", @"D:\SPT5.0"], static _ => null));
+        Assert.Equal(".", scanWithFlagDefault.Target);
+        Assert.Equal(@"D:\SPT5.0", scanWithFlagDefault.Spt5Dir);
+
+        var checkProjectDefault = Assert.IsType<AnalyzeCliCommand>(
+            CliOptionsParser.Parse(["check-project"], static _ => null));
+        Assert.Equal(".", checkProjectDefault.Target);
+
+        // 2. Commands requiring an explicit target still fail with exit 2 and a --help pointer
+        using (var outInspect = new StringWriter())
+        using (var errInspect = new StringWriter())
+        {
+            var exit = CliRunner.Run(["inspect"], outInspect, errInspect, getEnvironmentVariable: static _ => null);
+            Assert.Equal(2, exit);
+            Assert.Empty(outInspect.ToString());
+            Assert.Contains("spt-il2cpp-doctor inspect --help", errInspect.ToString(), StringComparison.Ordinal);
+        }
+
+        // 3. Passing a path-like token as the first argument suggests 'scan <path>' (quoting spaced paths and skipping '-' flags)
+        using (var outPathCmd = new StringWriter())
+        using (var errPathCmd = new StringWriter())
+        {
+            var exit = CliRunner.Run(["./MyMod.sln"], outPathCmd, errPathCmd, getEnvironmentVariable: static _ => null);
+            Assert.Equal(2, exit);
+            Assert.Empty(outPathCmd.ToString());
+            Assert.Contains("spt-il2cpp-doctor scan ./MyMod.sln", errPathCmd.ToString(), StringComparison.Ordinal);
+        }
+
+        foreach (var spacedTarget in new[] { "./My Mod/My Mod.sln", "My Mod.csproj" })
+        {
+            using var outSpaced = new StringWriter();
+            using var errSpaced = new StringWriter();
+            var exit = CliRunner.Run([spacedTarget], outSpaced, errSpaced, getEnvironmentVariable: static _ => null);
+            Assert.Equal(2, exit);
+            Assert.Empty(outSpaced.ToString());
+            Assert.Contains($"spt-il2cpp-doctor scan \"{spacedTarget}\"", errSpaced.ToString(), StringComparison.Ordinal);
+        }
+
+        foreach (var dashPrefixed in new[] { "--spt5-dir=D:\\SPT5.0", "--unknown=./MyMod.sln", "-x/y", "--foo.dll" })
+        {
+            using var outDash = new StringWriter();
+            using var errDash = new StringWriter();
+            var exit = CliRunner.Run([dashPrefixed], outDash, errDash, getEnvironmentVariable: static _ => null);
+            Assert.Equal(2, exit);
+            Assert.Empty(outDash.ToString());
+            Assert.DoesNotContain("spt-il2cpp-doctor scan", errDash.ToString(), StringComparison.Ordinal);
+            Assert.Contains("Expected 'scan'", errDash.ToString(), StringComparison.Ordinal);
+        }
+
+        // 4. Overlap guard refusal includes actionable outside-folder guidance
+        var tempRoot = Path.Combine(Path.GetTempPath(), $"spt_ux_overlap_{Guid.NewGuid():N}");
+        try
+        {
+            var modDir = Path.Combine(tempRoot, "MyMod");
+            Directory.CreateDirectory(modDir);
+            var csproj = Path.Combine(modDir, "MyMod.csproj");
+            File.WriteAllText(csproj, "<Project Sdk=\"Microsoft.NET.Sdk\"><PropertyGroup><TargetFramework>net10.0</TargetFramework></PropertyGroup></Project>");
+
+            using var outOverlap = new StringWriter();
+            using var errOverlap = new StringWriter();
+            var exit = CliRunner.Run(
+                ["scan", csproj, "-o", Path.Combine(modDir, "report.md")],
+                outOverlap,
+                errOverlap,
+                getEnvironmentVariable: static _ => null,
+                workingDirectory: modDir);
+            Assert.Equal(2, exit);
+            Assert.Empty(outOverlap.ToString());
+            Assert.Contains("../report.md", errOverlap.ToString(), StringComparison.Ordinal);
+        }
+        finally
+        {
+            if (Directory.Exists(tempRoot))
+            {
+                Directory.Delete(tempRoot, recursive: true);
+            }
+        }
+
+        // 5. Help text documents optional target default '.' and CI --fail-on warn guidance
+        using (var outScanHelp = new StringWriter())
+        using (var errScanHelp = new StringWriter())
+        {
+            Assert.Equal(0, CliRunner.Run(["scan", "--help"], outScanHelp, errScanHelp, getEnvironmentVariable: static _ => null));
+            var help = outScanHelp.ToString();
+            Assert.Contains("[sln|slnx|csproj|dll|dir]", help, StringComparison.Ordinal);
+            Assert.Contains("--fail-on warn", help, StringComparison.Ordinal);
+            Assert.Contains("MOVED_ASSEMBLY", help, StringComparison.Ordinal);
+            Assert.Contains("MISSING_TYPE", help, StringComparison.Ordinal);
+        }
+
+        // 5b. check-project --help omits redundant '.' on --spt5-dir example
+        using (var outCheckProjHelp = new StringWriter())
+        using (var errCheckProjHelp = new StringWriter())
+        {
+            Assert.Equal(0, CliRunner.Run(["check-project", "--help"], outCheckProjHelp, errCheckProjHelp, getEnvironmentVariable: static _ => null));
+            var help = outCheckProjHelp.ToString();
+            Assert.Contains("check-project --spt5-dir", help, StringComparison.Ordinal);
+            Assert.DoesNotContain("check-project . --spt5-dir", help, StringComparison.Ordinal);
+        }
+
+        // 6. explain --help includes Options: block with -f/--format, -o/--out, and -h/--help
+        using (var outExplainHelp = new StringWriter())
+        using (var errExplainHelp = new StringWriter())
+        {
+            Assert.Equal(0, CliRunner.Run(["explain", "--help"], outExplainHelp, errExplainHelp, getEnvironmentVariable: static _ => null));
+            var help = outExplainHelp.ToString();
+            Assert.Contains("Options:", help, StringComparison.Ordinal);
+            Assert.Contains("-f, --format", help, StringComparison.Ordinal);
+            Assert.Contains("-o, --out", help, StringComparison.Ordinal);
+            Assert.Contains("protected file/SPT-dir overlap", help, StringComparison.Ordinal);
+            Assert.DoesNotContain("input/SPT-dir overlap", help, StringComparison.Ordinal);
+            Assert.Contains("-h, --help", help, StringComparison.Ordinal);
+        }
+    }
+
+    [Fact]
+    public void BlankTargets_FormatAwareOverlapHints_AndExplainAnsiStyling_BehaveConsistently()
+    {
+        // 1. Explicit blank "" / "   " targets fail with exit 2 instead of defaulting to '.' or listing all rules
+        foreach (var badArgs in new[]
+        {
+            new[] { "scan", "" },
+            new[] { "scan", "   " },
+            new[] { "check-project", "" },
+            new[] { "check-project", "   " },
+            new[] { "explain", "" },
+            new[] { "explain", "   " },
+            new[] { "inspect", "", "--spt5-dir", @"D:\SPT5.0" },
+            new[] { "check-patches", "" },
+            new[] { "diff-api", "", "--spt5-dir", @"D:\SPT5.0" },
+            new[] { "map-symbols", "", "--spt4-dir", @"D:\SPT4.1", "--spt5-dir", @"D:\SPT5.0" },
+        })
+        {
+            using var stdout = new StringWriter();
+            using var stderr = new StringWriter();
+            var exit = CliRunner.Run(badArgs, stdout, stderr, getEnvironmentVariable: static _ => null);
+            Assert.Equal(2, exit);
+            Assert.Empty(stdout.ToString());
+            Assert.Contains("cannot be empty", stderr.ToString(), StringComparison.Ordinal);
+        }
+
+        // 2. Overlap-guard example paths match the command and option format (and parse cleanly if followed)
+        var tempRoot = Path.Combine(Path.GetTempPath(), $"spt_ux_overlap_fmt_{Guid.NewGuid():N}");
+        try
+        {
+            var spt5Dir = Path.Combine(tempRoot, "spt5");
+            var spt4Dir = Path.Combine(tempRoot, "spt4");
+            var modDir = Path.Combine(tempRoot, "MyMod");
+            Directory.CreateDirectory(spt5Dir);
+            Directory.CreateDirectory(spt4Dir);
+            Directory.CreateDirectory(modDir);
+            var csproj = Path.Combine(modDir, "MyMod.csproj");
+            File.WriteAllText(csproj, "<Project Sdk=\"Microsoft.NET.Sdk\"><PropertyGroup><TargetFramework>net10.0</TargetFramework></PropertyGroup></Project>");
+
+            // inspect -o <spt5>/out.txt -> ../report.txt (never ../report.md)
+            using (var stdout = new StringWriter())
+            using (var stderr = new StringWriter())
+            {
+                var exit = CliRunner.Run(
+                    ["inspect", "EFT.Player", "--spt5-dir", spt5Dir, "-o", Path.Combine(spt5Dir, "out.txt")],
+                    stdout,
+                    stderr,
+                    getEnvironmentVariable: static _ => null);
+                Assert.Equal(2, exit);
+                Assert.Contains("../report.txt", stderr.ToString(), StringComparison.Ordinal);
+                Assert.DoesNotContain("../report.md", stderr.ToString(), StringComparison.Ordinal);
+                var follow = Assert.IsType<InspectCliCommand>(
+                    CliOptionsParser.Parse(["inspect", "EFT.Player", "--spt5-dir", spt5Dir, "-o", "../report.txt"], static _ => null));
+                Assert.Equal(ReportFormat.Text, follow.Format);
+            }
+
+            // inspect -o <spt5>/out.json -> ../report.json
+            using (var stdout = new StringWriter())
+            using (var stderr = new StringWriter())
+            {
+                var exit = CliRunner.Run(
+                    ["inspect", "EFT.Player", "--spt5-dir", spt5Dir, "-o", Path.Combine(spt5Dir, "out.json")],
+                    stdout,
+                    stderr,
+                    getEnvironmentVariable: static _ => null);
+                Assert.Equal(2, exit);
+                Assert.Contains("../report.json", stderr.ToString(), StringComparison.Ordinal);
+                Assert.DoesNotContain("../report.md", stderr.ToString(), StringComparison.Ordinal);
+                var follow = Assert.IsType<InspectCliCommand>(
+                    CliOptionsParser.Parse(["inspect", "EFT.Player", "--spt5-dir", spt5Dir, "-o", "../report.json"], static _ => null));
+                Assert.Equal(ReportFormat.Json, follow.Format);
+            }
+
+            // map-symbols -o <spt5>/map.txt -> ../report.txt
+            using (var stdout = new StringWriter())
+            using (var stderr = new StringWriter())
+            {
+                var exit = CliRunner.Run(
+                    ["map-symbols", "EFT.LocalGame.smethod_8", "--spt4-dir", spt4Dir, "--spt5-dir", spt5Dir, "-o", Path.Combine(spt5Dir, "map.txt")],
+                    stdout,
+                    stderr,
+                    getEnvironmentVariable: static _ => null);
+                Assert.Equal(2, exit);
+                Assert.Contains("../report.txt", stderr.ToString(), StringComparison.Ordinal);
+                Assert.DoesNotContain("../report.md", stderr.ToString(), StringComparison.Ordinal);
+            }
+
+            // explain -o <spt5>/rules.json (protected via $env:SPT5_DIR) -> ../report.json
+            using (var stdout = new StringWriter())
+            using (var stderr = new StringWriter())
+            {
+                var exit = CliRunner.Run(
+                    ["explain", "-o", Path.Combine(spt5Dir, "rules.json")],
+                    stdout,
+                    stderr,
+                    getEnvironmentVariable: name => name == "SPT5_DIR" ? spt5Dir : null);
+                Assert.Equal(2, exit);
+                Assert.Contains("../report.json", stderr.ToString(), StringComparison.Ordinal);
+                Assert.DoesNotContain("../report.md", stderr.ToString(), StringComparison.Ordinal);
+                var follow = Assert.IsType<ExplainCliCommand>(
+                    CliOptionsParser.Parse(["explain", "-o", "../report.json"], static _ => null));
+                Assert.Equal(ReportFormat.Json, follow.Format);
+            }
+
+            // scan --sarif <modDir>/results.sarif -> ../report.sarif
+            using (var stdout = new StringWriter())
+            using (var stderr = new StringWriter())
+            {
+                var exit = CliRunner.Run(
+                    ["scan", csproj, "--sarif", Path.Combine(modDir, "results.sarif")],
+                    stdout,
+                    stderr,
+                    getEnvironmentVariable: static _ => null);
+                Assert.Equal(2, exit);
+                Assert.Contains("../report.sarif", stderr.ToString(), StringComparison.Ordinal);
+                Assert.DoesNotContain("../report.md", stderr.ToString(), StringComparison.Ordinal);
+                var follow = Assert.IsType<AnalyzeCliCommand>(
+                    CliOptionsParser.Parse(["scan", csproj, "--sarif", "../report.sarif"], static _ => null));
+                Assert.Equal("../report.sarif", follow.SarifPath);
+            }
+
+            // Nested protected directories must NOT emit a broken '../report.*' hint that is still inside a protected directory
+            var nestedModSubDir = Path.Combine(modDir, "src");
+            Directory.CreateDirectory(nestedModSubDir);
+            using (var stdout = new StringWriter())
+            using (var stderr = new StringWriter())
+            {
+                var exit = CliRunner.Run(
+                    ["scan", modDir, "-o", Path.Combine(nestedModSubDir, "report.md")],
+                    stdout,
+                    stderr,
+                    getEnvironmentVariable: static _ => null,
+                    workingDirectory: nestedModSubDir);
+                Assert.Equal(2, exit);
+                Assert.Contains("write outside instead", stderr.ToString(), StringComparison.Ordinal);
+                Assert.DoesNotContain("../report.md", stderr.ToString(), StringComparison.Ordinal);
+            }
+
+            var nestedSpt5Interop = Path.Combine(spt5Dir, "BepInEx", "interop");
+            Directory.CreateDirectory(nestedSpt5Interop);
+            using (var stdout = new StringWriter())
+            using (var stderr = new StringWriter())
+            {
+                var exit = CliRunner.Run(
+                    ["inspect", "EFT.Player", "--spt5-dir", spt5Dir, "-o", Path.Combine(nestedSpt5Interop, "out.txt")],
+                    stdout,
+                    stderr,
+                    getEnvironmentVariable: static _ => null,
+                    workingDirectory: nestedSpt5Interop);
+                Assert.Equal(2, exit);
+                Assert.Contains("write outside instead", stderr.ToString(), StringComparison.Ordinal);
+                Assert.DoesNotContain("../report.txt", stderr.ToString(), StringComparison.Ordinal);
+            }
+
+            var modInsideSpt5 = Path.Combine(spt5Dir, "MyNestedMod");
+            Directory.CreateDirectory(modInsideSpt5);
+            var nestedCsproj = Path.Combine(modInsideSpt5, "MyNestedMod.csproj");
+            File.WriteAllText(nestedCsproj, "<Project Sdk=\"Microsoft.NET.Sdk\"><PropertyGroup><TargetFramework>net10.0</TargetFramework></PropertyGroup></Project>");
+            using (var stdout = new StringWriter())
+            using (var stderr = new StringWriter())
+            {
+                var exit = CliRunner.Run(
+                    ["scan", nestedCsproj, "--spt5-dir", spt5Dir, "-o", Path.Combine(modInsideSpt5, "report.md")],
+                    stdout,
+                    stderr,
+                    getEnvironmentVariable: static _ => null,
+                    workingDirectory: modInsideSpt5);
+                Assert.Equal(2, exit);
+                Assert.Contains("write outside instead", stderr.ToString(), StringComparison.Ordinal);
+                Assert.DoesNotContain("../report.md", stderr.ToString(), StringComparison.Ordinal);
+            }
+        }
+        finally
+        {
+            if (Directory.Exists(tempRoot))
+            {
+                Directory.Delete(tempRoot, recursive: true);
+            }
+        }
+
+        // 3. explain TTY ANSI styling: styled when useAnsi=true, zero ANSI on plain StringWriter
+        using (var plainList = new StringWriter())
+        using (var ansiList = new StringWriter())
+        {
+            CliRunner.RenderExplainOutput(RuleCatalog.All, isSingleRuleQuery: false, ReportFormat.Text, plainList);
+            CliRunner.RenderExplainOutput(RuleCatalog.All, isSingleRuleQuery: false, ReportFormat.Text, ansiList, useAnsi: true);
+
+            Assert.DoesNotContain("\u001b[", plainList.ToString(), StringComparison.Ordinal);
+            var styled = ansiList.ToString();
+            Assert.Contains("\u001b[1mspt-il2cpp-doctor", styled, StringComparison.Ordinal);
+            Assert.Contains("\u001b[31mError  \u001b[0m", styled, StringComparison.Ordinal);
+            Assert.Contains("\u001b[31mConfirmedTrap \u001b[0m", styled, StringComparison.Ordinal);
+        }
+
+        Assert.True(RuleCatalog.TryGet("SPTIL001", out var sptil001));
+        using (var plainSingle = new StringWriter())
+        using (var ansiSingle = new StringWriter())
+        {
+            CliRunner.RenderExplainOutput([sptil001], isSingleRuleQuery: true, ReportFormat.Text, plainSingle);
+            CliRunner.RenderExplainOutput([sptil001], isSingleRuleQuery: true, ReportFormat.Text, ansiSingle, useAnsi: true);
+
+            Assert.DoesNotContain("\u001b[", plainSingle.ToString(), StringComparison.Ordinal);
+            var styled = ansiSingle.ToString();
+            Assert.Contains("\u001b[1mSPTIL001\u001b[0m", styled, StringComparison.Ordinal);
+            Assert.Contains("\u001b[32mFix:\u001b[0m", styled, StringComparison.Ordinal);
+            Assert.Contains("\u001b[36mDocs:\u001b[0m", styled, StringComparison.Ordinal);
+            Assert.Contains("\u001b[33mBefore:\u001b[0m", styled, StringComparison.Ordinal);
+            Assert.Contains("\u001b[32mAfter:\u001b[0m", styled, StringComparison.Ordinal);
+        }
+    }
+
     private static byte[] CreateMinimalNativePe64WithoutClrMetadata()
     {
         // Minimal valid 512-byte x64 PE DLL with 1 .text section and 16 zeroed data directories (HasMetadata == false)

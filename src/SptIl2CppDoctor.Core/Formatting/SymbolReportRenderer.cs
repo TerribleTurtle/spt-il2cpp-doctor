@@ -7,12 +7,20 @@ namespace SptIl2CppDoctor.Core.Formatting;
 
 public static class SymbolReportRenderer
 {
-    public static void RenderText(SymbolMappingReport report, TextWriter writer)
+    private const string AnsiReset = "\u001b[0m";
+    private const string AnsiBold = "\u001b[1m";
+    private const string AnsiRed = "\u001b[31m";
+    private const string AnsiGreen = "\u001b[32m";
+    private const string AnsiYellow = "\u001b[33m";
+
+    public static void RenderText(SymbolMappingReport report, TextWriter writer, bool? useAnsi = null)
     {
         ArgumentNullException.ThrowIfNull(report);
         ArgumentNullException.ThrowIfNull(writer);
 
-        writer.WriteLine($"spt-il2cpp-doctor v{report.ToolVersion} :: {report.Command}");
+        var ansi = useAnsi ?? TextReportRenderer.ShouldUseAnsiColor(writer);
+
+        writer.WriteLine(Style($"spt-il2cpp-doctor v{report.ToolVersion} :: {report.Command}", AnsiBold, ansi));
         writer.WriteLine($"Query: {report.TargetQuery}");
         writer.WriteLine(
             $"Summary: total={report.TotalEntries} | High={report.HighCount}, Medium={report.MediumCount}, " +
@@ -27,17 +35,18 @@ public static class SymbolReportRenderer
         writer.WriteLine();
         foreach (var entry in report.Entries)
         {
+            var confTag = Style($"[{entry.Confidence}]", GetConfidenceAnsiColor(entry.Confidence), ansi);
             var anchorSpan = $"[{entry.LeftNeighborAnchor ?? "^"} .. {entry.RightNeighborAnchor ?? "$"}] (sharedAnchors={entry.SharedAnchorCount})";
             if (entry.BestMatch is { } best)
             {
                 writer.WriteLine(
-                    $"[{entry.Confidence}] {entry.QuerySymbol} -> [{best.TargetAssembly}]{best.TargetType}.{best.TargetMethod} " +
+                    $"{confTag} {entry.QuerySymbol} -> [{best.TargetAssembly}]{best.TargetType}.{best.TargetMethod} " +
                     $"(score={best.Score.ToString("F1", CultureInfo.InvariantCulture)}, window={anchorSpan})");
                 writer.WriteLine($"  5.0 sig: {best.Signature}");
             }
             else
             {
-                writer.WriteLine($"[{entry.Confidence}] {entry.QuerySymbol} -> <no deterministic single match> (window={anchorSpan})");
+                writer.WriteLine($"{confTag} {entry.QuerySymbol} -> <no deterministic single match> (window={anchorSpan})");
             }
 
             if (entry.Confidence == SymbolConfidenceBand.Ambiguous || entry.Candidates.Count > 1)
@@ -58,6 +67,17 @@ public static class SymbolReportRenderer
             }
         }
     }
+
+    private static string Style(string text, string ansiCode, bool enabled) =>
+        enabled ? $"{ansiCode}{text}{AnsiReset}" : text;
+
+    private static string GetConfidenceAnsiColor(SymbolConfidenceBand confidence) =>
+        confidence switch
+        {
+            SymbolConfidenceBand.High => AnsiGreen,
+            SymbolConfidenceBand.Medium or SymbolConfidenceBand.Ambiguous => AnsiYellow,
+            _ => AnsiRed,
+        };
 
     public static void RenderJson(SymbolMappingReport report, TextWriter writer)
     {

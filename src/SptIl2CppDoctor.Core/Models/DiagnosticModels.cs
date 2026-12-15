@@ -173,6 +173,15 @@ public sealed record PatchResolutionSummary(
         TotalPatches == 0 ? 1.0 : (double)ResolvedPatches / TotalPatches;
 }
 
+internal enum CheckScopeState
+{
+    Full,
+    DegradedNoInterop,
+    PartialReferenceStubs,
+    PartialUnbuiltProject,
+    PartialMissingNativeMaps,
+}
+
 public sealed class DoctorReport
 {
     public static string CurrentToolVersion { get; } = ResolveCurrentToolVersion(
@@ -256,7 +265,9 @@ public sealed class DoctorReport
         int manualCheckCount,
         int apiDiffHandoffCount,
         HashSet<string> matchedRuleIds,
-        UpstreamBaselineDrift? upstreamBaseline)
+        UpstreamBaselineDrift? upstreamBaseline,
+        bool isFiltered,
+        int filteredOutDiagnostics)
     {
         Command = command;
         ScannedAssemblies = scannedAssemblies;
@@ -275,6 +286,8 @@ public sealed class DoctorReport
         ApiDiffHandoffCount = apiDiffHandoffCount;
         _matchedRuleIds = matchedRuleIds;
         UpstreamBaseline = upstreamBaseline;
+        IsFiltered = isFiltered;
+        FilteredOutDiagnostics = filteredOutDiagnostics;
     }
 
     public int SchemaVersion { get; }
@@ -286,6 +299,10 @@ public sealed class DoctorReport
     public IReadOnlyList<DoctorDiagnostic> Diagnostics { get; }
     [JsonIgnore]
     public UpstreamBaselineDrift? UpstreamBaseline { get; }
+    [JsonIgnore]
+    public bool IsFiltered { get; }
+    [JsonIgnore]
+    public int FilteredOutDiagnostics { get; }
 
     public int TotalDiagnostics { get; }
     public int ReturnedDiagnostics => Diagnostics.Count;
@@ -305,13 +322,124 @@ public sealed class DoctorReport
             _ => false,
         };
 
+    internal CheckScopeState GetCheckScopeState()
+    {
+        if (string.Equals(Command, "check-project", StringComparison.OrdinalIgnoreCase))
+        {
+            return CheckScopeState.Full;
+        }
+
+        if (string.Equals(Command, "diff-api", StringComparison.OrdinalIgnoreCase))
+        {
+            if (!Capabilities.InteropAssembliesLoaded)
+            {
+                return CheckScopeState.DegradedNoInterop;
+            }
+
+            return Capabilities.ReferenceStubsOnly
+                ? CheckScopeState.PartialReferenceStubs
+                : CheckScopeState.Full;
+        }
+
+        if (!Capabilities.InteropAssembliesLoaded)
+        {
+            return CheckScopeState.DegradedNoInterop;
+        }
+
+        if (Capabilities.ReferenceStubsOnly)
+        {
+            return CheckScopeState.PartialReferenceStubs;
+        }
+
+        if (!Capabilities.MethodAddressDbLoaded && !Capabilities.PdataLoaded)
+        {
+            var hasCompiledDll = PatchResolution is not null ||
+                                 ScannedAssemblies.Any(static p => p.EndsWith(".dll", StringComparison.OrdinalIgnoreCase));
+            if (!hasCompiledDll && ScannedAssemblies.Count > 0)
+            {
+                return CheckScopeState.PartialUnbuiltProject;
+            }
+        }
+
+        if (!Capabilities.MethodAddressDbLoaded || !Capabilities.PdataLoaded)
+        {
+            return CheckScopeState.PartialMissingNativeMaps;
+        }
+
+        return CheckScopeState.Full;
+    }
+
     public (string Status, string Next) GetStatusAndNextSummary()
     {
         if (TotalDiagnostics == 0)
         {
-            return (
-                $"CLEAN (0 diagnostics across {ScannedAssemblies.Count.ToString(CultureInfo.InvariantCulture)} target(s)).",
-                "Run the 5-item post-scan runtime checklist in game (BepInEx/LogOutput.log, asset bundles, worker threads, dynamic patches).");
+            var scopeState = GetCheckScopeState();
+            var isDiffApi = string.Equals(Command, "diff-api", StringComparison.OrdinalIgnoreCase);
+
+            if (IsFiltered && FilteredOutDiagnostics > 0)
+            {
+                var hidden = FilteredOutDiagnostics.ToString(CultureInfo.InvariantCulture);
+                var degradedSuffix = scopeState switch
+                {
+                    CheckScopeState.Full => string.Empty,
+                    CheckScopeState.PartialUnbuiltProject =>
+                        " and run 'dotnet build' so compiled .dll RVA, .pdata, and API-diff checks run",
+                    CheckScopeState.DegradedNoInterop => isDiffApi
+                        ? " and pass '--spt5-dir <SPT5.0 root>' to diff against SPT 5.0 APIs"
+                        : " and pass '--spt5-dir <SPT5.0 root>' for full interop/native checks",
+                    CheckScopeState.PartialReferenceStubs => isDiffApi
+                        ? " and pass full '--spt5-dir <SPT5.0 root>' for runtime BepInEx/interop DLLs"
+                        : " and pass full '--spt5-dir <SPT5.0 root>' for runtime BepInEx/interop DLLs and native checks",
+                    _ => " and pass full '--spt5-dir <SPT5.0 root>' for complete native RVA and inlining checks",
+                };
+                return (
+                    $"FILTERED CLEAN (0 matching diagnostics; {hidden} other diagnostic(s) hidden by filter).",
+                    $"Re-run without --certainty/--rule filters to review all {hidden} hidden diagnostic(s){degradedSuffix}.");
+            }
+
+            var targetCount = ScannedAssemblies.Count.ToString(CultureInfo.InvariantCulture);
+
+            switch (scopeState)
+            {
+                case CheckScopeState.DegradedNoInterop:
+                    return isDiffApi
+                        ? (
+                            $"PARTIAL CLEAN (0 diagnostics across {targetCount} target(s); SPT 5.0 interop assemblies not loaded).",
+                            "Re-run with '--spt5-dir <SPT5.0 root>' to diff against SPT 5.0 APIs.")
+                        : (
+                            $"PARTIAL CLEAN (0 diagnostics across {targetCount} target(s); SPT 5.0 interop/native checks skipped).",
+                            "Re-run with '--spt5-dir <SPT5.0 root>' to run interop signature, [InlinedInto], MethodAddressToToken.db, and GameAssembly.dll .pdata checks.");
+
+                case CheckScopeState.PartialReferenceStubs:
+                    return (
+                        $"PARTIAL CLEAN (0 diagnostics across {targetCount} target(s); SPT 5.0 reference stubs only).",
+                        isDiffApi
+                            ? "Re-run with full '--spt5-dir <SPT5.0 root>' for runtime BepInEx/interop DLLs."
+                            : "Re-run with full '--spt5-dir <SPT5.0 root>' for runtime BepInEx/interop DLLs and native checks.");
+
+                case CheckScopeState.PartialUnbuiltProject:
+                    return (
+                        $"PARTIAL CLEAN (0 diagnostics across {targetCount} target(s); no compiled mod .dll scanned).",
+                        "Run 'dotnet build' so compiled .dll RVA, .pdata, and API-diff checks run.");
+
+                case CheckScopeState.PartialMissingNativeMaps:
+                {
+                    var (missingMaps, missingChecks) = (!Capabilities.MethodAddressDbLoaded, !Capabilities.PdataLoaded) switch
+                    {
+                        (true, true) => ("MethodAddressToToken.db and GameAssembly.dll .pdata", "shared native RVA and leaf-function inlining checks"),
+                        (true, false) => ("MethodAddressToToken.db", "shared native RVA checks"),
+                        _ => ("GameAssembly.dll .pdata", "leaf-function inlining checks"),
+                    };
+                    return (
+                        $"PARTIAL CLEAN (0 diagnostics across {targetCount} target(s); {missingMaps} not loaded).",
+                        $"Re-run with full '--spt5-dir <SPT5.0 root>' to run {missingChecks}.");
+                }
+
+                default:
+                    return (
+                        $"CLEAN (0 diagnostics across {targetCount} target(s)).",
+                        "Run the 5-item post-scan runtime checklist in game (BepInEx/LogOutput.log, asset bundles, worker threads, dynamic patches).");
+            }
         }
 
         if (ConfirmedTrapCount > 0)
@@ -431,6 +559,9 @@ public sealed class DoctorReport
 
         var totalDiagnostics = matched.Count;
         var omittedDiagnostics = totalDiagnostics - returned.Count;
+        var appliedFilter = filterCertainties is not null || filterRuleIds is not null;
+        var isFiltered = IsFiltered || appliedFilter;
+        var filteredOutDiagnostics = FilteredOutDiagnostics + (Diagnostics.Count - matched.Count);
 
         return new DoctorReport(
             command: Command,
@@ -449,7 +580,9 @@ public sealed class DoctorReport
             manualCheckCount: manualCheckCount,
             apiDiffHandoffCount: apiDiffHandoffCount,
             matchedRuleIds: matchedRuleIds,
-            upstreamBaseline: UpstreamBaseline);
+            upstreamBaseline: UpstreamBaseline,
+            isFiltered: isFiltered,
+            filteredOutDiagnostics: filteredOutDiagnostics);
     }
 
     internal static string ResolveCurrentToolVersion(
