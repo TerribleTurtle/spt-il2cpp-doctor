@@ -68,6 +68,7 @@ jobs:
           "exit_code=$exitCode" | Add-Content -LiteralPath $env:GITHUB_OUTPUT -Encoding UTF8
           "json_path=$jsonPath" | Add-Content -LiteralPath $env:GITHUB_OUTPUT -Encoding UTF8
           "markdown_path=$mdPath" | Add-Content -LiteralPath $env:GITHUB_OUTPUT -Encoding UTF8
+          exit 0
 
       - name: Sync upstream drift tracking issue
         shell: pwsh
