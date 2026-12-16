@@ -495,7 +495,7 @@ public sealed class HarmonyPatchSafetyAnalyzer : DiagnosticAnalyzer
         var targetMethod = target.TargetMethod;
         var declaringType = target.TargetType;
 
-        // 2. SPTIL007: strictly [OverloadResolutionPriority(-1)] synthetic overloads and NativeFieldInfoPtr_*/NativeFieldOffset_* field accessors
+        // 2. SPTIL007: strictly [OverloadResolutionPriority(-1)] synthetic overloads and [FieldAccessor] / NativeFieldInfoPtr_*/NativeFieldOffset_* field accessors
         // In deferred mode, skip generated field accessors (covered by upstream SPT0010) while keeping synthetic adapters.
         if (PatchTargetResolver.HasNegativeOverloadResolutionPriority(targetMethod))
         {
@@ -513,7 +513,7 @@ public sealed class HarmonyPatchSafetyAnalyzer : DiagnosticAnalyzer
                      targetMethod))
         {
             var msg =
-                $"Target '{targetDisplay}' is a generated IL2CPP field accessor (NativeFieldInfoPtr_*/NativeFieldOffset_*) with no native method body and cannot be detoured; patch a method that reads or mutates this field instead";
+                $"Target '{targetDisplay}' is a generated IL2CPP field accessor ([FieldAccessor] / NativeFieldInfoPtr_*/NativeFieldOffset_*) with no native method body and cannot be detoured; patch a method that reads or mutates this field instead";
             context.ReportDiagnostic(
                 Diagnostic.Create(
                     DiagnosticDescriptors.Sptil007SyntheticOrFieldAccessorTarget,

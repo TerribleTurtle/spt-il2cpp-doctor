@@ -42,7 +42,7 @@ public sealed class NativeJsonModelAnalyzer : DiagnosticAnalyzer
         // members on ItemTemplate and all members on the remaining 7 EFT native-Newtonsoft model hierarchies.
         if (context.Symbol is not INamedTypeSymbol namedType ||
             !Il2CppSymbols.IsManagedIl2CppSubclass(namedType, context.Compilation) ||
-            !Il2CppSymbols.TryFindNativeNewtonsoftModelBase(namedType, out var modelBase, excludeItemTemplate: false))
+            !Il2CppSymbols.TryFindNativeNewtonsoftModelBase(namedType, out var modelBase))
         {
             return;
         }

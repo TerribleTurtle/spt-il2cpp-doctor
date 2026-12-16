@@ -304,11 +304,6 @@ public sealed class ClassInjectionAnalyzer : DiagnosticAnalyzer
     {
         var originalMethod = NormalizeMethodSymbol(method);
         state.MethodOperations[originalMethod] = operationBlocks;
-        if (!trackBodyFlows)
-        {
-            return;
-        }
-
         derivedBodyFlows[originalMethod] = BuildBodyFlowForBlocks(operationBlocks);
 
         foreach (var block in operationBlocks)
@@ -317,6 +312,11 @@ public sealed class ClassInjectionAnalyzer : DiagnosticAnalyzer
             {
                 derivedBodyFlows[NormalizeMethodSymbol(localFunc.Symbol)] = BuildBodyFlow(localFunc.Body);
             }
+        }
+
+        if (!trackBodyFlows)
+        {
+            return;
         }
 
         if (!namedType.IsGenericType &&
@@ -398,6 +398,27 @@ public sealed class ClassInjectionAnalyzer : DiagnosticAnalyzer
 
     private static IMethodSymbol NormalizeMethodSymbol(IMethodSymbol method) =>
         (method.PartialDefinitionPart ?? method).OriginalDefinition;
+
+    private static bool IsSameNormalizedParameter(IParameterSymbol first, IParameterSymbol second)
+    {
+        var firstOriginal = first.OriginalDefinition;
+        var secondOriginal = second.OriginalDefinition;
+        if (SymbolEqualityComparer.Default.Equals(firstOriginal, secondOriginal))
+        {
+            return true;
+        }
+
+        if (firstOriginal.Ordinal != secondOriginal.Ordinal)
+        {
+            return false;
+        }
+
+        return firstOriginal.ContainingSymbol is IMethodSymbol firstMethod &&
+               secondOriginal.ContainingSymbol is IMethodSymbol secondMethod &&
+               SymbolEqualityComparer.Default.Equals(
+                   NormalizeMethodSymbol(firstMethod),
+                   NormalizeMethodSymbol(secondMethod));
+    }
 
     private static Location GetConstructorPrimaryLocation(IMethodSymbol ctor)
     {
@@ -503,7 +524,7 @@ public sealed class ClassInjectionAnalyzer : DiagnosticAnalyzer
         if (initializer is null)
         {
             return Il2CppSymbols.HasGameClassAttribute(ctor.ContainingType?.BaseType) &&
-                   ForwardsParameterToGameClassBaseBySyntax(canonicalCtor, ptrParam.Name);
+                   ForwardsParameterToGameClassBaseBySyntax(canonicalCtor, ptrParam);
         }
 
         if (initializer.IsImplicit)
@@ -521,7 +542,7 @@ public sealed class ClassInjectionAnalyzer : DiagnosticAnalyzer
 
             var unwrapped = UnwrapIdentityOrIntPtrConversion(argument.Value);
             if (unwrapped is IParameterReferenceOperation paramRef &&
-                SymbolEqualityComparer.Default.Equals(paramRef.Parameter.OriginalDefinition, ptrParam.OriginalDefinition))
+                IsSameNormalizedParameter(paramRef.Parameter, ptrParam))
             {
                 forwardedTargetParam = argument.Parameter.OriginalDefinition;
                 break;
@@ -1037,16 +1058,21 @@ public sealed class ClassInjectionAnalyzer : DiagnosticAnalyzer
             var syntax = syntaxRef.GetSyntax();
             if (syntax is ConstructorDeclarationSyntax ctorSyntax)
             {
-                if (ctorSyntax.Initializer is { } initializer &&
-                    InitializerSyntaxForwardsIntPtrParameter(
-                        originalCtor,
-                        intPtrParam.Name,
-                        initializer.ArgumentList,
-                        isThisInitializer: string.Equals(initializer.ThisOrBaseKeyword.ValueText, "this", StringComparison.Ordinal),
-                        compilation,
-                        visited))
+                if (ctorSyntax.Initializer is { } initializer)
                 {
-                    return true;
+                    var paramName = intPtrParam.Ordinal >= 0 && intPtrParam.Ordinal < ctorSyntax.ParameterList.Parameters.Count
+                        ? ctorSyntax.ParameterList.Parameters[intPtrParam.Ordinal].Identifier.ValueText
+                        : intPtrParam.Name;
+                    if (InitializerSyntaxForwardsIntPtrParameter(
+                            originalCtor,
+                            paramName,
+                            initializer.ArgumentList,
+                            isThisInitializer: string.Equals(initializer.ThisOrBaseKeyword.ValueText, "this", StringComparison.Ordinal),
+                            compilation,
+                            visited))
+                    {
+                        return true;
+                    }
                 }
             }
             else if (syntax is ClassDeclarationSyntax { ParameterList: not null, BaseList: { } baseList })
@@ -2754,24 +2780,30 @@ public sealed class ClassInjectionAnalyzer : DiagnosticAnalyzer
 
     private static bool ForwardsParameterToGameClassBaseBySyntax(
         IMethodSymbol originalCtor,
-        string intPtrParamName)
+        IParameterSymbol ptrParam)
     {
         foreach (var syntaxRef in GetConstructorSyntaxReferences(originalCtor))
         {
             var syntax = syntaxRef.GetSyntax();
-            if (syntax is ConstructorDeclarationSyntax { Initializer: { } init } &&
+            if (syntax is ConstructorDeclarationSyntax { Initializer: { } init } ctorSyntax &&
                 init.IsKind(SyntaxKind.BaseConstructorInitializer) &&
                 init.ArgumentList.Arguments.Count == 1)
             {
+                var paramName = ptrParam.Ordinal >= 0 && ptrParam.Ordinal < ctorSyntax.ParameterList.Parameters.Count
+                    ? ctorSyntax.ParameterList.Parameters[ptrParam.Ordinal].Identifier.ValueText
+                    : ptrParam.Name;
                 var expr = UnwrapParenthesesAndIntPtrCastSyntax(init.ArgumentList.Arguments[0].Expression);
                 if (expr is IdentifierNameSyntax id &&
-                    string.Equals(id.Identifier.ValueText, intPtrParamName, StringComparison.Ordinal))
+                    string.Equals(id.Identifier.ValueText, paramName, StringComparison.Ordinal))
                 {
                     return true;
                 }
             }
-            else if (syntax is ClassDeclarationSyntax { ParameterList: not null, BaseList: { } baseList })
+            else if (syntax is ClassDeclarationSyntax { ParameterList: { } paramList, BaseList: { } baseList })
             {
+                var paramName = ptrParam.Ordinal >= 0 && ptrParam.Ordinal < paramList.Parameters.Count
+                    ? paramList.Parameters[ptrParam.Ordinal].Identifier.ValueText
+                    : ptrParam.Name;
                 foreach (var baseEntry in baseList.Types)
                 {
                     if (baseEntry is PrimaryConstructorBaseTypeSyntax primaryBase &&
@@ -2779,7 +2811,7 @@ public sealed class ClassInjectionAnalyzer : DiagnosticAnalyzer
                     {
                         var expr = UnwrapParenthesesAndIntPtrCastSyntax(primaryBase.ArgumentList.Arguments[0].Expression);
                         if (expr is IdentifierNameSyntax id &&
-                            string.Equals(id.Identifier.ValueText, intPtrParamName, StringComparison.Ordinal))
+                            string.Equals(id.Identifier.ValueText, paramName, StringComparison.Ordinal))
                         {
                             return true;
                         }

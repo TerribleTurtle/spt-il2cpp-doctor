@@ -2121,4 +2121,129 @@ public sealed class ClassInjectionAnalyzerTests
             Assert.Equal(4, sptil020.Length);
         }
     }
+
+    [Theory]
+    [InlineData("auto", true, true)]
+    [InlineData("defer", false, true)]
+    [InlineData("full", true, false)]
+    public async Task Sptil020_MultiCtorDelegationToSingleCtorBase_ResolvesBodyFlowInDeferredModes(
+        string mode,
+        bool includeUpstreamGameClassAttribute,
+        bool expectDeferred)
+    {
+        const string source = """
+            using System;
+            using Il2CppInterop.Runtime.Injection;
+
+            namespace SampleMod;
+
+            // 1-ctor managed base class whose single non-IntPtr constructor calls DerivedConstructorBody(this)
+            public class SingleCtorDerivedBase : Il2CppSystem.Object
+            {
+                public SingleCtorDerivedBase(IntPtr ptr) : base(ptr) { }
+
+                protected SingleCtorDerivedBase(IntPtr ptr, string tag) : base(ptr)
+                {
+                    _ = tag;
+                    ClassInjector.DerivedConstructorBody(this);
+                }
+            }
+
+            // Clean multi-ctor subclass where every non-IntPtr ctor delegates to the 1-ctor base -> 0 SPTIL020 in all modes
+            public sealed class MultiCtorAllDelegateToSingleCtorBase : SingleCtorDerivedBase
+            {
+                public MultiCtorAllDelegateToSingleCtorBase(IntPtr ptr) : base(ptr) { }
+
+                public MultiCtorAllDelegateToSingleCtorBase()
+                    : base(ClassInjector.DerivedConstructorPointer<MultiCtorAllDelegateToSingleCtorBase>(), "a")
+                {
+                }
+
+                public MultiCtorAllDelegateToSingleCtorBase(int value)
+                    : base(ClassInjector.DerivedConstructorPointer<MultiCtorAllDelegateToSingleCtorBase>(), value.ToString())
+                {
+                }
+            }
+
+            // Mixed multi-ctor subclass: ctor 1 calls DerivedConstructorBody directly, ctor 2 delegates to 1-ctor base -> 0 SPTIL020 in all modes
+            public sealed class MultiCtorMixedDirectAndBaseDelegation : SingleCtorDerivedBase
+            {
+                public MultiCtorMixedDirectAndBaseDelegation(IntPtr ptr) : base(ptr) { }
+
+                public MultiCtorMixedDirectAndBaseDelegation()
+                    : base(ClassInjector.DerivedConstructorPointer<MultiCtorMixedDirectAndBaseDelegation>())
+                {
+                    ClassInjector.DerivedConstructorBody(this);
+                }
+
+                public MultiCtorMixedDirectAndBaseDelegation(int value)
+                    : base(ClassInjector.DerivedConstructorPointer<MultiCtorMixedDirectAndBaseDelegation>(), value.ToString())
+                {
+                }
+            }
+
+            // Bypass multi-ctor subclass: ctor 1 satisfies DerivedConstructorBody ONLY via the 1-ctor base,
+            // ctor 2 omits DerivedConstructorBody -> SPTIL020 MUST fire on ctor 2 in auto, defer, and full!
+            public sealed class MultiCtorBypassWithBaseDelegatingSibling : SingleCtorDerivedBase
+            {
+                public MultiCtorBypassWithBaseDelegatingSibling(IntPtr ptr) : base(ptr) { }
+
+                public MultiCtorBypassWithBaseDelegatingSibling()
+                    : base(ClassInjector.DerivedConstructorPointer<MultiCtorBypassWithBaseDelegatingSibling>(), "base-body")
+                {
+                }
+
+                public MultiCtorBypassWithBaseDelegatingSibling(int tag)
+                    : base(ClassInjector.DerivedConstructorPointer<MultiCtorBypassWithBaseDelegatingSibling>())
+                {
+                    _ = tag;
+                }
+            }
+
+            // Negative control: 1-ctor class missing DerivedConstructorBody stays deferred in auto/defer, fires in full
+            public sealed class SingleCtorStillDeferred : Il2CppSystem.Object
+            {
+                public SingleCtorStillDeferred(IntPtr ptr) : base(ptr) { }
+
+                public SingleCtorStillDeferred()
+                    : base(ClassInjector.DerivedConstructorPointer<SingleCtorStillDeferred>())
+                {
+                }
+            }
+            """;
+
+        var sources = includeUpstreamGameClassAttribute
+            ? new[] { source, AnalyzerTestHarness.UpstreamGameClassAttributesStubSource }
+            : new[] { source };
+
+        var compilation = AnalyzerTestHarness.CreateMultiFileModCompilation(
+            sources,
+            includeBepInExIl2Cpp: true,
+            extraReferences: [SyntheticIl2CppBasesReference.Value]);
+
+        Assert.Empty(compilation.GetDiagnostics().Where(static d => d.Severity == DiagnosticSeverity.Error));
+
+        var diagnostics = await AnalyzerTestHarness.RunAnalyzersAsync(
+            compilation,
+            [new ClassInjectionAnalyzer()],
+            globalOptions: AnalyzerTestHarness.CreateCoexistenceGlobalOptions(mode));
+
+        var sptil020 = diagnostics.Where(static d => d.Id == "SPTIL020")
+            .Select(static d => d.GetMessage(CultureInfo.InvariantCulture))
+            .ToArray();
+
+        Assert.Contains(sptil020, static m => m.Contains("MultiCtorBypassWithBaseDelegatingSibling(int)", StringComparison.Ordinal));
+        Assert.DoesNotContain(sptil020, static m => m.Contains("MultiCtorAllDelegateToSingleCtorBase", StringComparison.Ordinal));
+        Assert.DoesNotContain(sptil020, static m => m.Contains("MultiCtorMixedDirectAndBaseDelegation", StringComparison.Ordinal));
+
+        if (expectDeferred)
+        {
+            Assert.Single(sptil020);
+        }
+        else
+        {
+            Assert.Equal(2, sptil020.Length);
+            Assert.Contains(sptil020, static m => m.Contains("SingleCtorStillDeferred()", StringComparison.Ordinal));
+        }
+    }
 }
