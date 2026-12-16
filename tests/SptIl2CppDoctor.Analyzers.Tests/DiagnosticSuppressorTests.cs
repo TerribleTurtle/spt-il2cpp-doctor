@@ -311,4 +311,51 @@ public sealed class DiagnosticSuppressorTests
 
         Assert.Empty(diagnostics);
     }
+
+    [Fact]
+    public async Task Sptsup02_PatchReverseAttribute_SuppressesIde0051()
+    {
+        const string patchReverseAttrSource = """
+            using System;
+
+            namespace SPTushonka.Reflection.Patching
+            {
+                [AttributeUsage(AttributeTargets.Method)]
+                public sealed class PatchReverseAttribute : Attribute { }
+            }
+            """;
+
+        const string source = """
+            using System.Reflection;
+            using SPTushonka.Reflection.Patching;
+
+            namespace SampleMod;
+
+            public sealed class ReverseStubPatch : ModulePatch
+            {
+                protected override MethodBase? GetTargetMethod() => null;
+
+                [PatchReverse]
+                private static void ReverseOriginal() { }
+
+                private static void TrulyUnusedHelper() { }
+            }
+            """;
+
+        var compilation = AnalyzerTestHarness.CreateMultiFileModCompilation(
+            [source, patchReverseAttrSource],
+            includeBepInExIl2Cpp: true);
+
+        var activeDiagnostics = await AnalyzerTestHarness.RunAnalyzersAsync(
+            compilation,
+            [
+                new AnalyzerTestHarness.UpstreamIde0051StubAnalyzer(),
+                new Il2CppUnusedMemberSuppressor(),
+            ],
+            reportSuppressedDiagnostics: false);
+
+        var remaining = Assert.Single(activeDiagnostics);
+        Assert.Equal("IDE0051", remaining.Id);
+        Assert.Contains("TrulyUnusedHelper", remaining.GetMessage(CultureInfo.InvariantCulture), StringComparison.Ordinal);
+    }
 }

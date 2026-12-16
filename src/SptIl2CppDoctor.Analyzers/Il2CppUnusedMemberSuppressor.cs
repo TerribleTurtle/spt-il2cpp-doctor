@@ -14,7 +14,8 @@ public sealed class Il2CppUnusedMemberSuppressor : DiagnosticSuppressor
             StringComparer.Ordinal,
             "PatchPrefixAttribute",
             "PatchPostfixAttribute",
-            "PatchFinalizerAttribute");
+            "PatchFinalizerAttribute",
+            "PatchReverseAttribute");
 
     private static readonly ImmutableHashSet<string> ZeroArgVoidUnityMessages =
         ImmutableHashSet.Create(

@@ -521,8 +521,7 @@ internal static class Il2CppSymbols
 
     public static bool TryFindNativeNewtonsoftModelBase(
         INamedTypeSymbol? type,
-        out INamedTypeSymbol? matchedBase,
-        bool excludeItemTemplate = false)
+        out INamedTypeSymbol? matchedBase)
     {
         for (var current = type?.BaseType; current is not null; current = current.BaseType)
         {
@@ -532,14 +531,6 @@ internal static class Il2CppSymbols
                 var candidate = NativeNewtonsoftModelBases[i];
                 if (IsExactType(original, candidate.Namespace, candidate.MetadataName))
                 {
-                    if (excludeItemTemplate &&
-                        string.Equals(candidate.Namespace, "EFT.InventoryLogic", StringComparison.Ordinal) &&
-                        string.Equals(candidate.MetadataName, "ItemTemplate", StringComparison.Ordinal))
-                    {
-                        matchedBase = null;
-                        return false;
-                    }
-
                     matchedBase = current;
                     return true;
                 }

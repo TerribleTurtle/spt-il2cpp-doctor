@@ -73,7 +73,7 @@ internal static class DiagnosticDescriptors
         category: "Patching",
         defaultSeverity: DiagnosticSeverity.Error,
         isEnabledByDefault: true,
-        description: "Generated NativeFieldInfoPtr_*/NativeFieldOffset_* field accessors have no native method body to detour, and synthetic [OverloadResolutionPriority(-1)] managed-argument overloads are bypassed by native C++ game calls.",
+        description: "Generated [FieldAccessor] / NativeFieldInfoPtr_* / NativeFieldOffset_* field accessors have no native method body to detour, and synthetic [OverloadResolutionPriority(-1)] managed-argument overloads are bypassed by native C++ game calls.",
         helpLinkUri: RulesDocBaseUri + "#sptil007");
 
     public static readonly DiagnosticDescriptor Sptil008InlinedTarget = new(
@@ -225,5 +225,5 @@ internal static class DiagnosticDescriptors
     public static readonly SuppressionDescriptor Sptsup02SuppressIde0051OnIl2CppCallbacks = new(
         id: "SPTSUP02",
         suppressedDiagnosticId: "IDE0051",
-        justification: "SPT [PatchPrefix]/[PatchPostfix]/[PatchFinalizer] handlers and Unity messages on Il2CppObjectBase subclasses are invoked dynamically by ModulePatch or the Unity IL2CPP runtime.");
+        justification: "SPT [PatchPrefix]/[PatchPostfix]/[PatchFinalizer]/[PatchReverse] handlers and Unity messages on Il2CppObjectBase subclasses are invoked dynamically by ModulePatch or the Unity IL2CPP runtime.");
 }

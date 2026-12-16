@@ -2391,4 +2391,323 @@ public sealed class UnifiedScanAndWave3CliTests
             }
         }
     }
+
+    [Fact]
+    public void UnifiedScan_Bl72_NewtonsoftIdentityDedup_AndProjectAssetsPrecedenceOverStaleLocalSptushonkaDlls()
+    {
+        var tempRoot = Path.Combine(Path.GetTempPath(), $"spt_bl72_refs_{Guid.NewGuid():N}");
+        try
+        {
+            var spt5Root = Path.Combine(tempRoot, "SPT5");
+            var spt5Core = Path.Combine(spt5Root, "BepInEx", "core");
+            var spt5Interop = Path.Combine(spt5Root, "BepInEx", "interop");
+            var spt5Plugins = Path.Combine(spt5Root, "BepInEx", "plugins", "sptushonka");
+            var nugetRoot = Path.Combine(tempRoot, "nuget-cache");
+            var projDir = Path.Combine(tempRoot, "RefPrecedenceMod");
+            var objDir = Path.Combine(projDir, "obj");
+
+            var gameLibsDir = Path.Combine(nugetRoot, "escapefromtushonka.gamelibs", "1.3.5.1-48982.7", "ref", "net10.0");
+            var managedJsonDir = Path.Combine(nugetRoot, "newtonsoft.json", "13.0.3", "lib", "net6.0");
+            var sptModulesDir = Path.Combine(nugetRoot, "sptushonka.modules", "5.0.0-pre.202612152000", "lib", "net10.0");
+            var bepIl2CppDir = Path.Combine(nugetRoot, "bepinex.unity.il2cpp", "6.0.0-be.86", "lib", "net10.0");
+            var il2cppRtDir = Path.Combine(nugetRoot, "il2cppinterop.runtime", "1.6.25", "lib", "net10.0");
+            var il2cppCommonDir = Path.Combine(nugetRoot, "il2cppinterop.common", "1.6.25", "lib", "netstandard2.0");
+
+            foreach (var dir in new[]
+                     {
+                         spt5Core, spt5Interop, spt5Plugins, projDir, objDir,
+                         gameLibsDir, managedJsonDir, sptModulesDir, bepIl2CppDir, il2cppRtDir, il2cppCommonDir,
+                     })
+            {
+                Directory.CreateDirectory(dir);
+            }
+
+            var il2cppCommonBytes = SyntheticAssemblyCompiler.CompileToBytes(
+                "Il2CppInterop.Common",
+                """
+                using System;
+                namespace Il2CppInterop.Common.Attributes
+                {
+                    [AttributeUsage(AttributeTargets.Property | AttributeTargets.Method)]
+                    public sealed class FieldAccessorAttribute : Attribute { }
+                }
+                """);
+            File.WriteAllBytes(Path.Combine(spt5Core, "Il2CppInterop.Common.dll"), il2cppCommonBytes);
+            File.WriteAllBytes(Path.Combine(il2cppCommonDir, "Il2CppInterop.Common.dll"), il2cppCommonBytes);
+
+            var il2cppRtBytes = SyntheticAssemblyCompiler.CompileToBytes(
+                "Il2CppInterop.Runtime",
+                """
+                using System;
+                namespace Il2CppInterop.Runtime.InteropTypes
+                {
+                    public interface IIl2CppObjectBase { }
+                    public class Il2CppObjectBase : IIl2CppObjectBase
+                    {
+                        public Il2CppObjectBase(IntPtr pointer) { }
+                    }
+                }
+                namespace Il2CppSystem
+                {
+                    public class Object : Il2CppInterop.Runtime.InteropTypes.Il2CppObjectBase
+                    {
+                        public Object(IntPtr pointer) : base(pointer) { }
+                    }
+                }
+                """);
+            File.WriteAllBytes(Path.Combine(spt5Core, "Il2CppInterop.Runtime.dll"), il2cppRtBytes);
+            File.WriteAllBytes(Path.Combine(il2cppRtDir, "Il2CppInterop.Runtime.dll"), il2cppRtBytes);
+
+            var bepIl2CppBytes = SyntheticAssemblyCompiler.CompileToBytes(
+                "BepInEx.Unity.IL2CPP",
+                """
+                namespace BepInEx.Unity.IL2CPP
+                {
+                    public abstract class BasePlugin
+                    {
+                        public abstract void Load();
+                    }
+                }
+                """);
+            File.WriteAllBytes(Path.Combine(spt5Core, "BepInEx.Unity.IL2CPP.dll"), bepIl2CppBytes);
+            File.WriteAllBytes(Path.Combine(bepIl2CppDir, "BepInEx.Unity.IL2CPP.dll"), bepIl2CppBytes);
+
+            // 1. Hollowed GameLibs Assembly-CSharp.dll ([FieldAccessor] with ZERO NativeFieldInfoPtr_*)
+            var gameLibsAsmBytes = SyntheticAssemblyCompiler.CompileToBytes(
+                "Assembly-CSharp",
+                """
+                using System;
+                using Il2CppInterop.Common.Attributes;
+
+                namespace EFT
+                {
+                    public class Player : Il2CppSystem.Object
+                    {
+                        public Player(IntPtr ptr) : base(ptr) { }
+                        public void Init() { }
+
+                        [FieldAccessor]
+                        public string ProfileId { get => ""; set { } }
+                    }
+                }
+                """,
+                [il2cppCommonBytes, il2cppRtBytes]);
+            File.WriteAllBytes(Path.Combine(gameLibsDir, "Assembly-CSharp.dll"), gameLibsAsmBytes);
+            File.WriteAllBytes(Path.Combine(spt5Interop, "Assembly-CSharp.dll"), gameLibsAsmBytes);
+
+            // 2. IL2CPP Newtonsoft.Json.dll (references Il2CppInterop.Runtime, defines Il2CppNewtonsoft.Json.*)
+            var il2cppNewtonsoftBytes = SyntheticAssemblyCompiler.CompileToBytes(
+                "Newtonsoft.Json",
+                """
+                using System;
+                namespace Il2CppNewtonsoft.Json
+                {
+                    public class JsonConvert : Il2CppSystem.Object
+                    {
+                        public JsonConvert(IntPtr ptr) : base(ptr) { }
+                        public static string SerializeObject(object? value) => "";
+                    }
+                }
+                """,
+                [il2cppRtBytes]);
+            File.WriteAllBytes(Path.Combine(gameLibsDir, "Newtonsoft.Json.dll"), il2cppNewtonsoftBytes);
+            File.WriteAllBytes(Path.Combine(spt5Interop, "Newtonsoft.Json.dll"), il2cppNewtonsoftBytes);
+
+            // 3. Managed NuGet Newtonsoft.Json.dll (same filename, does NOT reference Il2CppInterop.Runtime, defines Newtonsoft.Json.JsonConvert)
+            var managedNewtonsoftBytes = SyntheticAssemblyCompiler.CompileToBytes(
+                "Newtonsoft.Json",
+                """
+                namespace Newtonsoft.Json
+                {
+                    public static class JsonConvert
+                    {
+                        public static string SerializeObject(object? value) => "";
+                    }
+                }
+                """);
+            File.WriteAllBytes(Path.Combine(managedJsonDir, "Newtonsoft.Json.dll"), managedNewtonsoftBytes);
+
+            // 4. Stale local SPTushonka.Reflection.dll in --spt5-dir (OMITS PatchReverseAttribute -> would cause false SPTIL004!)
+            var staleSptReflectionBytes = SyntheticAssemblyCompiler.CompileToBytes(
+                "SPTushonka.Reflection",
+                """
+                using System;
+                using System.Reflection;
+                namespace SPTushonka.Reflection.Patching
+                {
+                    public abstract class ModulePatch
+                    {
+                        protected abstract MethodBase? GetTargetMethod();
+                    }
+                    [AttributeUsage(AttributeTargets.Method)]
+                    public sealed class PatchPostfixAttribute : Attribute { }
+                }
+                """,
+                [il2cppRtBytes]);
+            File.WriteAllBytes(Path.Combine(spt5Plugins, "SPTushonka.Reflection.dll"), staleSptReflectionBytes);
+
+            // 5. Fresh NuGet SPTushonka.Reflection.dll in project.assets.json (INCLUDES PatchReverseAttribute -> valid!)
+            var freshSptReflectionBytes = SyntheticAssemblyCompiler.CompileToBytes(
+                "SPTushonka.Reflection",
+                """
+                using System;
+                using System.Reflection;
+                namespace SPTushonka.Reflection.Patching
+                {
+                    public abstract class ModulePatch
+                    {
+                        protected abstract MethodBase? GetTargetMethod();
+                    }
+                    [AttributeUsage(AttributeTargets.Method)]
+                    public sealed class PatchPostfixAttribute : Attribute { }
+                    [AttributeUsage(AttributeTargets.Method)]
+                    public sealed class PatchReverseAttribute : Attribute { }
+                }
+                """,
+                [il2cppRtBytes]);
+            File.WriteAllBytes(Path.Combine(sptModulesDir, "SPTushonka.Reflection.dll"), freshSptReflectionBytes);
+
+            // Write project.assets.json listing GameLibs Newtonsoft.Json BEFORE managed Newtonsoft.Json (reproducing filename-shadow bug)
+            var escapedNugetRoot = nugetRoot.Replace("\\", "\\\\", StringComparison.Ordinal);
+            File.WriteAllText(
+                Path.Combine(objDir, "project.assets.json"),
+                $$"""
+                {
+                  "version": 3,
+                  "targets": {
+                    "net10.0": {
+                      "EscapeFromTushonka.GameLibs/1.3.5.1-48982.7": {
+                        "compile": {
+                          "ref/net10.0/Assembly-CSharp.dll": {},
+                          "ref/net10.0/Newtonsoft.Json.dll": {}
+                        }
+                      },
+                      "Newtonsoft.Json/13.0.3": {
+                        "compile": {
+                          "lib/net6.0/Newtonsoft.Json.dll": {}
+                        }
+                      },
+                      "SPTushonka.Modules/5.0.0-pre.202612152000": {
+                        "compile": {
+                          "lib/net10.0/SPTushonka.Reflection.dll": {}
+                        }
+                      },
+                      "BepInEx.Unity.IL2CPP/6.0.0-be.86": {
+                        "compile": {
+                          "lib/net10.0/BepInEx.Unity.IL2CPP.dll": {}
+                        }
+                      },
+                      "Il2CppInterop.Runtime/1.6.25": {
+                        "compile": {
+                          "lib/net10.0/Il2CppInterop.Runtime.dll": {}
+                        }
+                      },
+                      "Il2CppInterop.Common/1.6.25": {
+                        "compile": {
+                          "lib/netstandard2.0/Il2CppInterop.Common.dll": {}
+                        }
+                      }
+                    }
+                  },
+                  "packageFolders": {
+                    "{{escapedNugetRoot}}": {}
+                  }
+                }
+                """);
+
+            File.WriteAllText(
+                Path.Combine(projDir, "nuget.config"),
+                """
+                <configuration>
+                  <packageSources>
+                    <add key="nuget.org" value="https://api.nuget.org/v3/index.json" />
+                    <add key="spt" value="https://nuget.sp-tushonka.com/v3/index.json" />
+                  </packageSources>
+                  <packageSourceMapping>
+                    <packageSource key="spt">
+                      <package pattern="BepInEx.*" />
+                      <package pattern="Il2CppInterop.*" />
+                      <package pattern="UnityEngine.Modules.IL2CPP" />
+                      <package pattern="EscapeFromTushonka.*" />
+                      <package pattern="SPTushonka.*" />
+                    </packageSource>
+                    <packageSource key="nuget.org">
+                      <package pattern="*" />
+                    </packageSource>
+                  </packageSourceMapping>
+                </configuration>
+                """);
+
+            var csprojPath = Path.Combine(projDir, "RefPrecedenceMod.csproj");
+            File.WriteAllText(
+                csprojPath,
+                """
+                <Project Sdk="Microsoft.NET.Sdk">
+                  <PropertyGroup>
+                    <TargetFramework>net10.0</TargetFramework>
+                  </PropertyGroup>
+                  <ItemGroup>
+                    <PackageReference Include="BepInEx.Unity.IL2CPP" Version="6.0.0-be.*" />
+                    <PackageReference Include="EscapeFromTushonka.GameLibs" Version="1.3.5.1-*" />
+                    <PackageReference Include="SPTushonka.Modules" Version="5.0.0-pre.*" />
+                    <PackageReference Include="Newtonsoft.Json" Version="13.0.3" />
+                  </ItemGroup>
+                </Project>
+                """);
+
+            File.WriteAllText(
+                Path.Combine(projDir, "Cases.cs"),
+                """
+                using System.Reflection;
+                using EFT;
+                using Newtonsoft.Json;
+                using SPTushonka.Reflection.Patching;
+
+                namespace RefPrecedenceMod;
+
+                public static class JsonProbe
+                {
+                    public static string Dump(Player player) => JsonConvert.SerializeObject(player);
+                }
+
+                public sealed class ValidReversePatch : ModulePatch
+                {
+                    protected override MethodBase? GetTargetMethod() => typeof(Player).GetMethod(nameof(Player.Init));
+
+                    [PatchReverse]
+                    private static void ReverseInit(Player instance) { }
+                }
+
+                public sealed class HollowedFieldAccessorPatch : ModulePatch
+                {
+                    protected override MethodBase? GetTargetMethod() =>
+                        typeof(Player).GetProperty(nameof(Player.ProfileId))?.GetGetMethod();
+
+                    [PatchPostfix]
+                    private static void Postfix() { }
+                }
+                """);
+
+            // A. Degraded scan (no --spt5-dir): managed Newtonsoft.Json loads alongside GameLibs Newtonsoft.Json -> SPTIL018 fires,
+            //    [FieldAccessor] fires SPTIL007, and [PatchReverse] emits ZERO SPTIL004!
+            var degradedReport = SptIl2CppDoctor.Core.Analysis.UnifiedEngineScanner.Scan(csprojPath, spt5Dir: null);
+            Assert.Contains(degradedReport.Diagnostics, static d => d.RuleId == "SPTIL018" && d.Message.Contains("Newtonsoft.Json", StringComparison.Ordinal));
+            Assert.Contains(degradedReport.Diagnostics, static d => d.RuleId == "SPTIL007" && d.Message.Contains("get_ProfileId", StringComparison.Ordinal));
+            Assert.DoesNotContain(degradedReport.Diagnostics, static d => d.RuleId == "SPTIL004");
+
+            // B. --spt5-dir scan with stale local SPTushonka.Reflection.dll: project.assets.json wins over stale local DLL ->
+            //    ZERO false SPTIL004 on [PatchReverse], AND managed Newtonsoft.Json still loads -> SPTIL018 fires!
+            var spt5Report = SptIl2CppDoctor.Core.Analysis.UnifiedEngineScanner.Scan(csprojPath, spt5Dir: spt5Root);
+            Assert.Contains(spt5Report.Diagnostics, static d => d.RuleId == "SPTIL018" && d.Message.Contains("Newtonsoft.Json", StringComparison.Ordinal));
+            Assert.Contains(spt5Report.Diagnostics, static d => d.RuleId == "SPTIL007" && d.Message.Contains("get_ProfileId", StringComparison.Ordinal));
+            Assert.DoesNotContain(spt5Report.Diagnostics, static d => d.RuleId == "SPTIL004");
+        }
+        finally
+        {
+            if (Directory.Exists(tempRoot))
+            {
+                Directory.Delete(tempRoot, recursive: true);
+            }
+        }
+    }
 }
