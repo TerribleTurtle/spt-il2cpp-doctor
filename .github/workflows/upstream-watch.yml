@@ -77,6 +77,7 @@ jobs:
           TARGET_REPOSITORY: ${{ github.repository }}
           REPORT_JSON_PATH: ${{ steps.drift.outputs.json_path }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          NOTIFY_USERS: ${{ vars.UPSTREAM_WATCH_NOTIFY_USERS || github.repository_owner }}
         run: |
           Set-StrictMode -Version Latest
           $ErrorActionPreference = 'Stop'
@@ -84,7 +85,8 @@ jobs:
           & pwsh -NoProfile -File .github/scripts/sync-upstream-issue.ps1 `
             -ReportJsonPath $env:REPORT_JSON_PATH `
             -Repository $env:TARGET_REPOSITORY `
-            -RunUrl $env:RUN_URL
+            -RunUrl $env:RUN_URL `
+            -NotifyUsers $env:NOTIFY_USERS
           if ($LASTEXITCODE -ne 0) {
             exit $LASTEXITCODE
           }

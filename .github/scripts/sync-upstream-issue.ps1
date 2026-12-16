@@ -11,6 +11,9 @@ param(
     [string]$RunUrl,
 
     [Parameter()]
+    [string[]]$NotifyUsers = @(),
+
+    [Parameter()]
     [switch]$DryRun,
 
     [Parameter()]
@@ -60,6 +63,12 @@ function Compute-DriftFingerprint {
     }
 }
 
+function Compute-RuleSurfaceFingerprint {
+    param([object[]]$RuleSurfaceRows)
+
+    return (Compute-DriftFingerprint -RuleSurfaceRows $RuleSurfaceRows -EcosystemRows @())
+}
+
 function Get-IssueDriftFingerprint {
     param([string]$Body)
 
@@ -72,6 +81,54 @@ function Get-IssueDriftFingerprint {
     }
 
     return $null
+}
+
+function Get-IssueRuleSurfaceFingerprint {
+    param([string]$Body)
+
+    if ([string]::IsNullOrWhiteSpace($Body)) {
+        return $null
+    }
+
+    if ($Body -match '<!--\s*rule-surface-fingerprint:\s*([0-9a-fA-F]{64})\s*-->') {
+        return $Matches[1].ToLowerInvariant()
+    }
+
+    return $null
+}
+
+function Resolve-ValidatedNotifyUsers {
+    param([string[]]$RawUsers)
+
+    $resolved = [System.Collections.Generic.List[string]]::new()
+    $seen = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
+
+    foreach ($entry in @($RawUsers)) {
+        if ([string]::IsNullOrWhiteSpace($entry)) {
+            continue
+        }
+
+        foreach ($token in ($entry -split '[,\s]+')) {
+            $trimmed = $token.Trim().TrimStart('@')
+            if ([string]::IsNullOrWhiteSpace($trimmed)) {
+                continue
+            }
+
+            if ($trimmed -in @('none', 'false', 'off')) {
+                continue
+            }
+
+            if ($trimmed -notmatch '^[A-Za-z0-9](?:[A-Za-z0-9-]{0,37}[A-Za-z0-9])?$') {
+                throw "Invalid GitHub username '$token' in -NotifyUsers."
+            }
+
+            if ($seen.Add($trimmed)) {
+                $resolved.Add($trimmed)
+            }
+        }
+    }
+
+    return ,$resolved.ToArray()
 }
 
 function Get-OptionalPropertyValue {
@@ -225,7 +282,9 @@ function Build-IssueBody {
         [object[]]$RuleSurfaceRows,
         [object[]]$EcosystemRows,
         [string]$SafeRunUrl,
-        [Parameter(Mandatory)][string]$DriftFingerprint
+        [Parameter(Mandatory)][string]$DriftFingerprint,
+        [Parameter(Mandatory)][string]$RuleSurfaceFingerprint,
+        [string[]]$NotifyUsers = @()
     )
 
     $ruleDrifted = @($RuleSurfaceRows | Where-Object { [string]$_.status -eq 'DRIFT_DETECTED' })
@@ -236,6 +295,7 @@ function Build-IssueBody {
     $lines = [System.Collections.Generic.List[string]]::new()
     $lines.Add($script:IssueMarker)
     $lines.Add("<!-- drift-fingerprint: $DriftFingerprint -->")
+    $lines.Add("<!-- rule-surface-fingerprint: $RuleSurfaceFingerprint -->")
     $lines.Add('')
 
     if ($ruleDrifted.Count -gt 0) {
@@ -252,6 +312,10 @@ function Build-IssueBody {
     }
     $lines.Add($metaLine)
     $lines.Add("- **Summary:** $($ruleDrifted.Count) / $($RuleSurfaceRows.Count) rule-surface drifted | $($ecoDrifted.Count) / $($EcosystemRows.Count) ecosystem chatter drifted")
+    if ($NotifyUsers.Count -gt 0) {
+        $mentions = ($NotifyUsers | ForEach-Object { "@$_" }) -join ' '
+        $lines.Add("- **Notify:** $mentions")
+    }
     $lines.Add('')
     $lines.Add('## Rule-Surface Signals')
     $lines.Add('')
@@ -295,7 +359,43 @@ function Build-IssueBody {
     $lines.Add('2. Refresh the pinned baseline: `pwsh -NoProfile -File tools/refresh-upstream.ps1 -WriteBaseline`.')
     $lines.Add('3. Update `README.md` / `docs/RULES.md` if baseline versions or coexistence mappings changed and verify `dotnet build -warnaserror && dotnet test --no-build`.')
     $lines.Add('')
-    $lines.Add('_Managed by `.github/workflows/upstream-watch.yml`. Opens only on rule-surface or NuGet package drift, updates in place only when drifted signals change, and auto-closes once all rule-surface signals match `tools/upstream-baseline.json`._')
+    $lines.Add('_Managed by `.github/workflows/upstream-watch.yml`. Opens only on rule-surface or NuGet package drift, updates in place when drifted signals change, comments on rule-surface drift changes, and auto-closes once all rule-surface signals match `tools/upstream-baseline.json`._')
+
+    return ($lines -join "`n") + "`n"
+}
+
+function Build-UpdateNotificationComment {
+    param(
+        [Parameter(Mandatory)][string]$GeneratedAtUtc,
+        [object[]]$RuleSurfaceRows,
+        [string]$SafeRunUrl,
+        [Parameter(Mandatory)][string]$RuleSurfaceFingerprint,
+        [string[]]$NotifyUsers = @()
+    )
+
+    $ruleDrifted = @($RuleSurfaceRows | Where-Object { [string]$_.status -eq 'DRIFT_DETECTED' })
+    $lines = [System.Collections.Generic.List[string]]::new()
+
+    $prefix = if ($NotifyUsers.Count -gt 0) {
+        (($NotifyUsers | ForEach-Object { "@$_" }) -join ' ') + ' '
+    }
+    else {
+        ''
+    }
+
+    $runSuffix = if (-not [string]::IsNullOrWhiteSpace($SafeRunUrl)) {
+        " | [Workflow run]($SafeRunUrl)"
+    }
+    else {
+        ''
+    }
+
+    $fpShort = $RuleSurfaceFingerprint.Substring(0, 12)
+    $lines.Add("${prefix}Rule-surface upstream SPT 5.0 drift changed: **$($ruleDrifted.Count) / $($RuleSurfaceRows.Count)** signal(s) drifted (checked ``$GeneratedAtUtc`` | fingerprint ``$fpShort``$runSuffix).")
+    $lines.Add('')
+    $lines.Add((Format-RowsMarkdownTable -Rows $ruleDrifted))
+    $lines.Add('')
+    $lines.Add('Refresh locally when ready: `pwsh -NoProfile -File tools/refresh-upstream.ps1 -WriteBaseline`')
 
     return ($lines -join "`n") + "`n"
 }
@@ -336,6 +436,7 @@ elseif (-not [string]::IsNullOrWhiteSpace($Repository) -and $Repository -notmatc
 }
 
 $safeRunUrl = Get-SafeHttpsUrl -Url $RunUrl
+$validatedNotifyUsers = Resolve-ValidatedNotifyUsers -RawUsers $NotifyUsers
 
 $report = Get-Content -LiteralPath $ReportJsonPath -Raw -Encoding UTF8 | ConvertFrom-Json
 if ($null -eq $report -or (Get-OptionalPropertyValue -Object $report -PropertyName 'schemaVersion') -ne 1) {
@@ -369,6 +470,7 @@ $generatedUtc = Format-IsoUtc (Get-OptionalPropertyValue -Object $report -Proper
 
 $existingIssueNumber = $null
 $existingIssueBody = $null
+$existingIssueAssignees = @()
 if ($DryRun) {
     if ($DryRunExistingIssueNumber -gt 0) {
         $existingIssueNumber = $DryRunExistingIssueNumber
@@ -381,7 +483,7 @@ if ($DryRun) {
     }
 }
 else {
-    $rawIssues = (& gh issue list --repo $Repository --state open --limit 100 --json number,title,body,url | Out-String).Trim()
+    $rawIssues = (& gh issue list --repo $Repository --state open --limit 100 --json number,title,body,url,assignees | Out-String).Trim()
     if ($LASTEXITCODE -ne 0) {
         throw "gh issue list failed for '$Repository' (exit $LASTEXITCODE)."
     }
@@ -403,19 +505,31 @@ else {
     if ($matchingIssues.Count -gt 0) {
         $existingIssueNumber = [int]$matchingIssues[0].number
         $existingIssueBody = [string](Get-OptionalPropertyValue -Object $matchingIssues[0] -PropertyName 'body')
+        $rawAssignees = @(Get-OptionalPropertyValue -Object $matchingIssues[0] -PropertyName 'assignees')
+        $existingIssueAssignees = @(
+            $rawAssignees |
+                ForEach-Object { [string](Get-OptionalPropertyValue -Object $_ -PropertyName 'login') } |
+                Where-Object { -not [string]::IsNullOrWhiteSpace($_) }
+        )
     }
 }
 
 $action = 'noop'
 $title = $null
 $body = $null
+$updateComment = $null
 $closeComment = $null
 $currentFingerprint = $null
+$currentRuleSurfaceFingerprint = $null
 $fingerprintUnchanged = $false
+$ruleSurfaceFingerprintChanged = $false
+$shouldPostNotifyComment = $false
 
 if ($ruleSurfaceDrifted -gt 0) {
     $currentFingerprint = Compute-DriftFingerprint -RuleSurfaceRows $ruleSurfaceRows -EcosystemRows $ecosystemRows
+    $currentRuleSurfaceFingerprint = Compute-RuleSurfaceFingerprint -RuleSurfaceRows $ruleSurfaceRows
     $existingFingerprint = Get-IssueDriftFingerprint -Body $existingIssueBody
+    $existingRuleSurfaceFingerprint = Get-IssueRuleSurfaceFingerprint -Body $existingIssueBody
 
     if ($null -ne $existingIssueNumber -and -not [string]::IsNullOrWhiteSpace($existingFingerprint) -and $existingFingerprint -eq $currentFingerprint) {
         $action = 'noop'
@@ -429,13 +543,26 @@ if ($ruleSurfaceDrifted -gt 0) {
             -RuleSurfaceRows $ruleSurfaceRows `
             -EcosystemRows $ecosystemRows `
             -SafeRunUrl $safeRunUrl `
-            -DriftFingerprint $currentFingerprint
+            -DriftFingerprint $currentFingerprint `
+            -RuleSurfaceFingerprint $currentRuleSurfaceFingerprint `
+            -NotifyUsers $validatedNotifyUsers
 
         if ($null -eq $existingIssueNumber) {
             $action = 'create'
+            $ruleSurfaceFingerprintChanged = $true
         }
         else {
             $action = 'update'
+            $ruleSurfaceFingerprintChanged = [string]::IsNullOrWhiteSpace($existingRuleSurfaceFingerprint) -or ($existingRuleSurfaceFingerprint -ne $currentRuleSurfaceFingerprint)
+            if ($ruleSurfaceFingerprintChanged) {
+                $shouldPostNotifyComment = $true
+                $updateComment = Build-UpdateNotificationComment `
+                    -GeneratedAtUtc $generatedUtc `
+                    -RuleSurfaceRows $ruleSurfaceRows `
+                    -SafeRunUrl $safeRunUrl `
+                    -RuleSurfaceFingerprint $currentRuleSurfaceFingerprint `
+                    -NotifyUsers $validatedNotifyUsers
+            }
         }
     }
 }
@@ -445,10 +572,20 @@ elseif ($null -ne $existingIssueNumber) {
     $closeComment = "All tracked rule-surface upstream SPT 5.0 signals now match ``tools/upstream-baseline.json`` (checked ``$generatedUtc``).$runSuffix Auto-closing."
 }
 
+$missingAssignees = @(
+    $validatedNotifyUsers |
+        Where-Object {
+            $candidate = $_
+            -not ($existingIssueAssignees | Where-Object { $_.Equals($candidate, [System.StringComparison]::OrdinalIgnoreCase) })
+        }
+)
+
 if ($DryRun) {
     $issueRef = if ($null -ne $existingIssueNumber) { "#$existingIssueNumber" } else { 'none' }
     $fpShort = if (-not [string]::IsNullOrWhiteSpace($currentFingerprint)) { $currentFingerprint.Substring(0, 12) } else { 'none' }
-    Write-Host "DRY-RUN: action=$action, issue=$issueRef, ruleSurfaceDrifted=$ruleSurfaceDrifted, ecosystemDrifted=$ecosystemDrifted, fingerprint=$fpShort, unchanged=$fingerprintUnchanged"
+    $ruleFpShort = if (-not [string]::IsNullOrWhiteSpace($currentRuleSurfaceFingerprint)) { $currentRuleSurfaceFingerprint.Substring(0, 12) } else { 'none' }
+    $assigneeList = if ($validatedNotifyUsers.Count -gt 0) { ($validatedNotifyUsers -join ',') } else { 'none' }
+    Write-Host "DRY-RUN: action=$action, issue=$issueRef, ruleSurfaceDrifted=$ruleSurfaceDrifted, ecosystemDrifted=$ecosystemDrifted, fingerprint=$fpShort, ruleSurfaceFingerprint=$ruleFpShort, unchanged=$fingerprintUnchanged, ruleSurfaceChanged=$ruleSurfaceFingerprintChanged, notifyComment=$shouldPostNotifyComment, assignees=$assigneeList"
     if (-not [string]::IsNullOrWhiteSpace($title)) {
         Write-Host "DRY-RUN Title: $title"
     }
@@ -466,8 +603,13 @@ if ($DryRun) {
         }
         Write-Host "DRY-RUN Close Comment: $closeComment"
     }
+    if (-not [string]::IsNullOrWhiteSpace($updateComment)) {
+        Write-Host '--- DRY-RUN COMMENT START ---'
+        Write-Host $updateComment.TrimEnd()
+        Write-Host '--- DRY-RUN COMMENT END ---'
+    }
 
-    Write-Host "Upstream issue sync: action=$action, ruleSurfaceDrifted=$ruleSurfaceDrifted, ecosystemDrifted=$ecosystemDrifted, issue=$issueRef, dryRun=True"
+    Write-Host "Upstream issue sync: action=$action, ruleSurfaceDrifted=$ruleSurfaceDrifted, ecosystemDrifted=$ecosystemDrifted, issue=$issueRef, notifyComment=$shouldPostNotifyComment, dryRun=True"
     exit 0
 }
 
@@ -478,7 +620,13 @@ switch ($action) {
         $tempPath = Join-Path ([System.IO.Path]::GetTempPath()) "upstream_watch_issue_$([guid]::NewGuid().ToString('N')).md"
         try {
             Write-Utf8NoBomFile -Path $tempPath -Content $body
-            $createdUrl = (& gh issue create --repo $Repository --title $title --body-file $tempPath | Out-String).Trim()
+            $createArgs = [System.Collections.Generic.List[string]]::new()
+            $createArgs.AddRange([string[]]@('issue', 'create', '--repo', $Repository, '--title', $title, '--body-file', $tempPath))
+            foreach ($user in $validatedNotifyUsers) {
+                $createArgs.Add('--assignee')
+                $createArgs.Add($user)
+            }
+            $createdUrl = (& gh @createArgs | Out-String).Trim()
             if ($LASTEXITCODE -ne 0) {
                 throw "gh issue create failed for '$Repository' (exit $LASTEXITCODE)."
             }
@@ -495,17 +643,37 @@ switch ($action) {
     }
     'update' {
         $tempPath = Join-Path ([System.IO.Path]::GetTempPath()) "upstream_watch_issue_$([guid]::NewGuid().ToString('N')).md"
+        $commentTempPath = $null
         try {
             Write-Utf8NoBomFile -Path $tempPath -Content $body
-            & gh issue edit $existingIssueNumber --repo $Repository --title $title --body-file $tempPath | Out-Host
+            $editArgs = [System.Collections.Generic.List[string]]::new()
+            $editArgs.AddRange([string[]]@('issue', 'edit', [string]$existingIssueNumber, '--repo', $Repository, '--title', $title, '--body-file', $tempPath))
+            foreach ($user in $missingAssignees) {
+                $editArgs.Add('--add-assignee')
+                $editArgs.Add($user)
+            }
+            & gh @editArgs | Out-Host
             if ($LASTEXITCODE -ne 0) {
                 throw "gh issue edit #$existingIssueNumber failed for '$Repository' (exit $LASTEXITCODE)."
             }
             Write-Host "Updated upstream tracking issue #$existingIssueNumber."
+
+            if ($shouldPostNotifyComment -and -not [string]::IsNullOrWhiteSpace($updateComment)) {
+                $commentTempPath = Join-Path ([System.IO.Path]::GetTempPath()) "upstream_watch_comment_$([guid]::NewGuid().ToString('N')).md"
+                Write-Utf8NoBomFile -Path $commentTempPath -Content $updateComment
+                & gh issue comment $existingIssueNumber --repo $Repository --body-file $commentTempPath | Out-Host
+                if ($LASTEXITCODE -ne 0) {
+                    throw "gh issue comment #$existingIssueNumber failed for '$Repository' (exit $LASTEXITCODE)."
+                }
+                Write-Host "Posted rule-surface drift notification comment on #$existingIssueNumber."
+            }
         }
         finally {
             if (Test-Path -LiteralPath $tempPath) {
                 Remove-Item -LiteralPath $tempPath -Force
+            }
+            if (-not [string]::IsNullOrWhiteSpace($commentTempPath) -and (Test-Path -LiteralPath $commentTempPath)) {
+                Remove-Item -LiteralPath $commentTempPath -Force
             }
         }
     }
@@ -527,5 +695,5 @@ switch ($action) {
     }
 }
 
-Write-Host "Upstream issue sync: action=$action, ruleSurfaceDrifted=$ruleSurfaceDrifted, ecosystemDrifted=$ecosystemDrifted, issue=$targetIssueRef, dryRun=False"
+Write-Host "Upstream issue sync: action=$action, ruleSurfaceDrifted=$ruleSurfaceDrifted, ecosystemDrifted=$ecosystemDrifted, issue=$targetIssueRef, notifyComment=$shouldPostNotifyComment, dryRun=False"
 exit 0
