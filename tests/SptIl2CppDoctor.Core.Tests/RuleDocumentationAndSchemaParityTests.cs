@@ -383,13 +383,16 @@ public sealed class RuleDocumentationAndSchemaParityTests
         Assert.Contains("<WarningsAsErrors>", coexistenceSection, StringComparison.Ordinal);
         Assert.Contains(".editorconfig", coexistenceSection, StringComparison.Ordinal);
 
-        string[] deferredRules = ["SPTIL001", "SPTIL004", "SPTIL005", "SPTIL006", "SPTIL008", "SPTIL009", "SPTIL010", "SPTIL011", "SPTIL019", "SPTIL020"];
+        string[] deferredRules = ["SPTIL004", "SPTIL005", "SPTIL006", "SPTIL008", "SPTIL009", "SPTIL010", "SPTIL014", "SPTIL019"];
         foreach (var ruleId in deferredRules)
         {
             Assert.Contains($"| `{ruleId}` |", coexistenceSection, StringComparison.Ordinal);
         }
 
-        string[] narrowedRules = ["SPTIL007", "SPTIL013", "SPTIL016", "SPTIL017", "SPTIL018", "SPTIL021"];
+        // Guard BL-73: SPTIL005 maps to upstream SPT0008 (not SPT0007)
+        Assert.Contains("| `SPTIL005` | `Error` | Deferred | `SPT0008` |", coexistenceSection, StringComparison.Ordinal);
+
+        string[] narrowedRules = ["SPTIL001", "SPTIL007", "SPTIL011", "SPTIL013", "SPTIL016", "SPTIL017", "SPTIL018", "SPTIL020", "SPTIL021"];
         foreach (var ruleId in narrowedRules)
         {
             Assert.Contains($"| `{ruleId}` |", coexistenceSection, StringComparison.Ordinal);
@@ -400,6 +403,38 @@ public sealed class RuleDocumentationAndSchemaParityTests
             var ruleBody = ruleEnd >= 0 ? rulesText[ruleStart..ruleEnd] : rulesText[ruleStart..];
             Assert.Contains("**Coexistence (`auto` / `defer`):**", ruleBody, StringComparison.Ordinal);
         }
+
+        // Guard BL-73: never recommend raw [HarmonyPatch] in After examples (contradicts SPT0014 / wiki)
+        foreach (var rule in RuleCatalog.All)
+        {
+            if (rule.AfterSnippet is not null)
+            {
+                Assert.DoesNotContain("[HarmonyPatch", rule.AfterSnippet, StringComparison.Ordinal);
+            }
+        }
+
+        var searchPos = 0;
+        while ((searchPos = rulesText.IndexOf("**After", searchPos, StringComparison.Ordinal)) >= 0)
+        {
+            var codeStart = rulesText.IndexOf("```csharp", searchPos, StringComparison.Ordinal);
+            if (codeStart < 0)
+            {
+                break;
+            }
+
+            var codeEnd = rulesText.IndexOf("```", codeStart + 9, StringComparison.Ordinal);
+            Assert.True(codeEnd > codeStart);
+            var afterCode = rulesText[codeStart..codeEnd];
+            Assert.DoesNotContain("[HarmonyPatch", afterCode, StringComparison.Ordinal);
+            searchPos = codeEnd + 3;
+        }
+
+        // Guard BL-73: SPTSUP02 docs reflect actual PatchReverse support and do not claim Harmony* suppression
+        var sup02Start = rulesText.IndexOf("### SPTSUP02", StringComparison.Ordinal);
+        Assert.True(sup02Start >= 0);
+        var sup02Body = rulesText[sup02Start..];
+        Assert.Contains("[PatchReverse]", sup02Body, StringComparison.Ordinal);
+        Assert.DoesNotContain("[HarmonyPrefix]", sup02Body, StringComparison.Ordinal);
 
         // 3. Portable SKILL.md documents coexistence
         var skillText = File.ReadAllText(Path.Combine(repoRoot, "skills", "spt-il2cpp-porting", "SKILL.md"));

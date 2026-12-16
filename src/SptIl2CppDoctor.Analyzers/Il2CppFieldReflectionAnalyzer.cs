@@ -232,13 +232,10 @@ public sealed class Il2CppFieldReflectionAnalyzer : DiagnosticAnalyzer
             case "Field":
             case "DeclaredField":
             {
-                if (deferOverlapping)
-                {
-                    return false;
-                }
                 var isDeclaredOnly = string.Equals(name, "DeclaredField", StringComparison.Ordinal);
 
                 // AccessTools.Field(string typeColonFieldname) / DeclaredField(string)
+                // Upstream SPT0008 does not handle colon syntax, so keep active in deferred mode.
                 if (parameters.Length >= 1 &&
                     parameters[0].Type.SpecialType == SpecialType.System_String)
                 {
@@ -262,6 +259,16 @@ public sealed class Il2CppFieldReflectionAnalyzer : DiagnosticAnalyzer
                 // AccessTools.Field(Type, string) / DeclaredField(Type, string) / DeclaredField(Type, int)
                 if (parameters.Length >= 2 && IsSystemType(parameters[0].Type))
                 {
+                    // Upstream SPT0008 covers only direct typeof(...) + constant string name;
+                    // keep dynamic field names, non-typeof Type expressions, and DeclaredField(Type, int) active.
+                    if (deferOverlapping &&
+                        parameters[1].Type.SpecialType == SpecialType.System_String &&
+                        IsDirectTypeOfOperation(orderedArgs[0]) &&
+                        IsDirectConstantNonEmptyString(orderedArgs[1]))
+                    {
+                        return false;
+                    }
+
                     var targetType = TryResolveStaticType(orderedArgs[0], invocation, compilation, depth: 0);
                     if (targetType is null)
                     {
@@ -292,11 +299,6 @@ public sealed class Il2CppFieldReflectionAnalyzer : DiagnosticAnalyzer
             case "FieldRefAccess":
             case "StaticFieldRefAccess":
             {
-                if (deferOverlapping)
-                {
-                    return false;
-                }
-
                 var isStaticOnly = string.Equals(name, "StaticFieldRefAccess", StringComparison.Ordinal);
 
                 // Generic <T, F>(...) overloads: T is the declaring type.
@@ -305,18 +307,26 @@ public sealed class Il2CppFieldReflectionAnalyzer : DiagnosticAnalyzer
                 {
                     var targetType = targetMethod.TypeArguments[0];
                     var hasStringParam = false;
+                    IOperation? stringArgOp = null;
                     string? fieldName = null;
                     for (var i = 0; i < parameters.Length && i < orderedArgs.Length; i++)
                     {
                         if (parameters[i].Type.SpecialType == SpecialType.System_String)
                         {
                             hasStringParam = true;
-                            fieldName = TryResolveConstantString(orderedArgs[i], invocation, depth: 0);
+                            stringArgOp = orderedArgs[i];
+                            fieldName = TryResolveConstantString(stringArgOp, invocation, depth: 0);
                             break;
                         }
                     }
 
                     if (!hasStringParam)
+                    {
+                        return false;
+                    }
+
+                    // Upstream SPT0008 covers <T, F>(..., const string); keep dynamic field names active.
+                    if (deferOverlapping && IsDirectConstantNonEmptyString(stringArgOp))
                     {
                         return false;
                     }
@@ -340,6 +350,13 @@ public sealed class Il2CppFieldReflectionAnalyzer : DiagnosticAnalyzer
                         IsSystemType(parameters[0].Type) &&
                         parameters[1].Type.SpecialType == SpecialType.System_String)
                     {
+                        if (deferOverlapping &&
+                            IsDirectTypeOfOperation(orderedArgs[0]) &&
+                            IsDirectConstantNonEmptyString(orderedArgs[1]))
+                        {
+                            return false;
+                        }
+
                         var targetType = TryResolveStaticType(orderedArgs[0], invocation, compilation, depth: 0);
                         if (targetType is null)
                         {
@@ -359,6 +376,7 @@ public sealed class Il2CppFieldReflectionAnalyzer : DiagnosticAnalyzer
                         return true;
                     }
 
+                    // Colon syntax is not covered by upstream SPT0008, so keep active in deferred mode.
                     if (parameters.Length >= 1 &&
                         parameters[0].Type.SpecialType == SpecialType.System_String &&
                         TryResolveTypeColonField(orderedArgs[0], invocation, compilation, out var colonType, out var colonField))
@@ -434,24 +452,9 @@ public sealed class Il2CppFieldReflectionAnalyzer : DiagnosticAnalyzer
             return false;
         }
 
-        // In deferred mode, skip System.Type.GetField (covered by upstream SPT0008),
-        // keeping Type.GetFields, TypeInfo.* (even inherited GetField on TypeInfo receiver), and IReflect.*.
-        if (deferOverlapping &&
-            isGetField &&
-            Il2CppSymbols.IsExactType(containingType, "System", "Type") &&
-            !Il2CppSymbols.IsExactType(invocation.Instance.Type, "System.Reflection", "TypeInfo"))
-        {
-            return false;
-        }
-
-        var targetType = TryResolveStaticType(invocation.Instance, invocation, compilation, depth: 0);
-        if (targetType is null)
-        {
-            return false;
-        }
-
         var orderedArgs = OrderArgumentsByParameterOrdinal(invocation);
         var parameters = targetMethod.Parameters;
+        IOperation? stringArgOp = null;
         string? fieldName = null;
         int? constantBindingFlags = null;
 
@@ -466,12 +469,32 @@ public sealed class Il2CppFieldReflectionAnalyzer : DiagnosticAnalyzer
             var paramType = parameters[i].Type;
             if (paramType.SpecialType == SpecialType.System_String)
             {
+                stringArgOp = argOp;
                 fieldName = TryResolveConstantString(argOp, invocation, depth: 0);
             }
             else if (Il2CppSymbols.IsExactType(paramType, "System.Reflection", "BindingFlags"))
             {
                 constantBindingFlags = TryResolveConstantInt(argOp, invocation, depth: 0);
             }
+        }
+
+        // In deferred mode, skip System.Type.GetField ONLY when receiver is direct typeof(...) and name is a constant string
+        // (covered by upstream SPT0008), keeping dynamic field names, non-typeof Type lookups (e.g. Type.GetType(...)),
+        // Type.GetFields, TypeInfo.* (even inherited GetField on TypeInfo receiver), and IReflect.* active.
+        if (deferOverlapping &&
+            isGetField &&
+            Il2CppSymbols.IsExactType(containingType, "System", "Type") &&
+            !Il2CppSymbols.IsExactType(invocation.Instance.Type, "System.Reflection", "TypeInfo") &&
+            IsDirectTypeOfOperation(invocation.Instance) &&
+            IsDirectConstantNonEmptyString(stringArgOp))
+        {
+            return false;
+        }
+
+        var targetType = TryResolveStaticType(invocation.Instance, invocation, compilation, depth: 0);
+        if (targetType is null)
+        {
+            return false;
         }
 
         var hasBindingFlagsParam = parameters.Any(
@@ -535,6 +558,18 @@ public sealed class Il2CppFieldReflectionAnalyzer : DiagnosticAnalyzer
             isPublicOnlyDefault: false,
             apiDisplayName: $"RuntimeReflectionExtensions.{name}");
         return true;
+    }
+
+    private static bool IsDirectTypeOfOperation(IOperation? operation)
+    {
+        return operation is not null && UnwrapTrivialConversions(operation) is ITypeOfOperation;
+    }
+
+    private static bool IsDirectConstantNonEmptyString(IOperation? operation)
+    {
+        return operation is not null &&
+               UnwrapTrivialConversions(operation) is { ConstantValue: { HasValue: true, Value: string value } } &&
+               !string.IsNullOrWhiteSpace(value);
     }
 
     private static bool TryResolveTypeColonField(

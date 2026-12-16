@@ -37,16 +37,18 @@ public sealed class NativeJsonModelAnalyzer : DiagnosticAnalyzer
 
     private static void AnalyzeNamedType(SymbolAnalysisContext context, bool deferOverlapping)
     {
-        // In deferred mode, skip EFT.InventoryLogic.ItemTemplate subclasses (covered by upstream SPT0302)
-        // while keeping the remaining 7 EFT native-Newtonsoft model hierarchies.
+        // In deferred mode, skip public fields/auto-properties on EFT.InventoryLogic.ItemTemplate subclasses
+        // (covered by upstream SPT0302, which checks Public only), while keeping non-public JSON-attributed
+        // members on ItemTemplate and all members on the remaining 7 EFT native-Newtonsoft model hierarchies.
         if (context.Symbol is not INamedTypeSymbol namedType ||
             !Il2CppSymbols.IsManagedIl2CppSubclass(namedType, context.Compilation) ||
-            !Il2CppSymbols.TryFindNativeNewtonsoftModelBase(namedType, out var modelBase, excludeItemTemplate: deferOverlapping))
+            !Il2CppSymbols.TryFindNativeNewtonsoftModelBase(namedType, out var modelBase, excludeItemTemplate: false))
         {
             return;
         }
 
-        var baseDisplay = modelBase!.ToDisplayString(SymbolDisplayFormat.MinimallyQualifiedFormat);
+        var isItemTemplate = Il2CppSymbols.IsExactType(modelBase!.OriginalDefinition, "EFT.InventoryLogic", "ItemTemplate");
+        var baseDisplay = modelBase.ToDisplayString(SymbolDisplayFormat.MinimallyQualifiedFormat);
 
         foreach (var member in namedType.GetMembers())
         {
@@ -63,6 +65,11 @@ public sealed class NativeJsonModelAnalyzer : DiagnosticAnalyzer
                 }
 
                 if (HasIgnoreOrHideAttribute(autoProperty) || HasIgnoreOrHideAttribute(field))
+                {
+                    continue;
+                }
+
+                if (deferOverlapping && isItemTemplate && autoProperty.DeclaredAccessibility == Accessibility.Public)
                 {
                     continue;
                 }
@@ -89,6 +96,11 @@ public sealed class NativeJsonModelAnalyzer : DiagnosticAnalyzer
 
             if (Il2CppSymbols.IsIl2CppExportedFieldWrapper(field.Type) ||
                 HasIgnoreOrHideAttribute(field))
+            {
+                continue;
+            }
+
+            if (deferOverlapping && isItemTemplate && field.DeclaredAccessibility == Accessibility.Public)
             {
                 continue;
             }

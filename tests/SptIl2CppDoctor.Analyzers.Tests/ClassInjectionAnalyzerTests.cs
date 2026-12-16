@@ -2017,4 +2017,108 @@ public sealed class ClassInjectionAnalyzerTests
             Assert.Contains(messages, static m => m.Contains("NonUnityParameterizedBase(", StringComparison.Ordinal));
         }
     }
+
+    [Theory]
+    [InlineData("auto", true, true)]
+    [InlineData("defer", false, true)]
+    [InlineData("full", true, false)]
+    public async Task Sptil011And020_MultiCtorBypass_FiresInDeferredModeWhenSiblingCtorSatisfiesCall_AndStaysDeferredOnSingleCtor(
+        string mode,
+        bool includeUpstreamGameClassAttribute,
+        bool expectDeferred)
+    {
+        const string source = """
+            using System;
+            using EFT;
+            using Il2CppInterop.Runtime.Injection;
+
+            namespace SampleMod;
+
+            // Single-ctor class -> upstream SPT0305/SPT0306 cover it, so deferred in auto/defer
+            public sealed class SingleCtorMissingBoth : GrenadeFactory
+            {
+                public SingleCtorMissingBoth(IntPtr ptr) : base(ptr) { }
+
+                public SingleCtorMissingBoth()
+                    : base(ClassInjector.DerivedConstructorPointer<SingleCtorMissingBoth>())
+                {
+                }
+            }
+
+            // Multi-ctor bypass -> ctor 1 calls DerivedConstructorBody + InvokeBaseConstructor (blinding upstream's type-wide token scan),
+            // ctor 2 omits both -> SPTIL011 + SPTIL020 MUST fire on ctor 2 even in auto/defer!
+            public sealed class MultiCtorBypass : GrenadeFactory
+            {
+                public MultiCtorBypass(IntPtr ptr) : base(ptr) { }
+
+                public MultiCtorBypass()
+                    : base(ClassInjector.DerivedConstructorPointer<MultiCtorBypass>())
+                {
+                    ClassInjector.DerivedConstructorBody(this);
+                    ClassInjector.InvokeBaseConstructor(this);
+                }
+
+                public MultiCtorBypass(int tag)
+                    : base(ClassInjector.DerivedConstructorPointer<MultiCtorBypass>())
+                {
+                    _ = tag;
+                }
+            }
+
+            // Multi-ctor where NEITHER ctor calls DerivedConstructorBody/InvokeBaseConstructor -> upstream covers it, stays deferred in auto/defer
+            public sealed class MultiCtorAllMissing : GrenadeFactory
+            {
+                public MultiCtorAllMissing(IntPtr ptr) : base(ptr) { }
+
+                public MultiCtorAllMissing()
+                    : base(ClassInjector.DerivedConstructorPointer<MultiCtorAllMissing>())
+                {
+                }
+
+                public MultiCtorAllMissing(int tag)
+                    : base(ClassInjector.DerivedConstructorPointer<MultiCtorAllMissing>())
+                {
+                    _ = tag;
+                }
+            }
+            """;
+
+        var sources = includeUpstreamGameClassAttribute
+            ? new[] { source, AnalyzerTestHarness.UpstreamGameClassAttributesStubSource }
+            : new[] { source };
+
+        var compilation = AnalyzerTestHarness.CreateMultiFileModCompilation(
+            sources,
+            includeBepInExIl2Cpp: true,
+            extraReferences: [SyntheticIl2CppBasesReference.Value]);
+
+        Assert.Empty(compilation.GetDiagnostics().Where(static d => d.Severity == DiagnosticSeverity.Error));
+
+        var diagnostics = await AnalyzerTestHarness.RunAnalyzersAsync(
+            compilation,
+            [new ClassInjectionAnalyzer()],
+            globalOptions: AnalyzerTestHarness.CreateCoexistenceGlobalOptions(mode));
+
+        var sptil011 = diagnostics.Where(static d => d.Id == "SPTIL011")
+            .Select(static d => d.GetMessage(CultureInfo.InvariantCulture))
+            .ToArray();
+        var sptil020 = diagnostics.Where(static d => d.Id == "SPTIL020")
+            .Select(static d => d.GetMessage(CultureInfo.InvariantCulture))
+            .ToArray();
+
+        // MultiCtorBypass(int) MUST fire in every mode (auto, defer, full)
+        Assert.Contains(sptil011, static m => m.Contains("MultiCtorBypass(int)", StringComparison.Ordinal));
+        Assert.Contains(sptil020, static m => m.Contains("MultiCtorBypass(int)", StringComparison.Ordinal));
+
+        if (expectDeferred)
+        {
+            Assert.Single(sptil011);
+            Assert.Single(sptil020);
+        }
+        else
+        {
+            Assert.Equal(4, sptil011.Length);
+            Assert.Equal(4, sptil020.Length);
+        }
+    }
 }

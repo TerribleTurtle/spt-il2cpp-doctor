@@ -216,11 +216,12 @@ public sealed class Il2CppTypeBoundaryAnalyzer : DiagnosticAnalyzer
             return;
         }
 
-        // 3. Generic IL2CPP instantiation (Il2CppWrapperTypes.Resolve skips inflated generic classes; covered by upstream SPT0101 in deferred mode)
+        // 3. Generic IL2CPP instantiation (Il2CppWrapperTypes.Resolve skips inflated generic classes;
+        //    upstream SPT0101 checks TypeKind.Class only, so keep generic IL2CPP interfaces active in deferred mode)
         if (targetType is INamedTypeSymbol { IsGenericType: true } genericTarget &&
             Il2CppSymbols.IsIl2CppReferenceOrInterface(genericTarget))
         {
-            if (deferOverlapping)
+            if (deferOverlapping && genericTarget.TypeKind == TypeKind.Class)
             {
                 return;
             }

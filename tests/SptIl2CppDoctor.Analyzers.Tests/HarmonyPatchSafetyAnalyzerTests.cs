@@ -1744,6 +1744,118 @@ public sealed class HarmonyPatchSafetyAnalyzerTests
         }
     }
 
+    [Theory]
+    [InlineData("full", true, false)]
+    [InlineData("auto", true, true)]
+    [InlineData("auto", false, false)]
+    public async Task Sptil007_HollowedGameLibsFieldAccessorAttribute_DetectedWithoutNativeFieldInfoPtr(
+        string mode,
+        bool includeUpstreamGameClassAttribute,
+        bool expectDeferred)
+    {
+        const string hollowedGameLibsStubSource = """
+            using System;
+            using Il2CppInterop.Common.Attributes;
+            using Il2CppInterop.Runtime.InteropTypes;
+
+            namespace Il2CppInterop.Common.Attributes
+            {
+                [AttributeUsage(AttributeTargets.Property | AttributeTargets.Method)]
+                public sealed class FieldAccessorAttribute : Attribute { }
+            }
+
+            namespace EFT.InventoryLogic.Operations
+            {
+                // Hollowed ref-assembly style: zero NativeFieldInfoPtr_* fields, marked only with [FieldAccessor]
+                public class CommandWithOwner : Il2CppSystem.Object
+                {
+                    public CommandWithOwner(IntPtr ptr) : base(ptr) { }
+
+                    [FieldAccessor]
+                    public string FromOwner
+                    {
+                        get => throw null!;
+                        set => throw null!;
+                    }
+
+                    public string RealNativeProperty
+                    {
+                        get => throw null!;
+                        set => throw null!;
+                    }
+                }
+            }
+            """;
+
+        var hollowedRef = AnalyzerTestHarness.CompileInteropStubReference(
+            "HollowedGameLibsFieldAccessorStub",
+            hollowedGameLibsStubSource);
+
+        const string modSource = """
+            using System.Reflection;
+            using EFT.InventoryLogic.Operations;
+            using HarmonyLib;
+            using SPTushonka.Reflection.Patching;
+
+            namespace SampleMod;
+
+            public sealed class HollowedFieldAccessorGetterPatch : ModulePatch
+            {
+                protected override MethodBase? GetTargetMethod() =>
+                    AccessTools.PropertyGetter(typeof(CommandWithOwner), nameof(CommandWithOwner.FromOwner));
+
+                [PatchPostfix]
+                private static void Postfix() { }
+            }
+
+            public sealed class HollowedFieldAccessorSetterPatch : ModulePatch
+            {
+                protected override MethodBase? GetTargetMethod() =>
+                    AccessTools.PropertySetter(typeof(CommandWithOwner), nameof(CommandWithOwner.FromOwner));
+
+                [PatchPostfix]
+                private static void Postfix() { }
+            }
+
+            public sealed class RealPropertyPatch : ModulePatch
+            {
+                protected override MethodBase? GetTargetMethod() =>
+                    AccessTools.PropertyGetter(typeof(CommandWithOwner), nameof(CommandWithOwner.RealNativeProperty));
+
+                [PatchPostfix]
+                private static void Postfix() { }
+            }
+            """;
+
+        var sources = includeUpstreamGameClassAttribute
+            ? new[] { modSource, AnalyzerTestHarness.UpstreamGameClassAttributesStubSource }
+            : new[] { modSource };
+
+        var compilation = AnalyzerTestHarness.CreateMultiFileModCompilation(
+            sources,
+            includeBepInExIl2Cpp: true,
+            extraReferences: [hollowedRef]);
+
+        Assert.Empty(compilation.GetDiagnostics().Where(static d => d.Severity == DiagnosticSeverity.Error));
+
+        var diagnostics = await AnalyzerTestHarness.RunAnalyzersAsync(
+            compilation,
+            [new HarmonyPatchSafetyAnalyzer()],
+            globalOptions: AnalyzerTestHarness.CreateCoexistenceGlobalOptions(mode));
+
+        var sptil007 = diagnostics.Where(static d => d.Id == "SPTIL007").ToArray();
+        if (expectDeferred)
+        {
+            Assert.Empty(sptil007);
+        }
+        else
+        {
+            Assert.Equal(2, sptil007.Length);
+            Assert.Contains(sptil007, static d => d.GetMessage(CultureInfo.InvariantCulture).Contains("get_FromOwner", StringComparison.Ordinal));
+            Assert.Contains(sptil007, static d => d.GetMessage(CultureInfo.InvariantCulture).Contains("set_FromOwner", StringComparison.Ordinal));
+        }
+    }
+
     private static int ReplaceAsciiTokenInPlace(byte[] buffer, string search, string replacement)
     {
         var needle = Encoding.ASCII.GetBytes(search);

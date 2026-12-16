@@ -56,9 +56,11 @@ public sealed class PluginLifecycleAnalyzer : DiagnosticAnalyzer
             return;
         }
 
-        if (!deferOverlapping &&
-            Il2CppSymbols.HasAttribute(namedType, "BepInEx", "BepInPlugin") &&
-            InheritsMonoBaseUnityPlugin(namedType))
+        // Upstream SPT0304 fires only when BaseUnityPlugin is an unresolved error symbol;
+        // keep SPTIL001 active in deferred mode when Mono BaseUnityPlugin resolves cleanly (dual-ref projects).
+        if (Il2CppSymbols.HasAttribute(namedType, "BepInEx", "BepInPlugin") &&
+            InheritsMonoBaseUnityPlugin(namedType, out var isUnresolvedBaseUnityPlugin) &&
+            (!deferOverlapping || !isUnresolvedBaseUnityPlugin))
         {
             context.ReportDiagnostic(
                 Diagnostic.Create(
@@ -101,22 +103,25 @@ public sealed class PluginLifecycleAnalyzer : DiagnosticAnalyzer
         }
     }
 
-    private static bool InheritsMonoBaseUnityPlugin(INamedTypeSymbol namedType)
+    private static bool InheritsMonoBaseUnityPlugin(INamedTypeSymbol namedType, out bool isUnresolvedErrorSymbol)
     {
         for (var current = namedType.BaseType; current is not null; current = current.BaseType)
         {
             if (Il2CppSymbols.IsExactType(current, "BepInEx", "BaseUnityPlugin") ||
                 Il2CppSymbols.IsExactType(current, "BepInEx.Unity.Mono", "BaseUnityPlugin"))
             {
+                isUnresolvedErrorSymbol = false;
                 return true;
             }
 
             if (IsUnresolvedMonoBaseUnityPluginErrorSymbol(current))
             {
+                isUnresolvedErrorSymbol = true;
                 return true;
             }
         }
 
+        isUnresolvedErrorSymbol = false;
         return false;
     }
 

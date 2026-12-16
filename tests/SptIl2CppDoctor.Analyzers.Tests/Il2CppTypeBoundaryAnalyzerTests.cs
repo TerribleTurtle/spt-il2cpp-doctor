@@ -511,8 +511,10 @@ public sealed class Il2CppTypeBoundaryAnalyzerTests
                     Il2CppSystem.Collections.Generic.Dictionary<string, Item> il2cppDict)
                 {
                     // --- Upstream-covered subsets (skipped in deferred mode: SPT0101 + SPT0102) ---
-                    // 1-2. Generic IL2CPP class & interface (SPT0101)
+                    // 1. Generic IL2CPP class (SPT0101 checks TypeKind.Class only)
                     if (boxed is GenericContainer<Item>) { }
+
+                    // 2. Generic IL2CPP interface (upstream SPT0101 skips TypeKind.Interface -> KEPT in deferred mode)
                     if (boxed is Il2CppSystem.Collections.Generic.IEnumerable<Item>) { }
 
                     // 3-5. Il2CppArrayBase family (SPT0101)
@@ -570,7 +572,8 @@ public sealed class Il2CppTypeBoundaryAnalyzerTests
         var sptil013 = diagnostics.Where(static d => d.Id == "SPTIL013").ToArray();
         var messages = sptil013.Select(static d => d.GetMessage(CultureInfo.InvariantCulture)).ToArray();
 
-        // Unique 12 diagnostics MUST stay active in every mode
+        // Unique 13 diagnostics MUST stay active in every mode (including generic IL2CPP interface skipped by upstream SPT0101)
+        Assert.Contains(messages, static m => m.Contains("IEnumerable<Item>", StringComparison.Ordinal));
         Assert.Contains(messages, static m => m.Contains("'int' from 'IContainerResizeResult'", StringComparison.Ordinal));
         Assert.Contains(messages, static m => m.Contains("'Guid' from 'IContainerResizeResult'", StringComparison.Ordinal));
         Assert.Contains(messages, static m => m.Contains("'ModLocalStruct' from 'IContainerResizeResult'", StringComparison.Ordinal));
@@ -586,9 +589,8 @@ public sealed class Il2CppTypeBoundaryAnalyzerTests
 
         if (expectDeferred)
         {
-            Assert.Equal(12, sptil013.Length);
+            Assert.Equal(13, sptil013.Length);
             Assert.DoesNotContain(messages, static m => m.Contains("GenericContainer<Item>", StringComparison.Ordinal));
-            Assert.DoesNotContain(messages, static m => m.Contains("IEnumerable<Item>", StringComparison.Ordinal));
             Assert.DoesNotContain(messages, static m => m.Contains("array wrapper 'Il2CppStructArray<byte>'", StringComparison.Ordinal));
             Assert.DoesNotContain(messages, static m => m.Contains("array wrapper 'Il2CppStringArray'", StringComparison.Ordinal));
             Assert.DoesNotContain(messages, static m => m.Contains("array wrapper 'Il2CppArrayBase<int>'", StringComparison.Ordinal));
@@ -600,7 +602,6 @@ public sealed class Il2CppTypeBoundaryAnalyzerTests
         {
             Assert.Equal(20, sptil013.Length);
             Assert.Contains(messages, static m => m.Contains("GenericContainer<Item>", StringComparison.Ordinal));
-            Assert.Contains(messages, static m => m.Contains("IEnumerable<Item>", StringComparison.Ordinal));
             Assert.Contains(messages, static m => m.Contains("array wrapper 'Il2CppStructArray<byte>'", StringComparison.Ordinal));
             Assert.Contains(messages, static m => m.Contains("array wrapper 'Il2CppStringArray'", StringComparison.Ordinal));
             Assert.Contains(messages, static m => m.Contains("array wrapper 'Il2CppArrayBase<int>'", StringComparison.Ordinal));

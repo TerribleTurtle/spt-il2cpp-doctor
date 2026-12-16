@@ -165,9 +165,9 @@ public static class RuleCatalog
             "Injected Il2CppObjectBase instance member uses unsupported IL2CPP-export signature without [HideFromIl2Cpp].",
             DiagnosticSeverity.Error,
             DiagnosticCertainty.ConfirmedTrap,
-            "Add [HideFromIl2Cpp] to managed-only members using generics, Task, Span<T>, or managed delegates/collections on Il2CppObjectBase subclasses.",
-            "public sealed class CustomHud : MonoBehaviour\n{\n    public CustomHud(IntPtr p) : base(p) { }\n    public Task RefreshAsync(List<string> ids) => Task.CompletedTask;\n}",
-            "public sealed class CustomHud : MonoBehaviour\n{\n    public CustomHud(IntPtr p) : base(p) { }\n    [HideFromIl2Cpp]\n    public Task RefreshAsync(List<string> ids) => Task.CompletedTask;\n}"),
+            "Add [HideFromIl2Cpp] to generic methods, by-ref returns, closed generic managed Il2CppObjectBase parameters, or IL2CPP/Unity callback slots using non-IL2CPP types on Il2CppObjectBase subclasses.",
+            "public sealed class CustomHud : MonoBehaviour\n{\n    public CustomHud(IntPtr p) : base(p) { }\n    public void AddMarker<T>(bool status) => _ = status;\n}",
+            "public sealed class CustomHud : MonoBehaviour\n{\n    public CustomHud(IntPtr p) : base(p) { }\n    [HideFromIl2Cpp]\n    public void AddMarker<T>(bool status) => _ = status;\n}"),
 
         Create(
             RuleIds.Sptil013InvalidIl2CppCastOrPattern,
@@ -275,9 +275,9 @@ public static class RuleCatalog
             "Static patch target type or method could not be found in SPT 5.0 assemblies.",
             DiagnosticSeverity.Error,
             DiagnosticCertainty.ConfirmedTrap,
-            "Update GetTargetMethod() or [HarmonyPatch] to the renamed or relocated SPT 5.0 target type and method signature.",
-            "[HarmonyPatch(typeof(LocalGame), \"smethod_8\")]",
-            "[HarmonyPatch(typeof(LocalGame), nameof(LocalGame.ModifyBossWaveSettings))]"),
+            "Update ModulePatch.GetTargetMethod() to the renamed or relocated SPT 5.0 target type and method signature.",
+            "protected override MethodBase GetTargetMethod() =>\n    AccessTools.Method(typeof(LocalGame), \"smethod_8\");",
+            "protected override MethodBase GetTargetMethod() =>\n    AccessTools.Method(typeof(LocalGame), nameof(LocalGame.ModifyBossWaveSettings));"),
 
         Create(
             RuleIds.UnresolvedDynamicTarget,

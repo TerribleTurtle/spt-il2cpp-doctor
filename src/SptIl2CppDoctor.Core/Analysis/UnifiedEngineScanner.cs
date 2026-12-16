@@ -794,6 +794,67 @@ public static class UnifiedEngineScanner
         }
     }
 
+    private readonly record struct AssemblyRefIdentity(
+        string AssemblyName,
+        string PublicKeyHex,
+        bool IsIl2CppInteropAssembly);
+
+    private static bool TryReadEcma335AssemblyIdentity(string dllPath, out AssemblyRefIdentity identity)
+    {
+        identity = default;
+        try
+        {
+            using var stream = File.OpenRead(dllPath);
+            using var peReader = new PEReader(stream);
+            if (!peReader.HasMetadata)
+            {
+                return false;
+            }
+
+            var metadataReader = peReader.GetMetadataReader();
+            var assemblyName = Path.GetFileNameWithoutExtension(dllPath);
+            var publicKeyHex = string.Empty;
+
+            if (metadataReader.IsAssembly)
+            {
+                var asmDef = metadataReader.GetAssemblyDefinition();
+                var rawName = metadataReader.GetString(asmDef.Name);
+                if (!string.IsNullOrWhiteSpace(rawName))
+                {
+                    assemblyName = rawName;
+                }
+
+                var publicKeyBytes = metadataReader.GetBlobBytes(asmDef.PublicKey);
+                if (publicKeyBytes.Length > 0)
+                {
+                    publicKeyHex = Convert.ToHexString(publicKeyBytes);
+                }
+            }
+
+            var isIl2CppInteropAssembly = false;
+            foreach (var asmRefHandle in metadataReader.AssemblyReferences)
+            {
+                var refName = metadataReader.GetString(metadataReader.GetAssemblyReference(asmRefHandle).Name);
+                if (refName.Equals("Il2CppInterop.Runtime", StringComparison.OrdinalIgnoreCase) ||
+                    refName.Equals("Il2CppInterop.Common", StringComparison.OrdinalIgnoreCase))
+                {
+                    isIl2CppInteropAssembly = true;
+                    break;
+                }
+            }
+
+            identity = new AssemblyRefIdentity(
+                assemblyName.ToUpperInvariant(),
+                publicKeyHex,
+                isIl2CppInteropAssembly);
+            return true;
+        }
+        catch (Exception ex) when (ex is IOException or BadImageFormatException or UnauthorizedAccessException)
+        {
+            return false;
+        }
+    }
+
     private static List<MetadataReference> BuildProjectMetadataReferences(
         ProjectHealthAnalyzer.DiscoveredProject project,
         string workspaceBoundaryDir,
@@ -804,13 +865,18 @@ public static class UnifiedEngineScanner
         ref bool referencesGameClassAnalyzers)
     {
         var references = new List<MetadataReference>(CoreFrameworkReferences.Value.Count + 64);
-        var seenFileNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var seenCoreFrameworkNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var seenIdentities = new HashSet<AssemblyRefIdentity>();
 
         foreach (var coreRef in CoreFrameworkReferences.Value)
         {
             if (coreRef is PortableExecutableReference { FilePath: { } fp })
             {
-                seenFileNames.Add(Path.GetFileName(fp));
+                seenCoreFrameworkNames.Add(Path.GetFileNameWithoutExtension(fp));
+            }
+            else if (coreRef.Display is { } display && !string.IsNullOrWhiteSpace(display))
+            {
+                seenCoreFrameworkNames.Add(Path.GetFileNameWithoutExtension(display));
             }
             references.Add(coreRef);
         }
@@ -824,25 +890,42 @@ public static class UnifiedEngineScanner
 
             var fileName = Path.GetFileName(dllPath);
             if (fileName.Equals("dobby.dll", StringComparison.OrdinalIgnoreCase) ||
-                seenFileNames.Contains(fileName))
+                fileName.Equals("GameAssembly.dll", StringComparison.OrdinalIgnoreCase))
             {
                 return;
             }
 
-            try
-            {
-                if (!HasEcma335Metadata(dllPath))
-                {
-                    return;
-                }
-            }
-            catch (Exception ex) when (ex is IOException or BadImageFormatException or UnauthorizedAccessException)
+            if (!TryReadEcma335AssemblyIdentity(dllPath, out var identity))
             {
                 return;
             }
 
-            seenFileNames.Add(fileName);
+            if (!identity.IsIl2CppInteropAssembly &&
+                seenCoreFrameworkNames.Contains(identity.AssemblyName))
+            {
+                return;
+            }
+
+            if (!seenIdentities.Add(identity))
+            {
+                return;
+            }
+
             references.Add(MetadataReference.CreateFromFile(dllPath));
+        }
+
+        void AddDirectoryDlls(string dir)
+        {
+            if (!Directory.Exists(dir))
+            {
+                return;
+            }
+
+            foreach (var dll in Directory.EnumerateFiles(dir, "*.dll", SearchOption.TopDirectoryOnly)
+                         .OrderBy(static p => p, StringComparer.OrdinalIgnoreCase))
+            {
+                TryAddDll(dll);
+            }
         }
 
         foreach (var hint in hintPaths)
@@ -865,38 +948,37 @@ public static class UnifiedEngineScanner
             }
         }
 
-        if (!string.IsNullOrWhiteSpace(spt5Dir) && Directory.Exists(spt5Dir))
+        var hasValidSpt5Dir = !string.IsNullOrWhiteSpace(spt5Dir) && Directory.Exists(spt5Dir);
+
+        // Load full non-hollowed game interop DLLs first when --spt5-dir is supplied so private game members
+        // and NativeFieldInfoPtr_* metadata remain available, while distinct AssemblyRefIdentity keys still allow
+        // managed NuGet assemblies (e.g. Newtonsoft.Json) from project.assets.json to load alongside IL2CPP interop.
+        if (hasValidSpt5Dir)
         {
-            string[] candidateDirs =
-            [
-                Path.Combine(spt5Dir, "BepInEx", "core"),
-                Path.Combine(spt5Dir, "BepInEx", "plugins", "sptushonka"),
-                Path.Combine(spt5Dir, "BepInEx", "interop"),
-                spt5Dir,
-            ];
-
-            foreach (var dir in candidateDirs)
-            {
-                if (!Directory.Exists(dir))
-                {
-                    continue;
-                }
-
-                foreach (var dll in Directory.EnumerateFiles(dir, "*.dll", SearchOption.TopDirectoryOnly)
-                             .OrderBy(static p => p, StringComparer.OrdinalIgnoreCase))
-                {
-                    if (!Path.GetFileName(dll).Equals("GameAssembly.dll", StringComparison.OrdinalIgnoreCase))
-                    {
-                        TryAddDll(dll);
-                    }
-                }
-            }
+            AddDirectoryDlls(Path.Combine(spt5Dir!, "BepInEx", "interop"));
         }
 
+        // Prefer restored NuGet compile assets (e.g. fresh SPTushonka.Modules / BepInEx.Unity.IL2CPP / managed Newtonsoft.Json)
+        // over potentially stale local SPTushonka.* or BepInEx/core DLLs in --spt5-dir.
         var assetsJsonPath = Path.Combine(project.ProjectDirectory, "obj", "project.assets.json");
         if (File.Exists(assetsJsonPath))
         {
             TryAppendNuGetAssetsReferences(assetsJsonPath, TryAddDll, ref referencesGameClassAnalyzers);
+        }
+
+        if (hasValidSpt5Dir)
+        {
+            string[] fallbackSpt5Dirs =
+            [
+                Path.Combine(spt5Dir!, "BepInEx", "core"),
+                Path.Combine(spt5Dir!, "BepInEx", "plugins", "sptushonka"),
+                spt5Dir!,
+            ];
+
+            foreach (var dir in fallbackSpt5Dirs)
+            {
+                AddDirectoryDlls(dir);
+            }
         }
 
         return references;

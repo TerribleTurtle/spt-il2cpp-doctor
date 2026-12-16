@@ -1013,17 +1013,22 @@ public sealed class GreenfieldSpt5AnalyzersTests
 
             namespace SampleMod;
 
-            // Skipped in deferred mode (upstream SPT0302): direct & indirect ItemTemplate subclasses
+            // Public ItemTemplate members skipped in deferred mode (upstream SPT0302 checks Public only);
+            // non-public JSON-attributed members on ItemTemplate MUST stay active in ALL modes!
             public sealed class CustomDirectTemplate : ItemTemplate
             {
                 public CustomDirectTemplate(IntPtr ptr) : base(ptr) { }
                 public int DirectSlots;
+                [System.Text.Json.Serialization.JsonPropertyName("secret_id")]
+                private string _privateSecret = "";
             }
 
             public sealed class CustomWeaponTemplate : WeaponTemplate
             {
                 public CustomWeaponTemplate(IntPtr ptr) : base(ptr) { }
                 public float CustomErgonomics { get; set; }
+                [System.Text.Json.Serialization.JsonInclude]
+                internal int InternalWeight { get; set; }
             }
 
             // Kept in ALL modes: remaining 7 EFT native-Newtonsoft bases
@@ -1089,9 +1094,11 @@ public sealed class GreenfieldSpt5AnalyzersTests
         var sptil016 = diagnostics.Where(static d => d.Id == "SPTIL016").ToArray();
         var messages = sptil016.Select(static d => d.GetMessage(CultureInfo.InvariantCulture)).ToArray();
 
-        // All 7 non-ItemTemplate bases MUST fire in every mode
+        // All 7 non-ItemTemplate bases + 2 non-public JSON-attributed ItemTemplate members MUST fire in every mode
         string[] alwaysActiveFields =
         [
+            "CustomDirectTemplate._privateSecret",
+            "CustomWeaponTemplate.InternalWeight",
             "CustomBaseCommand.BaseTag",
             "CustomOwnerCommand.OwnerTag",
             "CustomQuestCondition.TargetTime",
@@ -1108,13 +1115,13 @@ public sealed class GreenfieldSpt5AnalyzersTests
 
         if (expectDeferred)
         {
-            Assert.Equal(7, sptil016.Length);
+            Assert.Equal(9, sptil016.Length);
             Assert.DoesNotContain(messages, static m => m.Contains("CustomDirectTemplate.DirectSlots", StringComparison.Ordinal));
             Assert.DoesNotContain(messages, static m => m.Contains("CustomWeaponTemplate.CustomErgonomics", StringComparison.Ordinal));
         }
         else
         {
-            Assert.Equal(9, sptil016.Length);
+            Assert.Equal(11, sptil016.Length);
             Assert.Contains(messages, static m => m.Contains("CustomDirectTemplate.DirectSlots", StringComparison.Ordinal));
             Assert.Contains(messages, static m => m.Contains("CustomWeaponTemplate.CustomErgonomics", StringComparison.Ordinal));
         }

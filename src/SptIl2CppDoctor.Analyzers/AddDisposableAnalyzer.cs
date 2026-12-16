@@ -23,7 +23,8 @@ public sealed class AddDisposableAnalyzer : DiagnosticAnalyzer
 
         context.RegisterCompilationStartAction(static compilationContext =>
         {
-            if (!Il2CppSymbols.ReferencesBepInExIl2Cpp(compilationContext.Compilation))
+            if (!Il2CppSymbols.ReferencesBepInExIl2Cpp(compilationContext.Compilation) ||
+                CoexistencePolicy.ShouldDeferOverlappingRules(compilationContext))
             {
                 return;
             }

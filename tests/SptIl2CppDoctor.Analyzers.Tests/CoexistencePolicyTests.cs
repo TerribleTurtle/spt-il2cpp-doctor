@@ -13,7 +13,6 @@ public sealed class CoexistencePolicyTests
 {
     private static readonly string[] TenDeferredRuleIds =
     [
-        "SPTIL001",
         "SPTIL004",
         "SPTIL005",
         "SPTIL006",
@@ -21,16 +20,16 @@ public sealed class CoexistencePolicyTests
         "SPTIL009",
         "SPTIL010",
         "SPTIL011",
+        "SPTIL014",
         "SPTIL019",
         "SPTIL020",
     ];
 
-    private static readonly string[] FiveUniqueAlwaysActiveRuleIds =
+    private static readonly string[] FourUniqueAlwaysActiveRuleIds =
     [
         "SPTIL002",
         "SPTIL003",
         "SPTIL012",
-        "SPTIL014",
         "SPTIL015",
     ];
 
@@ -131,7 +130,7 @@ public sealed class CoexistencePolicyTests
 
         namespace CoexistenceProbeMod;
 
-        // SPTIL001 (deferred)
+        // SPTIL001 (resolved Mono BaseUnityPlugin stays active in deferred mode because upstream SPT0304 fires only when unresolved)
         [BepInPlugin("com.author.legacy", "LegacyMono", "1.0.0")]
         public sealed class LegacyMonoPlugin : BaseUnityPlugin
         {
@@ -249,7 +248,7 @@ public sealed class CoexistencePolicyTests
             public ZeroPointerBaseBehaviour() : base(IntPtr.Zero) { }
         }
 
-        // SPTIL014 + SPTIL015 (unique, never deferred) + SPTIL019 (deferred)
+        // SPTIL014 (deferred to SPT0106) + SPTIL015 (unique, never deferred) + SPTIL019 (deferred)
         public static class RuntimeFootgunAndThreadScopeTriggers
         {
             public static void Execute(CompositeDisposable ui, MongoID sourceId)
@@ -389,13 +388,17 @@ public sealed class CoexistencePolicyTests
             Assert.Equal(2, diagnostics.Count(static d => d.Id == "SPTIL020"));
         }
 
-        // All 5 unique rules NEVER defer in any mode
-        foreach (var uniqueId in FiveUniqueAlwaysActiveRuleIds)
+        // All 4 unique rules NEVER defer in any mode
+        foreach (var uniqueId in FourUniqueAlwaysActiveRuleIds)
         {
             Assert.Contains(uniqueId, emittedIds);
         }
 
-        // Sibling non-deferred rules inside HarmonyPatchSafetyAnalyzer (SPTIL007) and ClassInjectionAnalyzer (SPTIL017) stay active
+        // Narrowed gap-filling rules stay active in every mode:
+        // - SPTIL001 on resolved BaseUnityPlugin (upstream SPT0304 fires only when BaseUnityPlugin is unresolved)
+        // - SPTIL007 on synthetic [OverloadResolutionPriority(-1)] wrapper
+        // - SPTIL017 on ZeroOrDefaultIntPtr base pointer
+        Assert.Contains("SPTIL001", emittedIds);
         Assert.Contains("SPTIL007", emittedIds);
         Assert.Contains("SPTIL017", emittedIds);
 
@@ -620,7 +623,49 @@ public sealed class CoexistencePolicyTests
             extraSources: [AnalyzerTestHarness.UpstreamGameClassAttributesStubSource]);
         Assert.Contains("using var", fixed019Full, StringComparison.Ordinal);
 
-        // 4. Unique rule CodeFix (SPTIL003) applies cleanly even in defer mode with GameClassAttribute present
+        // 4. Deferred SPTIL014 (upstream SPT0106) offers zero competing lightbulbs in auto/defer and applies cleanly in full mode
+        const string sptil014Source = """
+            using EFT;
+
+            namespace SampleMod;
+
+            public static class DisposableHelper
+            {
+                public static void Bind(CompositeDisposable ui)
+                {
+                    ui.AddDisposable(() => { });
+                }
+            }
+            """;
+
+        var (diags014Auto, actions014Auto) = await CodeFixTestHarness.ProbeOfferedFixesAsync(
+            [sptil014Source, AnalyzerTestHarness.UpstreamGameClassAttributesStubSource],
+            new AddDisposableAnalyzer(),
+            new AddDisposableActionCastCodeFixProvider(),
+            extraReferences: [CoexistenceInteropRef.Value],
+            globalOptions: autoOptions);
+        Assert.Empty(diags014Auto);
+        Assert.Empty(actions014Auto);
+
+        var (diags014Defer, actions014Defer) = await CodeFixTestHarness.ProbeOfferedFixesAsync(
+            [sptil014Source],
+            new AddDisposableAnalyzer(),
+            new AddDisposableActionCastCodeFixProvider(),
+            extraReferences: [CoexistenceInteropRef.Value],
+            globalOptions: deferOptions);
+        Assert.Empty(diags014Defer);
+        Assert.Empty(actions014Defer);
+
+        var fixed014Full = await CodeFixTestHarness.ApplySingleFixAsync(
+            sptil014Source,
+            new AddDisposableAnalyzer(),
+            new AddDisposableActionCastCodeFixProvider(),
+            extraReferences: [CoexistenceInteropRef.Value],
+            globalOptions: fullOptions,
+            extraSources: [AnalyzerTestHarness.UpstreamGameClassAttributesStubSource]);
+        Assert.Contains("(Il2CppSystem.Action)", fixed014Full, StringComparison.Ordinal);
+
+        // 5. Unique rule CodeFix (SPTIL003) applies cleanly even in defer mode with GameClassAttribute present
         var fixed003Defer = await CodeFixTestHarness.ApplySingleFixAsync(
             sptil003UniqueSource,
             new BepInDependencyAnalyzer(),
@@ -629,6 +674,65 @@ public sealed class CoexistencePolicyTests
             extraSources: [AnalyzerTestHarness.UpstreamGameClassAttributesStubSource]);
         Assert.Contains("\"com.sptushonka.core\"", fixed003Defer, StringComparison.Ordinal);
         Assert.Contains("\">=5.0.0\"", fixed003Defer, StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData("auto", false, false)]
+    [InlineData("auto", true, true)]
+    [InlineData("full", true, false)]
+    [InlineData("defer", false, true)]
+    public async Task Sptil001_CoexistenceNarrowing_DefersUnresolvedBaseUnityPlugin_AndKeepsResolvedBaseUnityPlugin(
+        string mode,
+        bool includeUpstreamGameClassAttribute,
+        bool expectUnresolvedDeferred)
+    {
+        const string source = """
+            using BepInEx;
+
+            namespace SampleMod;
+
+            [BepInPlugin("com.author.legacy", "LegacyMono", "1.0.0")]
+            public sealed class LegacyMonoPlugin : BaseUnityPlugin
+            {
+            }
+            """;
+
+        var sources = includeUpstreamGameClassAttribute
+            ? new[] { source, AnalyzerTestHarness.UpstreamGameClassAttributesStubSource }
+            : new[] { source };
+
+        // 1. Unresolved BaseUnityPlugin (standard SPT 5.0 project without Mono BepInEx ref) -> deferred to upstream SPT0304
+        var unresolvedCompilation = AnalyzerTestHarness.CreateMultiFileModCompilation(
+            sources,
+            includeBepInExIl2Cpp: true,
+            includeLegacyMonoBepInEx: false);
+
+        var unresolvedDiags = await AnalyzerTestHarness.RunAnalyzersAsync(
+            unresolvedCompilation,
+            [new PluginLifecycleAnalyzer()],
+            globalOptions: AnalyzerTestHarness.CreateCoexistenceGlobalOptions(mode));
+
+        if (expectUnresolvedDeferred)
+        {
+            Assert.DoesNotContain(unresolvedDiags, static d => d.Id == "SPTIL001");
+        }
+        else
+        {
+            Assert.Contains(unresolvedDiags, static d => d.Id == "SPTIL001");
+        }
+
+        // 2. Resolved BaseUnityPlugin (dual-referenced Mono + IL2CPP project) -> upstream SPT0304 skips, so SPTIL001 stays active in ALL modes
+        var resolvedCompilation = AnalyzerTestHarness.CreateMultiFileModCompilation(
+            sources,
+            includeBepInExIl2Cpp: true,
+            includeLegacyMonoBepInEx: true);
+
+        var resolvedDiags = await AnalyzerTestHarness.RunAnalyzersAsync(
+            resolvedCompilation,
+            [new PluginLifecycleAnalyzer()],
+            globalOptions: AnalyzerTestHarness.CreateCoexistenceGlobalOptions(mode));
+
+        Assert.Contains(resolvedDiags, static d => d.Id == "SPTIL001");
     }
 
     [Fact]

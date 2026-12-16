@@ -1394,9 +1394,20 @@ public sealed class HarmonyPatchSafetyAnalyzer : DiagnosticAnalyzer
 
     private static bool IsGeneratedIl2CppFieldAccessor(INamedTypeSymbol originalDeclaringType, IMethodSymbol method)
     {
-        string? propName = null;
-        if (method.OriginalDefinition.AssociatedSymbol is IPropertySymbol assocProp)
+        var originalMethod = method.OriginalDefinition;
+        if (Il2CppSymbols.HasAttribute(originalMethod, "Il2CppInterop.Common.Attributes", "FieldAccessorAttribute"))
         {
+            return true;
+        }
+
+        string? propName = null;
+        if (originalMethod.AssociatedSymbol is IPropertySymbol assocProp)
+        {
+            if (Il2CppSymbols.HasAttribute(assocProp, "Il2CppInterop.Common.Attributes", "FieldAccessorAttribute"))
+            {
+                return true;
+            }
+
             if (assocProp.IsIndexer || assocProp.Parameters.Length > 0)
             {
                 return false;
@@ -1418,7 +1429,8 @@ public sealed class HarmonyPatchSafetyAnalyzer : DiagnosticAnalyzer
             return false;
         }
 
-        if (HasStaticFieldNamed(originalDeclaringType, "NativeFieldInfoPtr_" + propName) ||
+        if (HasPropertyWithFieldAccessorAttribute(originalDeclaringType, propName!) ||
+            HasStaticFieldNamed(originalDeclaringType, "NativeFieldInfoPtr_" + propName) ||
             HasStaticFieldNamed(originalDeclaringType, "NativeFieldOffset_" + propName))
         {
             return true;
@@ -1431,6 +1443,20 @@ public sealed class HarmonyPatchSafetyAnalyzer : DiagnosticAnalyzer
             if ((HasStaticFieldNamed(originalDeclaringType, "NativeFieldInfoPtr_" + baseEventName) ||
                  HasStaticFieldNamed(originalDeclaringType, "NativeFieldOffset_" + baseEventName)) &&
                 HasEventOrAddAccessor(originalDeclaringType, baseEventName))
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    private static bool HasPropertyWithFieldAccessorAttribute(INamedTypeSymbol type, string propName)
+    {
+        foreach (var member in type.GetMembers(propName))
+        {
+            if (member is IPropertySymbol prop &&
+                Il2CppSymbols.HasAttribute(prop, "Il2CppInterop.Common.Attributes", "FieldAccessorAttribute"))
             {
                 return true;
             }
