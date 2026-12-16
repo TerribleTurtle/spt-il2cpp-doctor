@@ -266,4 +266,201 @@ public sealed class LifecycleAnalyzerTests
 
         Assert.Empty(diagnostics);
     }
+
+    [Fact]
+    public async Task Sptil022_UnresolvedAndResolvedLegacyChainloaderAccesses_ReportsError()
+    {
+        const string source = """
+            using BepInEx.Bootstrap;
+            using LegacyCL = BepInEx.Bootstrap.Chainloader;
+
+            namespace SampleMod;
+
+            public static class ModCompat
+            {
+                public static bool CheckAll()
+                {
+                    var a = Chainloader.PluginInfos.ContainsKey("com.other.mod");
+                    Chainloader.DependencyErrors.Add("missing");
+                    var b = BepInEx.Bootstrap.Chainloader.PluginInfos.ContainsKey("com.other.mod");
+                    var c = global::BepInEx.Bootstrap.Chainloader.DependencyErrors.Count > 0;
+                    var d = Chainloader.ManagerObject != null;
+                    var e = LegacyCL.PluginInfos.ContainsKey("com.alias.mod");
+                    return a && b && c && d && e;
+                }
+            }
+            """;
+
+        // 1. Standard SPT 5.0 project without Mono BepInEx.dll (unresolved Chainloader)
+        var unresolvedCompilation = AnalyzerTestHarness.CreateModCompilation(
+            source,
+            includeBepInExIl2Cpp: true,
+            includeLegacyMonoBepInEx: false);
+
+        var unresolvedDiags = (await AnalyzerTestHarness.RunAnalyzersAsync(
+            unresolvedCompilation,
+            [new PluginLifecycleAnalyzer()]))
+            .Where(static d => d.Id == "SPTIL022")
+            .ToArray();
+
+        Assert.Equal(6, unresolvedDiags.Length);
+        Assert.Contains(unresolvedDiags, static d => d.GetMessage(CultureInfo.InvariantCulture).Contains("IL2CPPChainloader.Instance.Plugins", StringComparison.Ordinal));
+        Assert.Contains(unresolvedDiags, static d => d.GetMessage(CultureInfo.InvariantCulture).Contains("IL2CPPChainloader.Instance.DependencyErrors", StringComparison.Ordinal));
+        Assert.Contains(unresolvedDiags, static d => d.GetMessage(CultureInfo.InvariantCulture).Contains("AddUnityComponent<T>()", StringComparison.Ordinal));
+
+        // 2. Dual-referenced project with Mono BepInEx.dll (resolved BepInEx.Bootstrap.Chainloader)
+        var resolvedCompilation = AnalyzerTestHarness.CreateModCompilation(
+            source,
+            includeBepInExIl2Cpp: true,
+            includeLegacyMonoBepInEx: true);
+
+        var resolvedDiags = (await AnalyzerTestHarness.RunAnalyzersAsync(
+            resolvedCompilation,
+            [new PluginLifecycleAnalyzer()]))
+            .Where(static d => d.Id == "SPTIL022")
+            .ToArray();
+
+        Assert.Equal(6, resolvedDiags.Length);
+    }
+
+    [Fact]
+    public async Task Sptil022_ValidIl2CppChainloaderCustomChainloaderAndDisabledIfdef_EmitsZeroDiagnostics()
+    {
+        const string source = """
+            #define SPT5_IL2CPP
+            using System.Collections.Generic;
+            using BepInEx.Unity.IL2CPP;
+
+            namespace CustomNamespace
+            {
+                public static class Chainloader
+                {
+                    public static Dictionary<string, string> PluginInfos { get; } = new();
+                    public static List<string> DependencyErrors { get; } = new();
+                }
+            }
+
+            namespace SampleMod
+            {
+                public static class CleanCompat
+                {
+                    public static bool IsLoaded(string guid)
+                    {
+            #if SPT5_IL2CPP
+                        var il2cppOk = IL2CPPChainloader.Instance.Plugins.ContainsKey(guid);
+                        var errCount = IL2CPPChainloader.Instance.DependencyErrors.Count;
+                        var customOk = CustomNamespace.Chainloader.PluginInfos.ContainsKey(guid);
+                        var Chainloader = new { PluginInfos = new Dictionary<string, string>() };
+                        var localOk = Chainloader.PluginInfos.ContainsKey(guid);
+                        var nameOfPluginInfos = nameof(BepInEx.Bootstrap.Chainloader.PluginInfos);
+                        var nameOfDepErrors = nameof(BepInEx.Bootstrap.Chainloader.DependencyErrors);
+                        return il2cppOk && errCount == 0 && customOk && localOk && nameOfPluginInfos.Length > 0 && nameOfDepErrors.Length > 0;
+            #else
+                        return BepInEx.Bootstrap.Chainloader.PluginInfos.ContainsKey(guid);
+            #endif
+                    }
+                }
+            }
+            """;
+
+        var compilation = AnalyzerTestHarness.CreateModCompilation(
+            source,
+            includeBepInExIl2Cpp: true,
+            includeLegacyMonoBepInEx: true);
+
+        var diagnostics = await AnalyzerTestHarness.RunAnalyzersAsync(
+            compilation,
+            [new PluginLifecycleAnalyzer()]);
+
+        Assert.Empty(diagnostics);
+
+        // Also verify nameof(...) with unresolved Chainloader (no Mono BepInEx.dll) emits zero diagnostics
+        const string unresolvedNameofSource = """
+            using BepInEx.Bootstrap;
+
+            namespace SampleMod;
+
+            public static class NameofOnly
+            {
+                public static string Label() => nameof(Chainloader.PluginInfos);
+            }
+            """;
+
+        var unresolvedNameofCompilation = AnalyzerTestHarness.CreateModCompilation(
+            unresolvedNameofSource,
+            includeBepInExIl2Cpp: true,
+            includeLegacyMonoBepInEx: false);
+
+        var unresolvedNameofDiagnostics = (await AnalyzerTestHarness.RunAnalyzersAsync(
+            unresolvedNameofCompilation,
+            [new PluginLifecycleAnalyzer()]))
+            .Where(static d => d.Id == "SPTIL022")
+            .ToArray();
+
+        Assert.Empty(unresolvedNameofDiagnostics);
+    }
+
+    [Fact]
+    public async Task Sptil022_GlobalUsingNamespaceAndAliasAcrossFiles_ReportsError()
+    {
+        const string globalUsingsSource = """
+            global using BepInEx.Bootstrap;
+            global using GlobalLegacyCL = BepInEx.Bootstrap.Chainloader;
+            """;
+
+        const string consumerSource = """
+            namespace SampleMod;
+
+            public static class GlobalUsingConsumer
+            {
+                public static bool Check()
+                {
+                    var hasMgr = Chainloader.ManagerObject != null;
+                    var hasOther = GlobalLegacyCL.PluginInfos.ContainsKey("com.other.mod");
+                    return hasMgr && hasOther;
+                }
+            }
+            """;
+
+        var compilation = AnalyzerTestHarness.CreateMultiFileModCompilation(
+            [globalUsingsSource, consumerSource],
+            includeBepInExIl2Cpp: true,
+            includeLegacyMonoBepInEx: false);
+
+        var diagnostics = (await AnalyzerTestHarness.RunAnalyzersAsync(
+            compilation,
+            [new PluginLifecycleAnalyzer()]))
+            .Where(static d => d.Id == "SPTIL022")
+            .ToArray();
+
+        Assert.Equal(2, diagnostics.Length);
+        Assert.Contains(diagnostics, static d => d.GetMessage(CultureInfo.InvariantCulture).Contains("AddUnityComponent<T>()", StringComparison.Ordinal));
+        Assert.Contains(diagnostics, static d => d.GetMessage(CultureInfo.InvariantCulture).Contains("IL2CPPChainloader.Instance.Plugins", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task Sptil022_WithoutBepInExIl2CppReference_SelfGatesToZeroDiagnostics()
+    {
+        const string source = """
+            using BepInEx.Bootstrap;
+
+            namespace LegacyMonoMod;
+
+            public static class Compat
+            {
+                public static bool HasOther() => Chainloader.PluginInfos.ContainsKey("com.other.mod");
+            }
+            """;
+
+        var compilation = AnalyzerTestHarness.CreateModCompilation(
+            source,
+            includeBepInExIl2Cpp: false,
+            includeLegacyMonoBepInEx: true);
+
+        var diagnostics = await AnalyzerTestHarness.RunAnalyzersAsync(
+            compilation,
+            [new PluginLifecycleAnalyzer()]);
+
+        Assert.Empty(diagnostics);
+    }
 }

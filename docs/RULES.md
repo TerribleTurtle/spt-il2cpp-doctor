@@ -1,6 +1,6 @@
 # Diagnostic Rule Reference (`spt-il2cpp-doctor`)
 
-Authoritative reference for `spt-il2cpp-doctor`, an IDE and offline companion to [`SP-Tushonka/BepInXDX`](https://github.com/SP-Tushonka/BepInXDX) and [`SP-Tushonka/Il2CppInterop`](https://github.com/SP-Tushonka/Il2CppInterop) for SPT 5.0 Unity 6 IL2CPP client mods first, with SPT 4.1 -> 5.0 modding upgrades built in. Covers all **36 diagnostic rules** (`21` Roslyn / unified IL2CPP rules `SPTIL001`–`SPTIL021` + `15` compiled-DLL & manifest rules), **6 deterministic Roslyn IDE CodeFixes** (`Alt+Enter` / Fix All `BatchFixer` on `SPTIL003`, `SPTIL010`, `SPTIL012`, `SPTIL014`, `SPTIL019`, `SPTIL020`), and **2 Roslyn IDE suppressors** (`SPTSUP01`–`SPTSUP02`).
+Authoritative reference for `spt-il2cpp-doctor`, an IDE and offline companion to [`SP-Tushonka/BepInXDX`](https://github.com/SP-Tushonka/BepInXDX) and [`SP-Tushonka/Il2CppInterop`](https://github.com/SP-Tushonka/Il2CppInterop) for SPT 5.0 Unity 6 IL2CPP client mods first, with SPT 4.1 -> 5.0 modding upgrades built in. Covers all **37 diagnostic rules** (`22` Roslyn / unified IL2CPP rules `SPTIL001`–`SPTIL022` + `15` compiled-DLL & manifest rules), **7 deterministic Roslyn IDE CodeFixes** (`Alt+Enter` / Fix All `BatchFixer` on `SPTIL003`, `SPTIL010`, `SPTIL012`, `SPTIL014`, `SPTIL019`, `SPTIL020`, `SPTIL022`), and **2 Roslyn IDE suppressors** (`SPTSUP01`–`SPTSUP02`).
 
 Every diagnostic carries both a **Severity** (`Error`, `Warning`, `Info`) and a **Certainty Tier**:
 - **`ConfirmedTrap`**: Deterministic compile-time, load-time, or silent in-raid IL2CPP runtime defect. Fix these first.
@@ -15,7 +15,7 @@ CLI exit gating defaults to `--fail-on error` (exit `1` on `Error` diagnostics);
 
 ## Quick Index
 
-### IL2CPP Semantic & Patch Rules (`SPTIL001`–`SPTIL021`)
+### IL2CPP Semantic & Patch Rules (`SPTIL001`–`SPTIL022`)
 
 | Rule ID | Category | Severity | Certainty | Engine | Summary |
 | :--- | :--- | :--- | :--- | :--- | :--- |
@@ -40,6 +40,7 @@ CLI exit gating defaults to `--fail-on error` (exit `1` on `Error` diagnostics);
 | [`SPTIL019`](#sptil019) | `Threading` | `Warning` | `ConfirmedTrap` | Engine B | `MainThread.AttachToIl2Cpp()` scope is discarded or stored in a non-`using` local that is never disposed or returned. |
 | [`SPTIL020`](#sptil020) | `ClassInjection` | `Error` | `ConfirmedTrap` | Engine B | Managed `Il2CppObjectBase` constructor allocates via `DerivedConstructorPointer<T>()` without calling `ClassInjector.DerivedConstructorBody(this)`. |
 | [`SPTIL021`](#sptil021) | `Reflection` | `Warning` | `ConfirmedTrap` | Engine B | CLR field reflection (`AccessTools.*Field*` / `Type.GetField*`) misses properties generated for IL2CPP wrapper fields. |
+| [`SPTIL022`](#sptil022) | `Lifecycle` | `Error` | `ConfirmedTrap` | Engine B | Legacy BepInEx 5 `Chainloader` API (`PluginInfos` / `DependencyErrors` / `ManagerObject`) does not exist under BepInEx 6 IL2CPP; use `IL2CPPChainloader.Instance`. |
 
 ### Binary Metadata, API Diff, & Project Manifest Rules
 
@@ -55,7 +56,7 @@ CLI exit gating defaults to `--fail-on error` (exit `1` on `Error` diagnostics);
 | [`LEGACY_FRAMEWORK`](#legacy_framework) | `ApiDiff` | `Error` | `ApiDiffHandoff` | Engine A | Assembly references legacy SPT 4.1 / BepInEx 5 Mono packages or server-only `SPTarkov.*` assemblies. |
 | [`TARGET_FRAMEWORK_MISMATCH`](#target_framework_mismatch) | `Manifest` | `Error` | `ConfirmedTrap` | Engine A | Client project `<TargetFramework>` must be `net10.0` for SPT 5.0 CoreCLR 10. |
 | [`NUGET_SOURCE_MAPPING`](#nuget_source_mapping) | `Manifest` | `Warning` | `ConfirmedTrap` | Engine A | `nuget.config` must map SPT 5.0 packages exclusively to `nuget.sp-tushonka.com` via `<packageSourceMapping>`. |
-| [`SERVER_PACKAGE_TRAP`](#server_package_trap) | `Manifest` | `Error` | `ConfirmedTrap` | Engine A | Client mod references server-only `SPTushonka.Reflection` or `SPTarkov.*` NuGet packages instead of `SPTushonka.Modules`. |
+| [`SERVER_PACKAGE_TRAP`](#server_package_trap) | `Manifest` | `Error` | `ConfirmedTrap` | Engine A | Client mod references server-only `SPTushonka.*` (`Reflection`/`Common`/`DI`/`Server.*`) or `SPTarkov.*` NuGet packages instead of `SPTushonka.Modules`. |
 | [`PREPATCH_VERSION_GATE`](#prepatch_version_gate) | `Manifest` | `Error` | `ConfirmedTrap` | Engine A | `SPTushonka.*` package dependency version breaches the `SPTushonka.PrePatch` `Major.Minor` startup gate. |
 | [`LEGACY_SPT_GUID`](#legacy_spt_guid) | `Manifest` | `Warning` | `ConfirmedTrap` | Engine A | Legacy `com.spt.*` or `com.aki.*` plugin GUID literal must be migrated to `com.sptushonka.*`. |
 | [`LEGACY_SPT_DATA_PATH`](#legacy_spt_data_path) | `Manifest` | `Warning` | `ConfirmedTrap` | Engine A | Root-level `SPT_Data` or `Aki_Data` path literal moved under `SPT_Runtime` in SPT 5.0. |
@@ -75,7 +76,7 @@ CLI exit gating defaults to `--fail-on error` (exit `1` on `Error` diagnostics);
 When `SptIl2CppDoctor.Analyzers` runs inside an IDE or `dotnet build` alongside official `SPTushonka.Analyzers.IL2CPP` (pulled transitively by `EscapeFromTushonka.GameLibs`), the MSBuild property `<SptIl2CppDoctorCoexistenceMode>` controls overlap handling:
 
 - **`auto` (default):** Defers overlapping rules automatically when `SPTushonka.GameClasses.GameClassAttribute` is present in the compilation (emitted unconditionally by `SPTushonka.Analyzers.IL2CPP`). Empty or unknown values resolve to `auto`.
-- **`full`:** Runs all 21 Roslyn rules at full fidelity even when `SPTushonka.Analyzers.IL2CPP` is installed (also used automatically by `spt-il2cpp-doctor scan` so offline CLI reports never self-defer).
+- **`full`:** Runs all 22 Roslyn rules at full fidelity even when `SPTushonka.Analyzers.IL2CPP` is installed (also used automatically by `spt-il2cpp-doctor scan` so offline CLI reports never self-defer).
 - **`defer`:** Forces deferred/narrowed coexistence mode even without `SPTushonka.Analyzers.IL2CPP` detected.
 
 | Rule ID | Doctor Severity | `auto` (detected) / `defer` | Upstream ID(s) | Upstream Severity | Retained Gap-Filling Coverage |
@@ -98,13 +99,13 @@ When `SptIl2CppDoctor.Analyzers` runs inside an IDE or `dotnet build` alongside 
 | `SPTIL020` | `Error` | Narrowed | `SPT0305` | `Warning` | Keeps multi-constructor bypasses where another constructor calls `DerivedConstructorBody(this)` (use `full` mode for single-ctor `SPTIL020` + CodeFix) |
 | `SPTIL021` | `Warning` | Narrowed | `SPT0008` | `Warning` (CodeFix) | Keeps `"Type:field"` colon syntax, dynamic field names, non-`typeof(...)` lookups, `DeclaredField(Type, int)`, bulk `GetDeclaredFields`/`GetFieldNames`/`GetFields`, `TypeInfo.*`, `IReflect.*`, `RuntimeReflectionExtensions` |
 
-- **Always active:** `SPTIL002`, `SPTIL003` (+ CodeFix), `SPTIL012` (+ CodeFix), `SPTIL015`, `SPTSUP01`–`SPTSUP02`, and all 36 CLI `scan` rules. CodeFixes for deferred rules emit zero competing lightbulbs because no `SPTIL*` diagnostic is raised where upstream rules fire.
+- **Always active:** `SPTIL002`, `SPTIL003` (+ CodeFix), `SPTIL012` (+ CodeFix), `SPTIL015`, `SPTIL022` (+ CodeFix), `SPTSUP01`–`SPTSUP02`, and all 37 CLI `scan` rules. CodeFixes for deferred rules emit zero competing lightbulbs because no `SPTIL*` diagnostic is raised where upstream rules fire.
 
 > **Severity & `.editorconfig` note:** Several upstream `SPT*` diagnostics default to lower severity than their `SPTIL*` counterparts (`SPT0304`/`SPT0005`/`SPT0007`/`SPT0008`/`SPT0010`/`SPT0101`/`SPT0102`/`SPT0301`/`SPT0305` are `Warning` vs `Error`; `SPT0004`/`SPT0306`/`SPT0105` are `Hint` / `Info` vs `Warning` / `Error`; `SPT0106` and `SPT0305` also lack `SPTIL014`/`SPTIL020`'s CodeFixes), and `auto` mode still defers if you disable upstream `SPT*` rules in `.editorconfig`. To keep strict build-breaking errors or override disabled upstream rules, set `<SptIl2CppDoctorCoexistenceMode>full</SptIl2CppDoctorCoexistenceMode>` (or elevate upstream IDs with `<WarningsAsErrors>`).
 
 ---
 
-## IL2CPP Semantic & Patch Rules (`SPTIL001`–`SPTIL021`)
+## IL2CPP Semantic & Patch Rules (`SPTIL001`–`SPTIL022`)
 
 ### SPTIL001
 **Mono `BaseUnityPlugin` cannot load under BepInEx 6 IL2CPP**
@@ -702,6 +703,38 @@ var slotViewsProp = AccessTools.Property(typeof(EquipmentTab), "_slotViews");
 
 ---
 
+### SPTIL022
+**Legacy BepInEx 5 `Chainloader` API does not exist under BepInEx 6 IL2CPP**
+- **Category:** `Lifecycle` · **Severity:** `Error` · **Certainty:** `ConfirmedTrap` · **Engine:** `Engine B (Roslyn)`
+- **IDE CodeFix:** `Alt+Enter` / Fix All (`BatchFixer`) in `SptIl2CppDoctor.Analyzers` rewrites `Chainloader.PluginInfos` -> `IL2CPPChainloader.Instance.Plugins` and `Chainloader.DependencyErrors` -> `IL2CPPChainloader.Instance.DependencyErrors` (qualifying locally as `BepInEx.Unity.IL2CPP.IL2CPPChainloader` when `using BepInEx.Unity.IL2CPP;` is not imported; non-deterministic `Chainloader.ManagerObject` sites decline cleanly).
+- **Trigger:** Code inside a compilation referencing `BepInEx.Unity.IL2CPP` accesses a member on BepInEx 5 `BepInEx.Bootstrap.Chainloader` (resolved in dual-referenced projects, or unresolved `BepInEx.Bootstrap.Chainloader.*` / `Chainloader.PluginInfos` / `Chainloader.DependencyErrors` / `using BepInEx.Bootstrap; Chainloader.*`).
+- **Why it breaks in SPT 5.0 IL2CPP:** BepInEx 6 IL2CPP replaced static `BepInEx.Bootstrap.Chainloader` with `BepInEx.Unity.IL2CPP.IL2CPPChainloader.Instance`, renamed `PluginInfos` to `Plugins`, and changed `PluginInfo.Instance` to `object` (cast it to `BasePlugin` to access another mod's `Config`). Active `#if` blocks targeting Mono and user-defined `Chainloader` symbols are ignored.
+
+**Before (SPT 4.1 BepInEx 5):**
+```csharp
+using BepInEx.Bootstrap;
+
+if (Chainloader.PluginInfos.TryGetValue("com.other.mod", out var otherMod))
+{
+    Log.LogInfo(otherMod.Metadata.Version);
+}
+Chainloader.DependencyErrors.Add("Missing required dependency.");
+```
+
+**After (SPT 5.0 BepInEx 6 IL2CPP):**
+```csharp
+using BepInEx.Unity.IL2CPP;
+
+if (IL2CPPChainloader.Instance.Plugins.TryGetValue("com.other.mod", out var otherMod))
+{
+    Log.LogInfo(otherMod.Metadata.Version);
+    var otherConfig = (otherMod.Instance as BasePlugin)?.Config;
+}
+IL2CPPChainloader.Instance.DependencyErrors.Add("Missing required dependency.");
+```
+
+---
+
 ## Binary Metadata, API Diff, & Project Manifest Rules
 
 ### SHARED_NATIVE_BODY
@@ -771,7 +804,7 @@ protected override MethodBase GetTargetMethod() =>
 **Optional SPT 5.0 binary artifacts were omitted; binary-only checks were skipped**
 - **Category:** `Environment` · **Severity:** `Info` · **Certainty:** `ManualCheck` · **Engine:** `Engine A`
 - **Trigger:** `check-patches` or `scan` ran without `--spt5-dir` (or against `EscapeFromTushonka.GameLibs` NuGet reference stubs that omit `MethodAddressToToken.db` and `GameAssembly.dll`).
-- **Why it matters in SPT 5.0 IL2CPP:** Offline CI runs still enforce manifest, Roslyn semantic (`SPTIL001`–`SPTIL021`), and self-contained IL rules, while `SHARED_NATIVE_BODY` (`MethodAddressToToken.db`), `.pdata` leaf-size inlining, and interop signature checks require a full SPT 5.0 install directory.
+- **Why it matters in SPT 5.0 IL2CPP:** Offline CI runs still enforce manifest, Roslyn semantic (`SPTIL001`–`SPTIL022`), and self-contained IL rules, while `SHARED_NATIVE_BODY` (`MethodAddressToToken.db`), `.pdata` leaf-size inlining, and interop signature checks require a full SPT 5.0 install directory.
 
 **Before:**
 ```powershell
@@ -926,10 +959,10 @@ rigidbody.linearVelocity = Vector3.zero;
 ---
 
 ### SERVER_PACKAGE_TRAP
-**Client mod references server-only `SPTushonka.Reflection` NuGet package instead of `SPTushonka.Modules`**
+**Client mod references server-only `SPTushonka.*` or `SPTarkov.*` NuGet packages instead of `SPTushonka.Modules`**
 - **Category:** `Manifest` · **Severity:** `Error` · **Certainty:** `ConfirmedTrap` · **Engine:** `Engine A (check-project / scan)`
-- **Trigger:** A client mod `.csproj` (one that also references `BepInEx.*`, `Il2CppInterop.*`, `EscapeFromTushonka.*`, or `UnityEngine*`) includes a `<PackageReference>` or `<Reference>` to `SPTushonka.Reflection` or `SPTarkov.*`.
-- **Why it breaks in SPT 5.0 IL2CPP:** Despite the similar name to client namespace `SPTushonka.Reflection.Patching`, the NuGet package ID `SPTushonka.Reflection` on `nuget.org` is an ASP.NET server-side reflection package rather than the client patching SDK. Client mods must reference `SPTushonka.Modules` from `nuget.sp-tushonka.com`.
+- **Trigger:** A client mod `.csproj` (one that also references `BepInEx.*`, `Il2CppInterop.*`, `EscapeFromTushonka.*`, `UnityEngine*`, or `SPTushonka.Modules`) includes a `<PackageReference>` to server-only `SPTushonka.Reflection`, `SPTushonka.Common`, `SPTushonka.DI`, `SPTushonka.Server.Core`, `SPTushonka.Server.Web` (`SPTushonka.Server.*`), or `SPTarkov.*`, or a `<Reference>` to `SPTarkov.*`.
+- **Why it breaks in SPT 5.0 IL2CPP:** Despite sharing the `SPTushonka.*` prefix with client namespaces such as `SPTushonka.Reflection.Patching` and `SPTushonka.Common.Http` (and being mirrored on `nuget.sp-tushonka.com` alongside `nuget.org`), `SPTushonka.Reflection`, `SPTushonka.Common`, `SPTushonka.DI`, `SPTushonka.Server.Core`, and `SPTushonka.Server.Web` are ASP.NET server-mod packages packing `SPTarkov.*` assemblies. Client mods must reference `SPTushonka.Modules` from `nuget.sp-tushonka.com`.
 
 **Before:**
 ```xml
@@ -965,7 +998,7 @@ rigidbody.linearVelocity = Vector3.zero;
 **Legacy `com.spt.*` or `com.aki.*` plugin GUID literal must be migrated to `com.sptushonka.*`**
 - **Category:** `Manifest` · **Severity:** `Warning` · **Certainty:** `ConfirmedTrap` · **Engine:** `Engine A (check-project / scan)`
 - **Trigger:** Active C# string literals (respecting unconditional `DefineConstants`) or XML manifest values in a discovered client project contain string literals starting with `"com.spt."` or `"com.aki."` (case-insensitive, such as `"com.SPT.core"` or `"com.spt.singleplayer"`).
-- **Why it breaks in SPT 5.0 IL2CPP:** SPT 5.0 renamed its core client plugin GUIDs to `com.sptushonka.core`, `com.sptushonka.singleplayer`, `com.sptushonka.custom`, etc. Referencing `com.spt.*` in `[BepInDependency]` or `Chainloader.PluginInfos` causes hard dependencies to fail load-order checks or report SPT as missing.
+- **Why it breaks in SPT 5.0 IL2CPP:** SPT 5.0 renamed its core client plugin GUIDs to `com.sptushonka.core`, `com.sptushonka.singleplayer`, `com.sptushonka.custom`, etc. Referencing `com.spt.*` in `[BepInDependency]` or `IL2CPPChainloader.Instance.Plugins` causes hard dependencies to fail load-order checks or report SPT as missing.
 
 **Before:**
 ```csharp
@@ -1001,7 +1034,7 @@ var runtimeDir = Path.Combine(Environment.CurrentDirectory, "SPT_Runtime");
 ### UNBUILT_PROJECT_ASSEMBLY
 **No compiled output assembly was found on disk for project; binary checks were skipped**
 - **Category:** `Environment` · **Severity:** `Info` · **Certainty:** `ManualCheck` · **Engine:** `Engine A (scan)`
-- **Trigger:** `spt-il2cpp-doctor scan` discovered a client `.csproj`, ran XML manifest checks (`check-project`) and in-memory Roslyn semantic checks (`SPTIL001`–`SPTIL021`), and found no compiled `<AssemblyName>.dll` under `bin/`.
+- **Trigger:** `spt-il2cpp-doctor scan` discovered a client `.csproj`, ran XML manifest checks (`check-project`) and in-memory Roslyn semantic checks (`SPTIL001`–`SPTIL022`), and found no compiled `<AssemblyName>.dll` under `bin/`.
 - **Why it matters in SPT 5.0 IL2CPP:** In-memory Roslyn analysis catches C# source traps even before your first build, while compiled-binary checks (`SHARED_NATIVE_BODY` in `MethodAddressToToken.db`, `.pdata` leaf inlining, `IlTargetResolver` IL body evaluation, and `diff-api`) inspect the compiled `.dll`. Build the project once and re-run `scan` before shipping.
 
 **Before:**

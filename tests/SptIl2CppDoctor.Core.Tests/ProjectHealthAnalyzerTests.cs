@@ -1266,6 +1266,97 @@ public sealed class ProjectHealthAnalyzerTests
         }
     }
 
+    [Fact]
+    public void ServerPackageTrap_FlagsAllServerOnlySptushonkaPackagesInClientProjects_AndSkipsDedicatedServerProjects()
+    {
+        var tempRoot = Path.Combine(Path.GetTempPath(), $"spt_server_pkg_trap_{Guid.NewGuid():N}");
+        try
+        {
+            var clientDir = Path.Combine(tempRoot, "ClientWithServerPackages");
+            var serverDir = Path.Combine(tempRoot, "DedicatedServerHelper");
+            Directory.CreateDirectory(clientDir);
+            Directory.CreateDirectory(serverDir);
+
+            File.WriteAllText(
+                Path.Combine(tempRoot, "nuget.config"),
+                """
+                <configuration>
+                  <packageSources>
+                    <add key="SP-Tushonka" value="https://nuget.sp-tushonka.com/v3/index.json" />
+                    <add key="NuGet" value="https://api.nuget.org/v3/index.json" />
+                  </packageSources>
+                  <packageSourceMapping>
+                    <packageSource key="SP-Tushonka">
+                      <package pattern="BepInEx.*" />
+                      <package pattern="Il2CppInterop.*" />
+                      <package pattern="UnityEngine.Modules.IL2CPP" />
+                      <package pattern="EscapeFromTushonka.*" />
+                      <package pattern="SPTushonka.*" />
+                    </packageSource>
+                    <packageSource key="NuGet">
+                      <package pattern="*" />
+                    </packageSource>
+                  </packageSourceMapping>
+                </configuration>
+                """);
+
+            var clientCsproj = Path.Combine(clientDir, "ClientWithServerPackages.csproj");
+            File.WriteAllText(
+                clientCsproj,
+                """
+                <Project Sdk="Microsoft.NET.Sdk">
+                  <PropertyGroup>
+                    <TargetFramework>net10.0</TargetFramework>
+                  </PropertyGroup>
+                  <ItemGroup>
+                    <PackageReference Include="BepInEx.Unity.IL2CPP" Version="6.0.0-be.*" />
+                    <PackageReference Include="EscapeFromTushonka.GameLibs" Version="1.3.5.1-*" />
+                    <PackageReference Include="SPTushonka.Common" Version="5.0.0-pre.*" />
+                    <PackageReference Include="SPTushonka.DI" Version="5.0.0-pre.*" />
+                    <PackageReference Include="SPTushonka.Reflection" Version="5.0.0-pre.*" />
+                    <PackageReference Include="SPTushonka.Server.Core" Version="5.0.0-pre.*" />
+                    <PackageReference Include="SPTushonka.Server.Web" Version="5.0.0-pre.*" />
+                  </ItemGroup>
+                </Project>
+                """);
+
+            var serverCsproj = Path.Combine(serverDir, "DedicatedServerHelper.csproj");
+            File.WriteAllText(
+                serverCsproj,
+                """
+                <Project Sdk="Microsoft.NET.Sdk">
+                  <PropertyGroup>
+                    <TargetFramework>net10.0</TargetFramework>
+                  </PropertyGroup>
+                  <ItemGroup>
+                    <PackageReference Include="SPTushonka.Common" Version="5.0.0-pre.*" />
+                    <PackageReference Include="SPTushonka.Reflection" Version="5.0.0-pre.*" />
+                  </ItemGroup>
+                </Project>
+                """);
+
+            var clientReport = ProjectHealthAnalyzer.Analyze(clientCsproj);
+            var trapIds = clientReport.Diagnostics
+                .Where(static d => d.RuleId == RuleIds.ServerPackageTrap)
+                .Select(static d => d.SourceMember ?? string.Empty)
+                .OrderBy(static id => id, StringComparer.Ordinal)
+                .ToArray();
+            Assert.Equal(
+                ["SPTushonka.Common", "SPTushonka.DI", "SPTushonka.Reflection", "SPTushonka.Server.Core", "SPTushonka.Server.Web"],
+                trapIds);
+
+            var serverReport = ProjectHealthAnalyzer.Analyze(serverCsproj);
+            Assert.Empty(serverReport.Diagnostics);
+        }
+        finally
+        {
+            if (Directory.Exists(tempRoot))
+            {
+                Directory.Delete(tempRoot, recursive: true);
+            }
+        }
+    }
+
     private static void WriteMinimal50Csproj(string directory)
     {
         File.WriteAllText(

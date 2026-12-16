@@ -216,7 +216,7 @@ public static class UnifiedEngineScanner
                 }
             }
 
-            // Engine B: In-memory Roslyn semantic analysis (SPTIL001-SPTIL021) for SPT 5.0 net10.0 client projects
+            // Engine B: In-memory Roslyn semantic analysis (SPTIL001-SPTIL022) for SPT 5.0 net10.0 client projects
             foreach (var proj in projects)
             {
                 if (proj.IsDedicatedServerMod || proj.IsTestOrBenchmarkProject || proj.IsStandaloneExecutableUtility || proj.SuppressesBuildOutput)

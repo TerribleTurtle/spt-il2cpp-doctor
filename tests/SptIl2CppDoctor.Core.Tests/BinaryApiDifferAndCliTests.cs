@@ -465,6 +465,68 @@ public sealed class BinaryApiDifferAndCliTests
         }
     }
 
+    [Fact]
+    public void BinaryApiDiffer_FlagsLegacyBepInExBootstrapChainloader_WithIl2CppChainloaderGuidance()
+    {
+        var tempRoot = Path.Combine(Path.GetTempPath(), $"spt_diff_chainloader_{Guid.NewGuid():N}");
+        try
+        {
+            var interopDir = Path.Combine(tempRoot, "spt5", "BepInEx", "interop");
+            var modDir = Path.Combine(tempRoot, "mod");
+            Directory.CreateDirectory(interopDir);
+            Directory.CreateDirectory(modDir);
+
+            SyntheticAssemblyCompiler.WriteAssembly(interopDir, "Assembly-CSharp", "namespace EFT { public class Player { } }");
+
+            var legacyBepInExBytes = SyntheticAssemblyCompiler.CompileToBytes(
+                "BepInEx",
+                """
+                using System.Collections.Generic;
+
+                namespace BepInEx.Bootstrap
+                {
+                    public static class Chainloader
+                    {
+                        public static Dictionary<string, object> PluginInfos { get; } = new();
+                        public static List<string> DependencyErrors { get; } = new();
+                    }
+                }
+                """);
+
+            var modDll = SyntheticAssemblyCompiler.WriteAssembly(
+                modDir,
+                "LegacyChainloaderMod",
+                """
+                using BepInEx.Bootstrap;
+
+                namespace LegacyChainloaderMod
+                {
+                    public static class Compat
+                    {
+                        public static bool HasOther() => Chainloader.PluginInfos.ContainsKey("com.other.mod");
+                    }
+                }
+                """,
+                [legacyBepInExBytes]);
+
+            var report = BinaryApiDiffer.Analyze([modDll], Path.Combine(tempRoot, "spt5"));
+            var chainloaderDiag = Assert.Single(
+                report.Diagnostics,
+                static d => d.RuleId == RuleIds.LegacyFramework &&
+                            d.TargetType == "BepInEx.Bootstrap.Chainloader");
+            Assert.Contains("IL2CPPChainloader.Instance.Plugins", chainloaderDiag.RecommendedFix!, StringComparison.Ordinal);
+            Assert.Contains("DependencyErrors", chainloaderDiag.RecommendedFix!, StringComparison.Ordinal);
+            Assert.Contains("BasePlugin", chainloaderDiag.RecommendedFix!, StringComparison.Ordinal);
+        }
+        finally
+        {
+            if (Directory.Exists(tempRoot))
+            {
+                Directory.Delete(tempRoot, recursive: true);
+            }
+        }
+    }
+
     private static string FindDoctorReportSchemaPath()
     {
         var dir = new DirectoryInfo(AppContext.BaseDirectory);

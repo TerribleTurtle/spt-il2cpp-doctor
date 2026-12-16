@@ -1374,4 +1374,107 @@ public sealed class CodeFixProviderTests
             diagnosticIndex: 1);
         Assert.Empty(exprCtorActions);
     }
+
+    // -------------------------------------------------------------------------
+    // SPTIL022 — LegacyChainloaderCodeFixProvider
+    // -------------------------------------------------------------------------
+
+    [Fact]
+    public async Task Sptil022_CodeFix_RewritesPluginInfosAndDependencyErrors_WithLocalQualificationAndBatchFixAll()
+    {
+        // 1. When BepInEx.Unity.IL2CPP is imported, uses short IL2CPPChainloader.Instance.*
+        const string withUsingSource = """
+            using BepInEx.Bootstrap;
+            using BepInEx.Unity.IL2CPP;
+
+            namespace SampleMod;
+
+            public static class CompatWithUsing
+            {
+                public static bool Check()
+                {
+                    Chainloader.DependencyErrors.Add("err");
+                    return Chainloader.PluginInfos.ContainsKey("com.other.mod");
+                }
+            }
+            """;
+
+        var fixedWithUsing = await CodeFixTestHarness.ApplyBatchFixAllAsync(
+            withUsingSource,
+            new PluginLifecycleAnalyzer(),
+            new LegacyChainloaderCodeFixProvider(),
+            expectedInitialDiagnostics: 2);
+
+        Assert.Contains("IL2CPPChainloader.Instance.DependencyErrors.Add(\"err\");", fixedWithUsing, StringComparison.Ordinal);
+        Assert.Contains("return IL2CPPChainloader.Instance.Plugins.ContainsKey(\"com.other.mod\");", fixedWithUsing, StringComparison.Ordinal);
+        Assert.DoesNotContain("BepInEx.Unity.IL2CPP.IL2CPPChainloader", fixedWithUsing, StringComparison.Ordinal);
+
+        // 2. When BepInEx.Unity.IL2CPP is NOT imported, qualifies locally without adding a 'using' directive
+        const string withoutUsingSource = """
+            using BepInEx.Bootstrap;
+
+            namespace SampleMod;
+
+            public static class CompatWithoutUsing
+            {
+                public static bool Check()
+                {
+                    var a = Chainloader.PluginInfos.ContainsKey("com.other.mod");
+                    var b = BepInEx.Bootstrap.Chainloader.DependencyErrors.Count == 0;
+                    return a && b;
+                }
+            }
+            """;
+
+        var fixedWithoutUsing = await CodeFixTestHarness.ApplyBatchFixAllAsync(
+            withoutUsingSource,
+            new PluginLifecycleAnalyzer(),
+            new LegacyChainloaderCodeFixProvider(),
+            expectedInitialDiagnostics: 2);
+
+        Assert.Contains("BepInEx.Unity.IL2CPP.IL2CPPChainloader.Instance.Plugins.ContainsKey(\"com.other.mod\")", fixedWithoutUsing, StringComparison.Ordinal);
+        Assert.Contains("BepInEx.Unity.IL2CPP.IL2CPPChainloader.Instance.DependencyErrors.Count == 0", fixedWithoutUsing, StringComparison.Ordinal);
+        Assert.DoesNotContain("using BepInEx.Unity.IL2CPP;", fixedWithoutUsing, StringComparison.Ordinal);
+
+        // 3. Non-deterministic member (Chainloader.ManagerObject) declines cleanly without offering a broken rewrite
+        const string managerObjectSource = """
+            using BepInEx.Bootstrap;
+
+            namespace SampleMod;
+
+            public static class ManagerCompat
+            {
+                public static bool HasManager() => Chainloader.ManagerObject != null;
+            }
+            """;
+
+        var managerActions = await CodeFixTestHarness.GetRegisteredCodeActionsAsync(
+            managerObjectSource,
+            new PluginLifecycleAnalyzer(),
+            new LegacyChainloaderCodeFixProvider());
+        Assert.Empty(managerActions);
+
+        // 4. When root 'BepInEx' is shadowed by a local symbol, falls back to global::BepInEx.Unity.IL2CPP.IL2CPPChainloader
+        const string shadowedRootSource = """
+            using BepInEx.Bootstrap;
+
+            namespace SampleMod;
+
+            public static class ShadowedRootCompat
+            {
+                public static bool Check()
+                {
+                    var BepInEx = 0;
+                    return BepInEx == 0 && Chainloader.PluginInfos.ContainsKey("com.other.mod");
+                }
+            }
+            """;
+
+        var fixedShadowed = await CodeFixTestHarness.ApplySingleFixAsync(
+            shadowedRootSource,
+            new PluginLifecycleAnalyzer(),
+            new LegacyChainloaderCodeFixProvider());
+
+        Assert.Contains("global::BepInEx.Unity.IL2CPP.IL2CPPChainloader.Instance.Plugins.ContainsKey(\"com.other.mod\")", fixedShadowed, StringComparison.Ordinal);
+    }
 }

@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "capturedAtUtc": "2026-12-15T20:52:28Z",
+  "capturedAtUtc": "2026-12-16T21:23:50Z",
   "description": "Pinned SPT 5.0 upstream versions, repository HEADs, and Il2CppInterop rule-surface hashes for tools/refresh-upstream.ps1.",
   "nuget": {
     "serviceIndexUrl": "https://nuget.sp-tushonka.com/v3/index.json",
@@ -307,10 +307,10 @@
       "modding/SPT_50_Modding/Porting_Client_Mods_41_to_50.md"
     ],
     "filesCount": 3,
-    "filesAggregateSha256": "aab077e72f7c56df6e7d1915f24e463d5f8f80303bb8307512db4fa41df8601d",
+    "filesAggregateSha256": "995c0380b81bf9689a0a0f4c02086120ba994c8d823f7b9d3b3f3973167ce489",
     "files": {
-      "modding/NuGet_Packages.md": "b3e441abdd562ac3a6d6170bfce7db337dc7de00",
-      "modding/SPT_50_Modding/Porting_Client_Mods_41_to_50.md": "063d4855dc1e44e6592a9b735cbc42935ee26f65",
+      "modding/NuGet_Packages.md": "f0951511a8885306360f726cba725522f1f0c760",
+      "modding/SPT_50_Modding/Porting_Client_Mods_41_to_50.md": "3992daf8e8380a1ab9cdb5a1ad645d590e629f2d",
       "modding/SPT_50_Modding/Working_With_IL2CPP.md": "7e91a0ba0d0551decb90a6bef7173207105f5a54"
     }
   }

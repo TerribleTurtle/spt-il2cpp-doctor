@@ -4,6 +4,22 @@ All notable changes to `spt-il2cpp-doctor` are documented in this file.
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.2.0-preview.7] - 2026-12-16
+
+### Added
+- Add always-active `SPTIL022` in `PluginLifecycleAnalyzer` and deterministic `BatchFixer` `LegacyChainloaderCodeFixProvider` to flag legacy BepInEx 5 `BepInEx.Bootstrap.Chainloader` accesses (including cross-file `global using` directives and aliases while skipping `nameof(...)` expressions and disabled `#if` blocks) and rewrite `PluginInfos` / `DependencyErrors` to `IL2CPPChainloader.Instance.Plugins` / `.DependencyErrors` with local qualification (`IL2CPPChainloader`, `BepInEx.Unity.IL2CPP.IL2CPPChainloader`, or `global::...`) and clean declines on `ManagerObject`.
+- Map `BepInEx.Bootstrap.Chainloader` in `BinaryApiDiffer` (`LEGACY_FRAMEWORK`) with `IL2CPPChainloader.Instance` and `BasePlugin` cast guidance when upgrading compiled SPT 4.1 `.dll` mods.
+- Expand `SERVER_PACKAGE_TRAP` in `ProjectHealthAnalyzer` to catch server-only `SPTushonka.Common`, `SPTushonka.DI`, `SPTushonka.Reflection`, and `SPTushonka.Server.*` `<PackageReference>` entries in client `.csproj` files while leaving dedicated server projects and local client `<Reference>` DLLs untouched.
+
+### Changed
+- Sync `tools/upstream-baseline.json`, [README.md](https://github.com/TerribleTurtle/spt-il2cpp-doctor/blob/main/README.md), [docs/RULES.md](https://github.com/TerribleTurtle/spt-il2cpp-doctor/blob/main/docs/RULES.md), [skills/spt-il2cpp-porting/SKILL.md](https://github.com/TerribleTurtle/spt-il2cpp-doctor/blob/main/skills/spt-il2cpp-porting/SKILL.md), `RuleCatalog.cs`, and NuGet package descriptions to 37 diagnostic rules, 7 CodeFixes, and the updated `SP-Tushonka/wiki` porting and NuGet pages.
+
+### Fixed
+- Split `rule-surface-fingerprint` from `drift-fingerprint` in `.github/scripts/sync-upstream-issue.ps1` so ecosystem chatter stays quiet while rule-surface drift notifies configured assignees on new issues and updates.
+
+### Verification
+- `324/324` unit tests passing (`dotnet build -c Release -warnaserror`, `dotnet test -c Release --no-build`, `dotnet pack -c Release --no-build`), plus `tools/refresh-upstream.ps1 -CheckOnly -Spt5Dir D:\SPT5.0` (`21/21` `UP_TO_DATE`) and live scans across 19 SPT 5.0 corpus repos and SPT 4.1 DLLs.
+
 ## [0.2.0-preview.6] - 2026-12-15
 
 ### Fixed

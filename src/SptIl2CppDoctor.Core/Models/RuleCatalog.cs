@@ -25,6 +25,7 @@ public static class RuleIds
     public const string Sptil019UndisposedIl2CppThreadScope = "SPTIL019";
     public const string Sptil020MissingDerivedConstructorBody = "SPTIL020";
     public const string Sptil021ClrFieldReflectionOnIl2CppWrapper = "SPTIL021";
+    public const string Sptil022LegacyChainloaderApi = "SPTIL022";
 
     public const string SharedNativeBody = "SHARED_NATIVE_BODY";
     public const string MissingTarget = "MISSING_TARGET";
@@ -260,6 +261,16 @@ public static class RuleCatalog
             "var slotViews = equipmentTab._slotViews;\n// Or dynamically: AccessTools.Property(typeof(EquipmentTab), \"_slotViews\")"),
 
         Create(
+            RuleIds.Sptil022LegacyChainloaderApi,
+            "Lifecycle",
+            "Legacy BepInEx 5 Chainloader API (PluginInfos / DependencyErrors / ManagerObject) does not exist under BepInEx 6 IL2CPP; use IL2CPPChainloader.Instance.",
+            DiagnosticSeverity.Error,
+            DiagnosticCertainty.ConfirmedTrap,
+            "Replace BepInEx.Bootstrap.Chainloader.PluginInfos / .DependencyErrors with BepInEx.Unity.IL2CPP.IL2CPPChainloader.Instance.Plugins / .DependencyErrors (and cast PluginInfo.Instance to BasePlugin to reach Config); replace ManagerObject with AddComponent<T>() or IL2CPPChainloader.AddUnityComponent<T>().",
+            "using BepInEx.Bootstrap;\n\nif (Chainloader.PluginInfos.TryGetValue(\"com.other.mod\", out var otherMod))\n{\n    Log.LogInfo(otherMod.Metadata.Version);\n}",
+            "using BepInEx.Unity.IL2CPP;\n\nif (IL2CPPChainloader.Instance.Plugins.TryGetValue(\"com.other.mod\", out var otherMod))\n{\n    Log.LogInfo(otherMod.Metadata.Version);\n    // Cast otherMod.Instance to BasePlugin to access Config\n}"),
+
+        Create(
             RuleIds.SharedNativeBody,
             "Patching",
             "Target method shares its native COMDAT/folded RVA with other IL2CPP methods.",
@@ -362,10 +373,10 @@ public static class RuleCatalog
         Create(
             RuleIds.ServerPackageTrap,
             "Manifest",
-            "Client mod references server-only SPTushonka.Reflection NuGet package instead of SPTushonka.Modules.",
+            "Client mod references server-only SPTushonka.* (Reflection/Common/DI/Server.*) or SPTarkov.* NuGet packages instead of SPTushonka.Modules.",
             DiagnosticSeverity.Error,
             DiagnosticCertainty.ConfirmedTrap,
-            "Replace server-only SPTushonka.Reflection (from nuget.org) or SPTarkov.* packages with client SPTushonka.Modules from nuget.sp-tushonka.com.",
+            "Replace server-only SPTushonka.Reflection / SPTushonka.Common / SPTushonka.DI / SPTushonka.Server.* or SPTarkov.* packages with client SPTushonka.Modules from nuget.sp-tushonka.com.",
             "<PackageReference Include=\"SPTushonka.Reflection\" Version=\"5.0.0-pre.*\" />",
             "<PackageReference Include=\"SPTushonka.Modules\" Version=\"5.0.0-pre.*\" />"),
 

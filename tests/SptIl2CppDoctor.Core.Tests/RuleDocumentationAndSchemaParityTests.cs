@@ -26,14 +26,14 @@ public sealed class RuleDocumentationAndSchemaParityTests
             .Where(static f => f.IsLiteral && !f.IsInitOnly && f.FieldType == typeof(string))
             .ToArray();
 
-        Assert.Equal(36, ruleIdFields.Length);
+        Assert.Equal(37, ruleIdFields.Length);
         var reflectedRuleIds = ruleIdFields
             .Select(static f => (string)f.GetRawConstantValue()!)
             .ToArray();
-        Assert.Equal(36, reflectedRuleIds.Distinct(StringComparer.Ordinal).Count());
+        Assert.Equal(37, reflectedRuleIds.Distinct(StringComparer.Ordinal).Count());
 
         // 2. Verify 100% set equality and metadata completeness in RuleCatalog.All
-        Assert.Equal(36, RuleCatalog.All.Count);
+        Assert.Equal(37, RuleCatalog.All.Count);
         var catalogIds = RuleCatalog.All.Select(static r => r.Id).ToArray();
         Assert.Equal(
             reflectedRuleIds.OrderBy(static x => x, StringComparer.Ordinal),
@@ -51,7 +51,7 @@ public sealed class RuleDocumentationAndSchemaParityTests
             Assert.False(string.IsNullOrWhiteSpace(rule.AfterSnippet), $"Rule {rule.Id} missing AfterSnippet.");
         }
 
-        // 3. Reflect DiagnosticDescriptors (SPTIL001-SPTIL021 + SPTSUP01-SPTSUP02) and live Roslyn analyzers/suppressors
+        // 3. Reflect DiagnosticDescriptors (SPTIL001-SPTIL022 + SPTSUP01-SPTSUP02) and live Roslyn analyzers/suppressors
         var analyzersAssembly = typeof(PluginLifecycleAnalyzer).Assembly;
         var descriptorsClass = analyzersAssembly.GetType("SptIl2CppDoctor.Analyzers.DiagnosticDescriptors", throwOnError: true)!;
 
@@ -67,7 +67,7 @@ public sealed class RuleDocumentationAndSchemaParityTests
             .Select(static f => (Microsoft.CodeAnalysis.SuppressionDescriptor)f.GetValue(null)!)
             .ToArray();
 
-        Assert.Equal(21, descriptorFields.Length);
+        Assert.Equal(22, descriptorFields.Length);
         Assert.Equal(2, suppressionFields.Length);
         Assert.Equal(["SPTSUP01", "SPTSUP02"], suppressionFields.Select(static s => s.Id).OrderBy(static x => x, StringComparer.Ordinal).ToArray());
 
@@ -80,7 +80,7 @@ public sealed class RuleDocumentationAndSchemaParityTests
             .SelectMany(static a => a.SupportedDiagnostics)
             .DistinctBy(static d => d.Id)
             .ToArray();
-        Assert.Equal(21, supportedByAnalyzers.Length);
+        Assert.Equal(22, supportedByAnalyzers.Length);
 
         var concreteSuppressors = analyzersAssembly
             .GetExportedTypes()
@@ -128,7 +128,7 @@ public sealed class RuleDocumentationAndSchemaParityTests
     }
 
     [Fact]
-    public void RulesMarkdown_Anchors_QuickIndexLinks_AndCodeBlocks_MatchAll36RulesAnd2Suppressors()
+    public void RulesMarkdown_Anchors_QuickIndexLinks_AndCodeBlocks_MatchAll37RulesAnd2Suppressors()
     {
         var repoRoot = FindRepositoryRoot();
         var rulesMdPath = Path.Combine(repoRoot, "docs", "RULES.md");

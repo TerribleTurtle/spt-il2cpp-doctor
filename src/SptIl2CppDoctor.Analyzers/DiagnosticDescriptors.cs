@@ -217,6 +217,16 @@ internal static class DiagnosticDescriptors
         description: "Il2CppInterop converts all instance and static native fields on generated Il2CppObjectBase wrapper classes into C# properties backed by NativeFieldInfoPtr_*/NativeFieldOffset_* offsets, so Harmony AccessTools field lookups and System.Type field reflection return null or empty results at runtime; access the generated wrapper property directly (or via AccessTools.Property / Type.GetProperty).",
         helpLinkUri: RulesDocBaseUri + "#sptil021");
 
+    public static readonly DiagnosticDescriptor Sptil022LegacyChainloaderApi = new(
+        id: "SPTIL022",
+        title: "Legacy BepInEx 5 Chainloader API does not exist under BepInEx 6 IL2CPP",
+        messageFormat: "{0}",
+        category: "Lifecycle",
+        defaultSeverity: DiagnosticSeverity.Error,
+        isEnabledByDefault: true,
+        description: "BepInEx 6 IL2CPP replaced static BepInEx.Bootstrap.Chainloader (PluginInfos, DependencyErrors, ManagerObject) with BepInEx.Unity.IL2CPP.IL2CPPChainloader.Instance (Plugins, DependencyErrors, and AddUnityComponent<T>()/AddComponent<T>()), and PluginInfo.Instance is object (cast to BasePlugin to access Config).",
+        helpLinkUri: RulesDocBaseUri + "#sptil022");
+
     public static readonly SuppressionDescriptor Sptsup01SuppressBepInEx002OnBasePlugin = new(
         id: "SPTSUP01",
         suppressedDiagnosticId: "BepInEx002",

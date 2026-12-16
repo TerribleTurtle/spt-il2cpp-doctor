@@ -27,6 +27,7 @@ public static class BinaryApiDiffer
     private static readonly Dictionary<string, string> LegacyFrameworkTypesAndFixes = new(StringComparer.Ordinal)
     {
         ["BepInEx.BaseUnityPlugin"] = "Inherit 'BepInEx.Unity.IL2CPP.BasePlugin' and override 'Load()' instead of Mono 'BaseUnityPlugin'.",
+        ["BepInEx.Bootstrap.Chainloader"] = "Replace BepInEx 5 'Chainloader.PluginInfos' / 'Chainloader.DependencyErrors' with 'BepInEx.Unity.IL2CPP.IL2CPPChainloader.Instance.Plugins' / '.DependencyErrors' (and cast 'PluginInfo.Instance' to 'BasePlugin' to access 'Config').",
         ["SPT.Common.Utils.Json"] = "Replace removed 'SPT.Common.Utils.Json' with 'System.Text.Json.JsonSerializer'.",
         ["Aki.Common.Utils.Json"] = "Replace removed 'Aki.Common.Utils.Json' with 'System.Text.Json.JsonSerializer'.",
     };
