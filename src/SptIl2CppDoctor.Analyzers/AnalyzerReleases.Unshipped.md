@@ -7,3 +7,4 @@ Rule ID | Category | Severity | Notes
 --------|----------|----------|-------
 SPTIL020 | ClassInjection | Error | ClassInjectionAnalyzer
 SPTIL021 | Reflection | Warning | Il2CppFieldReflectionAnalyzer
+SPTIL022 | Lifecycle | Error | PluginLifecycleAnalyzer

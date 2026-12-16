@@ -674,6 +674,27 @@ public sealed class CoexistencePolicyTests
             extraSources: [AnalyzerTestHarness.UpstreamGameClassAttributesStubSource]);
         Assert.Contains("\"com.sptushonka.core\"", fixed003Defer, StringComparison.Ordinal);
         Assert.Contains("\">=5.0.0\"", fixed003Defer, StringComparison.Ordinal);
+
+        // 6. Unique rule CodeFix (SPTIL022) stays active and applies cleanly in auto and defer modes
+        const string sptil022UniqueSource = """
+            using BepInEx.Bootstrap;
+            using BepInEx.Unity.IL2CPP;
+
+            namespace SampleMod;
+
+            public static class LegacyChainloaderCompat
+            {
+                public static bool HasOther() => Chainloader.PluginInfos.ContainsKey("com.other.mod");
+            }
+            """;
+
+        var fixed022Defer = await CodeFixTestHarness.ApplySingleFixAsync(
+            sptil022UniqueSource,
+            new PluginLifecycleAnalyzer(),
+            new LegacyChainloaderCodeFixProvider(),
+            globalOptions: deferOptions,
+            extraSources: [AnalyzerTestHarness.UpstreamGameClassAttributesStubSource]);
+        Assert.Contains("IL2CPPChainloader.Instance.Plugins.ContainsKey(\"com.other.mod\")", fixed022Defer, StringComparison.Ordinal);
     }
 
     [Theory]

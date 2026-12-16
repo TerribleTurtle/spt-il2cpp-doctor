@@ -416,7 +416,7 @@ public static partial class ProjectHealthAnalyzer
                             isTestOrBenchmark = true;
                         }
 
-                        if (IsServerPackageOrReference(id))
+                        if (IsServerPackageOrReference(id) || IsServerOnlySptushonkaPackage(id))
                         {
                             hasServerRef = true;
                         }
@@ -726,14 +726,18 @@ public static partial class ProjectHealthAnalyzer
 
         foreach (var (pkgId, pkgVersion, pkgXmlPath, pkgLine, pkgCol) in packageRefs)
         {
-            if (pkgId.Equals("SPTushonka.Reflection", StringComparison.OrdinalIgnoreCase))
+            if (IsServerOnlySptushonkaPackage(pkgId))
             {
+                var detailMessage = pkgId.Equals("SPTushonka.Reflection", StringComparison.OrdinalIgnoreCase)
+                    ? $"Client project '{project.ProjectName}' references server-only NuGet package 'SPTushonka.Reflection', which packs server-only 'SPTarkov.Reflection.dll'."
+                    : $"Client project '{project.ProjectName}' references server-only NuGet package '{pkgId}' (hosted on nuget.org and mirrored on nuget.sp-tushonka.com); client mods must use 'SPTushonka.Modules'.";
+
                 diagnostics.Add(new DoctorDiagnostic(
                     RuleId: RuleIds.ServerPackageTrap,
                     Severity: DoctorSeverity.Error,
                     Certainty: DiagnosticCertainty.ConfirmedTrap,
-                    Message: $"Client project '{project.ProjectName}' references NuGet package 'SPTushonka.Reflection', which packs server-only 'SPTarkov.Reflection.dll' from nuget.org.",
-                    RecommendedFix: "Replace <PackageReference Include=\"SPTushonka.Reflection\"> with <PackageReference Include=\"SPTushonka.Modules\" Version=\"5.0.0-pre.*\" /> mapped to nuget.sp-tushonka.com.",
+                    Message: detailMessage,
+                    RecommendedFix: $"Replace <PackageReference Include=\"{pkgId}\"> with <PackageReference Include=\"SPTushonka.Modules\" Version=\"5.0.0-pre.*\" /> mapped to nuget.sp-tushonka.com.",
                     AssemblyName: project.ProjectName,
                     AssemblyPath: null,
                     SourceType: "PackageReference",
@@ -953,7 +957,7 @@ public static partial class ProjectHealthAnalyzer
         var requireSptushonkaModulesMapping =
             !isSelfBuildingSptushonkaModules ||
             packageRefs.Any(static p => p.Id.StartsWith("SPTushonka.", StringComparison.OrdinalIgnoreCase) &&
-                                        !p.Id.Equals("SPTushonka.Reflection", StringComparison.OrdinalIgnoreCase));
+                                        !IsServerOnlySptushonkaPackage(p.Id));
 
         var merged = ParseMergedNuGetConfig(configChain);
         if (merged.ActiveSptFeedKeys.Length == 0)
@@ -1027,7 +1031,7 @@ public static partial class ProjectHealthAnalyzer
 
         foreach (var (pkgId, _, _, _, _) in packageRefs)
         {
-            if (!pkgId.Equals("SPTushonka.Reflection", StringComparison.OrdinalIgnoreCase) &&
+            if (!IsServerOnlySptushonkaPackage(pkgId) &&
                 (pkgId.StartsWith("SPTushonka.", StringComparison.OrdinalIgnoreCase) ||
                  pkgId.StartsWith("EscapeFromTushonka.", StringComparison.OrdinalIgnoreCase) ||
                  pkgId.StartsWith("Il2CppInterop.", StringComparison.OrdinalIgnoreCase) ||
@@ -3129,6 +3133,12 @@ public static partial class ProjectHealthAnalyzer
         id.StartsWith("SPTarkov.Server", StringComparison.OrdinalIgnoreCase) ||
         id.Equals("SPTushonka.DI", StringComparison.OrdinalIgnoreCase) ||
         id.Equals("SPTarkov.DI", StringComparison.OrdinalIgnoreCase);
+
+    internal static bool IsServerOnlySptushonkaPackage(string packageId) =>
+        packageId.Equals("SPTushonka.Reflection", StringComparison.OrdinalIgnoreCase) ||
+        packageId.Equals("SPTushonka.Common", StringComparison.OrdinalIgnoreCase) ||
+        packageId.Equals("SPTushonka.DI", StringComparison.OrdinalIgnoreCase) ||
+        packageId.StartsWith("SPTushonka.Server.", StringComparison.OrdinalIgnoreCase);
 
     private static bool IsDefiniteClientPackageReference(string id) =>
         id.StartsWith("BepInEx", StringComparison.OrdinalIgnoreCase) ||

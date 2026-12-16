@@ -3,7 +3,7 @@ name: spt-il2cpp-porting
 description: Use when writing, auditing, fixing, or porting SPT 5.0 .NET 10 IL2CPP client mods (BepInXDX companion workflow and 4.1-to-5.0 upgrades) with spt-il2cpp-doctor or SptIl2CppDoctor.Analyzers.
 ---
 
-<!-- last_verified: 2026-12-15 -->
+<!-- last_verified: 2026-12-16 -->
 
 # SPT 5.0 IL2CPP Client Mod Companion & Upgrade Loop
 
@@ -18,11 +18,11 @@ spt-il2cpp-doctor scan ./MyMod.sln --certainty ConfirmedTrap --limit 15 --format
 ```
 - Whole-type `inspect` hides unpatchable field accessors by default (`--include-field-accessors` restores all; member queries always show them).
 - Treat every `ConfirmedTrap` as mandatory, including `Warning`-severity traps (`SPTIL003`, `SPTIL008`, `SPTIL009`, `SPTIL011`, `SPTIL014`, `SPTIL015`, `SPTIL016`, `SPTIL019`, `SPTIL021`, `SHARED_NATIVE_BODY`, `NUGET_SOURCE_MAPPING`, `LEGACY_SPT_GUID`, `LEGACY_SPT_DATA_PATH`).
-- Pull rule triggers and Before/After C# fixes on demand (`spt-il2cpp-doctor explain SPTIL018 --format json`). In Visual Studio or Rider, `SptIl2CppDoctor.Analyzers` ships `Alt+Enter` / Fix All CodeFixes (`SPTIL003`, `SPTIL010`, `SPTIL012`, `SPTIL014`, `SPTIL019`, `SPTIL020`) and auto-defers/narrows overlapping IDE rules alongside official `SPTushonka.Analyzers.IL2CPP` (`<SptIl2CppDoctorCoexistenceMode>auto</SptIl2CppDoctorCoexistenceMode>`; set `full` for strict build-breaking errors or if upstream `SPT*` rules are disabled in `.editorconfig`). Offline CLI `scan` always runs all 36 rules at full fidelity.
+- Pull rule triggers and Before/After C# fixes on demand (`spt-il2cpp-doctor explain SPTIL018 --format json`). In Visual Studio or Rider, `SptIl2CppDoctor.Analyzers` ships `Alt+Enter` / Fix All CodeFixes (`SPTIL003`, `SPTIL010`, `SPTIL012`, `SPTIL014`, `SPTIL019`, `SPTIL020`, `SPTIL022`) and auto-defers/narrows overlapping IDE rules alongside official `SPTushonka.Analyzers.IL2CPP` (`<SptIl2CppDoctorCoexistenceMode>auto</SptIl2CppDoctorCoexistenceMode>`; set `full` for strict build-breaking errors or if upstream `SPT*` rules are disabled in `.editorconfig`). Offline CLI `scan` always runs all 37 rules at full fidelity.
 - **Done when:** `scan --certainty ConfirmedTrap --limit 0 --format json` reports `summary.confirmedTrapCount == 0`.
 
 ## 2. Verify Manifests, NuGet Feeds, & Optional 4.1 Symbol Upgrades
-1. Target `<TargetFramework>net10.0</TargetFramework>`, map `BepInEx.*`, `Il2CppInterop.*`, `UnityEngine.Modules.IL2CPP`, `EscapeFromTushonka.*`, and `SPTushonka.*` to `https://nuget.sp-tushonka.com/v3/index.json` in `nuget.config`, and reference `SPTushonka.Modules` (never server-only `SPTushonka.Reflection`) plus `SptIl2CppDoctor.Analyzers`.
+1. Target `<TargetFramework>net10.0</TargetFramework>`, map `BepInEx.*`, `Il2CppInterop.*`, `UnityEngine.Modules.IL2CPP`, `EscapeFromTushonka.*`, and `SPTushonka.*` to `https://nuget.sp-tushonka.com/v3/index.json` in `nuget.config`, and reference `SPTushonka.Modules` (never server-only `SPTushonka.Reflection`/`Common`/`DI`/`Server.*`) plus `SptIl2CppDoctor.Analyzers`.
 2. When upgrading an SPT 4.1 mod with numbered methods (`method_N`, `smethod_N`, `vmethod_N`) or EFT API drift, pass `--spt4-dir` alongside `--spt5-dir` on `scan`/`check-patches`/`diff-api` for inline `RecommendedFix` candidates, or query neighbor anchors directly:
    ```powershell
    spt-il2cpp-doctor map-symbols EFT.LocalGame.smethod_8 --format json
@@ -31,7 +31,7 @@ spt-il2cpp-doctor scan ./MyMod.sln --certainty ConfirmedTrap --limit 15 --format
 - **Done when:** `dotnet build -c Release` exits `0` with `SptIl2CppDoctor.Analyzers` enabled.
 
 ## 3. Run Full Compiled-Binary + Roslyn Verification
-Once the `.dll` builds on `net10.0`, run an unfiltered `scan` so `MethodAddressToToken.db` (`SHARED_NATIVE_BODY`), `GameAssembly.dll` `.pdata` leaf inlining (`SPTIL008`), and `diff-api` check the compiled binary alongside all 21 Roslyn source rules (`SPTIL001`-`SPTIL021`; 36 rules total):
+Once the `.dll` builds on `net10.0`, run an unfiltered `scan` so `MethodAddressToToken.db` (`SHARED_NATIVE_BODY`), `GameAssembly.dll` `.pdata` leaf inlining (`SPTIL008`), and `diff-api` check the compiled binary alongside all 22 Roslyn source rules (`SPTIL001`-`SPTIL022`; 37 rules total):
 ```powershell
 spt-il2cpp-doctor scan ./MyMod.sln --format json --fail-on warn
 ```

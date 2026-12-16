@@ -40,6 +40,7 @@ internal static class AnalyzerTestHarness
             "BepInEx.Core",
             """
             using System;
+            using System.Collections.Generic;
 
             namespace BepInEx.Logging
             {
@@ -54,8 +55,23 @@ internal static class AnalyzerTestHarness
                 public sealed class ConfigFile { }
             }
 
+            namespace BepInEx.Bootstrap
+            {
+                public abstract class BaseChainloader<TPlugin>
+                {
+                    public Dictionary<string, PluginInfo> Plugins { get; } = new();
+                    public List<string> DependencyErrors { get; } = new();
+                }
+            }
+
             namespace BepInEx
             {
+                public sealed class PluginInfo
+                {
+                    public BepInPlugin Metadata { get; set; } = new("stub", "Stub", "1.0.0");
+                    public object? Instance { get; set; }
+                }
+
                 [AttributeUsage(AttributeTargets.Class, AllowMultiple = false)]
                 public sealed class BepInPlugin : Attribute
                 {
@@ -105,6 +121,7 @@ internal static class AnalyzerTestHarness
         CompileStubReference(
             "BepInEx.Unity.IL2CPP",
             """
+            using BepInEx.Bootstrap;
             using BepInEx.Configuration;
             using BepInEx.Logging;
 
@@ -118,6 +135,12 @@ internal static class AnalyzerTestHarness
                     public virtual bool Unload() => false;
                     public T AddComponent<T>() => default!;
                 }
+
+                public class IL2CPPChainloader : BaseChainloader<BasePlugin>
+                {
+                    public static IL2CPPChainloader Instance { get; set; } = new();
+                    public static T AddUnityComponent<T>() => default!;
+                }
             }
             """,
             [BepInExCoreReference.Value]));
@@ -126,9 +149,21 @@ internal static class AnalyzerTestHarness
         CompileStubReference(
             "BepInEx",
             """
+            using System.Collections.Generic;
+
             namespace BepInEx
             {
                 public abstract class BaseUnityPlugin { }
+            }
+
+            namespace BepInEx.Bootstrap
+            {
+                public static class Chainloader
+                {
+                    public static Dictionary<string, object> PluginInfos { get; } = new();
+                    public static List<string> DependencyErrors { get; } = new();
+                    public static object? ManagerObject { get; }
+                }
             }
             """));
 
