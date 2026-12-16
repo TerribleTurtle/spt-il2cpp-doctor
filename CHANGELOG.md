@@ -4,15 +4,18 @@ All notable changes to `spt-il2cpp-doctor` are documented in this file.
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## [0.2.0-preview.6] - 2026-12-15
 
 ### Fixed
-- Move `SPTIL012` in `ClassInjectionAnalyzer` to `RegisterSymbolAction(SymbolKind.NamedType)`, normalize `PartialDefinitionPart` / `PartialImplementationPart` constructor symbols, and add an atomic `CompilationEnd` fallback so C# 14 `partial` constructors (including `[GameClass]` parameterized types under Roslyn 5.x) never silently drop `SPTIL010`/`011`/`012`/`017`/`020`.
+- Move `SPTIL012` in `ClassInjectionAnalyzer` to `RegisterSymbolAction(SymbolKind.NamedType)`, normalize `PartialDefinitionPart` / `PartialImplementationPart` constructor symbols and parameter references by ordinal, and add an atomic `CompilationEnd` fallback so C# 14 `partial` constructors (including `[GameClass]` parameterized types under Roslyn 5.x) never silently drop or misreport `SPTIL010`/`011`/`012`/`017`/`020`.
 - Eliminate the `auto`/`defer` exact-span duplicate between `SPTIL014` and upstream `SPT0106` by deferring `SPTIL014` in `auto`/`defer` (retaining `SPTIL014` and its `(Il2CppSystem.Action)` CodeFix in `full` mode and offline CLI `scan`).
-- Tighten `auto`/`defer` coexistence narrowing to eliminate double-drops on upstream analyzer blind spots: keep generic IL2CPP interfaces in `SPTIL013`, `"Type:field"` colon syntax / dynamic field names / non-`typeof(...)` / `DeclaredField(Type, int)` in `SPTIL021`, non-public JSON-attributed members on `ItemTemplate` in `SPTIL016`, resolved `BaseUnityPlugin` in `SPTIL001`, and multi-constructor `DerivedConstructorBody` / `InvokeBaseConstructor` bypasses in `SPTIL011` and `SPTIL020`.
+- Tighten `auto`/`defer` coexistence narrowing to eliminate double-drops on upstream analyzer blind spots: keep generic IL2CPP interfaces in `SPTIL013`, `"Type:field"` colon syntax / dynamic field names / non-`typeof(...)` / `DeclaredField(Type, int)` in `SPTIL021`, non-public JSON-attributed members on `ItemTemplate` in `SPTIL016`, resolved `BaseUnityPlugin` in `SPTIL001`, and multi-constructor `DerivedConstructorBody` / `InvokeBaseConstructor` bypasses (including delegation to single-constructor managed base classes) in `SPTIL011` and `SPTIL020`.
 - Detect `[Il2CppInterop.Common.Attributes.FieldAccessorAttribute]` in `HarmonyPatchSafetyAnalyzer` so `SPTIL007` catches unpatchable field accessors on hollowed `EscapeFromTushonka.GameLibs` reference assemblies in `full` mode and degraded CLI `scan`.
 - Replace filename-only reference deduplication in `UnifiedEngineScanner` with `(AssemblyName, PublicKeyHex, IsIl2CppInteropAssembly)` identity keying so IL2CPP `Newtonsoft.Json.dll` no longer shadows managed NuGet `Newtonsoft.Json.dll` (`SPTIL018`), and prefer restored `project.assets.json` compile assets ahead of local `--spt5-dir` `BepInEx/core` and `BepInEx/plugins/sptushonka` DLLs so fresh `SPTushonka.Modules` prevents false `SPTIL004` on `[PatchReverse]`.
 - Add `PatchReverseAttribute` to `Il2CppUnusedMemberSuppressor` (`SPTSUP02`) and align [docs/RULES.md](https://github.com/TerribleTurtle/spt-il2cpp-doctor/blob/main/docs/RULES.md), [README.md](https://github.com/TerribleTurtle/spt-il2cpp-doctor/blob/main/README.md), `RuleCatalog.cs`, and NuGet package descriptions with `SP-Tushonka/wiki` (`SPTIL005` -> `SPT0008`, `ModulePatch` in `After` examples, triggering `AddMarker<T>` example for `SPTIL012`, `[GameClass]`/`[GameField]` mentions, and accurate `SPTSUP02` / coexistence counts).
+
+### Verification
+- `317/317` unit tests passing (`dotnet build -c Release -warnaserror`, `dotnet test -c Release --no-build`, `dotnet pack -c Release --no-build`), plus external `.NET 10` `LangVersion=14` split-file partial-constructor verification.
 
 ## [0.2.0-preview.5] - 2026-12-15
 
