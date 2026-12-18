@@ -14,6 +14,7 @@ param(
     [switch]$WriteBaseline,
 
     [Parameter()]
+    [Alias('SptDir')]
     [string]$Spt5Dir,
 
     [Parameter()]
@@ -124,7 +125,7 @@ function Test-ShaPrefixMatch {
 function Resolve-OptionalExistingDir {
     param(
         [string]$ExplicitDir,
-        [string]$EnvVarName,
+        [string[]]$EnvVarNames,
         [string]$Label
     )
 
@@ -132,7 +133,15 @@ function Resolve-OptionalExistingDir {
         $ExplicitDir
     }
     else {
-        [Environment]::GetEnvironmentVariable($EnvVarName)
+        $found = $null
+        foreach ($envName in $EnvVarNames) {
+            $val = [Environment]::GetEnvironmentVariable($envName)
+            if (-not [string]::IsNullOrWhiteSpace($val)) {
+                $found = $val
+                break
+            }
+        }
+        $found
     }
 
     if ([string]::IsNullOrWhiteSpace($candidate)) {
@@ -1473,9 +1482,9 @@ try {
         }
     }
 
-    $resolvedSpt5Dir = Resolve-OptionalExistingDir -ExplicitDir $Spt5Dir -EnvVarName "SPT5_DIR" -Label "SPT 5.0"
-    $resolvedSpt4Dir = Resolve-OptionalExistingDir -ExplicitDir $Spt4Dir -EnvVarName "SPT4_DIR" -Label "SPT 4.1"
-    $resolvedIl2CppDir = Resolve-OptionalExistingDir -ExplicitDir $Il2CppInteropDir -EnvVarName "SPT_IL2CPP_INTEROP_DIR" -Label "Il2CppInterop"
+    $resolvedSpt5Dir = Resolve-OptionalExistingDir -ExplicitDir $Spt5Dir -EnvVarNames @("SPT_DIR", "SPT5_DIR") -Label "SPT 5.0"
+    $resolvedSpt4Dir = Resolve-OptionalExistingDir -ExplicitDir $Spt4Dir -EnvVarNames @("SPT4_DIR") -Label "SPT 4.1"
+    $resolvedIl2CppDir = Resolve-OptionalExistingDir -ExplicitDir $Il2CppInteropDir -EnvVarNames @("SPT_IL2CPP_INTEROP_DIR") -Label "Il2CppInterop"
     $corpusRequired = ($Update.IsPresent -or $RunScorecard.IsPresent)
     $resolvedCorpusDir = Resolve-ExternalCorpusRoot -ExplicitDir $CorpusDir -RepoRoot $repoRoot -Required $corpusRequired -RequiredContext "-Update / -RunScorecard"
 
@@ -1976,16 +1985,16 @@ try {
             -LiveSurface $liveWikiSurface
     }
 
-    # 3d. Local $env:SPT5_DIR binary parity vs live upstream
+    # 3d. Local $env:SPT_DIR / $env:SPT5_DIR binary parity vs live upstream
     if ($null -eq $resolvedSpt5Dir) {
         Add-CheckRow -Rows $rows `
             -Scope "Local" `
             -Category "Local" `
-            -Signal "Local:SPT5_DIR binaries" `
+            -Signal "Local:SPT_DIR binaries" `
             -Expected "Live upstream" `
             -Observed "<unset>" `
             -Status "SKIPPED" `
-            -Action "Set `$env:SPT5_DIR or pass -Spt5Dir to check local SPT 5.0 DLLs"
+            -Action "Set `$env:SPT_DIR (or `$env:SPT5_DIR) or pass -SptDir/-Spt5Dir to check local SPT 5.0 DLLs"
     }
     else {
         foreach ($pkg in @($effectiveNuGetPackages)) {

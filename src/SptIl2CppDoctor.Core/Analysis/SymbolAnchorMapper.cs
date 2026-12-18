@@ -649,7 +649,7 @@ public static partial class SymbolAnchorMapper
                 Confidence: SymbolConfidenceBand.Unmatched,
                 BestMatch: null,
                 Candidates: [],
-                Notes: $"Symbol '{rawQuery}' was not found as a type in --spt4-dir/--spt5-dir and does not follow 'Namespace.Type.Method' format."));
+                Notes: $"Symbol '{rawQuery}' was not found as a type in --spt4-dir/--spt-dir and does not follow 'Namespace.Type.Method' format."));
             return;
         }
 
@@ -780,7 +780,7 @@ public static partial class SymbolAnchorMapper
                 Confidence: SymbolConfidenceBand.Unmatched,
                 BestMatch: null,
                 Candidates: [],
-                Notes: $"Type '{type4.FullName}' does not exist by exact name in SPT 5.0 assemblies (--spt5-dir).");
+                Notes: $"Type '{type4.FullName}' does not exist by exact name in target SPT assemblies (--spt-dir).");
         }
 
         var cachedSpine = cache.GetOrBuildTypeSpine(type4, type5, asm5);

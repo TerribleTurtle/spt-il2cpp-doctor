@@ -206,7 +206,7 @@ public static class InteropInspector
         string note;
         if (!universe.Capabilities.InteropAssembliesLoaded)
         {
-            note = $"No SPT 5.0 interop assemblies were loaded; could not resolve '{originalQuery}'. Point --spt5-dir at a valid SPT 5.0 root or BepInEx/interop directory.";
+            note = $"No SPT 5.0 interop assemblies were loaded; could not resolve '{originalQuery}'. Point --spt-dir at a valid SPT root or BepInEx/interop directory.";
         }
         else if (normalizedSymbol.EndsWith(".dll", StringComparison.OrdinalIgnoreCase) ||
                  normalizedSymbol.EndsWith(".csproj", StringComparison.OrdinalIgnoreCase) ||

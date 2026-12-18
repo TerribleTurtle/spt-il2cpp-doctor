@@ -129,6 +129,8 @@ public static class CliOptionsParser
         string? targetArg = null;
         string? spt4Dir = null;
         string? spt5Dir = null;
+        string? explicitSptDir = null;
+        string? explicitSpt5Dir = null;
         ReportFormat? explicitFormat = null;
         var failOn = FailOnThreshold.Error;
         var full = false;
@@ -174,14 +176,31 @@ public static class CliOptionsParser
                         break;
                     }
 
+                    case "--spt-dir":
                     case "--spt5-dir":
                     {
                         if (command == "explain")
                         {
-                            throw new CliUsageException("Option '--spt5-dir' is not supported for 'explain'.");
+                            throw new CliUsageException($"Option '{optName}' is not supported for 'explain'.");
                         }
 
-                        spt5Dir = ConsumeRequiredOptionValue(args, ref i, optName, inlineValue, "directory");
+                        var parsedDir = ConsumeRequiredOptionValue(args, ref i, optName, inlineValue, "directory");
+                        if (optName == "--spt-dir")
+                        {
+                            explicitSptDir = parsedDir;
+                        }
+                        else
+                        {
+                            explicitSpt5Dir = parsedDir;
+                        }
+
+                        if (explicitSptDir is not null && explicitSpt5Dir is not null)
+                        {
+                            throw new CliUsageException(
+                                "Options '--spt-dir' and '--spt5-dir' cannot be used together. Pass '--spt-dir <dir>' (or its alias '--spt5-dir <dir>').");
+                        }
+
+                        spt5Dir = parsedDir;
                         break;
                     }
 
@@ -375,12 +394,12 @@ public static class CliOptionsParser
         if (command == "map-symbols")
         {
             spt4Dir ??= readEnv("SPT4_DIR");
-            spt5Dir ??= readEnv("SPT5_DIR");
+            spt5Dir ??= readEnv("SPT_DIR") ?? readEnv("SPT5_DIR");
 
             if (string.IsNullOrWhiteSpace(spt4Dir) || string.IsNullOrWhiteSpace(spt5Dir))
             {
                 throw new CliUsageException(
-                    "Command 'map-symbols' requires both '--spt4-dir <dir>' (or $env:SPT4_DIR) and '--spt5-dir <dir>' (or $env:SPT5_DIR).");
+                    "Command 'map-symbols' requires both '--spt4-dir <dir>' (or $env:SPT4_DIR) and '--spt-dir <dir>' (or $env:SPT_DIR; alias --spt5-dir).");
             }
 
             return new MapSymbolsCliCommand(targetArg, spt4Dir, spt5Dir, resolvedFormat, outputPath);
@@ -388,11 +407,11 @@ public static class CliOptionsParser
 
         if (command == "inspect")
         {
-            spt5Dir ??= readEnv("SPT5_DIR");
+            spt5Dir ??= readEnv("SPT_DIR") ?? readEnv("SPT5_DIR");
             if (string.IsNullOrWhiteSpace(spt5Dir))
             {
                 throw new CliUsageException(
-                    "Command 'inspect' requires '--spt5-dir <dir>' (or $env:SPT5_DIR).");
+                    "Command 'inspect' requires '--spt-dir <dir>' (or $env:SPT_DIR; alias --spt5-dir).");
             }
 
             return new InspectCliCommand(
@@ -405,9 +424,9 @@ public static class CliOptionsParser
         }
 
         // Analyze commands (scan, check-project, check-patches, diff-api):
-        // resolve SPT5_DIR on all analyze commands; resolve SPT4_DIR fallback on
-        // scan, check-patches, and diff-api only when SPT5_DIR is active.
-        spt5Dir ??= readEnv("SPT5_DIR");
+        // resolve SPT_DIR (falling back to SPT5_DIR) on all analyze commands; resolve SPT4_DIR
+        // fallback on scan, check-patches, and diff-api only when target SPT dir is active.
+        spt5Dir ??= readEnv("SPT_DIR") ?? readEnv("SPT5_DIR");
         var isExplicitSpt4Dir = spt4Dir is not null;
         if (command is "scan" or "check-patches" or "diff-api" && !string.IsNullOrWhiteSpace(spt5Dir))
         {
@@ -416,13 +435,13 @@ public static class CliOptionsParser
 
         if (command == "diff-api" && string.IsNullOrWhiteSpace(spt5Dir))
         {
-            throw new CliUsageException("Command 'diff-api' requires '--spt5-dir <dir>' (or $env:SPT5_DIR).");
+            throw new CliUsageException("Command 'diff-api' requires '--spt-dir <dir>' (or $env:SPT_DIR; alias --spt5-dir).");
         }
 
         if (isExplicitSpt4Dir && string.IsNullOrWhiteSpace(spt5Dir))
         {
             throw new CliUsageException(
-                $"Option '--spt4-dir' on '{command}' requires '--spt5-dir <dir>' (or $env:SPT5_DIR).");
+                $"Option '--spt4-dir' on '{command}' requires '--spt-dir <dir>' (or $env:SPT_DIR; alias --spt5-dir).");
         }
 
         return new AnalyzeCliCommand(

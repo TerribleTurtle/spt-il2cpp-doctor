@@ -950,7 +950,7 @@ public static class UnifiedEngineScanner
 
         var hasValidSpt5Dir = !string.IsNullOrWhiteSpace(spt5Dir) && Directory.Exists(spt5Dir);
 
-        // Load full non-hollowed game interop DLLs first when --spt5-dir is supplied so private game members
+        // Load full non-hollowed game interop DLLs first when --spt-dir is supplied so private game members
         // and NativeFieldInfoPtr_* metadata remain available, while distinct AssemblyRefIdentity keys still allow
         // managed NuGet assemblies (e.g. Newtonsoft.Json) from project.assets.json to load alongside IL2CPP interop.
         if (hasValidSpt5Dir)
@@ -959,7 +959,7 @@ public static class UnifiedEngineScanner
         }
 
         // Prefer restored NuGet compile assets (e.g. fresh SPTushonka.Modules / BepInEx.Unity.IL2CPP / managed Newtonsoft.Json)
-        // over potentially stale local SPTushonka.* or BepInEx/core DLLs in --spt5-dir.
+        // over potentially stale local SPTushonka.* or BepInEx/core DLLs in --spt-dir.
         var assetsJsonPath = Path.Combine(project.ProjectDirectory, "obj", "project.assets.json");
         if (File.Exists(assetsJsonPath))
         {

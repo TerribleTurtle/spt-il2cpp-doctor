@@ -187,7 +187,7 @@ public static class CliRunner
 
         if (!Directory.Exists(spt5Full))
         {
-            stderr.WriteLine($"Specified --spt5-dir does not exist: '{cmd.Spt5Dir}'.");
+            stderr.WriteLine($"Specified --spt-dir does not exist: '{cmd.Spt5Dir}'.");
             return 2;
         }
 
@@ -240,7 +240,7 @@ public static class CliRunner
 
         if (!Directory.Exists(spt5Full))
         {
-            stderr.WriteLine($"Specified --spt5-dir does not exist: '{cmd.Spt5Dir}'.");
+            stderr.WriteLine($"Specified --spt-dir does not exist: '{cmd.Spt5Dir}'.");
             return 2;
         }
 
@@ -311,7 +311,7 @@ public static class CliRunner
 
         if (spt5Full is not null && !Directory.Exists(spt5Full))
         {
-            stderr.WriteLine($"Specified --spt5-dir does not exist: '{cmd.Spt5Dir}'.");
+            stderr.WriteLine($"Specified --spt-dir does not exist: '{cmd.Spt5Dir}'.");
             return 2;
         }
 
@@ -409,8 +409,13 @@ public static class CliRunner
         Func<string, string?> readEnv,
         string baseDir)
     {
-        var list = new List<(string Path, string Label)>(2);
-        foreach (var (envName, label) in new[] { ("SPT5_DIR", "$env:SPT5_DIR"), ("SPT4_DIR", "$env:SPT4_DIR") })
+        var list = new List<(string Path, string Label)>(3);
+        foreach (var (envName, label) in new[]
+                 {
+                     ("SPT_DIR", "$env:SPT_DIR"),
+                     ("SPT5_DIR", "$env:SPT5_DIR"),
+                     ("SPT4_DIR", "$env:SPT4_DIR"),
+                 })
         {
             var val = readEnv(envName);
             if (string.IsNullOrWhiteSpace(val))
@@ -501,7 +506,7 @@ public static class CliRunner
 
         if (!string.IsNullOrWhiteSpace(spt5Dir))
         {
-            EnsureNotInsideProtectedDirectory(rawOutputPath, optionLabel, fullOutputPath, canonicalOutputPath, spt5Dir, baseDir, "--spt5-dir", resolveSafeExample);
+            EnsureNotInsideProtectedDirectory(rawOutputPath, optionLabel, fullOutputPath, canonicalOutputPath, spt5Dir, baseDir, "--spt-dir", resolveSafeExample);
         }
 
         if (!string.IsNullOrWhiteSpace(spt4Dir))
@@ -1267,8 +1272,8 @@ public static class CliRunner
                 WriteAnalyzeOptionsBlock(writer);
                 writer.WriteLine();
                 writer.WriteLine("Examples:");
-                writer.WriteLine("  spt-il2cpp-doctor scan --spt5-dir D:\\SPT5.0");
-                writer.WriteLine("  spt-il2cpp-doctor scan ./MyMod.sln --spt5-dir D:\\SPT5.0");
+                writer.WriteLine("  spt-il2cpp-doctor scan --spt-dir D:\\SPT5.0");
+                writer.WriteLine("  spt-il2cpp-doctor scan ./MyMod.sln --spt-dir D:\\SPT5.0");
                 writer.WriteLine("  spt-il2cpp-doctor scan ./MyMod.csproj --certainty ConfirmedTrap --limit 10 --format json");
                 writer.WriteLine("  spt-il2cpp-doctor scan ./MyMod.sln -o ../porting-report.md --sarif ../results.sarif");
                 break;
@@ -1284,7 +1289,7 @@ public static class CliRunner
                 writer.WriteLine("Examples:");
                 writer.WriteLine("  spt-il2cpp-doctor check-project");
                 writer.WriteLine("  spt-il2cpp-doctor check-project ./MyMod.csproj");
-                writer.WriteLine("  spt-il2cpp-doctor check-project --spt5-dir D:\\SPT5.0 --format json");
+                writer.WriteLine("  spt-il2cpp-doctor check-project --spt-dir D:\\SPT5.0 --format json");
                 break;
 
             case "check-patches":
@@ -1296,7 +1301,7 @@ public static class CliRunner
                 WriteAnalyzeOptionsBlock(writer);
                 writer.WriteLine();
                 writer.WriteLine("Examples:");
-                writer.WriteLine("  spt-il2cpp-doctor check-patches ./bin/Release/net10.0/MyMod.dll --spt5-dir D:\\SPT5.0");
+                writer.WriteLine("  spt-il2cpp-doctor check-patches ./bin/Release/net10.0/MyMod.dll --spt-dir D:\\SPT5.0");
                 writer.WriteLine("  spt-il2cpp-doctor check-patches ./plugins/MyMod --certainty ConfirmedTrap --format sarif");
                 break;
 
@@ -1305,11 +1310,11 @@ public static class CliRunner
                 writer.WriteLine("  Compare compiled mod .dll type/member references against SPT 5.0 interop and split EscapeFromTushonka assemblies.");
                 writer.WriteLine();
                 writer.WriteLine("Usage:");
-                writer.WriteLine("  spt-il2cpp-doctor diff-api <dll|dir> --spt5-dir <dir> [options]");
+                writer.WriteLine("  spt-il2cpp-doctor diff-api <dll|dir> --spt-dir <dir> [options]");
                 WriteAnalyzeOptionsBlock(writer, spt5Required: true);
                 writer.WriteLine();
                 writer.WriteLine("Examples:");
-                writer.WriteLine("  spt-il2cpp-doctor diff-api ./MyMod41.dll --spt5-dir D:\\SPT5.0 --full");
+                writer.WriteLine("  spt-il2cpp-doctor diff-api ./MyMod41.dll --spt-dir D:\\SPT5.0 --full");
                 writer.WriteLine("  spt-il2cpp-doctor diff-api ./MyMod41.dll -o ../api-diff.md");
                 break;
 
@@ -1318,17 +1323,17 @@ public static class CliRunner
                 writer.WriteLine("  Map SPT 4.1 numbered methods (method_N / smethod_N / vmethod_N) to SPT 5.0 symbols via neighbor anchoring and signature scoring.");
                 writer.WriteLine();
                 writer.WriteLine("Usage:");
-                writer.WriteLine("  spt-il2cpp-doctor map-symbols <symbol-or-dll> --spt4-dir <dir> --spt5-dir <dir> [--format text|json] [-o <file>]");
+                writer.WriteLine("  spt-il2cpp-doctor map-symbols <symbol-or-dll> --spt4-dir <dir> --spt-dir <dir> [--format text|json] [-o <file>]");
                 writer.WriteLine();
                 writer.WriteLine("Options:");
                 writer.WriteLine("  --spt4-dir <dir>         SPT 4.1 root or Managed directory (defaults to $env:SPT4_DIR)");
-                writer.WriteLine("  --spt5-dir <dir>         SPT 5.0 root or BepInEx/interop directory (defaults to $env:SPT5_DIR)");
+                writer.WriteLine("  --spt-dir <dir>          Target SPT IL2CPP root or BepInEx/interop directory (alias: --spt5-dir; defaults to $env:SPT_DIR / $env:SPT5_DIR)");
                 writer.WriteLine("  -f, --format <fmt>       Output format: text or json (inferred from -o .json)");
                 writer.WriteLine("  -o, --out <file>         Write report to file (guarded against input/SPT-dir overlap)");
                 writer.WriteLine("  -h, --help               Show command help");
                 writer.WriteLine();
                 writer.WriteLine("Examples:");
-                writer.WriteLine("  spt-il2cpp-doctor map-symbols EFT.LocalGame.smethod_8 --spt4-dir D:\\SPT --spt5-dir D:\\SPT5.0");
+                writer.WriteLine("  spt-il2cpp-doctor map-symbols EFT.LocalGame.smethod_8 --spt4-dir D:\\SPT --spt-dir D:\\SPT5.0");
                 writer.WriteLine("  spt-il2cpp-doctor map-symbols ./MyMod41.dll --format json");
                 break;
 
@@ -1338,10 +1343,10 @@ public static class CliRunner
                 writer.WriteLine("  Whole-type queries hide unpatchable generated field accessors by default (pass --include-field-accessors to show all; explicit Type.Member queries always include them).");
                 writer.WriteLine();
                 writer.WriteLine("Usage:");
-                writer.WriteLine("  spt-il2cpp-doctor inspect <TypeOrMember> --spt5-dir <dir> [--limit <N>] [--include-field-accessors] [--format text|json] [-o <file>]");
+                writer.WriteLine("  spt-il2cpp-doctor inspect <TypeOrMember> --spt-dir <dir> [--limit <N>] [--include-field-accessors] [--format text|json] [-o <file>]");
                 writer.WriteLine();
                 writer.WriteLine("Options:");
-                writer.WriteLine("  --spt5-dir <dir>             SPT 5.0 root or BepInEx/interop directory (defaults to $env:SPT5_DIR)");
+                writer.WriteLine("  --spt-dir <dir>              Target SPT IL2CPP root or BepInEx/interop directory (alias: --spt5-dir; defaults to $env:SPT_DIR / $env:SPT5_DIR)");
                 writer.WriteLine("  --limit <N>                  Cap returned methods (>= 0; 0 = summary-only, preserving full type summary counts)");
                 writer.WriteLine("  --include-field-accessors    Include unpatchable generated field accessors on whole-type queries");
                 writer.WriteLine("  -f, --format <fmt>           Output format: text or json (inferred from -o .json)");
@@ -1349,8 +1354,8 @@ public static class CliRunner
                 writer.WriteLine("  -h, --help                   Show command help");
                 writer.WriteLine();
                 writer.WriteLine("Examples:");
-                writer.WriteLine("  spt-il2cpp-doctor inspect EFT.Player --spt5-dir D:\\SPT5.0 --limit 10");
-                writer.WriteLine("  spt-il2cpp-doctor inspect EFT.AbstractGame.get_InRaid --spt5-dir D:\\SPT5.0 --format json");
+                writer.WriteLine("  spt-il2cpp-doctor inspect EFT.Player --spt-dir D:\\SPT5.0 --limit 10");
+                writer.WriteLine("  spt-il2cpp-doctor inspect EFT.AbstractGame.get_InRaid --spt-dir D:\\SPT5.0 --format json");
                 break;
 
             case "explain":
@@ -1382,7 +1387,7 @@ public static class CliRunner
                 writer.WriteLine("  map-symbols <sym|dll>    Map SPT 4.1 method_N/smethod_N symbols to SPT 5.0 targets");
                 writer.WriteLine();
                 writer.WriteLine("Common Options:");
-                writer.WriteLine("  --spt5-dir <dir>         SPT 5.0 root directory (falls back to $env:SPT5_DIR)");
+                writer.WriteLine("  --spt-dir <dir>          Target SPT IL2CPP root directory (alias: --spt5-dir; falls back to $env:SPT_DIR / $env:SPT5_DIR)");
                 writer.WriteLine("  --spt4-dir <dir>         SPT 4.1 root directory for map-symbols & inline enrichment on scan/check-patches/diff-api (falls back to $env:SPT4_DIR)");
                 writer.WriteLine("  -f, --format <fmt>       text | markdown | json | sarif (text | json for inspect, map-symbols & explain)");
                 writer.WriteLine("  -o, --out <file>         Write report to file (inferred format from .md/.json/.sarif; overlap-guarded)");
@@ -1420,11 +1425,11 @@ public static class CliRunner
         writer.WriteLine();
         writer.WriteLine("Options:");
         writer.WriteLine(spt5Required
-            ? "  --spt5-dir <dir>         Required SPT 5.0 root directory (defaults to $env:SPT5_DIR)"
-            : "  --spt5-dir <dir>         Optional SPT 5.0 root directory (defaults to $env:SPT5_DIR)");
+            ? "  --spt-dir <dir>          Required target SPT IL2CPP root directory (alias: --spt5-dir; defaults to $env:SPT_DIR / $env:SPT5_DIR)"
+            : "  --spt-dir <dir>          Optional target SPT IL2CPP root directory (alias: --spt5-dir; defaults to $env:SPT_DIR / $env:SPT5_DIR)");
         if (supportsSpt4)
         {
-            writer.WriteLine("  --spt4-dir <dir>         Optional SPT 4.1 root directory for inline method_N mapping (defaults to $env:SPT4_DIR when --spt5-dir is active)");
+            writer.WriteLine("  --spt4-dir <dir>         Optional SPT 4.1 root directory for inline method_N mapping (defaults to $env:SPT4_DIR when --spt-dir is active)");
         }
         writer.WriteLine("  -f, --format <fmt>       text (default) | markdown | json | sarif (inferred from -o extension)");
         writer.WriteLine("  -o, --out <file>         Write report to file (UTF-8 no BOM; guarded against input/SPT-dir overlap)");

@@ -160,10 +160,10 @@ public static class ReportFormatter
             return scopeState switch
             {
                 CheckScopeState.DegradedNoInterop => (
-                    "Degraded — no SPT 5.0 interop assemblies loaded; pass --spt5-dir <SPT5.0 root> to diff against SPT 5.0 APIs.",
+                    "Degraded — no SPT 5.0 interop assemblies loaded; pass --spt-dir <SPT root> to diff against SPT 5.0 APIs.",
                     isDegraded),
                 CheckScopeState.PartialReferenceStubs => (
-                    "Partial SPT 5.0 API diff (reference stubs only; pass full --spt5-dir <SPT5.0 root> for runtime BepInEx/interop DLLs).",
+                    "Partial SPT 5.0 API diff (reference stubs only; pass full --spt-dir <SPT root> for runtime BepInEx/interop DLLs).",
                     isDegraded),
                 _ => ("Full SPT 5.0 API diff (interop assemblies loaded).", isDegraded),
             };
@@ -185,8 +185,8 @@ public static class ReportFormatter
         {
             var loadedMaps = FormatLoadedNativeMaps(cap.MethodAddressDbLoaded, cap.PdataLoaded);
             return loadedMaps is null
-                ? ("Degraded — no SPT 5.0 interop loaded; pass --spt5-dir <SPT5.0 root> for interop, MethodAddressToToken.db, and GameAssembly.dll .pdata checks.", true)
-                : ($"Degraded — no SPT 5.0 interop assemblies loaded ({loadedMaps} found, but BepInEx/interop DLLs missing; launch SPT 5.0 once or pass --spt5-dir with interop DLLs).", true);
+                ? ("Degraded — no SPT 5.0 interop loaded; pass --spt-dir <SPT root> for interop, MethodAddressToToken.db, and GameAssembly.dll .pdata checks.", true)
+                : ($"Degraded — no SPT 5.0 interop assemblies loaded ({loadedMaps} found, but BepInEx/interop DLLs missing; launch SPT 5.0 once or pass --spt-dir with interop DLLs).", true);
         }
 
         if (cap.ReferenceStubsOnly)
@@ -196,15 +196,15 @@ public static class ReportFormatter
 
             if (loadedMaps is null)
             {
-                return ("Partial SPT 5.0 checks (reference stubs only; MethodAddressToToken.db and GameAssembly.dll .pdata not loaded — pass full --spt5-dir <SPT5.0 root> for runtime interop and inlining checks).", true);
+                return ("Partial SPT 5.0 checks (reference stubs only; MethodAddressToToken.db and GameAssembly.dll .pdata not loaded — pass full --spt-dir <SPT root> for runtime interop and inlining checks).", true);
             }
 
             if (missingMaps is null)
             {
-                return ($"Partial SPT 5.0 checks (reference stubs only with {loadedMaps}; pass full --spt5-dir <SPT5.0 root> for runtime BepInEx/interop DLLs).", true);
+                return ($"Partial SPT 5.0 checks (reference stubs only with {loadedMaps}; pass full --spt-dir <SPT root> for runtime BepInEx/interop DLLs).", true);
             }
 
-            return ($"Partial SPT 5.0 checks (reference stubs only with {loadedMaps}; {missingMaps} not loaded — pass full --spt5-dir <SPT5.0 root> for runtime interop and native checks).", true);
+            return ($"Partial SPT 5.0 checks (reference stubs only with {loadedMaps}; {missingMaps} not loaded — pass full --spt-dir <SPT root> for runtime interop and native checks).", true);
         }
 
         if (cap.MethodAddressDbLoaded && cap.PdataLoaded)
@@ -222,7 +222,7 @@ public static class ReportFormatter
             return ("Partial SPT 5.0 checks (interop DLLs and GameAssembly.dll .pdata; MethodAddressToToken.db not loaded — shared native RVA checks skipped).", true);
         }
 
-        return ("Partial SPT 5.0 checks (interop DLLs only; MethodAddressToToken.db and GameAssembly.dll .pdata not loaded — pass full --spt5-dir <SPT5.0 root> for RVA and inlining checks).", true);
+        return ("Partial SPT 5.0 checks (interop DLLs only; MethodAddressToToken.db and GameAssembly.dll .pdata not loaded — pass full --spt-dir <SPT root> for RVA and inlining checks).", true);
     }
 
     internal static string BuildPatchResolutionSummary(PatchResolutionSummary pr, ScanCapabilities capabilities)

@@ -5,6 +5,7 @@ param(
     [string]$CorpusDir,
 
     [Parameter()]
+    [Alias('SptDir')]
     [string]$Spt5Dir,
 
     [Parameter()]
@@ -31,7 +32,7 @@ $ErrorActionPreference = 'Stop'
 function Resolve-OptionalGameDir {
     param(
         [string]$ExplicitPath,
-        [string]$EnvVarName,
+        [string[]]$EnvVarNames,
         [string[]]$ProbeSegments
     )
 
@@ -39,7 +40,18 @@ function Resolve-OptionalGameDir {
         return $null
     }
 
-    foreach ($cand in @($ExplicitPath, [Environment]::GetEnvironmentVariable($EnvVarName))) {
+    $candidates = [System.Collections.Generic.List[string]]::new()
+    if (-not [string]::IsNullOrWhiteSpace($ExplicitPath)) {
+        $candidates.Add($ExplicitPath)
+    }
+    foreach ($envName in $EnvVarNames) {
+        $envVal = [Environment]::GetEnvironmentVariable($envName)
+        if (-not [string]::IsNullOrWhiteSpace($envVal)) {
+            $candidates.Add($envVal)
+        }
+    }
+
+    foreach ($cand in $candidates) {
         if (-not [string]::IsNullOrWhiteSpace($cand)) {
             $fullCand = Resolve-FullPathFromPwd -RawPath $cand
             $probePath = $fullCand
@@ -139,8 +151,8 @@ try {
         throw "Corpus manifest '$ManifestPath' contains zero entries."
     }
 
-    $resolvedSpt5Dir = Resolve-OptionalGameDir -ExplicitPath $Spt5Dir -EnvVarName "SPT5_DIR" -ProbeSegments @("BepInEx", "interop", "Assembly-CSharp.dll")
-    $resolvedSpt4Dir = Resolve-OptionalGameDir -ExplicitPath $Spt4Dir -EnvVarName "SPT4_DIR" -ProbeSegments @("EscapeFromTarkov_Data", "Managed", "Assembly-CSharp.dll")
+    $resolvedSpt5Dir = Resolve-OptionalGameDir -ExplicitPath $Spt5Dir -EnvVarNames @("SPT_DIR", "SPT5_DIR") -ProbeSegments @("BepInEx", "interop", "Assembly-CSharp.dll")
+    $resolvedSpt4Dir = Resolve-OptionalGameDir -ExplicitPath $Spt4Dir -EnvVarNames @("SPT4_DIR") -ProbeSegments @("EscapeFromTarkov_Data", "Managed", "Assembly-CSharp.dll")
 
     $cliProj = Join-Path $repoRoot "src" "SptIl2CppDoctor.Cli" "SptIl2CppDoctor.Cli.csproj"
     $cliDll = Join-Path $repoRoot "src" "SptIl2CppDoctor.Cli" "bin" "Release" "net10.0" "SptIl2CppDoctor.Cli.dll"
@@ -238,7 +250,7 @@ try {
         $scanArgs = [System.Collections.Generic.List[string]]::new()
         $scanArgs.AddRange([string[]]@("scan", $entryRepoDir, "--format", "json", "--fail-on", "none"))
         if (-not [string]::IsNullOrWhiteSpace($resolvedSpt5Dir)) {
-            $scanArgs.AddRange([string[]]@("--spt5-dir", $resolvedSpt5Dir))
+            $scanArgs.AddRange([string[]]@("--spt-dir", $resolvedSpt5Dir))
         }
 
         $scanRun = Invoke-DoctorJson -CliDllPath $cliDll -CliArgs $scanArgs.ToArray()
@@ -308,7 +320,7 @@ try {
             $patchArgs = [System.Collections.Generic.List[string]]::new()
             $patchArgs.AddRange([string[]]@("check-patches", $dllTargetDir, "--format", "json", "--fail-on", "none"))
             if (-not [string]::IsNullOrWhiteSpace($resolvedSpt5Dir)) {
-                $patchArgs.AddRange([string[]]@("--spt5-dir", $resolvedSpt5Dir))
+                $patchArgs.AddRange([string[]]@("--spt-dir", $resolvedSpt5Dir))
             }
 
             $patchRun = Invoke-DoctorJson -CliDllPath $cliDll -CliArgs $patchArgs.ToArray()
@@ -353,9 +365,9 @@ try {
                 }
             }
 
-            # 2b. diff-api (requires --spt5-dir)
+            # 2b. diff-api (requires --spt-dir)
             if (-not [string]::IsNullOrWhiteSpace($resolvedSpt5Dir)) {
-                $diffArgs = @("diff-api", $dllTargetDir, "--spt5-dir", $resolvedSpt5Dir, "--format", "json", "--fail-on", "none")
+                $diffArgs = @("diff-api", $dllTargetDir, "--spt-dir", $resolvedSpt5Dir, "--format", "json", "--fail-on", "none")
                 $diffRun = Invoke-DoctorJson -CliDllPath $cliDll -CliArgs $diffArgs
                 $totalInvocations++
                 $diffMs = $diffRun.ElapsedMs

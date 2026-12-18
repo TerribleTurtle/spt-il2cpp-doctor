@@ -923,11 +923,14 @@ public sealed class LocalCorpusAnalyzerTests
             return null;
         }
 
-        var envDir = Environment.GetEnvironmentVariable("SPT5_DIR");
-        if (!string.IsNullOrWhiteSpace(envDir) &&
-            File.Exists(Path.Combine(envDir, "BepInEx", "interop", "Assembly-CSharp.dll")))
+        foreach (var envKey in new[] { "SPT_DIR", "SPT5_DIR" })
         {
-            return envDir;
+            var envDir = Environment.GetEnvironmentVariable(envKey);
+            if (!string.IsNullOrWhiteSpace(envDir) &&
+                File.Exists(Path.Combine(envDir, "BepInEx", "interop", "Assembly-CSharp.dll")))
+            {
+                return envDir;
+            }
         }
 
         const string defaultLocal = @"D:\SPT5.0";

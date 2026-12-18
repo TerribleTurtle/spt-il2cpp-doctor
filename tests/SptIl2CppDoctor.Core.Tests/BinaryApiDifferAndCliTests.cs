@@ -181,10 +181,14 @@ public sealed class BinaryApiDifferAndCliTests
 
             var beforeBytes = File.ReadAllBytes(cleanModPath);
 
-            // 1. check-patches without --spt5-dir in SARIF mode succeeds (exit 0) and mutates 0 files
+            // 1. check-patches without --spt-dir in SARIF mode succeeds (exit 0) and mutates 0 files
             using var stdout1 = new StringWriter();
             using var stderr1 = new StringWriter();
-            var exit1 = CliRunner.Run(["check-patches", cleanModPath, "--format", "sarif", "--fail-on", "warn"], stdout1, stderr1);
+            var exit1 = CliRunner.Run(
+                ["check-patches", cleanModPath, "--format", "sarif", "--fail-on", "warn"],
+                stdout1,
+                stderr1,
+                getEnvironmentVariable: static _ => null);
 
             Assert.Equal(0, exit1);
             Assert.Equal(string.Empty, stderr1.ToString());
@@ -192,19 +196,27 @@ public sealed class BinaryApiDifferAndCliTests
             Assert.Equal("2.1.0", sarifDoc.RootElement.GetProperty("version").GetString());
             Assert.Equal(beforeBytes, File.ReadAllBytes(cleanModPath));
 
-            // 2. diff-api without required --spt5-dir fails loudly with exit code 2 on stderr
+            // 2. diff-api without required --spt-dir fails loudly with exit code 2 on stderr
             using var stdout2 = new StringWriter();
             using var stderr2 = new StringWriter();
-            var exit2 = CliRunner.Run(["diff-api", cleanModPath], stdout2, stderr2);
+            var exit2 = CliRunner.Run(
+                ["diff-api", cleanModPath],
+                stdout2,
+                stderr2,
+                getEnvironmentVariable: static _ => null);
 
             Assert.Equal(2, exit2);
             Assert.Equal(string.Empty, stdout2.ToString());
-            Assert.Contains("--spt5-dir", stderr2.ToString(), StringComparison.Ordinal);
+            Assert.Contains("--spt-dir", stderr2.ToString(), StringComparison.Ordinal);
 
-            // 3. Nonexistent --spt5-dir fails loudly with exit code 2
+            // 3. Nonexistent --spt5-dir alias fails loudly with exit code 2
             using var stdout3 = new StringWriter();
             using var stderr3 = new StringWriter();
-            var exit3 = CliRunner.Run(["check-patches", cleanModPath, "--spt5-dir", Path.Combine(tempRoot, "missing_dir")], stdout3, stderr3);
+            var exit3 = CliRunner.Run(
+                ["check-patches", cleanModPath, "--spt5-dir", Path.Combine(tempRoot, "missing_dir")],
+                stdout3,
+                stderr3,
+                getEnvironmentVariable: static _ => null);
 
             Assert.Equal(2, exit3);
             Assert.NotEmpty(stderr3.ToString());
