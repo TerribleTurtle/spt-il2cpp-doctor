@@ -4,6 +4,18 @@ All notable changes to `spt-il2cpp-doctor` are documented in this file.
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.2.0-preview.8] - 2026-12-18
+
+### Added
+- Add version-agnostic `--spt-dir` and `SPT_DIR` as the primary target SPT directory flag and environment-variable default across `scan`, `check-patches`, `diff-api`, `inspect`, and `map-symbols`, while keeping `--spt5-dir` and `SPT5_DIR` supported as backwards-compatible aliases.
+- Resolve target SPT directory precedence deterministically (`--spt-dir` / `--spt5-dir` > `SPT_DIR` > `SPT5_DIR`), reject combining `--spt-dir` and `--spt5-dir` in the same invocation with exit code `2`, and guard `-o`/`--out` and `--sarif` writes against overlapping both `SPT_DIR` and `SPT5_DIR`.
+
+### Changed
+- Update CLI `--help`, diagnostic remediation hints, [README.md](https://github.com/TerribleTurtle/spt-il2cpp-doctor/blob/main/README.md), [docs/RULES.md](https://github.com/TerribleTurtle/spt-il2cpp-doctor/blob/main/docs/RULES.md), [skills/spt-il2cpp-porting/SKILL.md](https://github.com/TerribleTurtle/spt-il2cpp-doctor/blob/main/skills/spt-il2cpp-porting/SKILL.md), NuGet package description, and maintainer scripts (`tools/refresh-upstream.ps1`, `tools/run-corpus-scorecard.ps1`) to prefer `--spt-dir` / `SPT_DIR`.
+
+### Verification
+- `325/325` unit tests passing (`dotnet build -c Release -warnaserror`, `dotnet test -c Release --no-build`, `dotnet pack -c Release --no-build`), plus `tools/refresh-upstream.ps1 -CheckOnly` (`17/17` `UP_TO_DATE`) and CLI `--spt-dir` / `SPT_DIR` smoke checks.
+
 ## [0.2.0-preview.7] - 2026-12-16
 
 ### Added
