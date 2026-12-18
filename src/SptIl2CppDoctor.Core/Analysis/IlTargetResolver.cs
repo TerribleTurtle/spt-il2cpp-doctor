@@ -1741,7 +1741,7 @@ public static class IlTargetResolver
     {
         if (state.Universe is null)
         {
-            return new DynamicVal("Static GetMethods() resolution requires --spt5-dir interop assemblies.");
+            return new DynamicVal("Static GetMethods() resolution requires --spt-dir interop assemblies.");
         }
 
         var curType = state.Universe.ResolveType(targetTypeSig.AssemblyName, targetTypeSig.FullName, out var curAsm);
@@ -1840,7 +1840,7 @@ public static class IlTargetResolver
     {
         if (state.Universe is null)
         {
-            return new DynamicVal("Static GetNestedTypes() resolution requires --spt5-dir interop assemblies.");
+            return new DynamicVal("Static GetNestedTypes() resolution requires --spt-dir interop assemblies.");
         }
 
         var parentType = state.Universe.ResolveType(targetTypeSig.AssemblyName, targetTypeSig.FullName, out var definingAsm);

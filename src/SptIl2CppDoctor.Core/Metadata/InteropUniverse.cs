@@ -119,7 +119,7 @@ public sealed class InteropUniverse : IDisposable
             }
             else
             {
-                // Supports pointing --spt5-dir directly at an interop folder or NuGet GameLibs ref/net10.0 directory
+                // Supports pointing --spt-dir directly at an interop folder or NuGet GameLibs ref/net10.0 directory
                 CollectDlls(spt5Dir, SearchOption.TopDirectoryOnly, AssemblyOriginTier.Interop, discovered);
             }
 

@@ -385,12 +385,12 @@ public sealed class DoctorReport
                     CheckScopeState.PartialUnbuiltProject =>
                         " and run 'dotnet build' so compiled .dll RVA, .pdata, and API-diff checks run",
                     CheckScopeState.DegradedNoInterop => isDiffApi
-                        ? " and pass '--spt5-dir <SPT5.0 root>' to diff against SPT 5.0 APIs"
-                        : " and pass '--spt5-dir <SPT5.0 root>' for full interop/native checks",
+                        ? " and pass '--spt-dir <SPT root>' to diff against SPT 5.0 APIs"
+                        : " and pass '--spt-dir <SPT root>' for full interop/native checks",
                     CheckScopeState.PartialReferenceStubs => isDiffApi
-                        ? " and pass full '--spt5-dir <SPT5.0 root>' for runtime BepInEx/interop DLLs"
-                        : " and pass full '--spt5-dir <SPT5.0 root>' for runtime BepInEx/interop DLLs and native checks",
-                    _ => " and pass full '--spt5-dir <SPT5.0 root>' for complete native RVA and inlining checks",
+                        ? " and pass full '--spt-dir <SPT root>' for runtime BepInEx/interop DLLs"
+                        : " and pass full '--spt-dir <SPT root>' for runtime BepInEx/interop DLLs and native checks",
+                    _ => " and pass full '--spt-dir <SPT root>' for complete native RVA and inlining checks",
                 };
                 return (
                     $"FILTERED CLEAN (0 matching diagnostics; {hidden} other diagnostic(s) hidden by filter).",
@@ -405,17 +405,17 @@ public sealed class DoctorReport
                     return isDiffApi
                         ? (
                             $"PARTIAL CLEAN (0 diagnostics across {targetCount} target(s); SPT 5.0 interop assemblies not loaded).",
-                            "Re-run with '--spt5-dir <SPT5.0 root>' to diff against SPT 5.0 APIs.")
+                            "Re-run with '--spt-dir <SPT root>' to diff against SPT 5.0 APIs.")
                         : (
                             $"PARTIAL CLEAN (0 diagnostics across {targetCount} target(s); SPT 5.0 interop/native checks skipped).",
-                            "Re-run with '--spt5-dir <SPT5.0 root>' to run interop signature, [InlinedInto], MethodAddressToToken.db, and GameAssembly.dll .pdata checks.");
+                            "Re-run with '--spt-dir <SPT root>' to run interop signature, [InlinedInto], MethodAddressToToken.db, and GameAssembly.dll .pdata checks.");
 
                 case CheckScopeState.PartialReferenceStubs:
                     return (
                         $"PARTIAL CLEAN (0 diagnostics across {targetCount} target(s); SPT 5.0 reference stubs only).",
                         isDiffApi
-                            ? "Re-run with full '--spt5-dir <SPT5.0 root>' for runtime BepInEx/interop DLLs."
-                            : "Re-run with full '--spt5-dir <SPT5.0 root>' for runtime BepInEx/interop DLLs and native checks.");
+                            ? "Re-run with full '--spt-dir <SPT root>' for runtime BepInEx/interop DLLs."
+                            : "Re-run with full '--spt-dir <SPT root>' for runtime BepInEx/interop DLLs and native checks.");
 
                 case CheckScopeState.PartialUnbuiltProject:
                     return (
@@ -432,7 +432,7 @@ public sealed class DoctorReport
                     };
                     return (
                         $"PARTIAL CLEAN (0 diagnostics across {targetCount} target(s); {missingMaps} not loaded).",
-                        $"Re-run with full '--spt5-dir <SPT5.0 root>' to run {missingChecks}.");
+                        $"Re-run with full '--spt-dir <SPT root>' to run {missingChecks}.");
                 }
 
                 default:
@@ -459,7 +459,7 @@ public sealed class DoctorReport
         var nextManual = HasMatchedRule(RuleIds.UnbuiltProjectAssembly)
             ? "Run 'dotnet build' so compiled .dll RVA, .pdata, and API-diff checks run, and verify ManualCheck items in BepInEx/LogOutput.log."
             : HasMatchedRule(RuleIds.CiDegradedMode)
-                ? "Re-run locally with '--spt5-dir <SPT5.0 root>' to verify interop signatures, [InlinedInto], and shared native RVAs."
+                ? "Re-run locally with '--spt-dir <SPT root>' to verify interop signatures, [InlinedInto], and shared native RVAs."
                 : "Verify dynamic patch targets in BepInEx/LogOutput.log at SPT 5.0 startup.";
 
         return (

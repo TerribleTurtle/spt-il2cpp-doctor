@@ -32,7 +32,7 @@ body:
     id: command_or_rule
     attributes:
       label: Command or rule ID (optional)
-      placeholder: "e.g. SPTIL015, scan ./MyMod.sln --spt5-dir ..."
+      placeholder: "e.g. SPTIL015, scan ./MyMod.sln --spt-dir ..."
     validations:
       required: false
 

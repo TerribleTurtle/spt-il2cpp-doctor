@@ -306,9 +306,9 @@ public static class RuleCatalog
             "Optional SPT 5.0 binary artifacts were omitted; checks requiring missing artifacts were skipped.",
             DiagnosticSeverity.Info,
             DiagnosticCertainty.ManualCheck,
-            "Pass --spt5-dir <SPT5.0 root> locally to enable full target, signature, [InlinedInto], .pdata, and shared-RVA checks.",
+            "Pass --spt-dir <SPT root> locally to enable full target, signature, [InlinedInto], .pdata, and shared-RVA checks.",
             "spt-il2cpp-doctor check-patches ./MyMod.dll",
-            "spt-il2cpp-doctor check-patches ./MyMod.dll --spt5-dir D:\\SPT5.0"),
+            "spt-il2cpp-doctor check-patches ./MyMod.dll --spt-dir D:\\SPT5.0"),
 
         Create(
             RuleIds.MovedAssembly,
@@ -417,8 +417,8 @@ public static class RuleCatalog
             DiagnosticSeverity.Info,
             DiagnosticCertainty.ManualCheck,
             "Run dotnet build on the project (or pass the compiled .dll path) to include binary RVA, .pdata, and API diff checks.",
-            "spt-il2cpp-doctor scan ./MyMod.csproj --spt5-dir D:\\SPT5.0",
-            "dotnet build ./MyMod.csproj -c Release\nspt-il2cpp-doctor scan ./MyMod.csproj --spt5-dir D:\\SPT5.0"),
+            "spt-il2cpp-doctor scan ./MyMod.csproj --spt-dir D:\\SPT5.0",
+            "dotnet build ./MyMod.csproj -c Release\nspt-il2cpp-doctor scan ./MyMod.csproj --spt-dir D:\\SPT5.0"),
     ];
 
     private static readonly Dictionary<string, RuleDescriptor> RulesById =

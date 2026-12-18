@@ -100,8 +100,8 @@ public static class PatchSafetyAnalyzer
                 RuleId: RuleIds.CiDegradedMode,
                 Severity: DiagnosticSeverity.Info,
                 Certainty: DiagnosticCertainty.ManualCheck,
-                Message: "No --spt5-dir interop assemblies were loaded; running self-contained attribute/parameter checks only.",
-                RecommendedFix: "Pass --spt5-dir <SPT5.0 root> locally to enable full target, signature, inline, and shared-RVA checks.",
+                Message: "No --spt-dir interop assemblies were loaded; running self-contained attribute/parameter checks only.",
+                RecommendedFix: "Pass --spt-dir <SPT root> locally to enable full target, signature, inline, and shared-RVA checks.",
                 AssemblyName: assemblyPaths.Count > 0 ? Path.GetFileNameWithoutExtension(assemblyPaths[0]) : "spt-il2cpp-doctor",
                 AssemblyPath: assemblyPaths.Count > 0 ? assemblyPaths[0] : null,
                 SourceType: null,
@@ -128,7 +128,7 @@ public static class PatchSafetyAnalyzer
             {
                 totalPatches++;
 
-                // 1. Self-contained SPTIL004 check on removed SPT patch attributes (fires even without --spt5-dir!)
+                // 1. Self-contained SPTIL004 check on removed SPT patch attributes (fires even without --spt-dir!)
                 foreach (var handler in unit.Handlers)
                 {
                     if (handler.HasRemovedSptAttribute)

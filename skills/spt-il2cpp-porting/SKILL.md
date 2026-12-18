@@ -7,7 +7,7 @@ description: Use when writing, auditing, fixing, or porting SPT 5.0 .NET 10 IL2C
 
 # SPT 5.0 IL2CPP Client Mod Companion & Upgrade Loop
 
-Follow this bounded companion loop whenever authoring, reviewing, or upgrading an SPT 5.0 client plugin (`BepInXDX` / `BepInEx.Unity.IL2CPP` on `net10.0`). Set `$env:SPT5_DIR` (plus `$env:SPT4_DIR` when upgrading an SPT 4.1 mod) or pass `--spt5-dir` / `--spt4-dir` explicitly.
+Follow this bounded companion loop whenever authoring, reviewing, or upgrading an SPT 5.0 client plugin (`BepInXDX` / `BepInEx.Unity.IL2CPP` on `net10.0`). Set `$env:SPT_DIR` (plus `$env:SPT4_DIR` when upgrading an SPT 4.1 mod) or pass `--spt-dir` / `--spt4-dir` explicitly (`--spt5-dir` / `$env:SPT5_DIR` remain accepted aliases).
 
 ## 1. Inspect Targets Offline & Clear `ConfirmedTrap` Findings
 Before hooking an SPT 5.0 method or subclassing a wrapper, check its native RVA sharers, `SharedBodyGuard` status, `.pdata` leaf inlining, non-blittable `ValueType` box semantics, and 1-hop `[InlinedInto]` callers offline:
@@ -23,7 +23,7 @@ spt-il2cpp-doctor scan ./MyMod.sln --certainty ConfirmedTrap --limit 15 --format
 
 ## 2. Verify Manifests, NuGet Feeds, & Optional 4.1 Symbol Upgrades
 1. Target `<TargetFramework>net10.0</TargetFramework>`, map `BepInEx.*`, `Il2CppInterop.*`, `UnityEngine.Modules.IL2CPP`, `EscapeFromTushonka.*`, and `SPTushonka.*` to `https://nuget.sp-tushonka.com/v3/index.json` in `nuget.config`, and reference `SPTushonka.Modules` (never server-only `SPTushonka.Reflection`/`Common`/`DI`/`Server.*`) plus `SptIl2CppDoctor.Analyzers`.
-2. When upgrading an SPT 4.1 mod with numbered methods (`method_N`, `smethod_N`, `vmethod_N`) or EFT API drift, pass `--spt4-dir` alongside `--spt5-dir` on `scan`/`check-patches`/`diff-api` for inline `RecommendedFix` candidates, or query neighbor anchors directly:
+2. When upgrading an SPT 4.1 mod with numbered methods (`method_N`, `smethod_N`, `vmethod_N`) or EFT API drift, pass `--spt4-dir` alongside `--spt-dir` on `scan`/`check-patches`/`diff-api` for inline `RecommendedFix` candidates, or query neighbor anchors directly:
    ```powershell
    spt-il2cpp-doctor map-symbols EFT.LocalGame.smethod_8 --format json
    ```

@@ -180,7 +180,7 @@ public sealed class CliOptionsAndSlicingTests
                     getEnvironmentVariable: static _ => null);
                 Assert.Equal(2, exit);
                 Assert.Empty(stdout.ToString());
-                Assert.Contains("--spt5-dir", stderr.ToString(), StringComparison.Ordinal);
+                Assert.Contains("--spt-dir", stderr.ToString(), StringComparison.Ordinal);
 
                 var parsedWithEnvSpt5 = Assert.IsType<AnalyzeCliCommand>(
                     CliOptionsParser.Parse([cmd, cleanModDll, "--spt4-dir", spt4Dir], key => spt5OnlyEnv.GetValueOrDefault(key)));
@@ -1568,14 +1568,14 @@ public sealed class CliOptionsAndSlicingTests
             Assert.Contains("MISSING_TYPE", help, StringComparison.Ordinal);
         }
 
-        // 5b. check-project --help omits redundant '.' on --spt5-dir example
+        // 5b. check-project --help omits redundant '.' on --spt-dir example
         using (var outCheckProjHelp = new StringWriter())
         using (var errCheckProjHelp = new StringWriter())
         {
             Assert.Equal(0, CliRunner.Run(["check-project", "--help"], outCheckProjHelp, errCheckProjHelp, getEnvironmentVariable: static _ => null));
             var help = outCheckProjHelp.ToString();
-            Assert.Contains("check-project --spt5-dir", help, StringComparison.Ordinal);
-            Assert.DoesNotContain("check-project . --spt5-dir", help, StringComparison.Ordinal);
+            Assert.Contains("check-project --spt-dir", help, StringComparison.Ordinal);
+            Assert.DoesNotContain("check-project . --spt-dir", help, StringComparison.Ordinal);
         }
 
         // 6. explain --help includes Options: block with -f/--format, -o/--out, and -h/--help
@@ -1801,6 +1801,123 @@ public sealed class CliOptionsAndSlicingTests
             Assert.Contains("\u001b[36mDocs:\u001b[0m", styled, StringComparison.Ordinal);
             Assert.Contains("\u001b[33mBefore:\u001b[0m", styled, StringComparison.Ordinal);
             Assert.Contains("\u001b[32mAfter:\u001b[0m", styled, StringComparison.Ordinal);
+        }
+    }
+
+    [Fact]
+    public void SptDirFlag_CanonicalAndSpt5Alias_PrecedenceConflictAndOverlapGuard()
+    {
+        // 1. Canonical --spt-dir (space and inline =) works across all supported commands
+        foreach (var cmd in new[] { "scan", "check-project", "check-patches", "diff-api" })
+        {
+            var spaced = Assert.IsType<AnalyzeCliCommand>(
+                CliOptionsParser.Parse([cmd, "./Mod.dll", "--spt-dir", @"C:\spt"], static _ => null));
+            Assert.Equal(@"C:\spt", spaced.Spt5Dir);
+
+            var inline = Assert.IsType<AnalyzeCliCommand>(
+                CliOptionsParser.Parse([cmd, "./Mod.dll", @"--spt-dir=C:\spt_inline"], static _ => null));
+            Assert.Equal(@"C:\spt_inline", inline.Spt5Dir);
+
+            var alias = Assert.IsType<AnalyzeCliCommand>(
+                CliOptionsParser.Parse([cmd, "./Mod.dll", "--spt5-dir", @"C:\spt5"], static _ => null));
+            Assert.Equal(@"C:\spt5", alias.Spt5Dir);
+        }
+
+        var inspectCanonical = Assert.IsType<InspectCliCommand>(
+            CliOptionsParser.Parse(["inspect", "EFT.Player", "--spt-dir", @"C:\spt"], static _ => null));
+        Assert.Equal(@"C:\spt", inspectCanonical.Spt5Dir);
+
+        var mapCanonical = Assert.IsType<MapSymbolsCliCommand>(
+            CliOptionsParser.Parse(["map-symbols", "EFT.LocalGame.smethod_8", "--spt4-dir", @"C:\spt4", "--spt-dir", @"C:\spt"], static _ => null));
+        Assert.Equal(@"C:\spt", mapCanonical.Spt5Dir);
+
+        // 2. Rejected on explain (both canonical and alias)
+        Assert.Throws<CliUsageException>(() => CliOptionsParser.Parse(["explain", "--spt-dir", @"C:\spt"], static _ => null));
+        Assert.Throws<CliUsageException>(() => CliOptionsParser.Parse(["explain", "--spt5-dir", @"C:\spt5"], static _ => null));
+
+        // 3. Conflict guard: passing both --spt-dir and --spt5-dir in the same invocation fails loudly
+        foreach (var conflicting in new[]
+                 {
+                     new[] { "scan", "./Mod.dll", "--spt-dir", @"C:\a", "--spt5-dir", @"C:\b" },
+                     new[] { "inspect", "EFT.Player", "--spt5-dir", @"C:\a", "--spt-dir", @"C:\a" },
+                     new[] { "map-symbols", "EFT.LocalGame.smethod_8", "--spt4-dir", @"C:\s4", "--spt-dir", @"C:\a", "--spt5-dir", @"C:\b" },
+                 })
+        {
+            var ex = Assert.Throws<CliUsageException>(() => CliOptionsParser.Parse(conflicting, static _ => null));
+            Assert.Contains("--spt-dir", ex.Message, StringComparison.Ordinal);
+            Assert.Contains("--spt5-dir", ex.Message, StringComparison.Ordinal);
+        }
+
+        // 4. Precedence: explicit flag > SPT_DIR > SPT5_DIR, and SPT_DOCTOR_SKIP_LOCAL_CORPUS=1 suppresses both env vars
+        var bothEnv = new Dictionary<string, string?>(StringComparer.OrdinalIgnoreCase)
+        {
+            ["SPT_DIR"] = @"C:\from_spt_dir",
+            ["SPT5_DIR"] = @"C:\from_spt5_dir",
+            ["SPT4_DIR"] = @"C:\from_spt4_dir",
+        };
+        Func<string, string?> readBoth = key => bothEnv.GetValueOrDefault(key);
+
+        var fromSptDirEnv = Assert.IsType<InspectCliCommand>(CliOptionsParser.Parse(["inspect", "EFT.Player"], readBoth));
+        Assert.Equal(@"C:\from_spt_dir", fromSptDirEnv.Spt5Dir);
+
+        var explicitWinsOverEnv = Assert.IsType<InspectCliCommand>(
+            CliOptionsParser.Parse(["inspect", "EFT.Player", "--spt5-dir", @"C:\explicit_alias"], readBoth));
+        Assert.Equal(@"C:\explicit_alias", explicitWinsOverEnv.Spt5Dir);
+
+        var fallbackToSpt5Env = Assert.IsType<InspectCliCommand>(
+            CliOptionsParser.Parse(["inspect", "EFT.Player"], key => key == "SPT5_DIR" ? @"C:\only_spt5_env" : null));
+        Assert.Equal(@"C:\only_spt5_env", fallbackToSpt5Env.Spt5Dir);
+
+        var scanWithSptDirAndSpt4Env = Assert.IsType<AnalyzeCliCommand>(
+            CliOptionsParser.Parse(["scan", "./Mod.dll"], readBoth));
+        Assert.Equal(@"C:\from_spt_dir", scanWithSptDirAndSpt4Env.Spt5Dir);
+        Assert.Equal(@"C:\from_spt4_dir", scanWithSptDirAndSpt4Env.Spt4Dir);
+
+        Assert.Throws<CliUsageException>(() =>
+            CliOptionsParser.Parse(
+                ["inspect", "EFT.Player"],
+                key => key == "SPT_DOCTOR_SKIP_LOCAL_CORPUS" ? "1" : readBoth(key)));
+
+        // 5. Overlap guard protects $env:SPT_DIR and --spt-dir from -o and --sarif writes
+        var tempRoot = Path.Combine(Path.GetTempPath(), $"spt_dir_guard_{Guid.NewGuid():N}");
+        try
+        {
+            var sptDir = Path.Combine(tempRoot, "spt");
+            var modDir = Path.Combine(tempRoot, "mod");
+            Directory.CreateDirectory(sptDir);
+            Directory.CreateDirectory(modDir);
+
+            var modDll = SyntheticAssemblyCompiler.WriteAssembly(
+                modDir,
+                "CleanMod",
+                "namespace CleanMod { public sealed class Ok { public int Run() => 1; } }");
+
+            using var stdout1 = new StringWriter();
+            using var stderr1 = new StringWriter();
+            var exit1 = CliRunner.Run(
+                ["explain", "-o", Path.Combine(sptDir, "rules.json")],
+                stdout1,
+                stderr1,
+                getEnvironmentVariable: key => key == "SPT_DIR" ? sptDir : null);
+            Assert.Equal(2, exit1);
+            Assert.Contains("$env:SPT_DIR", stderr1.ToString(), StringComparison.Ordinal);
+
+            using var stdout2 = new StringWriter();
+            using var stderr2 = new StringWriter();
+            var exit2 = CliRunner.Run(
+                ["scan", modDll, "--spt-dir", sptDir, "--sarif", Path.Combine(sptDir, "out.sarif")],
+                stdout2,
+                stderr2,
+                getEnvironmentVariable: static _ => null);
+            Assert.Equal(2, exit2);
+            Assert.Contains("--spt-dir", stderr2.ToString(), StringComparison.Ordinal);
+        }
+        finally
+        {
+            if (Directory.Exists(tempRoot))
+            {
+                Directory.Delete(tempRoot, recursive: true);
+            }
         }
     }
 

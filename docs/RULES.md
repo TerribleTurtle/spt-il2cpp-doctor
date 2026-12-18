@@ -5,11 +5,11 @@ Authoritative reference for `spt-il2cpp-doctor`, an IDE and offline companion to
 Every diagnostic carries both a **Severity** (`Error`, `Warning`, `Info`) and a **Certainty Tier**:
 - **`ConfirmedTrap`**: Deterministic compile-time, load-time, or silent in-raid IL2CPP runtime defect. Fix these first.
 - **`ApiDiffHandoff`**: SPT 4.1 (`EFT 0.16.9` / `Unity 2022`) type, member, or assembly relocated or removed in SPT 5.0 (`EFT 1.3.5.1` / `Unity 6`).
-- **`ManualCheck`**: Dynamic reflection target or missing optional binary artifact requiring quick verification in `BepInEx/LogOutput.log` or a local `--spt5-dir` scan.
+- **`ManualCheck`**: Dynamic reflection target or missing optional binary artifact requiring quick verification in `BepInEx/LogOutput.log` or a local `--spt-dir` scan.
 
 CLI exit gating defaults to `--fail-on error` (exit `1` on `Error` diagnostics); pass `--fail-on warn` in CI to also fail on warnings (including warning-level `ConfirmedTrap` rules like `SPTIL008` and `ApiDiffHandoff` warnings like `MOVED_ASSEMBLY`). Adding `--certainty ConfirmedTrap` scopes exit gating to `ConfirmedTrap` only and also hides `Error`-level `ApiDiffHandoff` rules (`MISSING_TYPE`, `MISSING_MEMBER`, `LEGACY_FRAMEWORK`), so run `--fail-on error` separately (or omit `--certainty`) if CI should still block on missing APIs.
 
-> **CLI lookup:** Run `spt-il2cpp-doctor explain` to list all rules in your terminal, `spt-il2cpp-doctor explain <RULE_ID> [--format json]` for structured rule guidance on demand, or `spt-il2cpp-doctor inspect <TypeOrMember> --spt5-dir <dir> [--format json]` (or `$env:SPT5_DIR`) to inspect SPT 5.0 type/method metadata, RVA sharers, `SharedBodyGuard` slot-check status, `.pdata` leaf status, and 1-hop `[InlinedInto]` caller patchability offline.
+> **CLI lookup:** Run `spt-il2cpp-doctor explain` to list all rules in your terminal, `spt-il2cpp-doctor explain <RULE_ID> [--format json]` for structured rule guidance on demand, or `spt-il2cpp-doctor inspect <TypeOrMember> --spt-dir <dir> [--format json]` (or `$env:SPT_DIR`; alias `--spt5-dir` / `$env:SPT5_DIR`) to inspect SPT 5.0 type/method metadata, RVA sharers, `SharedBodyGuard` slot-check status, `.pdata` leaf status, and 1-hop `[InlinedInto]` caller patchability offline.
 
 ---
 
@@ -49,7 +49,7 @@ CLI exit gating defaults to `--fail-on error` (exit `1` on `Error` diagnostics);
 | [`SHARED_NATIVE_BODY`](#shared_native_body) | `Patching` | `Warning` | `ConfirmedTrap` | Engine A | Target method shares its native COMDAT/folded RVA with other IL2CPP methods in `MethodAddressToToken.db`. |
 | [`MISSING_TARGET`](#missing_target) | `Patching` | `Error` | `ConfirmedTrap` | Engine A | Static patch target type or method could not be found in SPT 5.0 assemblies. |
 | [`UNRESOLVED_DYNAMIC_TARGET`](#unresolved_dynamic_target) | `Patching` | `Info` | `ManualCheck` | Engine A | Dynamic `GetTargetMethod()` body cannot be resolved statically; verify startup registration in `LogOutput.log`. |
-| [`CI_DEGRADED_MODE`](#ci_degraded_mode) | `Environment` | `Info` | `ManualCheck` | Engine A | Optional SPT 5.0 binary artifacts (`--spt5-dir`, `.db`, `.pdata`) were omitted; binary-only checks were skipped. |
+| [`CI_DEGRADED_MODE`](#ci_degraded_mode) | `Environment` | `Info` | `ManualCheck` | Engine A | Optional SPT 5.0 binary artifacts (`--spt-dir`, `.db`, `.pdata`) were omitted; binary-only checks were skipped. |
 | [`MOVED_ASSEMBLY`](#moved_assembly) | `ApiDiff` | `Warning` | `ApiDiffHandoff` | Engine A | Referenced EFT type moved out of `Assembly-CSharp` into a split SPT 5.0 assembly. |
 | [`MISSING_TYPE`](#missing_type) | `ApiDiff` | `Error` | `ApiDiffHandoff` | Engine A | Referenced EFT or Unity type no longer exists in SPT 5.0 assemblies. |
 | [`MISSING_MEMBER`](#missing_member) | `ApiDiff` | `Error` | `ApiDiffHandoff` | Engine A | Referenced method, field, or property no longer exists on the SPT 5.0 target type. |
@@ -309,7 +309,7 @@ protected override MethodBase GetTargetMethod() =>
 **Patch targets an AOT-inlined IL2CPP method whose native callers bypass detours**
 - **Category:** `Patching` · **Severity:** `Warning` · **Certainty:** `ConfirmedTrap` · **Engine:** `Engine A + Engine B`
 - **Trigger:** `GetTargetMethod()` or `[HarmonyPatch]` resolves to an IL2CPP method carrying `[InlinedInto]` (`Count > 0` or `DirectCalls == 0`) or a zero-caller leaf method with no `GameAssembly.dll` `.pdata` runtime-function entry.
-- **Why it breaks in SPT 5.0 IL2CPP:** During C++ AOT compilation, MSVC inlined small getters and helpers (such as `AbstractGame.get_InRaid` or `Succeed = true` wrappers) directly into their C++ callers. Hooking the standalone function entry point succeeds without throwing an exception, yet inlined native call sites execute their embedded copy and bypass your patch in raid. `SP-Tushonka/Il2CppInterop` (`BepInXDX`) warns about this at runtime when the detour applies; `SPTIL008` reads the same `[InlinedInto]` metadata and `.pdata` table offline so you catch it before launching the game, and `spt-il2cpp-doctor inspect <Type.Method> --spt5-dir <dir>` resolves 1-hop `[InlinedInto.Callers]` / `ForwardsTo` patchability (flagging callers that are themselves transitively inlined or shared-RVA). (Global `UnityEngine.*` and `System.*` `ForwardsTo` thunks are automatically filtered out of fix hints so you never hook engine-wide primitives.)
+- **Why it breaks in SPT 5.0 IL2CPP:** During C++ AOT compilation, MSVC inlined small getters and helpers (such as `AbstractGame.get_InRaid` or `Succeed = true` wrappers) directly into their C++ callers. Hooking the standalone function entry point succeeds without throwing an exception, yet inlined native call sites execute their embedded copy and bypass your patch in raid. `SP-Tushonka/Il2CppInterop` (`BepInXDX`) warns about this at runtime when the detour applies; `SPTIL008` reads the same `[InlinedInto]` metadata and `.pdata` table offline so you catch it before launching the game, and `spt-il2cpp-doctor inspect <Type.Method> --spt-dir <dir>` resolves 1-hop `[InlinedInto.Callers]` / `ForwardsTo` patchability (flagging callers that are themselves transitively inlined or shared-RVA). (Global `UnityEngine.*` and `System.*` `ForwardsTo` thunks are automatically filtered out of fix hints so you never hook engine-wide primitives.)
 
 **Before:**
 ```csharp
@@ -494,7 +494,7 @@ UI.AddDisposable((Il2CppSystem.Action)(() => Unsubscribe()));
     1. `Il2CppSystem.Nullable<T>`, `Il2CppSystem.Enum`, and shared native buffer handles (`Unity.Collections.NativeArray<T>`, `Unity.Collections.NativeSlice<T>`, `Il2CppSystem.ArraySegment<T>`, `Il2CppSystem.Span<T>`, `Il2CppSystem.ReadOnlySpan<T>`, `Il2CppSystem.Memory<T>`, `Il2CppSystem.ReadOnlyMemory<T>`) that view shared unmanaged/array buffers by design.
     2. Fresh boxes returned directly by native IL2CPP wrapper properties or `Il2CppReferenceArray<T>` indexers (`il2cpp_value_box`).
     3. Strict same-block straight-line `CS1612` copy-mutate-writeback on properties, indexers, array slots, or fields (`var x = holder.Prop; x._counter = 1; holder.Prop = x;` or `var x = list[i]; x._counter++; list[i] = x;`) when there is **no** pre-existing live alias observing the slot, **no** early exit (`return`, `throw`, outer `break`/`continue`), **no** intervening read of the source slot, **no** receiver escape or index mutation before write-back, and **no** mutation of `x` after write-back.
-- **Why it breaks in SPT 5.0 IL2CPP:** C# cannot represent structs containing managed/IL2CPP reference pointers as unmanaged blittable value types, so `Il2CppInterop` emits them as C# **classes** inheriting `Il2CppSystem.ValueType` backed by a boxed native heap allocation (check `isNonBlittableValueTypeBox` via `spt-il2cpp-doctor inspect <Type> --spt5-dir <dir>`). Plain variable assignment (`var nextId = baseId;`) copies the wrapper reference rather than the struct bytes, silently mutating `baseId` whenever `nextId` is modified.
+- **Why it breaks in SPT 5.0 IL2CPP:** C# cannot represent structs containing managed/IL2CPP reference pointers as unmanaged blittable value types, so `Il2CppInterop` emits them as C# **classes** inheriting `Il2CppSystem.ValueType` backed by a boxed native heap allocation (check `isNonBlittableValueTypeBox` via `spt-il2cpp-doctor inspect <Type> --spt-dir <dir>`). Plain variable assignment (`var nextId = baseId;`) copies the wrapper reference rather than the struct bytes, silently mutating `baseId` whenever `nextId` is modified.
 
 **Before:**
 ```csharp
@@ -741,7 +741,7 @@ IL2CPPChainloader.Instance.DependencyErrors.Add("Missing required dependency.");
 **Target method shares its native COMDAT/folded RVA with other IL2CPP methods**
 - **Category:** `Patching` · **Severity:** `Warning` · **Certainty:** `ConfirmedTrap` · **Engine:** `Engine A (Compiled DLL + MethodAddressToToken.db)`
 - **Trigger:** `PatchSafetyAnalyzer` resolves a static patch target whose native RVA in `MethodAddressToToken.db` (`60,528` folded entries in SPT 5.0) maps to multiple distinct IL2CPP `MethodDef` tokens.
-- **Why it breaks in SPT 5.0 IL2CPP:** MSVC identical-COMDAT folding (`/OPT:ICF`) merges byte-identical native C++ functions (such as `return true;`, `return 0;`, or identical field getters across unrelated classes) onto a single x64 address in `GameAssembly.dll`. Detouring that RVA intercepts calls to other folded methods sharing that address across EFT. On Windows x64, `SP-Tushonka/Il2CppInterop 1.6.16+` (`BepInXDX`) logs a runtime warning (`SharedBodyCheck`) and attaches a `SharedBodyGuard` slot-check trampoline when at least one shared register slot holds a distinct checkable non-generic, non-interface class (`!= Il2CppSystem.Object`), while leaving primitives, `ref`/`out`/`in` byref arguments, value-type `this` or struct parameters, `Il2CppSystem.Object`, generic/inflated classes, interfaces, assignable class hierarchies, `null` arguments, and methods using `>8B` (non-1/2/4/8-byte) struct return buffers unguarded. `SHARED_NATIVE_BODY` catches all folded RVAs offline before launch (and `spt-il2cpp-doctor inspect <Type.Method> --spt5-dir <dir>` reports exact RVA sharers and `SharedBodyGuard` slot-check status) so you can patch an unshared caller or callee.
+- **Why it breaks in SPT 5.0 IL2CPP:** MSVC identical-COMDAT folding (`/OPT:ICF`) merges byte-identical native C++ functions (such as `return true;`, `return 0;`, or identical field getters across unrelated classes) onto a single x64 address in `GameAssembly.dll`. Detouring that RVA intercepts calls to other folded methods sharing that address across EFT. On Windows x64, `SP-Tushonka/Il2CppInterop 1.6.16+` (`BepInXDX`) logs a runtime warning (`SharedBodyCheck`) and attaches a `SharedBodyGuard` slot-check trampoline when at least one shared register slot holds a distinct checkable non-generic, non-interface class (`!= Il2CppSystem.Object`), while leaving primitives, `ref`/`out`/`in` byref arguments, value-type `this` or struct parameters, `Il2CppSystem.Object`, generic/inflated classes, interfaces, assignable class hierarchies, `null` arguments, and methods using `>8B` (non-1/2/4/8-byte) struct return buffers unguarded. `SHARED_NATIVE_BODY` catches all folded RVAs offline before launch (and `spt-il2cpp-doctor inspect <Type.Method> --spt-dir <dir>` reports exact RVA sharers and `SharedBodyGuard` slot-check status) so you can patch an unshared caller or callee.
 
 **Before:**
 ```csharp
@@ -762,7 +762,7 @@ protected override MethodBase GetTargetMethod() =>
 **Static patch target type or method could not be found in SPT 5.0 assemblies**
 - **Category:** `Patching` · **Severity:** `Error` · **Certainty:** `ConfirmedTrap` · **Engine:** `Engine A (Compiled DLL)`
 - **Trigger:** A static `[HarmonyPatch]` or `ModulePatch.GetTargetMethod()` target type or method signature cannot be found in SPT 5.0 interop / framework assemblies.
-- **Why it breaks in SPT 5.0 IL2CPP:** `Enable()` or `Harmony.PatchAll()` throws `NullReferenceException` or fails target lookup at startup because EFT `1.3.5.1` / Unity 6 renamed, moved, or changed the signature of the 4.1 target method (for example, numbered `smethod_8` methods or deobfuscated types). Pass `--spt4-dir` (or set `$env:SPT4_DIR` alongside `--spt5-dir`) on `scan` or `check-patches` to enrich `RecommendedFix` inline with SPT 5.0 replacement candidates for numbered `method_N` / `smethod_N` / `vmethod_N` targets.
+- **Why it breaks in SPT 5.0 IL2CPP:** `Enable()` or `Harmony.PatchAll()` throws `NullReferenceException` or fails target lookup at startup because EFT `1.3.5.1` / Unity 6 renamed, moved, or changed the signature of the 4.1 target method (for example, numbered `smethod_8` methods or deobfuscated types). Pass `--spt4-dir` (or set `$env:SPT4_DIR` alongside `--spt-dir`) on `scan` or `check-patches` to enrich `RecommendedFix` inline with SPT 5.0 replacement candidates for numbered `method_N` / `smethod_N` / `vmethod_N` targets.
 
 **Before:**
 ```csharp
@@ -803,7 +803,7 @@ protected override MethodBase GetTargetMethod() =>
 ### CI_DEGRADED_MODE
 **Optional SPT 5.0 binary artifacts were omitted; binary-only checks were skipped**
 - **Category:** `Environment` · **Severity:** `Info` · **Certainty:** `ManualCheck` · **Engine:** `Engine A`
-- **Trigger:** `check-patches` or `scan` ran without `--spt5-dir` (or against `EscapeFromTushonka.GameLibs` NuGet reference stubs that omit `MethodAddressToToken.db` and `GameAssembly.dll`).
+- **Trigger:** `check-patches` or `scan` ran without `--spt-dir` (or against `EscapeFromTushonka.GameLibs` NuGet reference stubs that omit `MethodAddressToToken.db` and `GameAssembly.dll`).
 - **Why it matters in SPT 5.0 IL2CPP:** Offline CI runs still enforce manifest, Roslyn semantic (`SPTIL001`–`SPTIL022`), and self-contained IL rules, while `SHARED_NATIVE_BODY` (`MethodAddressToToken.db`), `.pdata` leaf-size inlining, and interop signature checks require a full SPT 5.0 install directory.
 
 **Before:**
@@ -813,7 +813,7 @@ spt-il2cpp-doctor scan ./MyMod.sln
 
 **After:**
 ```powershell
-spt-il2cpp-doctor scan ./MyMod.sln --spt5-dir D:\SPT5.0
+spt-il2cpp-doctor scan ./MyMod.sln --spt-dir D:\SPT5.0
 ```
 
 ---
@@ -861,7 +861,7 @@ using EFT.UI;
 **Referenced method, field, or property no longer exists on the SPT 5.0 target type**
 - **Category:** `ApiDiff` · **Severity:** `Error` · **Certainty:** `ApiDiffHandoff` · **Engine:** `Engine A (diff-api / scan)`
 - **Trigger:** A compiled mod assembly references a `MemberRef` whose declaring type exists in SPT 5.0, but no matching method or field/property signature exists on that type or its base hierarchy.
-- **Why it breaks in SPT 5.0 IL2CPP:** EFT `1.3.5.1`, Unity 6 (for example, `Rigidbody.velocity` -> `Rigidbody.linearVelocity`), and `Il2CppInterop` (`Il2CppSystem.*` collection signatures, property-backed fields) changed member names and parameter types; unported binaries throw `MissingMethodException` or `MissingFieldException`. For numbered 4.1 `method_N` / `smethod_N` / `vmethod_N` targets, pass `--spt4-dir` (or set `$env:SPT4_DIR` alongside `--spt5-dir`) on `scan` or `diff-api` for inline `RecommendedFix` replacement candidates, or run `spt-il2cpp-doctor map-symbols`.
+- **Why it breaks in SPT 5.0 IL2CPP:** EFT `1.3.5.1`, Unity 6 (for example, `Rigidbody.velocity` -> `Rigidbody.linearVelocity`), and `Il2CppInterop` (`Il2CppSystem.*` collection signatures, property-backed fields) changed member names and parameter types; unported binaries throw `MissingMethodException` or `MissingFieldException`. For numbered 4.1 `method_N` / `smethod_N` / `vmethod_N` targets, pass `--spt4-dir` (or set `$env:SPT4_DIR` alongside `--spt-dir`) on `scan` or `diff-api` for inline `RecommendedFix` replacement candidates, or run `spt-il2cpp-doctor map-symbols`.
 
 **Before:**
 ```csharp
@@ -1039,13 +1039,13 @@ var runtimeDir = Path.Combine(Environment.CurrentDirectory, "SPT_Runtime");
 
 **Before:**
 ```powershell
-spt-il2cpp-doctor scan ./MyMod.csproj --spt5-dir D:\SPT5.0
+spt-il2cpp-doctor scan ./MyMod.csproj --spt-dir D:\SPT5.0
 ```
 
 **After:**
 ```powershell
 dotnet build ./MyMod.csproj -c Release
-spt-il2cpp-doctor scan ./MyMod.csproj --spt5-dir D:\SPT5.0
+spt-il2cpp-doctor scan ./MyMod.csproj --spt-dir D:\SPT5.0
 ```
 
 ---

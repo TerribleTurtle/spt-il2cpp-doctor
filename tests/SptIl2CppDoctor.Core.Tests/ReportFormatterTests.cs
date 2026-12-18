@@ -519,7 +519,7 @@ public sealed class ReportFormatterTests
             AssertNoRawHeaderTokens(rendered);
             Assert.Contains("Partial SPT 5.0 checks", rendered, StringComparison.Ordinal);
             Assert.Contains("reference stubs only", rendered, StringComparison.Ordinal);
-            Assert.Contains("--spt5-dir", rendered, StringComparison.Ordinal);
+            Assert.Contains("--spt-dir", rendered, StringComparison.Ordinal);
             Assert.Contains("0 Harmony patches found.", rendered, StringComparison.Ordinal);
         }
 
@@ -596,7 +596,7 @@ public sealed class ReportFormatterTests
             Assert.Contains("dotnet build", rendered, StringComparison.Ordinal);
         }
 
-        // 4a. Sliced unbuilt project (ManualCheck filtered out) must still not blame --spt5-dir
+        // 4a. Sliced unbuilt project (ManualCheck filtered out) must still not blame --spt-dir
         var slicedUnbuiltReport = unbuiltReport.Slice(
             certainties: new HashSet<DiagnosticCertainty> { DiagnosticCertainty.ConfirmedTrap });
 
@@ -605,7 +605,7 @@ public sealed class ReportFormatterTests
             var rendered = Render(slicedUnbuiltReport, format, baseDirectory: @"C:\mods");
             AssertNoRawHeaderTokens(rendered);
             Assert.Contains("no compiled mod .dll scanned", rendered, StringComparison.Ordinal);
-            Assert.DoesNotContain("pass full --spt5-dir", rendered, StringComparison.Ordinal);
+            Assert.DoesNotContain("pass full --spt-dir", rendered, StringComparison.Ordinal);
         }
 
         // 4b. Interop DLLs only without MethodAddressToToken.db or .pdata (built project / interop-only folder)
@@ -622,10 +622,10 @@ public sealed class ReportFormatterTests
             AssertNoRawHeaderTokens(rendered);
             Assert.Contains("Partial SPT 5.0 checks", rendered, StringComparison.Ordinal);
             Assert.Contains("interop DLLs only", rendered, StringComparison.Ordinal);
-            Assert.Contains("--spt5-dir", rendered, StringComparison.Ordinal);
+            Assert.Contains("--spt-dir", rendered, StringComparison.Ordinal);
         }
 
-        // 4c. Mixed solution (built ModA.dll + unbuilt ModB.csproj) against interop-only --spt5-dir must not claim zero compiled DLLs
+        // 4c. Mixed solution (built ModA.dll + unbuilt ModB.csproj) against interop-only --spt-dir must not claim zero compiled DLLs
         var mixedSolutionReport = new DoctorReport(
             Command: "scan",
             ScannedAssemblies: [@"C:\mods\ModA\ModA.csproj", @"C:\mods\ModA\bin\ModA.dll", @"C:\mods\ModB\ModB.csproj"],
@@ -638,12 +638,12 @@ public sealed class ReportFormatterTests
             var rendered = Render(mixedSolutionReport, format, baseDirectory: @"C:\mods");
             AssertNoRawHeaderTokens(rendered);
             Assert.Contains("interop DLLs only", rendered, StringComparison.Ordinal);
-            Assert.Contains("--spt5-dir", rendered, StringComparison.Ordinal);
+            Assert.Contains("--spt-dir", rendered, StringComparison.Ordinal);
             Assert.DoesNotContain("no compiled mod .dll", rendered, StringComparison.Ordinal);
             Assert.Contains("(native RVA map not loaded)", rendered, StringComparison.Ordinal);
         }
 
-        // 5. Missing --spt5-dir degraded checks (all capabilities false)
+        // 5. Missing --spt-dir degraded checks (all capabilities false)
         var degradedReport = new DoctorReport(
             Command: "scan",
             ScannedAssemblies: [@"C:\mods\SampleMod\SampleMod.dll"],
@@ -656,7 +656,7 @@ public sealed class ReportFormatterTests
             var rendered = Render(degradedReport, format, baseDirectory: @"C:\mods");
             AssertNoRawHeaderTokens(rendered);
             Assert.Contains("Degraded", rendered, StringComparison.Ordinal);
-            Assert.Contains("--spt5-dir", rendered, StringComparison.Ordinal);
+            Assert.Contains("--spt-dir", rendered, StringComparison.Ordinal);
             Assert.Contains("(native RVA map not loaded)", rendered, StringComparison.Ordinal);
         }
 
@@ -720,7 +720,7 @@ public sealed class ReportFormatterTests
             var rendered = Render(degradedDiffApiReport, format, baseDirectory: @"C:\mods");
             AssertNoRawHeaderTokens(rendered);
             Assert.Contains("Degraded", rendered, StringComparison.Ordinal);
-            Assert.Contains("--spt5-dir", rendered, StringComparison.Ordinal);
+            Assert.Contains("--spt-dir", rendered, StringComparison.Ordinal);
         }
 
         var checkProjectReport = new DoctorReport(
@@ -876,7 +876,7 @@ public sealed class ReportFormatterTests
             Assert.False(jsonDoc.RootElement.TryGetProperty("filteredOutDiagnostics", out _));
         }
 
-        // 2. Degraded scan (no --spt5-dir) with 0 diagnostics must say PARTIAL CLEAN (not unqualified CLEAN) and suggest --spt5-dir
+        // 2. Degraded scan (no --spt-dir) with 0 diagnostics must say PARTIAL CLEAN (not unqualified CLEAN) and suggest --spt-dir
         var degradedZero = new DoctorReport(
             Command: "scan",
             ScannedAssemblies: [@"C:\mods\SampleMod\SampleMod.csproj"],
@@ -889,7 +889,7 @@ public sealed class ReportFormatterTests
             var rendered = Render(degradedZero, format, baseDirectory: @"C:\mods");
             Assert.Contains("PARTIAL CLEAN", rendered, StringComparison.Ordinal);
             Assert.DoesNotContain("Status: CLEAN (", rendered, StringComparison.Ordinal);
-            Assert.Contains("--spt5-dir", rendered, StringComparison.Ordinal);
+            Assert.Contains("--spt-dir", rendered, StringComparison.Ordinal);
         }
 
         using (var ansiDegradedWriter = new StringWriter())
@@ -925,7 +925,7 @@ public sealed class ReportFormatterTests
     {
         var partialCases = new (string Command, string[] Targets, ScanCapabilities Caps, string ExpectedStatusFragment, string ExpectedNextFragment)[]
         {
-            ("scan", [@"C:\mods\Mod\Mod.dll"], new ScanCapabilities(true, true, false, false), "reference stubs only", "--spt5-dir"),
+            ("scan", [@"C:\mods\Mod\Mod.dll"], new ScanCapabilities(true, true, false, false), "reference stubs only", "--spt-dir"),
             ("scan", [@"C:\mods\Mod\Mod.dll"], new ScanCapabilities(true, false, false, true), "MethodAddressToToken.db not loaded", "shared native RVA checks"),
             ("scan", [@"C:\mods\Mod\Mod.dll"], new ScanCapabilities(true, false, true, false), "GameAssembly.dll .pdata not loaded", "leaf-function inlining checks"),
             ("scan", [@"C:\mods\Mod\Mod.dll"], new ScanCapabilities(true, false, false, false), "MethodAddressToToken.db and GameAssembly.dll .pdata not loaded", "shared native RVA and leaf-function inlining checks"),
@@ -993,11 +993,11 @@ public sealed class ReportFormatterTests
 
         Assert.Equal(1, CountOccurrences(textFiltered, "hidden by --certainty/--rule"));
         Assert.DoesNotContain("Filter:", textFiltered, StringComparison.Ordinal);
-        Assert.Contains("--spt5-dir", textFiltered, StringComparison.Ordinal);
+        Assert.Contains("--spt-dir", textFiltered, StringComparison.Ordinal);
 
         Assert.Equal(1, CountOccurrences(mdFiltered, "hidden by `--certainty`/`--rule`"));
         Assert.DoesNotContain("- **Filter:**", mdFiltered, StringComparison.Ordinal);
-        Assert.Contains("--spt5-dir", mdFiltered, StringComparison.Ordinal);
+        Assert.Contains("--spt-dir", mdFiltered, StringComparison.Ordinal);
     }
 
     [Fact]

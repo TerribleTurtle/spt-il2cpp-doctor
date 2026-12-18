@@ -296,8 +296,8 @@ public sealed class RuleDocumentationAndSchemaParityTests
         Assert.Contains(expectedInstallAnchor, readmeText, StringComparison.Ordinal);
 
         Assert.Contains("## Pick Your Workflow", readmeLines);
-        Assert.Contains($"dnx SptIl2CppDoctor.Cli@{expectedVersion} -- scan ./MyMod.sln --spt5-dir", readmeText, StringComparison.Ordinal);
-        Assert.Contains("$env:SPT5_DIR", readmeText, StringComparison.Ordinal);
+        Assert.Contains($"dnx SptIl2CppDoctor.Cli@{expectedVersion} -- scan ./MyMod.sln --spt-dir", readmeText, StringComparison.Ordinal);
+        Assert.Contains("$env:SPT_DIR", readmeText, StringComparison.Ordinal);
         Assert.Contains("--fail-on warn", readmeText, StringComparison.Ordinal);
         Assert.Contains($"dotnet tool install --global SptIl2CppDoctor.Cli --version {expectedVersion}", readmeText, StringComparison.Ordinal);
         Assert.Contains("dotnet tool update --global SptIl2CppDoctor.Cli --prerelease", readmeText, StringComparison.Ordinal);
