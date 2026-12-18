@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "capturedAtUtc": "2026-12-16T21:23:50Z",
+  "capturedAtUtc": "2026-12-18T16:37:17Z",
   "description": "Pinned SPT 5.0 upstream versions, repository HEADs, and Il2CppInterop rule-surface hashes for tools/refresh-upstream.ps1.",
   "nuget": {
     "serviceIndexUrl": "https://nuget.sp-tushonka.com/v3/index.json",
@@ -8,7 +8,7 @@
       {
         "id": "SPTushonka.Modules",
         "versionFilterRegex": "^5\\.",
-        "latestVersion": "5.0.0-pre.202612152000",
+        "latestVersion": "5.0.0-pre.202612181427",
         "localRelativePath": "BepInEx/plugins/sptushonka/SPTushonka.Common.dll",
         "localCompareMode": "gitCommit",
         "linkedGitHubRepo": "SP-Tushonka/modules",
