@@ -1,3 +1,5 @@
+<img src="assets/icon.png" alt="spt-il2cpp-doctor" width="72" height="72" align="right" />
+
 # spt-il2cpp-doctor
 
 [![CI](https://github.com/TerribleTurtle/spt-il2cpp-doctor/actions/workflows/ci.yml/badge.svg)](https://github.com/TerribleTurtle/spt-il2cpp-doctor/actions/workflows/ci.yml)
