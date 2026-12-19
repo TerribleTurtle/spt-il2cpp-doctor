@@ -1,0 +1,23 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128" viewBox="0 0 128 128" fill="none" role="img" aria-label="SPT IL2CPP Doctor">
+  <title>SPT IL2CPP Doctor</title>
+  <defs>
+    <clipPath id="sid-top">
+      <rect x="0" y="0" width="128" height="76" />
+    </clipPath>
+    <clipPath id="sid-bottom">
+      <rect x="0" y="76" width="128" height="52" />
+    </clipPath>
+  </defs>
+  <rect x="20" y="10" width="88" height="108" rx="22" fill="#23282E" clip-path="url(#sid-top)" />
+  <rect x="20" y="10" width="88" height="108" rx="22" fill="#1B2822" clip-path="url(#sid-bottom)" />
+  <line x1="27" y1="76" x2="101" y2="76" stroke="#111518" stroke-width="2.5" />
+  <rect x="26" y="16" width="76" height="96" rx="17" stroke="#39424B" stroke-width="1.5" />
+  <rect x="20" y="10" width="88" height="108" rx="22" stroke="#D8A748" stroke-width="5" />
+  <circle cx="64" cy="24" r="5.5" fill="#111518" stroke="#D8A748" stroke-width="3.4" />
+  <path d="M41 46 L33 55 L41 64" stroke="#9AA8B6" stroke-width="4.6" stroke-linecap="round" stroke-linejoin="round" />
+  <path d="M87 46 L95 55 L87 64" stroke="#9AA8B6" stroke-width="4.6" stroke-linecap="round" stroke-linejoin="round" />
+  <circle cx="61.5" cy="52.5" r="10.5" fill="#161B20" stroke="#FF6B63" stroke-width="4.6" />
+  <path d="M56.5 48 A6.8 6.8 0 0 1 63 46" stroke="#9AA8B6" stroke-width="2.2" stroke-linecap="round" opacity="0.75" />
+  <path d="M69.5 60.5 L76.5 67.5" stroke="#FF6B63" stroke-width="5.6" stroke-linecap="round" />
+  <path d="M34 94 H48 L54 83 L62 103 L70 86 L76 94 H94" stroke="#4CE066" stroke-width="5.2" stroke-linecap="round" stroke-linejoin="round" />
+</svg>

@@ -140,6 +140,7 @@ public sealed class NuGetPackagingTests
         Assert.Contains("buildTransitive/SptIl2CppDoctor.Analyzers.targets", entryNames);
         Assert.Contains("README.md", entryNames);
         Assert.Contains("LICENSE", entryNames);
+        Assert.Contains("icon.png", entryNames);
         Assert.DoesNotContain(entryNames, static e => e.StartsWith("lib/", StringComparison.OrdinalIgnoreCase));
 
         var targetsEntry = Assert.Single(
@@ -187,6 +188,9 @@ public sealed class NuGetPackagingTests
         var pkgVersion = nuspec.Descendants().FirstOrDefault(static e => e.Name.LocalName == "version")?.Value;
         Assert.Equal(expectedVersion, pkgVersion);
 
+        var pkgIcon = nuspec.Descendants().FirstOrDefault(static e => e.Name.LocalName == "icon")?.Value;
+        Assert.Equal("icon.png", pkgIcon);
+
         var devDep = nuspec.Descendants().FirstOrDefault(static e => e.Name.LocalName == "developmentDependency")?.Value;
         Assert.Equal("true", devDep);
         AssertExpectedSearchMetadata(
@@ -209,6 +213,7 @@ public sealed class NuGetPackagingTests
         Assert.Contains("tools/net10.0/any/Microsoft.CodeAnalysis.CSharp.dll", entryNames);
         Assert.Contains("README.md", entryNames);
         Assert.Contains("LICENSE", entryNames);
+        Assert.Contains("icon.png", entryNames);
         Assert.DoesNotContain(entryNames, static e => e.EndsWith(".resources.dll", StringComparison.OrdinalIgnoreCase));
         Assert.DoesNotContain(entryNames, static e => e.Contains("CodeFixes", StringComparison.OrdinalIgnoreCase));
         Assert.DoesNotContain(entryNames, static e => e.Contains("Workspaces", StringComparison.OrdinalIgnoreCase));
@@ -229,6 +234,9 @@ public sealed class NuGetPackagingTests
 
         var pkgVersion = nuspec.Descendants().FirstOrDefault(static e => e.Name.LocalName == "version")?.Value;
         Assert.Equal(expectedVersion, pkgVersion);
+
+        var pkgIcon = nuspec.Descendants().FirstOrDefault(static e => e.Name.LocalName == "icon")?.Value;
+        Assert.Equal("icon.png", pkgIcon);
 
         var pkgType = nuspec.Descendants().FirstOrDefault(static e => e.Name.LocalName == "packageType")?.Attribute("name")?.Value;
         Assert.Equal("DotnetTool", pkgType);
