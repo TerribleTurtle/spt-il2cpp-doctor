@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "capturedAtUtc": "2026-12-18T16:37:17Z",
+  "capturedAtUtc": "2026-12-21T23:22:44Z",
   "description": "Pinned SPT 5.0 upstream versions, repository HEADs, and Il2CppInterop rule-surface hashes for tools/refresh-upstream.ps1.",
   "nuget": {
     "serviceIndexUrl": "https://nuget.sp-tushonka.com/v3/index.json",
@@ -17,7 +17,7 @@
       {
         "id": "EscapeFromTushonka.GameLibs",
         "versionFilterRegex": "^1\\.",
-        "latestVersion": "1.3.5.1-48982.7",
+        "latestVersion": "1.3.5.1-48982.8",
         "localRelativePath": "EscapeFromTarkov.exe",
         "localCompareMode": "eftBuildPrefix",
         "linkedGitHubRepo": null,
@@ -26,7 +26,7 @@
       {
         "id": "Il2CppInterop.Runtime",
         "versionFilterRegex": "^1\\.",
-        "latestVersion": "1.6.25",
+        "latestVersion": "1.6.26",
         "localRelativePath": "BepInEx/core/Il2CppInterop.Runtime.dll",
         "localCompareMode": "nugetAndGitCommit",
         "linkedGitHubRepo": "SP-Tushonka/Il2CppInterop",
@@ -35,7 +35,7 @@
       {
         "id": "BepInEx.Unity.IL2CPP",
         "versionFilterRegex": "^6\\.",
-        "latestVersion": "6.0.0-be.86",
+        "latestVersion": "6.0.0-be.94",
         "localRelativePath": "BepInEx/core/BepInEx.Unity.IL2CPP.dll",
         "localCompareMode": "nugetAndGitCommit",
         "linkedGitHubRepo": "SP-Tushonka/BepInXDX",
@@ -44,7 +44,7 @@
       {
         "id": "UnityEngine.Modules.IL2CPP",
         "versionFilterRegex": "^6000\\.",
-        "latestVersion": "6000.5.48982.4",
+        "latestVersion": "6000.5.48982.5",
         "localRelativePath": null,
         "localCompareMode": "none",
         "linkedGitHubRepo": null,
@@ -53,7 +53,7 @@
       {
         "id": "SPTushonka.Analyzers.IL2CPP",
         "versionFilterRegex": "^1\\.",
-        "latestVersion": "1.3.5.1-48982.7",
+        "latestVersion": "1.3.5.1-48982.8",
         "localRelativePath": null,
         "localCompareMode": "none",
         "linkedGitHubRepo": null,
@@ -66,26 +66,26 @@
       {
         "repo": "SP-Tushonka/Il2CppInterop",
         "branch": "master",
-        "headSha": "580c6486f501297f323514af388f3f9e281b7d2e",
-        "commitDateUtc": "2026-12-15T12:55:41Z",
-        "commitSubject": "Bump the version to 1.6.25",
+        "headSha": "7a278fe168bf76837f2f9e34b14d86078da950fd",
+        "commitDateUtc": "2026-12-21T22:44:12Z",
+        "commitSubject": "Bump the version to 1.6.26",
         "impact": "Doctor rules & local SPT 5.0 install"
       },
       {
         "repo": "SP-Tushonka/modules",
         "branch": "5.0x-dev",
-        "headSha": "40f94a99c16dcdaa23ee251f36dd1f71f310074b",
-        "commitDateUtc": "2026-12-15T15:16:04Z",
-        "commitSubject": "Take all SPTushonka packages from our feed",
+        "headSha": "4b9b0467d4d4e8cb4739d6d831c671bb5f78a51c",
+        "commitDateUtc": "2026-12-19T13:16:47Z",
+        "commitSubject": "Fix panel error",
         "corpusEntryId": "spt-modules-50",
         "impact": "Tier-1 zero-FP corpus & local SPT 5.0 install"
       },
       {
         "repo": "SP-Tushonka/BepInXDX",
         "branch": "master",
-        "headSha": "46a71ab58831d430bf3cbaeeef9b95c4320d2c87",
-        "commitDateUtc": "2026-12-14T17:08:28Z",
-        "commitSubject": "Fix finding the previous nightly",
+        "headSha": "482e958a736a79d4393c7c943a32c50e5b5761a6",
+        "commitDateUtc": "2026-12-21T20:46:46Z",
+        "commitSubject": "Replace InstantFlushing with DelayedFlushing",
         "impact": "Local SPT 5.0 install & plugin host checks"
       }
     ]
@@ -96,8 +96,8 @@
     "sptAdditionsPath": "Documentation/SPT-Additions.md",
     "sptAdditionsBlobSha": "6261a6694e217973a9f97309fa4e4a5633f35877",
     "passesDirectoryPrefix": "Il2CppInterop.Generator/Passes/",
-    "passesCount": 42,
-    "passesAggregateSha256": "71cb51165900b0daac09c26ae858912a05022e0bbb7f48123f47630369f55beb",
+    "passesCount": 43,
+    "passesAggregateSha256": "f3171f383cf848d7e97a73dbeca3e6f791ba1efef47f0bcbaf0f62ef87d89280",
     "passes": {
       "Pass05CreateRenameGroups.cs": "e48edbc3dd39da736ea85b631d2a9befdaa562e3",
       "Pass10CreateTypedefs.cs": "84e8ecfa02c9aa2f65d680c4a9d114c41b6fe85c",
@@ -122,7 +122,7 @@
       "Pass70GenerateProperties.cs": "e80e7911b2a785b174885d6c38f6f9cf595ca0dd",
       "Pass79UnstripTypes.cs": "b0e8b1f6ea79289eeb4a4d3d1669ebd1896f0dd2",
       "Pass80UnstripFields.cs": "0eaec4ec82909c9896a3afdcf99d5f9d61a6a189",
-      "Pass80UnstripMethods.cs": "06d963fb2d9011216e3e238ca6a8463b0b104089",
+      "Pass80UnstripMethods.cs": "7848f71387047a39f2921a1744c757d19e06e953",
       "Pass81FillUnstrippedMethodBodies.cs": "9038331c48faee79b01e31c75af03b5621a7f92f",
       "Pass89GenerateForwarders.cs": "70b77aeeaceeb3d797bab29dceff426e9d5db9fe",
       "Pass89GenerateMethodXrefCache.cs": "4ee5a9ab96c673209ccf57862adb7397ace7341b",
@@ -140,6 +140,7 @@
       "SPT/PassSptSharedBodyMarks.cs": "304581f015e77d0abfb86168bca325e30599e3fb",
       "SPT/PassSptUnsealClasses.cs": "ec647d011a7acf02dd1418f0887397c5d290bcb2",
       "SPT/PassSptUnstrippedMarks.cs": "d1665060ee72390c581be93edbf88299ac233072",
+      "SPT/PassSptUnstripStaticFields.cs": "ddea80bf6143288bd383e50c7b0a3f3e159db869",
       "SPT/PassSptValueTypeHelpers.cs": "bc390bb7aba7e20f0b01975e5b57526c1fb6a35e"
     },
     "harmonySupportDirectoryPrefix": "Il2CppInterop.HarmonySupport/",
@@ -210,7 +211,7 @@
   },
   "analyzersSurface": {
     "packageId": "SPTushonka.Analyzers.IL2CPP",
-    "version": "1.3.5.1-48982.7",
+    "version": "1.3.5.1-48982.8",
     "readmePath": "README.md",
     "readmeSha256": "c378e09d5aa6701f58d8b8d7207b454b72e6e4695eeceeff291f10d81bf4b577",
     "analyzerDllPath": "analyzers/dotnet/cs/SPTushonka.Analyzers.IL2CPP.dll",
