@@ -11,7 +11,7 @@ Offline, read-only `.NET 10` CLI (`SptIl2CppDoctor.Cli`, no `--fix`) and optiona
 
 > **Start with official `SPTushonka.Analyzers.IL2CPP` first:** Referencing `EscapeFromTushonka.GameLibs` (from `nuget.sp-tushonka.com`) already gives you `[GameClass]` source generation and 37 official IDE rules (`SPT0001`-`SPT0404`, including built-in CodeFixes). Add `SptIl2CppDoctor.Cli` for offline binary/manifest checks and `inspect`, and optionally add `SptIl2CppDoctor.Analyzers` for gap-filling IDE rules, extra CodeFixes, and suppressors (overlapping IDE rules auto-defer by default).
 
-**Verified against SPT 5.0 baseline:** `Il2CppInterop.Runtime` `1.6.25` · `BepInEx.Unity.IL2CPP` `6.0.0-be.86` · `EscapeFromTushonka.GameLibs` `1.3.5.1-48982.7` · `SPTushonka.Analyzers.IL2CPP` `1.3.5.1-48982.7` (`scan` and `inspect` warn offline if your local SPT 5.0 `BepInEx/core` DLLs drift).
+**Verified against SPT 5.0 baseline:** `Il2CppInterop.Runtime` `1.6.26` · `BepInEx.Unity.IL2CPP` `6.0.0-be.94` · `EscapeFromTushonka.GameLibs` `1.3.5.1-48982.8` · `SPTushonka.Analyzers.IL2CPP` `1.3.5.1-48982.8` (`scan` and `inspect` warn offline if your local SPT 5.0 `BepInEx/core` DLLs drift).
 
 Quick read-only try (`.NET 10`, zero install; [all install options: IDE Analyzers, Windows Zip, Global CLI](#install--clean-uninstall-020-preview8)):
 ```powershell
