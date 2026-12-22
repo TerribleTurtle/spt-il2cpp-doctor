@@ -1,15 +1,15 @@
 # Diagnostic Rule Reference (`spt-il2cpp-doctor`)
 
-Authoritative reference for `spt-il2cpp-doctor`, an IDE and offline companion to [`SP-Tushonka/BepInXDX`](https://github.com/SP-Tushonka/BepInXDX) and [`SP-Tushonka/Il2CppInterop`](https://github.com/SP-Tushonka/Il2CppInterop) for SPT 5.0 Unity 6 IL2CPP client mods first, with SPT 4.1 -> 5.0 modding upgrades built in. Covers all **37 diagnostic rules** (`22` Roslyn / unified IL2CPP rules `SPTIL001`–`SPTIL022` + `15` compiled-DLL & manifest rules), **7 deterministic Roslyn IDE CodeFixes** (`Alt+Enter` / Fix All `BatchFixer` on `SPTIL003`, `SPTIL010`, `SPTIL012`, `SPTIL014`, `SPTIL019`, `SPTIL020`, `SPTIL022`), and **2 Roslyn IDE suppressors** (`SPTSUP01`–`SPTSUP02`).
+Reference for all **37 diagnostic rules** (`SPTIL001`–`SPTIL022` plus 15 compiled-DLL, API-diff, and manifest rules), **7 IDE CodeFixes**, and **2 IDE suppressors** (`SPTSUP01`–`SPTSUP02`) used for porting SPT 4.1 client mods to SPT 5.0 (`BepInXDX`, Unity 6 IL2CPP) and auditing SPT 5.0 client mods.
 
-Every diagnostic carries both a **Severity** (`Error`, `Warning`, `Info`) and a **Certainty Tier**:
-- **`ConfirmedTrap`**: Deterministic compile-time, load-time, or silent in-raid IL2CPP runtime defect. Fix these first.
-- **`ApiDiffHandoff`**: SPT 4.1 (`EFT 0.16.9` / `Unity 2022`) type, member, or assembly relocated or removed in SPT 5.0 (`EFT 1.3.5.1` / `Unity 6`).
-- **`ManualCheck`**: Dynamic reflection target or missing optional binary artifact requiring quick verification in `BepInEx/LogOutput.log` or a local `--spt-dir` scan.
+Every diagnostic carries a **Severity** (`Error`, `Warning`, `Info`) and a **Certainty Tier**:
+- **`ConfirmedTrap`**: Deterministic compile-time, load-time, or silent in-raid IL2CPP bug. Fix these first.
+- **`ApiDiffHandoff`**: SPT 4.1 type, member, or assembly moved or removed in SPT 5.0.
+- **`ManualCheck`**: Dynamic reflection target or skipped optional binary check (`--spt-dir`) requiring quick verification.
 
-CLI exit gating defaults to `--fail-on error` (exit `1` on `Error` diagnostics); pass `--fail-on warn` in CI to also fail on warnings (including warning-level `ConfirmedTrap` rules like `SPTIL008` and `ApiDiffHandoff` warnings like `MOVED_ASSEMBLY`). Adding `--certainty ConfirmedTrap` scopes exit gating to `ConfirmedTrap` only and also hides `Error`-level `ApiDiffHandoff` rules (`MISSING_TYPE`, `MISSING_MEMBER`, `LEGACY_FRAMEWORK`), so run `--fail-on error` separately (or omit `--certainty`) if CI should still block on missing APIs.
+CLI exit gating defaults to `--fail-on error`; pass `--fail-on warn` in CI to also fail on warnings. Note that `--certainty ConfirmedTrap` hides `ApiDiffHandoff` rules (including `MISSING_TYPE`, `MISSING_MEMBER`, and `LEGACY_FRAMEWORK`), so run an unfiltered `--fail-on error` check when gating API diffs.
 
-> **CLI lookup:** Run `spt-il2cpp-doctor explain` to list all rules in your terminal, `spt-il2cpp-doctor explain <RULE_ID> [--format json]` for structured rule guidance on demand, or `spt-il2cpp-doctor inspect <TypeOrMember> --spt-dir <dir> [--format json]` (or `$env:SPT_DIR`; alias `--spt5-dir` / `$env:SPT5_DIR`) to inspect SPT 5.0 type/method metadata, RVA sharers, `SharedBodyGuard` slot-check status, `.pdata` leaf status, and 1-hop `[InlinedInto]` caller patchability offline.
+> **CLI lookup:** Run `spt-il2cpp-doctor explain [RULE_ID]` for on-demand triggers and Before/After C# fixes, or `spt-il2cpp-doctor inspect <TypeOrMember> --spt-dir <dir>` to check RVA sharers, `SharedBodyGuard`, `.pdata` leaf status, and 1-hop `[InlinedInto]` callers offline.
 
 ---
 

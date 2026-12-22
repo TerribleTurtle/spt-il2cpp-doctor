@@ -1,48 +1,47 @@
 ---
 name: spt-il2cpp-porting
-description: Use when writing, auditing, fixing, or porting SPT 5.0 .NET 10 IL2CPP client mods (BepInXDX companion workflow and 4.1-to-5.0 upgrades) with spt-il2cpp-doctor or SptIl2CppDoctor.Analyzers.
+description: Use when porting SPT 4.1 client mods to SPT 5.0 or writing and auditing SPT 5.0 .NET 10 IL2CPP client mods with spt-il2cpp-doctor.
 ---
 
 <!-- last_verified: 2026-12-22 -->
 
-# SPT 5.0 IL2CPP Client Mod Companion & Upgrade Loop
+# SPT 4.1 -> 5.0 Porting & SPT 5.0 Client Mod Loop
 
-Follow this bounded companion loop whenever authoring, reviewing, or upgrading an SPT 5.0 client plugin (`BepInXDX` / `BepInEx.Unity.IL2CPP` on `net10.0`). Set `$env:SPT_DIR` (plus `$env:SPT4_DIR` when upgrading an SPT 4.1 mod) or pass `--spt-dir` / `--spt4-dir` explicitly (`--spt5-dir` / `$env:SPT5_DIR` remain accepted aliases).
+Use this CLI workflow when porting an SPT 4.1 client mod or authoring/auditing an SPT 5.0 client mod (`BepInXDX` on `net10.0`). Set `$env:SPT_DIR` (plus `$env:SPT4_DIR` when porting from 4.1) or pass `--spt-dir` / `--spt4-dir`.
 
-## 1. Inspect Targets Offline & Clear `ConfirmedTrap` Findings
-Before hooking an SPT 5.0 method or subclassing a wrapper, check its native RVA sharers, `SharedBodyGuard` status, `.pdata` leaf inlining, non-blittable `ValueType` box semantics, and 1-hop `[InlinedInto]` callers offline:
+## 1. Porting Triage (4.1 -> 5.0) & Offline Target Inspection
+When porting a 4.1 mod, scan the existing compiled `.dll` first to surface API moves/removals, broken patches, and ranked `method_N` / `smethod_N` renames before editing code. Before writing any new 5.0 patch, inspect the target offline:
 ```powershell
+spt-il2cpp-doctor scan ./MyMod41.dll --spt4-dir $env:SPT4_DIR --format json
+spt-il2cpp-doctor map-symbols EFT.LocalGame.smethod_8 --format json
 spt-il2cpp-doctor inspect EFT.AbstractGame.get_InRaid --format json
-spt-il2cpp-doctor inspect EFT.Player --limit 10 --format json
-spt-il2cpp-doctor scan ./MyMod.sln --certainty ConfirmedTrap --limit 15 --format json
 ```
-- Whole-type `inspect` hides unpatchable field accessors by default (`--include-field-accessors` restores all; member queries always show them).
-- Treat every `ConfirmedTrap` as mandatory, including `Warning`-severity traps (`SPTIL003`, `SPTIL008`, `SPTIL009`, `SPTIL011`, `SPTIL014`, `SPTIL015`, `SPTIL016`, `SPTIL019`, `SPTIL021`, `SHARED_NATIVE_BODY`, `NUGET_SOURCE_MAPPING`, `LEGACY_SPT_GUID`, `LEGACY_SPT_DATA_PATH`).
-- Pull rule triggers and Before/After C# fixes on demand (`spt-il2cpp-doctor explain SPTIL018 --format json`). In Visual Studio or Rider, `SptIl2CppDoctor.Analyzers` ships `Alt+Enter` / Fix All CodeFixes (`SPTIL003`, `SPTIL010`, `SPTIL012`, `SPTIL014`, `SPTIL019`, `SPTIL020`, `SPTIL022`) and auto-defers/narrows overlapping IDE rules alongside official `SPTushonka.Analyzers.IL2CPP` (`<SptIl2CppDoctorCoexistenceMode>auto</SptIl2CppDoctorCoexistenceMode>`; set `full` for strict build-breaking errors or if upstream `SPT*` rules are disabled in `.editorconfig`). Offline CLI `scan` always runs all 37 rules at full fidelity.
-- **Done when:** `scan --certainty ConfirmedTrap --limit 0 --format json` reports `summary.confirmedTrapCount == 0`.
+- Apply `High` confidence `map-symbols` matches directly; verify `Medium` / `Ambiguous` candidates at call sites.
+- Whole-type `inspect EFT.Player --limit 10` hides unpatchable field accessors by default (`--include-field-accessors` shows all).
+- **Done when:** Every broken 4.1 target is mapped to a verified patchable 5.0 target or 1-hop `[InlinedInto]` caller.
 
-## 2. Verify Manifests, NuGet Feeds, & Optional 4.1 Symbol Upgrades
-1. Target `<TargetFramework>net10.0</TargetFramework>`, map `BepInEx.*`, `Il2CppInterop.*`, `UnityEngine.Modules.IL2CPP`, `EscapeFromTushonka.*`, and `SPTushonka.*` to `https://nuget.sp-tushonka.com/v3/index.json` in `nuget.config`, and reference `SPTushonka.Modules` (never server-only `SPTushonka.Reflection`/`Common`/`DI`/`Server.*`) plus `SptIl2CppDoctor.Analyzers`.
-2. When upgrading an SPT 4.1 mod with numbered methods (`method_N`, `smethod_N`, `vmethod_N`) or EFT API drift, pass `--spt4-dir` alongside `--spt-dir` on `scan`/`check-patches`/`diff-api` for inline `RecommendedFix` candidates, or query neighbor anchors directly:
-   ```powershell
-   spt-il2cpp-doctor map-symbols EFT.LocalGame.smethod_8 --format json
-   ```
-   Apply `High` confidence matches directly; verify `Medium` / `Ambiguous` candidates against call sites before binding.
-- **Done when:** `dotnet build -c Release` exits `0` with `SptIl2CppDoctor.Analyzers` enabled.
+## 2. Fix Project Setup & Clear `ConfirmedTrap` Findings
+Target `<TargetFramework>net10.0</TargetFramework>`, map `BepInEx.*`, `Il2CppInterop.*`, `UnityEngine.Modules.IL2CPP`, `EscapeFromTushonka.*`, and `SPTushonka.*` to `https://nuget.sp-tushonka.com/v3/index.json` in `nuget.config`, and reference `SPTushonka.Modules` (`5.0.*`) plus `EscapeFromTushonka.GameLibs` (which pulls official `SPTushonka.Analyzers.IL2CPP`; `SptIl2CppDoctor.Analyzers` is an optional IDE companion whose `SptIl2CppDoctorCoexistenceMode` defaults to `auto`).
+```powershell
+spt-il2cpp-doctor scan ./MyMod.sln --certainty ConfirmedTrap --limit 15 --format json
+spt-il2cpp-doctor explain SPTIL018 --format json
+```
+- Fix every `ConfirmedTrap`, including warning-level traps (`SPTIL003`, `SPTIL008`, `SPTIL009`, `SPTIL011`, `SPTIL014`, `SPTIL015`, `SPTIL016`, `SPTIL019`, `SPTIL021`, `SHARED_NATIVE_BODY`, `NUGET_SOURCE_MAPPING`, `LEGACY_SPT_GUID`, `LEGACY_SPT_DATA_PATH`).
+- **Done when:** `dotnet build -c Release` succeeds and `scan --certainty ConfirmedTrap --limit 0 --format json` reports `summary.confirmedTrapCount == 0`.
 
-## 3. Run Full Compiled-Binary + Roslyn Verification
-Once the `.dll` builds on `net10.0`, run an unfiltered `scan` so `MethodAddressToToken.db` (`SHARED_NATIVE_BODY`), `GameAssembly.dll` `.pdata` leaf inlining (`SPTIL008`), and `diff-api` check the compiled binary alongside all 22 Roslyn source rules (`SPTIL001`-`SPTIL022`; 37 rules total):
+## 3. Run Full Compiled-Binary + Source Verification
+Once the `net10.0` `.dll` builds, run an unfiltered `scan` to check `MethodAddressToToken.db`, `GameAssembly.dll` `.pdata`, `diff-api`, and all 37 rules together:
 ```powershell
 spt-il2cpp-doctor scan ./MyMod.sln --format json --fail-on warn
 ```
-- Save human and CI reports outside mod and game directories in one pass if needed (`-o ../doctor-report.md --sarif ../doctor-report.sarif`).
+- Save reports outside mod and game folders if needed (`-o ../doctor-report.md --sarif ../doctor-report.sarif`).
 - **Done when:** `scan` reports `confirmedTrapCount == 0`, `apiDiffHandoffCount == 0`, and exits `0`.
 
 ## 4. Complete the 5-Item Runtime Checklist in BepInXDX
-Static analysis does not execute the game loop. Verify in SPT 5.0 under `BepInXDX` (or flag explicitly as unverified when no game install is present):
-1. `BepInEx/LogOutput.log` shows plugin startup, `Il2CppInjection.RegisterAll(...)`, and zero `[Warning:Il2CppInterop]` detour notices.
-2. Every `UNRESOLVED_DYNAMIC_TARGET` (`ManualCheck`) reflection patch binds and fires in raid.
-3. Background `Task.Run` / `ThreadPool` workers wrap IL2CPP access in `using (MainThread.AttachToIl2Cpp())` or marshal via `MainThread.Post(...)`.
-4. Unity 6 AssetBundles load shaders cleanly and re-attach custom prefab scripts in code.
-5. Custom injected `Il2Cpp*Field` payloads and managed DTO JSON round-trip cleanly in raid.
-- **Done when:** All 5 runtime checks pass in SPT 5.0 under `BepInXDX` or are explicitly flagged for manual in-game testing.
+Static analysis never runs the game loop. Verify in SPT 5.0 under `BepInXDX` (or flag explicitly for manual in-game testing):
+1. `BepInEx/LogOutput.log` shows clean plugin load, `Il2CppInjection.RegisterAll(...)`, and zero `[Warning:Il2CppInterop]` detour notices.
+2. Any `UNRESOLVED_DYNAMIC_TARGET` (`ManualCheck`) patches bind and fire in raid.
+3. Background `Task.Run` / `ThreadPool` workers use `using (MainThread.AttachToIl2Cpp())` or `MainThread.Post(...)`.
+4. Unity 6 (`6000.5.7f1`) AssetBundles load shaders cleanly and re-attach custom prefab scripts in code.
+5. Injected `Il2Cpp*Field` payloads and managed DTO JSON round-trip cleanly in raid.
+- **Done when:** All 5 runtime checks pass in SPT 5.0 or are explicitly noted for in-game testing.
