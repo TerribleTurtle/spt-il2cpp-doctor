@@ -7,53 +7,40 @@
 [![Analyzers NuGet](https://img.shields.io/nuget/v/SptIl2CppDoctor.Analyzers?label=Analyzers%20NuGet)](https://www.nuget.org/packages/SptIl2CppDoctor.Analyzers)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](https://github.com/TerribleTurtle/spt-il2cpp-doctor/blob/main/LICENSE)
 
-Offline, read-only `.NET 10` CLI (`SptIl2CppDoctor.Cli`, no `--fix`) and optional gap-filling Roslyn IDE companion (`SptIl2CppDoctor.Analyzers`, opt-in `Alt+Enter` CodeFixes) for writing, auditing, and upgrading SPT 5.0 (`BepInXDX`, Unity 6 IL2CPP) client mods, with SPT 4.1-to-5.0 migration built in.
+Offline, read-only `.NET 10` CLI for **porting SPT 4.1 client mods to SPT 5.0** (`BepInXDX`, Unity 6 IL2CPP), **inspecting EFT IL2CPP methods before patching**, and **auditing SPT 5.0 mods across game updates**.
 
-> **Start with official `SPTushonka.Analyzers.IL2CPP` first:** Referencing `EscapeFromTushonka.GameLibs` (from `nuget.sp-tushonka.com`) already gives you `[GameClass]` source generation and 37 official IDE rules (`SPT0001`-`SPT0404`, including built-in CodeFixes). Add `SptIl2CppDoctor.Cli` for offline binary/manifest checks and `inspect`, and optionally add `SptIl2CppDoctor.Analyzers` for gap-filling IDE rules, extra CodeFixes, and suppressors (overlapping IDE rules auto-defer by default).
+**Verified against SPT 5.0 baseline:** `SPTushonka.Modules` `5.0.0` · `Il2CppInterop.Runtime` `1.6.26` · `BepInEx.Unity.IL2CPP` `6.0.0-be.94` · `EscapeFromTushonka.GameLibs` `1.3.5.1-48982.8` · `SPTushonka.Analyzers.IL2CPP` `1.3.5.1-48982.8` (`scan` and `inspect` warn offline if your local SPT 5.0 DLLs drift).
 
-**Verified against SPT 5.0 baseline:** `SPTushonka.Modules` `5.0.0` · `Il2CppInterop.Runtime` `1.6.26` · `BepInEx.Unity.IL2CPP` `6.0.0-be.94` · `EscapeFromTushonka.GameLibs` `1.3.5.1-48982.8` · `SPTushonka.Analyzers.IL2CPP` `1.3.5.1-48982.8` (`scan` and `inspect` warn offline if your local SPT 5.0 `BepInEx/core` DLLs drift).
-
-Quick read-only try (`.NET 10`, zero install; [all install options: IDE Analyzers, Windows Zip, Global CLI](#install--clean-uninstall-101)):
+Quick read-only try (`.NET 10`, zero install; [all install options: Windows Zip, Global CLI, Optional IDE Analyzers](#install--clean-uninstall-101)):
 ```powershell
-dnx SptIl2CppDoctor.Cli@1.0.1 -- scan ./MyMod.sln --spt-dir D:\SPT5.0
+dnx SptIl2CppDoctor.Cli@1.0.1 -- scan ./MyMod41.dll --spt4-dir D:\SPT --spt-dir D:\SPT5.0
 ```
-*(Set `$env:SPT_DIR = "D:\SPT5.0"` once per shell as a default; `--spt5-dir` and `$env:SPT5_DIR` remain accepted aliases. Omitting `--spt-dir` runs in degraded mode (`CI_DEGRADED_MODE`): manifest checks always run, C# checks require a restored `net10.0` project (`dotnet restore` or local `<HintPath>`), and `MethodAddressToToken.db`, `.pdata`, and `diff-api` checks are skipped.)*
+*(For an SPT 5.0 solution, run `dnx SptIl2CppDoctor.Cli@1.0.1 -- scan ./MyMod.sln --spt-dir D:\SPT5.0`. Set `$env:SPT_DIR = "D:\SPT5.0"` once per shell as a default; `--spt5-dir` / `$env:SPT5_DIR` remain accepted aliases.)*
 
 ## Pick Your Workflow
 
-| Your goal | What to add or run | What you get |
+| Goal | What to run | What you get |
 | :--- | :--- | :--- |
-| Writing an SPT 5.0 mod in VS or Rider | Keep official `SPTushonka.Analyzers.IL2CPP` (via `EscapeFromTushonka.GameLibs`); optionally add `SptIl2CppDoctor.Analyzers` (`1.0.1`) from `nuget.org` | Default `auto` mode adds 5 unique rules, 9 narrowed gap-fill subsets, 3 always-active `Alt+Enter` CodeFixes (`SPTIL003`, `012`, `022`; plus `020` on multi-ctor bypasses), and 2 suppressors (`SPTSUP01`-`SPTSUP02`); set `full` mode for all 22 rules (`SPTIL001`-`SPTIL022`) and 7 CodeFixes (dormant on non-IL2CPP projects) |
-| Checking an EFT method before patching | `spt-il2cpp-doctor inspect EFT.AbstractGame.get_InRaid --spt-dir D:\SPT5.0` | Native RVA sharers, `SharedBodyGuard` status, `.pdata` leaf check, and 1-hop `[InlinedInto]` caller verdicts |
-| Auditing a built SPT 5.0 mod | `dotnet build` then `spt-il2cpp-doctor scan --spt-dir D:\SPT5.0` (defaults to `.` and `$env:SPT_DIR`) | Unified manifest, compiled `.dll`, and full 22-rule Roslyn checks (37 rules total) grouped by certainty (`ConfirmedTrap` first) |
-| Upgrading an SPT 4.1 mod or `method_N` | `spt-il2cpp-doctor scan ./MyMod41.dll --spt4-dir D:\SPT --spt-dir D:\SPT5.0` | EFT `0.16.9` -> `1.3.5.1` API diffs, detour traps, and inline SPT 5.0 symbol-rename candidates |
+| **Port an SPT 4.1 mod to 5.0** | `spt-il2cpp-doctor scan ./MyMod41.dll --spt4-dir D:\SPT --spt-dir D:\SPT5.0` | Moved/removed EFT APIs, broken transpilers, inlined detours, and inline `method_N` rename matches in under a second |
+| **Find a renamed `method_N` / `smethod_N`** | `spt-il2cpp-doctor map-symbols EFT.LocalGame.smethod_8 --spt4-dir D:\SPT --spt-dir D:\SPT5.0` | Ranked SPT 5.0 method rename candidates anchored by neighboring methods and signatures |
+| **Check an EFT method before patching** | `spt-il2cpp-doctor inspect EFT.AbstractGame.get_InRaid --spt-dir D:\SPT5.0` | Inlining status, safe 1-hop `[InlinedInto]` replacement callers, shared native RVAs, `SharedBodyGuard`, and `.pdata` leaf status |
+| **Audit an SPT 5.0 `.sln` or `.dll`** | `dotnet build` then `spt-il2cpp-doctor scan --spt-dir D:\SPT5.0` | Full 37-rule manifest, compiled `.dll`, and C# check grouped by certainty (`ConfirmedTrap` first) |
+| **Optional IDE companion (VS / Rider)** | Keep official `SPTushonka.Analyzers.IL2CPP` (bundled with `EscapeFromTushonka.GameLibs`); optionally add `SptIl2CppDoctor.Analyzers` (`1.0.1`) | Adds gap-filling IDE rules, extra `Alt+Enter` CodeFixes, and 2 suppressors (`SPTSUP01`–`SPTSUP02`); overlapping rules auto-defer by default |
 
-## How It Complements BepInXDX
+## Porting & Inspection Examples
 
-SPT 5.0 client mods run on [`SP-Tushonka/BepInXDX`](https://github.com/SP-Tushonka/BepInXDX) and [`SP-Tushonka/Il2CppInterop`](https://github.com/SP-Tushonka/Il2CppInterop), with official compile-time checks provided by `SPTushonka.Analyzers.IL2CPP`. `SptIl2CppDoctor.Cli` reads your local SPT 5.0 interop assemblies, `MethodAddressToToken.db`, and `GameAssembly.dll` `.pdata` tables offline (read-only, no `--fix`) for `inspect`, compiled-DLL/manifest `scan` (all 37 rules), SARIF CI gating, and 4.1-to-5.0 migration. `SptIl2CppDoctor.Analyzers` is a separate compile-time C# IDE add-on (no `.db`/`.pdata`, no manifest rules, no `[GameClass]` generator) that auto-defers overlapping rules when `SPTushonka.Analyzers.IL2CPP` is active. Catch static traps before launch, then verify live gameplay under `BepInXDX`.
-
-| Area | `spt-il2cpp-doctor` (CLI vs Optional IDE Add-On) | `BepInXDX` + `SP-Tushonka` (Official Stack) |
-| :--- | :--- | :--- |
-| `Source, JSON & manifests` | **IDE (`SptIl2CppDoctor.Analyzers`):** In default `auto` mode, fills gaps with 5 unique rules (`SPTIL002`, `003`+CodeFix, `012`+CodeFix, `015`, `022`+CodeFix), 9 narrowed subsets (`SPTIL001`, `007`, `011`, `013`, `016`, `017`, `018`, `020`, `021`, including non-public `[JsonProperty]` on `ItemTemplate`, 7 non-`ItemTemplate` native-JSON bases, generic IL2CPP interfaces, colon/dynamic field reflection, and managed `Newtonsoft.Json`), and 2 suppressors (`SPTSUP01`-`SPTSUP02`); `full` mode enables all 22 rules and 7 CodeFixes. **CLI (`SptIl2CppDoctor.Cli`):** Adds `.csproj`/`nuget.config` manifest rules (`SPTushonka.*` mapping, `net10.0`, `PREPATCH_VERSION_GATE`, `SERVER_PACKAGE_TRAP`). | CoreCLR 10 host and plugin loader plus official `SPTushonka.Analyzers.IL2CPP` (`[GameClass]` source generator, 37 `SPT0001`-`SPT0404` Roslyn rules, and built-in IDE CodeFixes pulled transitively via `EscapeFromTushonka.GameLibs`). |
-| `Offline target inspection` | **CLI only:** `inspect <TypeOrMember> --spt-dir <dir>` prints `[ObfuscatedName]`, base/interface chains, `ValueType` box status, RVA sharers, `SharedBodyGuard` coverage, `.pdata` leaf status, and 1-hop `[InlinedInto]` caller verdicts without booting the game. | Generates `BepInEx/interop/*.dll` and `MethodAddressToToken.db` from `GameAssembly.dll` on first launch. |
-| `Detour & signature checks` | **CLI:** Offline compiled-DLL and CI checks for shared RVAs (`SHARED_NATIVE_BODY`), `.pdata` leaf inlining, synthetic `[OverloadResolutionPriority(-1)]` overloads (`SPTIL007`), and full `[HarmonyPatch]` / `ModulePatch` coverage. **IDE:** Keeps `SPTIL007` synthetic overloads in `auto` mode and defers `SPTIL004`/`005`/`006`/`008`/`009` to upstream. | Official `SPTushonka.Analyzers.IL2CPP` compile-time rules (`SPT0001`-`SPT0404`) plus runtime `[Warning:Il2CppInterop]` checks (`PatchSignatureCheck`, `SharedBodyCheck`, including reflection-computed targets) and `SharedBodyGuard`. |
-| `4.1 -> 5.0 upgrades` | **CLI only:** Built-in binary API diffs (`MOVED_ASSEMBLY`, `MISSING_TYPE`, `MISSING_MEMBER`) and inline or standalone `map-symbols` neighbor anchoring for `method_N` / `smethod_N` / `vmethod_N`. | Runs against the installed SPT 5.0 build. |
-
-## Offline CLI Output (`inspect` & `scan`)
-
-Check whether an SPT 5.0 target is safe to detour and resolve its 1-hop `[InlinedInto]` callers before writing a patch:
-
-`spt-il2cpp-doctor inspect EFT.AbstractGame.get_InRaid --spt-dir D:\SPT5.0`:
-
+Find where an obfuscated 4.1 method moved in SPT 5.0:
 ```text
+> spt-il2cpp-doctor map-symbols EFT.LocalGame.smethod_8 --spt4-dir D:\SPT --spt-dir D:\SPT5.0
+[High] EFT.LocalGame.smethod_8 -> [Assembly-CSharp]EFT.LocalGame.ModifyBossWaveSettings (score=96.0, window=[ModifySettings .. CreateBotByProfile] (sharedAnchors=10))
+  5.0 sig: static Il2CppInterop.Runtime.InteropTypes.Arrays.Il2CppReferenceArray<BossLocationSpawn> ModifyBossWaveSettings(...)
+```
+
+Check whether an EFT method is safe to patch before launching the game:
+```text
+> spt-il2cpp-doctor inspect EFT.AbstractGame.get_InRaid --spt-dir D:\SPT5.0
 spt-il2cpp-doctor v1.0.1 :: inspect
-Query: EFT.AbstractGame.get_InRaid
 Check scope: Full SPT 5.0 checks (interop DLLs, MethodAddressToToken.db, and GameAssembly.dll .pdata).
-
-Type: [Assembly-CSharp] EFT.AbstractGame (Class, tier=Interop, token=0x020010EE)
-  IL2CPP status: Il2CppObjectBase reference wrapper
-
-Summary: methods=1 | Patchable=0, Inlined=1, SharedRva=0, GenericShared=0, Unpatchable=0 | 1-hop callers=5 (ambiguous=0)
 
 [InlinedByCallers] System.Boolean get_InRaid() (token=0x06017A15, backing=NativeMethod)
   Native: rva=0x254D250, sharedCount=1, sharedBodyGuard=NotShared, pdata=present, callerCount=0
@@ -64,75 +51,29 @@ Summary: methods=1 | Patchable=0, Inlined=1, SharedRva=0, GenericShared=0, Unpat
     ... (3 more callers)
 ```
 
-Scan a solution or compiled mod DLL against SPT 5.0:
-
-`spt-il2cpp-doctor scan Tyfon.UIFixes.dll --spt-dir D:\SPT5.0 --rule SPTIL008,SHARED_NATIVE_BODY --limit 1`:
-
+Scan a compiled mod or solution for IL2CPP traps:
 ```text
+> spt-il2cpp-doctor scan ./MyMod.dll --spt-dir D:\SPT5.0 --rule SPTIL008,SHARED_NATIVE_BODY --limit 1
 spt-il2cpp-doctor v1.0.1 :: scan
-Scanned assemblies: 1
 Check scope: Full SPT 5.0 checks (interop DLLs, MethodAddressToToken.db, and GameAssembly.dll .pdata).
-Patch resolution: 353/383 resolved (92.2%) — 9 dynamic, 21 missing, 351 verified in native RVA map
-Summary: errors=0, warnings=33, info=0 | ConfirmedTrap=33, ApiDiffHandoff=0, ManualCheck=0
 
 === ConfirmedTrap — Must-Fix Runtime & Compile Traps (1) ===
-[Warning][ConfirmedTrap] SPTIL008: Target 'EFT.UI.TransferItemsScreen.TryCloseScreen' is AOT-inlined into EFT.UI.TransferItemsScreen+TransferItemsScreenController+_CloseScreenInterruption_d__11.MoveNext() (0 direct native calls); calls from those functions skip this patch. (Tyfon.UIFixes :: UIFixes.TransferConfirmPatch.GetTargetMethod -> [Assembly-CSharp]EFT.UI.TransferItemsScreen.TryCloseScreen)
-  at Tyfon.UIFixes.dll
+[Warning][ConfirmedTrap] SPTIL008: Target 'EFT.UI.TransferItemsScreen.TryCloseScreen' is AOT-inlined into ...MoveNext() (0 direct native calls); calls from those functions skip this patch.
   Fix: Patch the inlining caller(s): EFT.UI.TransferItemsScreen+TransferItemsScreenController+_CloseScreenInterruption_d__11.MoveNext().
-
-Status: ACTION REQUIRED (33 ConfirmedTrap, 0 ApiDiffHandoff, 0 ManualCheck).
-Next: Fix ConfirmedTrap findings first, then re-run 'spt-il2cpp-doctor scan' to verify zero traps remain.
 ```
-
-## Real Findings Across 34 SPT 5.0 & 4.1 Mods
-
-Validated across 34 pinned repositories (`19` SPT 5.0, `15` SPT 4.1) with `0` crashes, `0` false positives on shipped `SP-Tushonka/modules` (`.cs` sources and `6` compiled `.dll`s, `55/55` = `100%` patch resolution), and `94.87%` (`851/897`) overall static patch resolution (`96.15%`, `75/78` across compiled SPT 5.0 `.dll`s; `99.51%`, `205/206` across `SP-Tushonka/modules` and `Fika.Core.dll`).
-
-1. Class injection pointer ctors and unhidden generic exports (`SPTIL010` + `SPTIL012`, 26 hits across 6 SPT 5.0 mods; in default `auto` mode `SPTIL010` defers to upstream `SPT0301`'s CodeFix while `SPTIL012`'s `[HideFromIl2Cpp]` `Alt+Enter` CodeFix stays active): Greenfield and ported SPT 5.0 plugins (including `Spt-Vzor` and `Fika-Plugin`) hit missing `public T(IntPtr ptr) : base(ptr)` constructors and generic methods exported to `ClassInjector` without `[HideFromIl2Cpp]`.
-   ```csharp
-   // Before: ClassInjector exports an unsupported generic trampoline with a 0x0 MethodPointer
-   public void AddRemoveMarkerProvider<T>(bool status) where T : IDynamicMarkerProvider, new() { /* ... */ }
-   // After (Alt+Enter CodeFix): hide managed-only generic helpers from IL2CPP export
-   [HideFromIl2Cpp] public void AddRemoveMarkerProvider<T>(bool status) where T : IDynamicMarkerProvider, new() { /* ... */ }
-   ```
-2. Native and managed JSON traps on IL2CPP wrappers (`SPTIL016` & `SPTIL018`): EFT's native IL2CPP `Newtonsoft.Json` ignores plain C# fields on injected `CommandWithOwner` / `Condition` subclasses (`Fika-Plugin` commit `f34715a2`), while managed `System.Text.Json` and NuGet `Newtonsoft.Json` serialize raw `IntPtr Pointer`/`ObjectClass` properties or throw `NotSupportedException` on `Il2CppObjectBase` wrappers.
-   ```csharp
-   // Before: plain C# fields are omitted by EFT's native Newtonsoft serializer
-   public sealed class SendItemsPayload : CommandWithOwner { public string Action; public string[] itemIds; }
-   // After: Il2Cpp*Field wrappers bind directly to EFT's native serializer
-   public sealed class SendItemsPayload : CommandWithOwner { public Il2CppStringField Action; public Il2CppReferenceField<Il2CppStringArray> itemIds; }
-   ```
-3. AOT-inlined detours surfaced before launch (`SPTIL008`, 43 hits across 7 SPT 5.0 mods): In `tyfon7/UIFixes` (`AFKPatches.cs:17`), `AFKMonitor.StartWaiting` is inlined into `AFKMonitor.Start()` with 0 direct native calls.
-   ```csharp
-   // Before: 0 direct native calls in GameAssembly.dll; native callers skip this detour
-   protected override MethodBase GetTargetMethod() => AccessTools.Method(typeof(AFKMonitor), nameof(AFKMonitor.StartWaiting));
-   // After: patch the non-inlined caller verified via 'spt-il2cpp-doctor inspect'
-   protected override MethodBase GetTargetMethod() => AccessTools.Method(typeof(AFKMonitor), nameof(AFKMonitor.Start));
-   ```
 
 ## Install & Clean Uninstall (`1.0.1`)
 
-> **Standalone developer tool:** Never extract `spt-il2cpp-doctor-1.0.1-win-x64.zip` into `BepInEx/plugins/` or `user/mods/`. Both NuGet packages install strictly from `nuget.org` and never require `nuget.sp-tushonka.com`.
+> **Standalone developer tool — not a game mod.** Never extract `spt-il2cpp-doctor-1.0.1-win-x64.zip` into `BepInEx/plugins/` or `user/mods/`. Both NuGet packages install from `nuget.org` and never require `nuget.sp-tushonka.com`.
 
-Requirements: Local SPT 5.0 install (`--spt-dir` or `$env:SPT_DIR`, alias `--spt5-dir` / `$env:SPT5_DIR`; launched once so `BepInEx/interop/*.dll` and `MethodAddressToToken.db` exist) is required for `inspect`, `diff-api`, and `map-symbols`, and optional (recommended) on `scan` and `check-patches` for full interop, `MethodAddressToToken.db`, and `GameAssembly.dll` `.pdata` checks. Without `--spt-dir`, `scan` runs in degraded mode (`CI_DEGRADED_MODE`), skips binary RVA/`.pdata`/`diff-api` checks, and needs a prior `dotnet restore` (or local `<HintPath>`) on `net10.0` projects to run C# Roslyn checks. Local SPT 4.1 install (`--spt4-dir` or `$env:SPT4_DIR`) is required alongside `--spt-dir` for `map-symbols` and optional with `--spt-dir` for inline `method_N` hints on `scan`, `check-patches`, and `diff-api`. The `.NET 10` SDK is only needed for `dotnet tool`/`dnx`, `Analyzers`, or building from source.
+**Requirements:** Point `--spt-dir` (or `$env:SPT_DIR`) at an SPT 5.0 install that has been launched once so `BepInEx/interop/*.dll` and `MethodAddressToToken.db` exist. Pass `--spt4-dir` (or `$env:SPT4_DIR`) alongside it for 4.1 `map-symbols` and inline `method_N` hints. Without `--spt-dir`, `scan` runs in degraded mode (`CI_DEGRADED_MODE`) and skips binary RVA/`.pdata`/`diff-api` checks.
 
-### 1. Optional Roslyn IDE Add-On & `Alt+Enter` CodeFixes (`SptIl2CppDoctor.Analyzers`)
-Use official `SPTushonka.Analyzers.IL2CPP` first—`EscapeFromTushonka.GameLibs` installs it transitively (map `SPTushonka.*` in `nuget.config`, not only `SPTushonka.Modules`) for `[GameClass]` source generation and 37 `SPT0001`-`SPT0404` rules. Add `SptIl2CppDoctor.Analyzers` only if you want its gap-filling IDE rules, extra `BatchFixer` CodeFixes, or diagnostic suppressors (`SPTSUP01`-`SPTSUP02`; see [docs/RULES.md](https://github.com/TerribleTurtle/spt-il2cpp-doctor/blob/main/docs/RULES.md) or `spt-il2cpp-doctor explain`). Compile-time C# source analysis only (no `.csproj`/`nuget.config` manifest rules, no `MethodAddressToToken.db`/`.pdata` binary checks, no `[GameClass]` generator); self-gates on `BepInEx.Unity.IL2CPP` (dormant on server, 4.1, or plain `.NET` projects), applies CodeFixes only on explicit `Alt+Enter` / Fix All, and never copies into mod output (`DevelopmentDependency` + `PrivateAssets="all"`):
-```xml
-<ItemGroup>
-  <PackageReference Include="SptIl2CppDoctor.Analyzers" Version="1.0.1" PrivateAssets="all" />
-</ItemGroup>
-```
-**Coexistence with `SPTushonka.Analyzers.IL2CPP` (`SptIl2CppDoctorCoexistenceMode`):** By default (`<SptIl2CppDoctorCoexistenceMode>auto</SptIl2CppDoctorCoexistenceMode>`), `SptIl2CppDoctor.Analyzers` detects `SPTushonka.Analyzers.IL2CPP` automatically, defers 8 full-overlap IDE rules (`SPTIL004`, `005`, `006`, `008`, `009`, `010`, `014`, `019`), and narrows 9 partial-overlap rules (`SPTIL001`, `007`, `011`, `013`, `016`, `017`, `018`, `020`, `021`) to unique gap-filling subsets—leaving 5 always-active unique rules (`SPTIL002`, `003`+CodeFix, `012`+CodeFix, `015`, `022`+CodeFix), 9 narrowed subsets, 3 always-active CodeFixes (plus `SPTIL020` on multi-ctor bypasses), and `SPTSUP01`-`SPTSUP02` active (offline CLI `scan` always runs all 37 rules). Because several upstream `SPT*` rules default to `Warning`/`Hint` where `SPTIL*` defaults to `Error`/`Warning` (upstream `SPT0106` and `SPT0305` also lack `SPTIL014`/`SPTIL020`'s CodeFixes, and `auto` still defers if upstream `SPT*` rules are disabled in `.editorconfig`), set `<SptIl2CppDoctorCoexistenceMode>full</SptIl2CppDoctorCoexistenceMode>` (or elevate upstream IDs with `<WarningsAsErrors>`) to enable all 22 rules and all 7 CodeFixes (`SPTIL020` evaluates single-type constructors at `SymbolEnd` for live single-file squiggles); set `defer` to force narrowed mode explicitly. See the full coexistence matrix in [docs/RULES.md](https://github.com/TerribleTurtle/spt-il2cpp-doctor/blob/main/docs/RULES.md#coexistence-with-sptushonkaanalyzersil2cpp).
+### 1. Standalone Windows Zip (No `.NET` SDK Required)
+1. Download `spt-il2cpp-doctor-1.0.1-win-x64.zip` from [GitHub Releases (`v1.0.1`)](https://github.com/TerribleTurtle/spt-il2cpp-doctor/releases/tag/v1.0.1) (includes `README.md`, `LICENSE`, SHA-256 `checksums.txt`, SLSA provenance, and VirusTotal links).
+2. Extract to a standalone tools folder (for example `C:\tools\spt-il2cpp-doctor\`) and run `.\spt-il2cpp-doctor.exe scan <path> --spt-dir D:\SPT5.0`.
+3. **Uninstall:** Delete the extracted folder.
 
-Uninstall: Delete the `<PackageReference Include="SptIl2CppDoctor.Analyzers" ... />` line from your `.csproj`.
-
-### 2. Standalone Windows Zip (No `.NET` SDK Required)
-1. Download `spt-il2cpp-doctor-1.0.1-win-x64.zip` from [GitHub Releases (`v1.0.1`)](https://github.com/TerribleTurtle/spt-il2cpp-doctor/releases/tag/v1.0.1) (bundles `README.md` and `MIT` `LICENSE`, with `checksums.txt`, SLSA provenance, and VirusTotal scan links published on the release page).
-2. Extract to a standalone tools directory (for example `C:\tools\spt-il2cpp-doctor\`) and run `.\spt-il2cpp-doctor.exe scan <path> --spt-dir D:\SPT5.0`.
-3. Uninstall: Delete the extracted directory.
-
-### 3. `.NET 10` Global CLI Tool or One-Shot `dnx`
+### 2. `.NET 10` Global CLI Tool or One-Shot `dnx`
 ```powershell
 # Install globally or update to latest
 dotnet tool install --global SptIl2CppDoctor.Cli --version 1.0.1
@@ -145,54 +86,56 @@ dnx SptIl2CppDoctor.Cli@1.0.1 -- scan ./MyMod.sln --spt-dir D:\SPT5.0
 dotnet tool uninstall --global SptIl2CppDoctor.Cli
 ```
 
-## CLI Commands & Coding-Agent Workflow
+### 3. Optional Roslyn IDE Companion (`SptIl2CppDoctor.Analyzers`)
+Referencing `EscapeFromTushonka.GameLibs` already gives you official `SPTushonka.Analyzers.IL2CPP` (`[GameClass]` generation and 37 `SPT0001`–`SPT0404` rules; make sure `nuget.config` maps wildcard `SPTushonka.*` to `nuget.sp-tushonka.com`). Add `SptIl2CppDoctor.Analyzers` only if you want extra gap-filling IDE rules, `Alt+Enter` CodeFixes, or suppressors (`SPTSUP01`–`SPTSUP02`):
+```xml
+<ItemGroup>
+  <PackageReference Include="SptIl2CppDoctor.Analyzers" Version="1.0.1" PrivateAssets="all" />
+</ItemGroup>
+```
+By default (`<SptIl2CppDoctorCoexistenceMode>auto</SptIl2CppDoctorCoexistenceMode>`), overlapping IDE rules auto-defer when `SPTushonka.Analyzers.IL2CPP` is active, avoiding duplicate squiggles (dormant on non-IL2CPP projects; CodeFixes run only on explicit `Alt+Enter`). Set `<SptIl2CppDoctorCoexistenceMode>full</SptIl2CppDoctorCoexistenceMode>` (or elevate upstream IDs with `<WarningsAsErrors>`) if you want all 22 rules and 7 CodeFixes active or if upstream rules are disabled in `.editorconfig`. See [docs/RULES.md](https://github.com/TerribleTurtle/spt-il2cpp-doctor/blob/main/docs/RULES.md#coexistence-with-sptushonkaanalyzersil2cpp) for the full coexistence matrix. **Uninstall:** Remove the `<PackageReference>` line.
 
-Common daily commands (with `$env:SPT_DIR` / `$env:SPT5_DIR` and optional `$env:SPT4_DIR` fallbacks):
+## CLI Commands & CI / Agent Output
 
 ```powershell
-$env:SPT_DIR = "D:\SPT5.0"                                                      # Default when --spt-dir is omitted (--spt-dir / --spt5-dir overrides)
-spt-il2cpp-doctor inspect EFT.AbstractGame.get_InRaid                           # Offline type/method, RVA, & 1-hop caller check
-spt-il2cpp-doctor inspect EFT.Player --limit 10                                 # Bounded whole-type check (hides field accessors by default)
-spt-il2cpp-doctor scan                                                          # Full manifest, DLL, and Roslyn pass on '.' (or pass ./MyMod.sln)
-spt-il2cpp-doctor scan ./MyMod.sln --certainty ConfirmedTrap --limit 15 -f json # Bounded triage for coding agents
-spt-il2cpp-doctor scan ./MyMod41.dll --spt4-dir D:\SPT --spt-dir D:\SPT5.0      # 4.1 scan with inline symbol-rename hints
-spt-il2cpp-doctor scan ./MyMod.sln -o ../report.md --sarif ../report.sarif      # Guarded Markdown + SARIF 2.1.0 outputs (outside mod/SPT dirs)
-spt-il2cpp-doctor map-symbols EFT.LocalGame.smethod_8 --spt4-dir D:\SPT --spt-dir D:\SPT5.0
+$env:SPT_DIR = "D:\SPT5.0"                                                      # Default for --spt-dir
+spt-il2cpp-doctor scan ./MyMod41.dll --spt4-dir D:\SPT                          # Porting scan with inline method_N hints
+spt-il2cpp-doctor map-symbols EFT.LocalGame.smethod_8 --spt4-dir D:\SPT         # Rank 4.1 -> 5.0 rename matches
+spt-il2cpp-doctor inspect EFT.AbstractGame.get_InRaid                           # Offline method, RVA & 1-hop caller check
+spt-il2cpp-doctor inspect EFT.Player --limit 10                                 # Bounded type check (hides field accessors)
+spt-il2cpp-doctor scan                                                          # Full 37-rule scan on '.'
+spt-il2cpp-doctor scan ./MyMod.sln --certainty ConfirmedTrap --limit 15 -f json # Bounded JSON for coding agents
+spt-il2cpp-doctor scan ./MyMod.sln -o ../report.md --sarif ../report.sarif      # Guarded Markdown + SARIF 2.1.0 outputs
 spt-il2cpp-doctor explain SPTIL018                                              # Rule trigger + Before/After C# fix
 ```
-Exit codes: `0` below `--fail-on` (default `error`), `1` threshold breached, `2` invalid usage or unreadable input. Pass `--fail-on warn` in CI to also fail on warnings (`SPTIL008`, `SHARED_NATIVE_BODY`, `MOVED_ASSEMBLY`); note that `--certainty ConfirmedTrap` excludes all `ApiDiffHandoff` rules, including `Error`-level `MISSING_TYPE` and `MISSING_MEMBER`, so keep a separate `--fail-on error` check (or omit `--certainty`) when gating API diffs. Subcommands `check-project`, `check-patches`, and `diff-api` run individual stages (`<command> --help` for options).
+Exit codes: `0` below `--fail-on` (default `error`), `1` threshold breached, `2` invalid usage or unreadable input. Pass `--fail-on warn` in CI to also fail on warnings (`SPTIL008`, `SHARED_NATIVE_BODY`, `MOVED_ASSEMBLY`); note that `--certainty ConfirmedTrap` omits `ApiDiffHandoff` rules (`MISSING_TYPE`, `MISSING_MEMBER`), so keep an unfiltered `--fail-on error` check when gating API diffs. Individual stages are available via `check-project`, `check-patches`, and `diff-api` (`<command> --help`).
 
-Coding agents: Follow the bounded companion loop in [skills/spt-il2cpp-porting/SKILL.md](https://github.com/TerribleTurtle/spt-il2cpp-doctor/blob/main/skills/spt-il2cpp-porting/SKILL.md). JSON outputs conform to Draft 2020-12 schemas ([doctor-report.v1.schema.json](https://github.com/TerribleTurtle/spt-il2cpp-doctor/blob/main/schemas/doctor-report.v1.schema.json), [symbol-mapping.v1.schema.json](https://github.com/TerribleTurtle/spt-il2cpp-doctor/blob/main/schemas/symbol-mapping.v1.schema.json), [inspect.v1.schema.json](https://github.com/TerribleTurtle/spt-il2cpp-doctor/blob/main/schemas/inspect.v1.schema.json)).
+For coding agents, use the drop-in workflow in [skills/spt-il2cpp-porting/SKILL.md](https://github.com/TerribleTurtle/spt-il2cpp-doctor/blob/main/skills/spt-il2cpp-porting/SKILL.md). JSON outputs conform to Draft 2020-12 schemas ([doctor-report](https://github.com/TerribleTurtle/spt-il2cpp-doctor/blob/main/schemas/doctor-report.v1.schema.json), [symbol-mapping](https://github.com/TerribleTurtle/spt-il2cpp-doctor/blob/main/schemas/symbol-mapping.v1.schema.json), [inspect](https://github.com/TerribleTurtle/spt-il2cpp-doctor/blob/main/schemas/inspect.v1.schema.json)).
 
-## Diagnostic Rule Categories (37 Rules + 7 IDE CodeFixes + 2 Suppressors)
+## Rule Categories (37 Rules · 7 IDE CodeFixes · 2 Suppressors)
 
-Full per-rule triggers, CodeFix coverage, and Before/After C# fixes live in [docs/RULES.md](https://github.com/TerribleTurtle/spt-il2cpp-doctor/blob/main/docs/RULES.md) or via `spt-il2cpp-doctor explain [ruleId]`:
+Full triggers, coexistence details, and Before/After C# fixes live in [docs/RULES.md](https://github.com/TerribleTurtle/spt-il2cpp-doctor/blob/main/docs/RULES.md) or via `spt-il2cpp-doctor explain [ruleId]`:
 
 | Category | Rules | What It Catches |
 | :--- | :--- | :--- |
-| `Lifecycle` | `SPTIL001`-`SPTIL002`, `SPTIL022` (CodeFix) | Mono `BaseUnityPlugin` inheritance, stranded `MonoBehaviour` callbacks on `BasePlugin`, and legacy BepInEx 5 `Chainloader` APIs (`IL2CPPChainloader.Instance`) |
-| `Manifest` | `SPTIL003` (CodeFix), `TARGET_FRAMEWORK_MISMATCH`, `NUGET_SOURCE_MAPPING`, `SERVER_PACKAGE_TRAP`, `PREPATCH_VERSION_GATE`, `LEGACY_SPT_GUID`, `LEGACY_SPT_DATA_PATH` | Bare `[BepInDependency]` ranges, non-`net10.0` TFMs, missing `packageSourceMapping`, server-only packages, `PrePatch` version gates, and legacy `com.spt.*` / `SPT_Data` literals |
-| `Patching` | `SPTIL004`-`SPTIL009`, `SHARED_NATIVE_BODY`, `MISSING_TARGET`, `UNRESOLVED_DYNAMIC_TARGET` | Removed transpilers, `___field` injection, signature mismatches, field accessors, AOT-inlined detours (`.pdata` + `[InlinedInto]`), shared generics, COMDAT-folded RVAs, and missing/dynamic targets |
-| `ClassInjection` | `SPTIL010` (CodeFix), `SPTIL011`, `SPTIL012` (CodeFix), `SPTIL017`, `SPTIL020` (CodeFix) | Missing `(IntPtr)` ctors, omitted `InvokeBaseConstructor`, unhidden generic/unsupported exports, direct non-pointer `: base(...)` chaining, and omitted `DerivedConstructorBody(this)` |
-| `TypeBoundary` & `RuntimeFootgun` | `SPTIL013`, `SPTIL014` (CodeFix), `SPTIL015` | Broken explicit casts, `is`/`as`/pattern checks across IL2CPP generic, array, boxed-value, or unwrapped boundaries, generic `AddDisposable<T>` delegate binding, and uncloned `ValueType` mutations |
-| `Serialization` | `SPTIL016`, `SPTIL018` | Plain C# fields on native-Newtonsoft EFT models instead of `Il2Cpp*Field` wrappers, and managed `System.Text.Json` / NuGet `Newtonsoft.Json` on `Il2CppObjectBase` |
-| `Threading` | `SPTIL019` (CodeFix) | Discarded or undisposed `MainThread.AttachToIl2Cpp()` scopes that hang game shutdown |
-| `Reflection` | `SPTIL021` | CLR field reflection (`AccessTools.*Field*` / `Type.GetField*`) targeting generated `Il2CppObjectBase` wrapper properties |
-| `ApiDiff` & `Environment` | `MOVED_ASSEMBLY`, `MISSING_TYPE`, `MISSING_MEMBER`, `LEGACY_FRAMEWORK`, `CI_DEGRADED_MODE`, `UNBUILT_PROJECT_ASSEMBLY` | EFT `0.16.9` -> `1.3.5.1` split/removed types, legacy Mono references, and skipped binary checks |
-| `Suppressors` | `SPTSUP01`-`SPTSUP02` | False `BepInEx002` and `IDE0051` IDE warnings on valid IL2CPP plugins and patch methods |
+| `ApiDiff` & `Manifest` | `MOVED_ASSEMBLY`, `MISSING_TYPE`, `MISSING_MEMBER`, `LEGACY_FRAMEWORK`, `SPTIL003` (CodeFix), `TARGET_FRAMEWORK_MISMATCH`, `NUGET_SOURCE_MAPPING`, `SERVER_PACKAGE_TRAP`, `PREPATCH_VERSION_GATE`, `LEGACY_SPT_GUID`, `LEGACY_SPT_DATA_PATH` | EFT 4.1 -> 5.0 moved/removed types, legacy Mono refs, non-`net10.0` targets, `nuget.config` mapping mistakes, server-only packages, `PrePatch` version gates, bare `[BepInDependency]` ranges, and legacy `com.spt.*` / `SPT_Data` literals |
+| `Patching` | `SPTIL004`–`SPTIL009`, `SHARED_NATIVE_BODY`, `MISSING_TARGET`, `UNRESOLVED_DYNAMIC_TARGET` | Removed transpilers, `___field` injection, signature mismatches, field accessors, AOT-inlined detours (`.pdata` + `[InlinedInto]`), shared generics, COMDAT-folded RVAs, and missing/dynamic targets |
+| `Lifecycle` & `ClassInjection` | `SPTIL001`–`SPTIL002`, `SPTIL022` (CodeFix), `SPTIL010` (CodeFix), `SPTIL011`, `SPTIL012` (CodeFix), `SPTIL017`, `SPTIL020` (CodeFix) | Mono `BaseUnityPlugin`, stranded `MonoBehaviour` callbacks, legacy `Chainloader` APIs, missing `(IntPtr)` ctors, omitted `DerivedConstructorBody` / `InvokeBaseConstructor`, unhidden generic exports, and bad `: base(...)` chaining |
+| `TypeBoundary`, `Serialization`, `Threading` & `Reflection` | `SPTIL013`, `SPTIL014` (CodeFix), `SPTIL015`, `SPTIL016`, `SPTIL018`, `SPTIL019` (CodeFix), `SPTIL021` | Broken casts/`is`/`as`/patterns across IL2CPP boundaries, generic `AddDisposable<T>` delegate binding, uncloned `ValueType` mutations, plain C# fields on native-JSON models, managed JSON on `Il2CppObjectBase`, leaked `MainThread.AttachToIl2Cpp()` scopes, and CLR field reflection on wrapper properties |
+| `Environment` & `Suppressors` | `CI_DEGRADED_MODE`, `UNBUILT_PROJECT_ASSEMBLY`, `SPTSUP01`–`SPTSUP02` | Skipped binary checks, missing built mod DLLs, and false `BepInEx002` / `IDE0051` IDE warnings |
 
 ## Verify at Runtime in BepInXDX
 
-Static analysis never executes the game loop. After clearing static findings, boot SPT 5.0 under `BepInXDX` and check these 5 runtime items:
-1. Dynamic reflection targets (`UNRESOLVED_DYNAMIC_TARGET`) and `Il2CppInjection.RegisterAll(...)`: Check `BepInEx/LogOutput.log` at startup for clean plugin/type registration and zero `[Warning:Il2CppInterop]` notices from `BepInXDX` (`PatchSignatureCheck`, `SharedBodyCheck`/`SharedBodyGuard`, and inlining checks) on config-driven `GetTargetMethod()` queries and `*_PDM_*` local functions.
-2. EFT `0.16.9` -> `1.3.5.1` gameplay changes: Reconcile `ApiDiffHandoff` findings and behavioral changes across refactored game systems.
-3. Unity 6 (`6000.5.7f1`; NuGet `UnityEngine.Modules.IL2CPP` `6000.5.48982`) AssetBundles and shaders: Re-export custom `.bundle` files for Unity `6000.5.7f1`, pin permanent assets when needed with `Il2CppAssets.KeepLoaded()`, and re-attach stripped `[SerializeField]` scripts in code.
-4. Formerly sealed base classes (`UnsealClasses`): Managed `override` methods run only through virtual ancestor or interface dispatch, never direct non-virtual C++ calls on statically typed formerly sealed classes.
-5. Background threads touching IL2CPP objects: Attach `Task.Run` / `ThreadPool` workers via `using (MainThread.AttachToIl2Cpp())` or marshal back with `MainThread.Post(...)`.
+Static analysis never runs the game loop. After clearing static findings, launch SPT 5.0 under `BepInXDX` and check:
+1. `BepInEx/LogOutput.log` for clean startup, `Il2CppInjection.RegisterAll(...)`, dynamic `GetTargetMethod()` bindings, and zero `[Warning:Il2CppInterop]` detour warnings.
+2. Gameplay behavior changes from EFT 4.1 -> 5.0 across refactored systems.
+3. Unity 6 (`6000.5.7f1`) AssetBundles and shaders (re-export custom `.bundle` files and re-attach stripped `[SerializeField]` scripts in code).
+4. Formerly sealed base classes (`override` methods run only through virtual ancestor or interface dispatch).
+5. Background `Task.Run` / `ThreadPool` threads touching IL2CPP objects (`using (MainThread.AttachToIl2Cpp())` or `MainThread.Post(...)`).
 
 ## Privacy, Security & Build from Source
 
-`spt-il2cpp-doctor` is an independent, free, open-source ([MIT](https://github.com/TerribleTurtle/spt-il2cpp-doctor/blob/main/LICENSE)) community tool—not affiliated with or endorsed by the SPT (`SP-Tushonka`) or `BepInEx` teams. It is unobfuscated and offline (zero network calls or telemetry); the CLI is strictly read-only on mod and game files (no `--fix`; `-o` and `--sarif` block paths overlapping scanned inputs or SPT directories), while IDE CodeFixes edit C# source only when explicitly invoked via `Alt+Enter`. Release notes live in [CHANGELOG.md](https://github.com/TerribleTurtle/spt-il2cpp-doctor/blob/main/CHANGELOG.md). Need help, hit a false positive, or want to contribute? Open a [GitHub Issue](https://github.com/TerribleTurtle/spt-il2cpp-doctor/issues) or read [CONTRIBUTING.md](https://github.com/TerribleTurtle/spt-il2cpp-doctor/blob/main/CONTRIBUTING.md).
+`spt-il2cpp-doctor` is a free, open-source ([MIT](https://github.com/TerribleTurtle/spt-il2cpp-doctor/blob/main/LICENSE)), independent community tool—not affiliated with the SPT (`SP-Tushonka`) or `BepInEx` teams. It runs completely offline with zero network calls or telemetry, and the CLI is strictly read-only on mod and game files. See [CHANGELOG.md](https://github.com/TerribleTurtle/spt-il2cpp-doctor/blob/main/CHANGELOG.md), [CONTRIBUTING.md](https://github.com/TerribleTurtle/spt-il2cpp-doctor/blob/main/CONTRIBUTING.md), or open a [GitHub Issue](https://github.com/TerribleTurtle/spt-il2cpp-doctor/issues).
 
 ```powershell
 dotnet build -warnaserror
