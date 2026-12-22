@@ -1357,6 +1357,114 @@ public sealed class ProjectHealthAnalyzerTests
         }
     }
 
+    [Fact]
+    public void Analyze_Stable50ModulesVersions_PassPrePatchGate_AndWildcardRecommendsStable50()
+    {
+        var tempRoot = Path.Combine(Path.GetTempPath(), "spt-doctor-stable50-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(tempRoot);
+
+        try
+        {
+            File.WriteAllText(
+                Path.Combine(tempRoot, "nuget.config"),
+                """
+                <?xml version="1.0" encoding="utf-8"?>
+                <configuration>
+                  <packageSources>
+                    <clear />
+                    <add key="SP-Tushonka" value="https://nuget.sp-tushonka.com/v3/index.json" />
+                    <add key="nuget.org" value="https://api.nuget.org/v3/index.json" />
+                  </packageSources>
+                  <packageSourceMapping>
+                    <packageSource key="SP-Tushonka">
+                      <package pattern="BepInEx.*" />
+                      <package pattern="Il2CppInterop.*" />
+                      <package pattern="UnityEngine.Modules.IL2CPP" />
+                      <package pattern="EscapeFromTushonka.*" />
+                      <package pattern="SPTushonka.*" />
+                    </packageSource>
+                    <packageSource key="nuget.org">
+                      <package pattern="*" />
+                    </packageSource>
+                  </packageSourceMapping>
+                </configuration>
+                """);
+
+            foreach (var version in new[] { "5.0.0", "5.0.*", "[5.0.0, 5.1.0)" })
+            {
+                var modPath = Path.Combine(tempRoot, $"CleanMod_{version.Replace("*", "star").Replace("[", "").Replace(")", "").Replace(",", "_").Replace(" ", "")}.csproj");
+                File.WriteAllText(
+                    modPath,
+                    $"""
+                    <Project Sdk="Microsoft.NET.Sdk">
+                      <PropertyGroup>
+                        <TargetFramework>net10.0</TargetFramework>
+                      </PropertyGroup>
+                      <ItemGroup>
+                        <PackageReference Include="BepInEx.Unity.IL2CPP" Version="6.0.0-be.*" PrivateAssets="all" />
+                        <PackageReference Include="SPTushonka.Modules" Version="{version}" PrivateAssets="all" />
+                      </ItemGroup>
+                    </Project>
+                    """);
+
+                var cleanReport = ProjectHealthAnalyzer.Analyze(modPath);
+                Assert.DoesNotContain(cleanReport.Diagnostics, static d => d.RuleId == RuleIds.PrePatchVersionGate);
+            }
+
+            var wildcardCsproj = Path.Combine(tempRoot, "WildcardMod.csproj");
+            File.WriteAllText(
+                wildcardCsproj,
+                """
+                <Project Sdk="Microsoft.NET.Sdk">
+                  <PropertyGroup>
+                    <TargetFramework>net10.0</TargetFramework>
+                  </PropertyGroup>
+                  <ItemGroup>
+                    <PackageReference Include="BepInEx.Unity.IL2CPP" Version="6.0.0-be.*" PrivateAssets="all" />
+                    <PackageReference Include="SPTushonka.Modules" Version="*" PrivateAssets="all" />
+                  </ItemGroup>
+                </Project>
+                """);
+
+            var wildcardReport = ProjectHealthAnalyzer.Analyze(wildcardCsproj);
+            var gateDiag = Assert.Single(wildcardReport.Diagnostics, static d => d.RuleId == RuleIds.PrePatchVersionGate);
+            Assert.Contains("5.0.*", gateDiag.RecommendedFix!, StringComparison.Ordinal);
+            Assert.DoesNotContain("5.0.0-pre.*", gateDiag.RecommendedFix!, StringComparison.Ordinal);
+
+            var omittedVerCsproj = Path.Combine(tempRoot, "OmittedVerMod.csproj");
+            File.WriteAllText(
+                omittedVerCsproj,
+                """
+                <Project Sdk="Microsoft.NET.Sdk">
+                  <PropertyGroup>
+                    <TargetFramework>net10.0</TargetFramework>
+                  </PropertyGroup>
+                  <ItemGroup>
+                    <PackageReference Include="BepInEx.Unity.IL2CPP" Version="6.0.0-be.*" PrivateAssets="all" />
+                    <PackageReference Include="SPTushonka.Modules" PrivateAssets="all" />
+                    <PackageReference Include="SPTushonka.Reflection" Version="5.0.*" PrivateAssets="all" />
+                  </ItemGroup>
+                </Project>
+                """);
+
+            var omittedReport = ProjectHealthAnalyzer.Analyze(omittedVerCsproj);
+            var omittedGate = Assert.Single(omittedReport.Diagnostics, static d => d.RuleId == RuleIds.PrePatchVersionGate);
+            Assert.Contains("5.0.*", omittedGate.RecommendedFix!, StringComparison.Ordinal);
+            Assert.DoesNotContain("5.0.0-pre.*", omittedGate.RecommendedFix!, StringComparison.Ordinal);
+
+            var serverTrap = Assert.Single(omittedReport.Diagnostics, static d => d.RuleId == RuleIds.ServerPackageTrap);
+            Assert.Contains("5.0.*", serverTrap.RecommendedFix!, StringComparison.Ordinal);
+            Assert.DoesNotContain("5.0.0-pre.*", serverTrap.RecommendedFix!, StringComparison.Ordinal);
+        }
+        finally
+        {
+            if (Directory.Exists(tempRoot))
+            {
+                Directory.Delete(tempRoot, recursive: true);
+            }
+        }
+    }
+
     private static void WriteMinimal50Csproj(string directory)
     {
         File.WriteAllText(

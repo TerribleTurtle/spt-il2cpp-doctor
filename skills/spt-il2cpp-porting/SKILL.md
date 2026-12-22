@@ -3,7 +3,7 @@ name: spt-il2cpp-porting
 description: Use when writing, auditing, fixing, or porting SPT 5.0 .NET 10 IL2CPP client mods (BepInXDX companion workflow and 4.1-to-5.0 upgrades) with spt-il2cpp-doctor or SptIl2CppDoctor.Analyzers.
 ---
 
-<!-- last_verified: 2026-12-16 -->
+<!-- last_verified: 2026-12-22 -->
 
 # SPT 5.0 IL2CPP Client Mod Companion & Upgrade Loop
 

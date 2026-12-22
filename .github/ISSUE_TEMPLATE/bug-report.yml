@@ -24,7 +24,7 @@ body:
     attributes:
       label: Tool version & install method
       description: Run `spt-il2cpp-doctor --version` or check your `SptIl2CppDoctor.Analyzers` package version.
-      placeholder: "e.g. 0.2.0-preview.5 (SptIl2CppDoctor.Analyzers / dotnet tool / win-x64.zip / dnx)"
+      placeholder: "e.g. 1.0.0 (SptIl2CppDoctor.Analyzers / dotnet tool / win-x64.zip / dnx)"
     validations:
       required: true
 

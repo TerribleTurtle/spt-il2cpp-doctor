@@ -610,4 +610,122 @@ public sealed class Il2CppTypeBoundaryAnalyzerTests
             Assert.Contains(messages, static m => m.Contains("'GeneratedCaliberEnum' from 'IKillable'", StringComparison.Ordinal));
         }
     }
+
+    [Theory]
+    [InlineData("auto", false, false)]
+    [InlineData("auto", true, true)]
+    [InlineData("full", true, false)]
+    [InlineData("defer", false, true)]
+    public async Task Sptil013_ExplicitCasts_CatchBrokenIl2CppCasts_RespectCoexistence_AndSkipValidOrUserDefinedOperators(
+        string mode,
+        bool includeUpstreamGameClassAttribute,
+        bool expectDeferred)
+    {
+        const string explicitCastStubSource = """
+            using Il2CppInterop.Common.Attributes;
+            using Il2CppInterop.Runtime.InteropTypes;
+
+            namespace EFT.InventoryLogic
+            {
+                public interface IContainerResizeResult : IIl2CppObjectBase { }
+
+                [OriginalName("Assembly-CSharp.dll", "EFT.InventoryLogic", "NoContainerResizeResult")]
+                public struct NoContainerResizeResult : IContainerResizeResult
+                {
+                    public int Code;
+                }
+            }
+            """;
+
+        var stubRef = AnalyzerTestHarness.CompileInteropStubReference(
+            "ExplicitCastBoundaryStubs",
+            explicitCastStubSource);
+
+        const string source = """
+            using System;
+            using System.Collections.Generic;
+            using EFT;
+            using EFT.InventoryLogic;
+            using Il2CppInterop.Runtime.InteropTypes;
+            using Il2CppInterop.Runtime.InteropTypes.Arrays;
+
+            namespace SampleMod;
+
+            public static class ExplicitCastCases
+            {
+                public static void Inspect(
+                    Il2CppSystem.Object boxed,
+                    IIl2CppObjectBase anyIface,
+                    IContainerResizeResult resizeIface,
+                    Item baseItem,
+                    IKillable killable,
+                    UnsealedAudioClip audioClip,
+                    Il2CppSystem.Collections.Generic.Dictionary<string, Item> il2cppDict)
+                {
+                    // --- Upstream-covered subsets (deferred in auto/defer; active in full/CLI) ---
+                    var c1 = (GenericContainer<Item>)boxed;
+                    var c2 = (Il2CppReferenceArray<Item>)anyIface;
+                    var c3 = (NoContainerResizeResult)resizeIface;
+
+                    // --- Unique gap-filling explicit casts (MUST fire in every mode) ---
+                    var u1 = (Il2CppSystem.Collections.Generic.IEnumerable<Item>)boxed;
+                    var u2 = (byte[])(object)anyIface;
+                    var u3 = (int)(object)boxed;
+                    var u4 = (UnsealedAudioClip)killable;
+                    var u5 = (IUnrelatedRadio)audioClip;
+                    var u6 = (IDictionary<string, Item>)il2cppDict;
+
+                    // --- Valid explicit casts & user-defined op_Explicit (MUST NOT fire) ---
+                    var ok1 = (Ammo)baseItem;
+                    var ok2 = (LootItem)killable;
+                    var ok3 = (HitVector3)boxed; // user-defined op_Explicit (PassSptBoxingConversions)
+                    var ok4 = (object)boxed;
+                    var ok5 = (GenericContainer<Item>?)null;
+
+                    _ = (c1, c2, c3, u1, u2, u3, u4, u5, u6, ok1, ok2, ok3, ok4, ok5);
+                }
+            }
+            """;
+
+        var sources = includeUpstreamGameClassAttribute
+            ? new[] { source, AnalyzerTestHarness.UpstreamGameClassAttributesStubSource }
+            : new[] { source };
+
+        var compilation = AnalyzerTestHarness.CreateMultiFileModCompilation(
+            sources,
+            includeBepInExIl2Cpp: true,
+            extraReferences: [SyntheticIl2CppTypesReference.Value, stubRef]);
+
+        Assert.Empty(compilation.GetDiagnostics().Where(static d => d.Severity == DiagnosticSeverity.Error));
+
+        var diagnostics = await AnalyzerTestHarness.RunAnalyzersAsync(
+            compilation,
+            [new Il2CppTypeBoundaryAnalyzer()],
+            globalOptions: AnalyzerTestHarness.CreateCoexistenceGlobalOptions(mode));
+
+        var sptil013 = diagnostics.Where(static d => d.Id == "SPTIL013").ToArray();
+        var messages = sptil013.Select(static d => d.GetMessage(CultureInfo.InvariantCulture)).ToArray();
+
+        Assert.Contains(messages, static m => m.Contains("IEnumerable<Item>", StringComparison.Ordinal));
+        Assert.Contains(messages, static m => m.Contains("managed CLR array 'byte[]'", StringComparison.Ordinal));
+        Assert.Contains(messages, static m => m.Contains("'int' from 'Object'", StringComparison.Ordinal));
+        Assert.Contains(messages, static m => m.Contains("UnsealedAudioClip", StringComparison.Ordinal));
+        Assert.Contains(messages, static m => m.Contains("IUnrelatedRadio", StringComparison.Ordinal));
+        Assert.Contains(messages, static m => m.Contains("IDictionary<string, Item>", StringComparison.Ordinal));
+
+        if (expectDeferred)
+        {
+            Assert.Equal(6, sptil013.Length);
+            Assert.DoesNotContain(messages, static m => m.Contains("GenericContainer<Item>", StringComparison.Ordinal));
+            Assert.DoesNotContain(messages, static m => m.Contains("Il2CppReferenceArray<Item>", StringComparison.Ordinal));
+            Assert.DoesNotContain(messages, static m => m.Contains("NoContainerResizeResult", StringComparison.Ordinal));
+        }
+        else
+        {
+            Assert.Equal(9, sptil013.Length);
+            Assert.Contains(messages, static m => m.Contains("GenericContainer<Item>", StringComparison.Ordinal));
+            Assert.Contains(messages, static m => m.Contains("Il2CppReferenceArray<Item>", StringComparison.Ordinal));
+            Assert.Contains(messages, static m => m.Contains("NoContainerResizeResult", StringComparison.Ordinal));
+        }
+    }
 }

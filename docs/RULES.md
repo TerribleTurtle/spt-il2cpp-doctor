@@ -31,7 +31,7 @@ CLI exit gating defaults to `--fail-on error` (exit `1` on `Error` diagnostics);
 | [`SPTIL010`](#sptil010) | `ClassInjection` | `Error` | `ConfirmedTrap` | Engine B | Non-abstract managed `Il2CppObjectBase` subclass lacks `public T(IntPtr ptr) : base(ptr)`. |
 | [`SPTIL011`](#sptil011) | `ClassInjection` | `Warning` | `ConfirmedTrap` | Engine B | Managed `Il2CppObjectBase` constructor uses `DerivedConstructorPointer<T>()` without `InvokeBaseConstructor`. |
 | [`SPTIL012`](#sptil012) | `ClassInjection` | `Error` | `ConfirmedTrap` | Engine B | Injected `Il2CppObjectBase` instance member uses an unsupported IL2CPP-export signature without `[HideFromIl2Cpp]`. |
-| [`SPTIL013`](#sptil013) | `TypeBoundary` | `Error` | `ConfirmedTrap` | Engine B | C# `is`, `as`, or pattern match silently fails across IL2CPP generic, array, boxed-value, or unimplemented-interface boundaries. |
+| [`SPTIL013`](#sptil013) | `TypeBoundary` | `Error` | `ConfirmedTrap` | Engine B | C# casts, `is`, `as`, or pattern match fail across IL2CPP generic, array, boxed-value, or unimplemented-interface boundaries. |
 | [`SPTIL014`](#sptil014) | `RuntimeFootgun` | `Warning` | `ConfirmedTrap` | Engine B | Generic `AddDisposable<T>(T)` binds a managed delegate instead of `AddDisposable(Il2CppSystem.Action)`. |
 | [`SPTIL015`](#sptil015) | `RuntimeFootgun` | `Warning` | `ConfirmedTrap` | Engine B | Copied non-blittable IL2CPP struct wrapper is mutated without calling `.Clone()`. |
 | [`SPTIL016`](#sptil016) | `Serialization` | `Warning` | `ConfirmedTrap` | Engine B | Managed subclass of EFT native-Newtonsoft model declares plain C# field or auto-property instead of `Il2Cpp*Field`. |
@@ -437,14 +437,14 @@ public sealed class CustomHud : MonoBehaviour
 ---
 
 ### SPTIL013
-**C# `is`, `as`, or pattern match silently fails across IL2CPP generic, array, boxed-value, or unimplemented-interface boundaries**
+**C# casts, `is`, `as`, or pattern match fail across IL2CPP generic, array, boxed-value, or unimplemented-interface boundaries**
 - **Category:** `TypeBoundary` · **Severity:** `Error` · **Certainty:** `ConfirmedTrap` · **Engine:** `Engine B (Roslyn)`
-- **Trigger:** Managed C# `is`, `as`, or `switch` / pattern matching tests an `Il2CppObjectBase` reference wrapper or `IIl2CppObjectBase` interface (excluding plain CLR value-type `struct` sources in `Il2CppInterop` `1.6.22+` that declare `IIl2CppObjectBase` interfaces, such as `UnityEngine.Vector3`) against:
+- **Trigger:** Managed C# explicit casts `(T)x` (excluding user-defined `op_Explicit` boxing operators), `is`, `as`, or `switch` / pattern matching test an `Il2CppObjectBase` reference wrapper or `IIl2CppObjectBase` interface (excluding plain CLR value-type `struct` sources in `Il2CppInterop` `1.6.22+` that declare `IIl2CppObjectBase` interfaces, such as `UnityEngine.Vector3`) against:
   1. A closed generic IL2CPP class or interface (`Il2CppSystem.Collections.Generic.List<Item>`),
   2. An `Il2CppArrayBase<T>` wrapper (`Il2CppReferenceArray<T>`, `Il2CppStructArray<T>`, `Il2CppStringArray`),
-  3. A CLR primitive, enum, struct, or `Il2CppSystem.ValueType` box (`obj is int`, `iface is NoContainerResizeResult`), or
+  3. A CLR primitive, enum, struct, or `Il2CppSystem.ValueType` box (`obj is int`, `(int)(object)obj`, `iface is NoContainerResizeResult`), or
   4. An IL2CPP interface not statically declared on the compile-time source wrapper type (where `PassSptUnsealClasses` suppressed `CS8121`).
-- **Why it breaks in SPT 5.0 IL2CPP:** `Il2CppObjectPool` materializes generic instances, native arrays, and boxed value types as base `Il2CppSystem.Object` (or interface proxy) CLR wrappers rather than their closed C# target types, and C# `is`/`as` inspects only the managed CLR wrapper object rather than `il2cpp_class_is_assignable_from` on the native `Il2CppClass*`. As a result, `is` and `as` silently evaluate to `false` / `null` at runtime even when the native object matches.
+- **Why it breaks in SPT 5.0 IL2CPP:** `Il2CppObjectPool` materializes generic instances, native arrays, and boxed value types as base `Il2CppSystem.Object` (or interface proxy) CLR wrappers rather than their closed C# target types, and C# casts/`is`/`as` inspect only the managed CLR wrapper object rather than `il2cpp_class_is_assignable_from` on the native `Il2CppClass*`. As a result, `is`/`as` silently evaluate to `false` / `null` and explicit `(T)x` casts throw `InvalidCastException` at runtime even when the native object matches.
 - **Coexistence (`auto` / `defer`):** Skips generic IL2CPP *classes* and `Il2CppArrayBase` wrappers (covered by upstream `SPT0101`) plus `IIl2CppObjectBase`-interface -> external IL2CPP-generated `struct`/`enum` casts (covered by upstream `SPT0102`), while keeping generic IL2CPP *interfaces* (`Il2CppSystem.Collections.Generic.IList<T>`, `IEnumerable<T>`), `interface -> BCL/mod-local struct`, non-interface boxed value-type casts, managed CLR `T[]` casts, and unimplemented/unbridged `System.*` interface checks active; `full` mode and CLI `scan` check all cases.
 
 **Before:**
@@ -890,7 +890,7 @@ rigidbody.linearVelocity = Vector3.zero;
 **After:**
 ```xml
 <PackageReference Include="BepInEx.Unity.IL2CPP" Version="6.0.0-be.*" PrivateAssets="all" />
-<PackageReference Include="SPTushonka.Modules" Version="5.0.0-pre.*" PrivateAssets="all" />
+<PackageReference Include="SPTushonka.Modules" Version="5.0.*" PrivateAssets="all" />
 ```
 
 ---
@@ -966,12 +966,12 @@ rigidbody.linearVelocity = Vector3.zero;
 
 **Before:**
 ```xml
-<PackageReference Include="SPTushonka.Reflection" Version="5.0.0-pre.*" />
+<PackageReference Include="SPTushonka.Reflection" Version="5.0.*" />
 ```
 
 **After:**
 ```xml
-<PackageReference Include="SPTushonka.Modules" Version="5.0.0-pre.*" PrivateAssets="all" />
+<PackageReference Include="SPTushonka.Modules" Version="5.0.*" PrivateAssets="all" />
 ```
 
 ---
@@ -989,7 +989,7 @@ rigidbody.linearVelocity = Vector3.zero;
 
 **After:**
 ```xml
-<PackageReference Include="SPTushonka.Modules" Version="5.0.0-pre.*" PrivateAssets="all" />
+<PackageReference Include="SPTushonka.Modules" Version="5.0.*" PrivateAssets="all" />
 ```
 
 ---

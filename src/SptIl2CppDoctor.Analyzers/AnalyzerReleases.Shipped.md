@@ -26,3 +26,13 @@ SPTIL016 | Serialization | Warning | NativeJsonModelAnalyzer
 SPTIL017 | ClassInjection | Error | ClassInjectionAnalyzer
 SPTIL018 | Serialization | Error | ManagedJsonOnIl2CppAnalyzer
 SPTIL019 | Threading | Warning | Il2CppThreadScopeAnalyzer
+
+## Release 1.0.0
+
+### New Rules
+
+Rule ID | Category | Severity | Notes
+--------|----------|----------|-------
+SPTIL020 | ClassInjection | Error | ClassInjectionAnalyzer
+SPTIL021 | Reflection | Warning | Il2CppFieldReflectionAnalyzer
+SPTIL022 | Lifecycle | Error | PluginLifecycleAnalyzer

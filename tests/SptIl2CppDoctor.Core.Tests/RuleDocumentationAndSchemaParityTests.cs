@@ -267,7 +267,7 @@ public sealed class RuleDocumentationAndSchemaParityTests
         foreach (var pkg in packages.EnumerateArray())
         {
             var id = pkg.GetProperty("id").GetString();
-            if (id is "Il2CppInterop.Runtime" or "BepInEx.Unity.IL2CPP" or "EscapeFromTushonka.GameLibs" or "SPTushonka.Analyzers.IL2CPP")
+            if (id is "SPTushonka.Modules" or "Il2CppInterop.Runtime" or "BepInEx.Unity.IL2CPP" or "EscapeFromTushonka.GameLibs" or "SPTushonka.Analyzers.IL2CPP")
             {
                 var ver = pkg.GetProperty("latestVersion").GetString();
                 Assert.False(string.IsNullOrWhiteSpace(ver), $"Missing latestVersion for {id}.");
@@ -275,7 +275,7 @@ public sealed class RuleDocumentationAndSchemaParityTests
             }
         }
 
-        Assert.Equal(4, expectedBaselineVersions.Count);
+        Assert.Equal(5, expectedBaselineVersions.Count);
 
         var readmePath = Path.Combine(repoRoot, "README.md");
         Assert.True(File.Exists(readmePath), $"Missing {readmePath}.");
@@ -285,6 +285,7 @@ public sealed class RuleDocumentationAndSchemaParityTests
         var baselineLine = readmeLines.SingleOrDefault(static l =>
             l.StartsWith("**Verified against SPT 5.0 baseline:**", StringComparison.Ordinal));
         Assert.NotNull(baselineLine);
+        Assert.Contains($"`SPTushonka.Modules` `{expectedBaselineVersions["SPTushonka.Modules"]}`", baselineLine, StringComparison.Ordinal);
         Assert.Contains($"`Il2CppInterop.Runtime` `{expectedBaselineVersions["Il2CppInterop.Runtime"]}`", baselineLine, StringComparison.Ordinal);
         Assert.Contains($"`BepInEx.Unity.IL2CPP` `{expectedBaselineVersions["BepInEx.Unity.IL2CPP"]}`", baselineLine, StringComparison.Ordinal);
         Assert.Contains($"`EscapeFromTushonka.GameLibs` `{expectedBaselineVersions["EscapeFromTushonka.GameLibs"]}`", baselineLine, StringComparison.Ordinal);
@@ -300,7 +301,14 @@ public sealed class RuleDocumentationAndSchemaParityTests
         Assert.Contains("$env:SPT_DIR", readmeText, StringComparison.Ordinal);
         Assert.Contains("--fail-on warn", readmeText, StringComparison.Ordinal);
         Assert.Contains($"dotnet tool install --global SptIl2CppDoctor.Cli --version {expectedVersion}", readmeText, StringComparison.Ordinal);
-        Assert.Contains("dotnet tool update --global SptIl2CppDoctor.Cli --prerelease", readmeText, StringComparison.Ordinal);
+        var expectedUpdateCommand = expectedVersion!.Contains('-', StringComparison.Ordinal)
+            ? "dotnet tool update --global SptIl2CppDoctor.Cli --prerelease"
+            : "dotnet tool update --global SptIl2CppDoctor.Cli";
+        Assert.Contains(expectedUpdateCommand, readmeText, StringComparison.Ordinal);
+        if (!expectedVersion.Contains('-', StringComparison.Ordinal))
+        {
+            Assert.DoesNotContain("--prerelease", readmeText, StringComparison.Ordinal);
+        }
         Assert.Contains("dotnet tool uninstall --global SptIl2CppDoctor.Cli", readmeText, StringComparison.Ordinal);
         Assert.Contains($"""<PackageReference Include="SptIl2CppDoctor.Analyzers" Version="{expectedVersion}" PrivateAssets="all" />""", readmeText, StringComparison.Ordinal);
         Assert.Contains($"spt-il2cpp-doctor-{expectedVersion}-win-x64.zip", readmeText, StringComparison.Ordinal);
