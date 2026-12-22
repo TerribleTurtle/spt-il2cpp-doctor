@@ -99,9 +99,10 @@ public sealed class InteropUniverse : IDisposable
 
             upstreamBaseline = UpstreamBaselineChecker.CheckDirectory(spt5Dir);
 
-            var pluginsDir = Path.Combine(spt5Dir, "BepInEx", "plugins");
-            var coreDir = Path.Combine(spt5Dir, "BepInEx", "core");
-            var interopDir = Path.Combine(spt5Dir, "BepInEx", "interop");
+            var bepInExDir = Path.Combine(spt5Dir, "BepInEx");
+            var pluginsDir = Path.Combine(bepInExDir, "plugins");
+            var coreDir = Path.Combine(bepInExDir, "core");
+            var interopDir = Path.Combine(bepInExDir, "interop");
 
             if (Directory.Exists(pluginsDir))
             {
@@ -117,9 +118,10 @@ public sealed class InteropUniverse : IDisposable
             {
                 CollectDlls(interopDir, SearchOption.TopDirectoryOnly, AssemblyOriginTier.Interop, discovered);
             }
-            else
+            else if (!Directory.Exists(bepInExDir))
             {
-                // Supports pointing --spt-dir directly at an interop folder or NuGet GameLibs ref/net10.0 directory
+                // Supports pointing --spt-dir directly at an interop folder or NuGet GameLibs ref/net10.0 directory,
+                // while never mistaking an unlaunched SPT root (which has BepInEx/ without BepInEx/interop/) for interop DLLs.
                 CollectDlls(spt5Dir, SearchOption.TopDirectoryOnly, AssemblyOriginTier.Interop, discovered);
             }
 
@@ -829,11 +831,30 @@ public sealed class InteropUniverse : IDisposable
         foreach (var file in Directory.EnumerateFiles(directory, "*.dll", searchOption))
         {
             var shortName = Path.GetFileNameWithoutExtension(file);
-            if (string.IsNullOrWhiteSpace(shortName))
+            if (string.IsNullOrWhiteSpace(shortName) || !HasEcma335Metadata(file))
             {
                 continue;
             }
             destination.Add(new RegisteredAssemblyPath(shortName, file, tier));
+        }
+    }
+
+    private static bool HasEcma335Metadata(string filePath)
+    {
+        try
+        {
+            using var fs = new FileStream(filePath, FileMode.Open, FileAccess.Read, FileShare.Read);
+            if (fs.Length < 64)
+            {
+                return false;
+            }
+
+            using var pe = new System.Reflection.PortableExecutable.PEReader(fs);
+            return pe.HasMetadata;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or BadImageFormatException or InvalidDataException)
+        {
+            return false;
         }
     }
 }
