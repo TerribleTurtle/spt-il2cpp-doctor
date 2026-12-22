@@ -4,6 +4,17 @@ All notable changes to `spt-il2cpp-doctor` are documented in this file.
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.0.1] - 2026-12-22
+
+### Fixed
+- Guard `InteropUniverse.Open` and `CollectDlls` against unlaunched SPT 5.0 installs (where `BepInEx/` exists without `BepInEx/interop/`) and non-ECMA-335 native DLLs (`GameAssembly.dll`, `UnityPlayer.dll`, `baselib.dll`) via `PEReader.HasMetadata`, so `--spt-dir` on a freshly installed game before first launch cleanly surfaces the degraded "launch SPT 5.0 once" notice instead of falsely reporting `InteropAssembliesLoaded = true`.
+
+### Changed
+- Clarify the AssetBundle rebuild Unity Editor version in [README.md](https://github.com/TerribleTurtle/spt-il2cpp-doctor/blob/main/README.md) (`Unity 6` `6000.5.7f1`, distinct from the `UnityEngine.Modules.IL2CPP` `6000.5.48982` NuGet tag).
+
+### Verification
+- `331/331` unit tests passing (`dotnet build -c Release -warnaserror`, `dotnet test -c Release --no-build`, `dotnet pack -c Release --no-build`), plus live `inspect` verification against an unlaunched SPT 5.0.0 install (`D:\real5`) and a launched SPT 5.0.0 install (`D:\SPT5.0`).
+
 ## [1.0.0] - 2026-12-22
 
 First stable release aligned with the official SPT `5.0.0` (`48982`) launch (`SPTushonka.Modules` `5.0.0`, `Il2CppInterop.Runtime` `1.6.26`, `BepInEx.Unity.IL2CPP` `6.0.0-be.94`, `EscapeFromTushonka.GameLibs` `1.3.5.1-48982.8`, `SPTushonka.Analyzers.IL2CPP` `1.3.5.1-48982.8`).

@@ -201,4 +201,68 @@ public sealed class InteropMetadataIndexTests
             }
         }
     }
+
+    [Fact]
+    public void InteropUniverse_UnlaunchedSptRootAndNativeOnlyDlls_DoNotSetInteropAssembliesLoaded()
+    {
+        var tempRoot = Path.Combine(Path.GetTempPath(), $"spt_doc_unlaunched_{Guid.NewGuid():N}");
+        try
+        {
+            var unlaunchedSptDir = Path.Combine(tempRoot, "real5");
+            var coreDir = Path.Combine(unlaunchedSptDir, "BepInEx", "core");
+            var pluginsDir = Path.Combine(unlaunchedSptDir, "BepInEx", "plugins", "sptushonka");
+            Directory.CreateDirectory(coreDir);
+            Directory.CreateDirectory(pluginsDir);
+
+            // Native Win64/non-ECMA-335 DLL placeholders at SPT root (just like an unlaunched SPT 5.0 install)
+            File.WriteAllBytes(Path.Combine(unlaunchedSptDir, "GameAssembly.dll"), [0x4D, 0x5A, 0x90, 0x00, 0x03, 0x00]);
+            File.WriteAllBytes(Path.Combine(unlaunchedSptDir, "UnityPlayer.dll"), [0x4D, 0x5A, 0x90, 0x00, 0x03, 0x00]);
+            File.WriteAllBytes(Path.Combine(unlaunchedSptDir, "baselib.dll"), []);
+
+            // Managed plugin & core DLLs exist, but BepInEx/interop has NOT been generated yet
+            SyntheticAssemblyCompiler.WriteAssembly(
+                coreDir,
+                "Il2CppInterop.Runtime",
+                "namespace Il2CppInterop.Runtime { public class Stub { } }");
+            SyntheticAssemblyCompiler.WriteAssembly(
+                pluginsDir,
+                "SPTushonka.Common",
+                "namespace SPTushonka.Common { public class Stub { } }");
+
+            using var unlaunchedUniverse = InteropUniverse.Open(unlaunchedSptDir, additionalDirectories: []);
+            Assert.False(unlaunchedUniverse.Capabilities.InteropAssembliesLoaded);
+            Assert.False(unlaunchedUniverse.Capabilities.MethodAddressDbLoaded);
+
+            var inspectReport = Core.Analysis.InteropInspector.Inspect("EFT.AbstractGame.get_InRaid", unlaunchedUniverse);
+            Assert.False(inspectReport.Found);
+            Assert.False(inspectReport.Capabilities.InteropAssembliesLoaded);
+            Assert.Contains("No SPT 5.0 interop assemblies were loaded", inspectReport.Notes, StringComparison.Ordinal);
+
+            // A directory containing only native/corrupt DLLs (even without BepInEx/) also must not count as interop
+            var nativeOnlyDir = Path.Combine(tempRoot, "native_only");
+            Directory.CreateDirectory(nativeOnlyDir);
+            File.WriteAllBytes(Path.Combine(nativeOnlyDir, "GameAssembly.dll"), [0x4D, 0x5A, 0x90, 0x00]);
+
+            using var nativeOnlyUniverse = InteropUniverse.Open(nativeOnlyDir, additionalDirectories: []);
+            Assert.False(nativeOnlyUniverse.Capabilities.InteropAssembliesLoaded);
+
+            // Direct interop / GameLibs ref folder (no BepInEx/ subdir, managed Assembly-CSharp.dll at root) still works
+            var directInteropDir = Path.Combine(tempRoot, "direct_interop");
+            SyntheticAssemblyCompiler.WriteAssembly(
+                directInteropDir,
+                "Assembly-CSharp",
+                "namespace EFT { public class AbstractGame { public bool InRaid => true; } }");
+
+            using var directUniverse = InteropUniverse.Open(directInteropDir, additionalDirectories: []);
+            Assert.True(directUniverse.Capabilities.InteropAssembliesLoaded);
+            Assert.NotNull(directUniverse.ResolveType(assemblyHint: null, "EFT.AbstractGame", out _));
+        }
+        finally
+        {
+            if (Directory.Exists(tempRoot))
+            {
+                Directory.Delete(tempRoot, recursive: true);
+            }
+        }
+    }
 }
