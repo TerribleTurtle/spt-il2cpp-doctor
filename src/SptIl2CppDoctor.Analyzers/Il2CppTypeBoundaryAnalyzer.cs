@@ -42,7 +42,7 @@ public sealed class Il2CppTypeBoundaryAnalyzer : DiagnosticAnalyzer
                 OperationKind.IsType);
 
             compilationContext.RegisterOperationAction(
-                opCtx => AnalyzeTryCastConversion(opCtx, subtypeIndex, lazyPrivateProbe, deferOverlapping),
+                opCtx => AnalyzeConversion(opCtx, subtypeIndex, lazyPrivateProbe, deferOverlapping),
                 OperationKind.Conversion);
 
             compilationContext.RegisterOperationAction(
@@ -75,14 +75,14 @@ public sealed class Il2CppTypeBoundaryAnalyzer : DiagnosticAnalyzer
         EvaluateTypeBoundary(context, sourceType, isTypeOp.TypeOperand, isTypeOp.Syntax.GetLocation(), subtypeIndex, lazyPrivateProbe, deferOverlapping);
     }
 
-    private static void AnalyzeTryCastConversion(
+    private static void AnalyzeConversion(
         OperationAnalysisContext context,
         SubtypeInterfaceIndex subtypeIndex,
         Lazy<CSharpCompilation> lazyPrivateProbe,
         bool deferOverlapping)
     {
         var conversionOp = (IConversionOperation)context.Operation;
-        if (!conversionOp.IsTryCast || conversionOp.IsImplicit)
+        if (conversionOp.IsImplicit || conversionOp.Conversion.IsUserDefined)
         {
             return;
         }
@@ -188,7 +188,7 @@ public sealed class Il2CppTypeBoundaryAnalyzer : DiagnosticAnalyzer
             Report(
                 context,
                 location,
-                $"C# 'is', 'as', and pattern matching cannot unbox IL2CPP value type '{FormatType(targetType)}' from '{FormatType(sourceType)}' (op_Explicit boxing operators are ignored); call '.Unbox<{FormatType(unboxedTarget)}>()' instead");
+                $"C# casts, 'is', 'as', and pattern matching cannot unbox IL2CPP value type '{FormatType(targetType)}' from '{FormatType(sourceType)}' (without a user-defined op_Explicit boxing operator); call '.Unbox<{FormatType(unboxedTarget)}>()' instead");
             return;
         }
 
@@ -203,7 +203,7 @@ public sealed class Il2CppTypeBoundaryAnalyzer : DiagnosticAnalyzer
             Report(
                 context,
                 location,
-                $"C# 'is', 'as', and pattern matching on '{FormatType(sourceType)}' fail for IL2CPP array wrapper '{FormatType(targetType)}' because Il2CppObjectPool does not materialize most-derived array wrappers; use '.TryCast<{FormatType(targetType)}>()' or '.Cast<{FormatType(targetType)}>()' instead");
+                $"C# casts, 'is', 'as', and pattern matching on '{FormatType(sourceType)}' fail for IL2CPP array wrapper '{FormatType(targetType)}' because Il2CppObjectPool does not materialize most-derived array wrappers; use '.TryCast<{FormatType(targetType)}>()' or '.Cast<{FormatType(targetType)}>()' instead");
             return;
         }
 
@@ -212,7 +212,7 @@ public sealed class Il2CppTypeBoundaryAnalyzer : DiagnosticAnalyzer
             Report(
                 context,
                 location,
-                $"C# 'is', 'as', and pattern matching cannot cast IL2CPP object '{FormatType(sourceType)}' to managed CLR array '{FormatType(targetType)}'; use '.TryCast<Il2CppStructArray<T>>()', '.TryCast<Il2CppReferenceArray<T>>()', or '.TryCast<Il2CppStringArray>()' instead");
+                $"C# casts, 'is', 'as', and pattern matching cannot cast IL2CPP object '{FormatType(sourceType)}' to managed CLR array '{FormatType(targetType)}'; use '.TryCast<Il2CppStructArray<T>>()', '.TryCast<Il2CppReferenceArray<T>>()', or '.TryCast<Il2CppStringArray>()' instead");
             return;
         }
 
@@ -229,7 +229,7 @@ public sealed class Il2CppTypeBoundaryAnalyzer : DiagnosticAnalyzer
             Report(
                 context,
                 location,
-                $"C# 'is', 'as', and pattern matching on '{FormatType(sourceType)}' fail for generic IL2CPP type '{FormatType(genericTarget)}' because Il2CppObjectPool only resolves non-generic most-derived wrappers; use '.TryCast<{FormatType(genericTarget)}>()' or '.Cast<{FormatType(genericTarget)}>()' instead");
+                $"C# casts, 'is', 'as', and pattern matching on '{FormatType(sourceType)}' fail for generic IL2CPP type '{FormatType(genericTarget)}' because Il2CppObjectPool only resolves non-generic most-derived wrappers; use '.TryCast<{FormatType(genericTarget)}>()' or '.Cast<{FormatType(genericTarget)}>()' instead");
             return;
         }
 
@@ -248,7 +248,7 @@ public sealed class Il2CppTypeBoundaryAnalyzer : DiagnosticAnalyzer
             Report(
                 context,
                 location,
-                $"C# 'is', 'as', and pattern matching from interface '{FormatType(sourceType)}' to unsealed IL2CPP wrapper '{FormatType(targetClass)}' silently evaluates to false/null because '{FormatType(targetClass)}' does not implement '{FormatType(sourceType)}'; use '.TryCast<{FormatType(targetClass)}>()' or verify the target type");
+                $"C# casts, 'is', 'as', and pattern matching from interface '{FormatType(sourceType)}' to unsealed IL2CPP wrapper '{FormatType(targetClass)}' fail at runtime because '{FormatType(targetClass)}' does not implement '{FormatType(sourceType)}'; use '.TryCast<{FormatType(targetClass)}>()' or verify the target type");
             return;
         }
 
@@ -309,7 +309,7 @@ public sealed class Il2CppTypeBoundaryAnalyzer : DiagnosticAnalyzer
         Report(
             context,
             location,
-            $"C# 'is', 'as', and pattern matching from '{FormatType(sourceType)}' to unimplemented interface '{FormatType(targetInterface)}' silently evaluates to false/null at runtime; {advice}");
+            $"C# casts, 'is', 'as', and pattern matching from '{FormatType(sourceType)}' to unimplemented interface '{FormatType(targetInterface)}' fail at runtime; {advice}");
     }
 
     private static void Report(OperationAnalysisContext context, Location location, string message)

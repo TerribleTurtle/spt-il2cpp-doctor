@@ -128,12 +128,12 @@ internal static class DiagnosticDescriptors
 
     public static readonly DiagnosticDescriptor Sptil013InvalidIl2CppCastOrPattern = new(
         id: "SPTIL013",
-        title: "C# 'is', 'as', or pattern match silently fails across IL2CPP generic, array, boxed-value, or unimplemented-interface boundaries",
+        title: "C# casts, 'is', 'as', or pattern match fail across IL2CPP generic, array, boxed-value, or unimplemented-interface boundaries",
         messageFormat: "{0}",
         category: "TypeBoundary",
         defaultSeverity: DiagnosticSeverity.Error,
         isEnabledByDefault: true,
-        description: "Il2CppObjectPool only materializes most-derived wrappers for non-generic object-backed classes, C# pattern matching ignores PassSptBoxingConversions op_Explicit on boxed value types, and PassSptUnsealClasses suppresses CS8121 on unimplemented interfaces; use .TryCast<T>() / .Cast<T>() or .Unbox<T>().",
+        description: "Il2CppObjectPool only materializes most-derived wrappers for non-generic object-backed classes, C# casts/pattern matching without op_Explicit fail on boxed value types, and PassSptUnsealClasses suppresses CS8121 on unimplemented interfaces; use .TryCast<T>() / .Cast<T>() or .Unbox<T>().",
         helpLinkUri: RulesDocBaseUri + "#sptil013");
 
     public static readonly DiagnosticDescriptor Sptil014AddDisposableDelegateBinding = new(

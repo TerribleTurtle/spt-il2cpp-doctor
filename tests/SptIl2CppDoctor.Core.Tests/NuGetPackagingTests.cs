@@ -28,7 +28,7 @@ public sealed class NuGetPackagingTests
         var repoRoot = LocateRepositoryRoot();
         var buildPropsDoc = XDocument.Load(Path.Combine(repoRoot, "Directory.Build.props"));
         var expectedVersion = buildPropsDoc.Descendants().FirstOrDefault(static e => e.Name.LocalName == "Version")?.Value;
-        Assert.Equal("0.2.0-preview.8", expectedVersion);
+        Assert.Equal("1.0.0", expectedVersion);
         var runtimeToolVersion = DoctorReport.CurrentToolVersion;
         Assert.Equal(expectedVersion, runtimeToolVersion);
 

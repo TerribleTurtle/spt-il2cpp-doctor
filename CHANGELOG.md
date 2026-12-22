@@ -4,6 +4,24 @@ All notable changes to `spt-il2cpp-doctor` are documented in this file.
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.0.0] - 2026-12-22
+
+First stable release aligned with the official SPT `5.0.0` (`48982`) launch (`SPTushonka.Modules` `5.0.0`, `Il2CppInterop.Runtime` `1.6.26`, `BepInEx.Unity.IL2CPP` `6.0.0-be.94`, `EscapeFromTushonka.GameLibs` `1.3.5.1-48982.8`, `SPTushonka.Analyzers.IL2CPP` `1.3.5.1-48982.8`).
+
+### Added
+- Extend `SPTIL013` (`Il2CppTypeBoundaryAnalyzer`) to catch broken C# explicit casts `(T)x` across IL2CPP generic, array, boxed-value, and unimplemented-interface boundaries while skipping user-defined `op_Explicit` boxing operators and preserving `auto`/`defer` coexistence narrowing.
+
+### Changed
+- Graduate `SptIl2CppDoctor.Cli` and `SptIl2CppDoctor.Analyzers` to stable `1.0.0`, promote `SPTIL020`–`SPTIL022` into `AnalyzerReleases.Shipped.md`, and refresh `tools/upstream-baseline.json` to stable `SPTushonka.Modules` `5.0.0`.
+- Update `PREPATCH_VERSION_GATE`, `SERVER_PACKAGE_TRAP`, and `LEGACY_FRAMEWORK` recommended fixes, `RuleCatalog`, and [docs/RULES.md](https://github.com/TerribleTurtle/spt-il2cpp-doctor/blob/main/docs/RULES.md) examples to lead with stable `Version="5.0.*"` (while continuing to accept `5.0.0`, `5.0.0-pre.*`, and `[5.0.0, 5.1.0)`).
+- Switch [README.md](https://github.com/TerribleTurtle/spt-il2cpp-doctor/blob/main/README.md) badges, `dnx` / `dotnet tool` / `PackageReference` install snippets, and GitHub Releases links to stable `1.0.0` (removing `--prerelease` from `dotnet tool update`), and include `SPTushonka.Modules` `5.0.0` in the parity-tested verified baseline line.
+
+### Fixed
+- Fix `Parse-NuGetVersion` and `Compare-NuGetVersion` in `tools/refresh-upstream.ps1` under PowerShell strict mode so stable SemVer releases without a `-pre` suffix (such as `SPTushonka.Modules` `5.0.0`) no longer unroll empty prerelease arrays to `$null` or lose precedence to prerelease builds.
+
+### Verification
+- `330/330` unit tests passing (`dotnet build -c Release -warnaserror`, `dotnet test -c Release --no-build`, `dotnet pack -c Release --no-build`), plus `tools/refresh-upstream.ps1 -CheckOnly -SptDir D:\SPT5.0` (`21/21` `UP_TO_DATE`).
+
 ## [0.2.0-preview.8] - 2026-12-18
 
 ### Added

@@ -269,17 +269,17 @@ function Parse-NuGetVersion {
         $nums.Add([System.Numerics.BigInteger]::Zero)
     }
 
-    $preTokens = if ([string]::IsNullOrWhiteSpace($prePart)) {
-        @()
-    }
-    else {
-        @($prePart -split '\.')
+    $preTokens = [System.Collections.Generic.List[string]]::new()
+    if (-not [string]::IsNullOrWhiteSpace($prePart)) {
+        foreach ($pt in ($prePart -split '\.')) {
+            $preTokens.Add($pt)
+        }
     }
 
     return [pscustomobject]@{
         Raw       = $VersionString
         MainNums  = $nums.ToArray()
-        PreTokens = $preTokens
+        PreTokens = $preTokens.ToArray()
     }
 }
 
@@ -302,13 +302,15 @@ function Compare-NuGetVersion {
         }
     }
 
-    $aHasPre = $a.PreTokens.Length -gt 0
-    $bHasPre = $b.PreTokens.Length -gt 0
+    $aLen = if ($null -eq $a.PreTokens) { 0 } else { $a.PreTokens.Length }
+    $bLen = if ($null -eq $b.PreTokens) { 0 } else { $b.PreTokens.Length }
+    $aHasPre = $aLen -gt 0
+    $bHasPre = $bLen -gt 0
     if (-not $aHasPre -and -not $bHasPre) { return 0 }
     if (-not $aHasPre -and $bHasPre) { return 1 }
     if ($aHasPre -and -not $bHasPre) { return -1 }
 
-    $minPre = [Math]::Min($a.PreTokens.Length, $b.PreTokens.Length)
+    $minPre = [Math]::Min($aLen, $bLen)
     for ($i = 0; $i -lt $minPre; $i++) {
         $ta = $a.PreTokens[$i]
         $tb = $b.PreTokens[$i]
@@ -333,7 +335,7 @@ function Compare-NuGetVersion {
         }
     }
 
-    return $a.PreTokens.Length.CompareTo($b.PreTokens.Length)
+    return $aLen.CompareTo($bLen)
 }
 
 function Select-LatestNuGetVersion {

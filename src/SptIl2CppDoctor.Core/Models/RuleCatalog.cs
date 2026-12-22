@@ -173,7 +173,7 @@ public static class RuleCatalog
         Create(
             RuleIds.Sptil013InvalidIl2CppCastOrPattern,
             "TypeBoundary",
-            "C# 'is', 'as', or pattern match silently fails across IL2CPP generic, array, boxed-value, or unimplemented-interface boundaries.",
+            "C# casts, 'is', 'as', or pattern match fail across IL2CPP generic, array, boxed-value, or unimplemented-interface boundaries.",
             DiagnosticSeverity.Error,
             DiagnosticCertainty.ConfirmedTrap,
             "Use .TryCast<T>() / .Cast<T>() for IL2CPP generic, array, or unimplemented-interface casts, and .Unbox<T>() for boxed value types.",
@@ -348,7 +348,7 @@ public static class RuleCatalog
             DiagnosticCertainty.ApiDiffHandoff,
             "Replace legacy SPT 4.1 / BepInEx 5 Mono references with SPTushonka.Modules and BepInEx.Unity.IL2CPP from nuget.sp-tushonka.com.",
             "<Reference Include=\"spt-reflection\" />\n<PackageReference Include=\"BepInEx.Core\" Version=\"5.*\" />",
-            "<PackageReference Include=\"SPTushonka.Modules\" Version=\"5.0.0-pre.*\" />\n<PackageReference Include=\"BepInEx.Unity.IL2CPP\" Version=\"6.0.0-be.*\" />"),
+            "<PackageReference Include=\"SPTushonka.Modules\" Version=\"5.0.*\" />\n<PackageReference Include=\"BepInEx.Unity.IL2CPP\" Version=\"6.0.0-be.*\" />"),
 
         Create(
             RuleIds.TargetFrameworkMismatch,
@@ -377,8 +377,8 @@ public static class RuleCatalog
             DiagnosticSeverity.Error,
             DiagnosticCertainty.ConfirmedTrap,
             "Replace server-only SPTushonka.Reflection / SPTushonka.Common / SPTushonka.DI / SPTushonka.Server.* or SPTarkov.* packages with client SPTushonka.Modules from nuget.sp-tushonka.com.",
-            "<PackageReference Include=\"SPTushonka.Reflection\" Version=\"5.0.0-pre.*\" />",
-            "<PackageReference Include=\"SPTushonka.Modules\" Version=\"5.0.0-pre.*\" />"),
+            "<PackageReference Include=\"SPTushonka.Reflection\" Version=\"5.0.*\" />",
+            "<PackageReference Include=\"SPTushonka.Modules\" Version=\"5.0.*\" />"),
 
         Create(
             RuleIds.PrePatchVersionGate,
@@ -386,9 +386,9 @@ public static class RuleCatalog
             "SPTushonka package dependency version breaches SPTushonka.PrePatch Major.Minor startup gate.",
             DiagnosticSeverity.Error,
             DiagnosticCertainty.ConfirmedTrap,
-            "Constrain SPTushonka.* PackageReference versions to SPT 5.0 Major.Minor (e.g. \"5.0.0-pre.*\" or \"[5.0.0, 5.1.0)\").",
+            "Constrain SPTushonka.* PackageReference versions to SPT 5.0 Major.Minor (e.g. \"5.0.*\" or \"[5.0.0, 5.1.0)\").",
             "<PackageReference Include=\"SPTushonka.Modules\" Version=\"*\" />",
-            "<PackageReference Include=\"SPTushonka.Modules\" Version=\"5.0.0-pre.*\" />"),
+            "<PackageReference Include=\"SPTushonka.Modules\" Version=\"5.0.*\" />"),
 
         Create(
             RuleIds.LegacySptGuid,
