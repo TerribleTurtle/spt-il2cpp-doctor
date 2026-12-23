@@ -26,11 +26,11 @@ Target `<TargetFramework>net10.0</TargetFramework>`, map `BepInEx.*`, `Il2CppInt
 spt-il2cpp-doctor scan ./MyMod.sln --certainty ConfirmedTrap --limit 15 --format json
 spt-il2cpp-doctor explain SPTIL018 --format json
 ```
-- Fix every `ConfirmedTrap`, including warning-level traps (`SPTIL003`, `SPTIL008`, `SPTIL009`, `SPTIL011`, `SPTIL014`, `SPTIL015`, `SPTIL016`, `SPTIL019`, `SPTIL021`, `SPTIL023`, `SHARED_NATIVE_BODY`, `NUGET_SOURCE_MAPPING`, `LEGACY_SPT_GUID`, `LEGACY_SPT_DATA_PATH`).
+- Fix every `ConfirmedTrap`, including warning-level traps (`SPTIL003`, `SPTIL008`, `SPTIL009`, `SPTIL011`, `SPTIL014`, `SPTIL015`, `SPTIL016`, `SPTIL019`, `SPTIL021`, `SPTIL023`, `SPTIL024`, `SHARED_NATIVE_BODY`, `NUGET_SOURCE_MAPPING`, `LEGACY_SPT_GUID`, `LEGACY_SPT_DATA_PATH`).
 - **Done when:** `dotnet build -c Release` succeeds and `scan --certainty ConfirmedTrap --limit 0 --format json` reports `summary.confirmedTrapCount == 0`.
 
 ## 3. Run Full Compiled-Binary + Source Verification
-Once the `net10.0` `.dll` builds, run an unfiltered `scan` to check `MethodAddressToToken.db`, `GameAssembly.dll` `.pdata`, `diff-api`, and all 38 rules together:
+Once the `net10.0` `.dll` builds, run an unfiltered `scan` to check `MethodAddressToToken.db`, `GameAssembly.dll` `.pdata`, `diff-api`, and all 39 rules together:
 ```powershell
 spt-il2cpp-doctor scan ./MyMod.sln --format json --fail-on warn
 ```
