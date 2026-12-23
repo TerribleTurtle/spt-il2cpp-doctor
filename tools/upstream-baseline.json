@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "capturedAtUtc": "2026-12-22T13:26:54Z",
+  "capturedAtUtc": "2026-12-23T02:32:28Z",
   "description": "Pinned SPT 5.0 upstream versions, repository HEADs, and Il2CppInterop rule-surface hashes for tools/refresh-upstream.ps1.",
   "nuget": {
     "serviceIndexUrl": "https://nuget.sp-tushonka.com/v3/index.json",
@@ -26,7 +26,7 @@
       {
         "id": "Il2CppInterop.Runtime",
         "versionFilterRegex": "^1\\.",
-        "latestVersion": "1.6.26",
+        "latestVersion": "1.6.27",
         "localRelativePath": "BepInEx/core/Il2CppInterop.Runtime.dll",
         "localCompareMode": "nugetAndGitCommit",
         "linkedGitHubRepo": "SP-Tushonka/Il2CppInterop",
@@ -35,7 +35,7 @@
       {
         "id": "BepInEx.Unity.IL2CPP",
         "versionFilterRegex": "^6\\.",
-        "latestVersion": "6.0.0-be.94",
+        "latestVersion": "6.0.0-be.96",
         "localRelativePath": "BepInEx/core/BepInEx.Unity.IL2CPP.dll",
         "localCompareMode": "nugetAndGitCommit",
         "linkedGitHubRepo": "SP-Tushonka/BepInXDX",
@@ -66,17 +66,17 @@
       {
         "repo": "SP-Tushonka/Il2CppInterop",
         "branch": "master",
-        "headSha": "7a278fe168bf76837f2f9e34b14d86078da950fd",
-        "commitDateUtc": "2026-12-21T22:44:12Z",
-        "commitSubject": "Bump the version to 1.6.26",
+        "headSha": "e74f50905611415418dba0a46c8f66a18ed75bf8",
+        "commitDateUtc": "2026-12-22T23:12:42Z",
+        "commitSubject": "Bump the version to 1.6.27",
         "impact": "Doctor rules & local SPT 5.0 install"
       },
       {
         "repo": "SP-Tushonka/modules",
         "branch": "5.0x-dev",
-        "headSha": "4b9b0467d4d4e8cb4739d6d831c671bb5f78a51c",
-        "commitDateUtc": "2026-12-19T13:16:47Z",
-        "commitSubject": "Fix panel error",
+        "headSha": "7d342774999e468f7b4f7d5e9c23b74023c74f30",
+        "commitDateUtc": "2026-12-23T01:31:23Z",
+        "commitSubject": "Let mods turn off the debug commands",
         "corpusEntryId": "spt-modules-50",
         "impact": "Tier-1 zero-FP corpus & local SPT 5.0 install"
       },
