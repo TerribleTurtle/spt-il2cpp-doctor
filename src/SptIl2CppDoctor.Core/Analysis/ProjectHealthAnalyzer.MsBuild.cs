@@ -74,9 +74,51 @@ public static partial class ProjectHealthAnalyzer
         return false;
     }
 
+    internal static bool IsEmptyDefaultPropertyCondition(XElement element, string propertyName)
+    {
+        var lhsPattern = $"'$({propertyName})'==''";
+        var rhsPattern = $"''=='$({propertyName})'";
+
+        for (var cur = element; cur is not null; cur = cur.Parent)
+        {
+            var rawCondition = GetAttributeOrdinalIgnoreCase(cur, "Condition");
+            if (string.IsNullOrWhiteSpace(rawCondition))
+            {
+                continue;
+            }
+
+            var compact = string.Concat(rawCondition.Where(static c => !char.IsWhiteSpace(c)));
+            if (compact.Equals(lhsPattern, StringComparison.OrdinalIgnoreCase) ||
+                compact.Equals(rhsPattern, StringComparison.OrdinalIgnoreCase))
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
     internal static Dictionary<string, string> CollectSimpleMsBuildProperties(List<(string Path, XDocument Doc)> xmlChain)
     {
         var props = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        var explicitProps = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+        var csprojPath = xmlChain
+            .FirstOrDefault(static x => x.Path.EndsWith(".csproj", StringComparison.OrdinalIgnoreCase))
+            .Path;
+        if (!string.IsNullOrWhiteSpace(csprojPath))
+        {
+            var projName = Path.GetFileNameWithoutExtension(csprojPath);
+            if (!string.IsNullOrEmpty(projName))
+            {
+                props["MSBuildProjectName"] = projName;
+                props["ProjectName"] = projName;
+                props["MSBuildProjectFile"] = Path.GetFileName(csprojPath);
+                props["MSBuildProjectExtension"] = Path.GetExtension(csprojPath);
+                props["RootNamespace"] = projName;
+            }
+        }
+
         foreach (var (_, doc) in xmlChain)
         {
             foreach (var pg in doc.Descendants().Where(static e =>
@@ -87,15 +129,49 @@ public static partial class ProjectHealthAnalyzer
                 {
                     if (!prop.HasElements)
                     {
+                        var propName = prop.Name.LocalName;
+                        if (explicitProps.Contains(propName) && IsEmptyDefaultPropertyCondition(prop, propName))
+                        {
+                            continue;
+                        }
+
                         var val = ExpandSimpleProperties(prop.Value.Trim(), props);
                         if (!string.IsNullOrEmpty(val))
                         {
-                            props[prop.Name.LocalName] = val;
+                            props[propName] = val;
+                            explicitProps.Add(propName);
                         }
                     }
                 }
             }
         }
+
+        for (var pass = 0; pass < 2; pass++)
+        {
+            var anyChanged = false;
+            foreach (var key in props.Keys.ToArray())
+            {
+                var current = props[key];
+                if (!current.Contains("$(", StringComparison.Ordinal) ||
+                    current.Contains($"$({key})", StringComparison.OrdinalIgnoreCase))
+                {
+                    continue;
+                }
+
+                var expanded = ExpandSimpleProperties(current, props);
+                if (!string.Equals(expanded, current, StringComparison.Ordinal))
+                {
+                    props[key] = expanded;
+                    anyChanged = true;
+                }
+            }
+
+            if (!anyChanged)
+            {
+                break;
+            }
+        }
+
         return props;
     }
 

@@ -3025,4 +3025,92 @@ public sealed class UnifiedScanAndWave3CliTests
             }
         }
     }
+
+    [Fact]
+    public void UnifiedScan_TemplatedAssemblyNameAndHybridAnalyzersMapping_FindsBuiltDllAndEmitsZeroFalsePositives()
+    {
+        var tempRoot = Path.Combine(Path.GetTempPath(), $"spt_munitions_scan_{Guid.NewGuid():N}");
+        try
+        {
+            var repoDir = Path.Combine(tempRoot, "SPT-MunitionsExpert");
+            var projDir = Path.Combine(repoDir, "MunitionsExpert");
+            var binDir = Path.Combine(projDir, "bin", "Release", "net10.0");
+            Directory.CreateDirectory(binDir);
+
+            File.WriteAllText(
+                Path.Combine(repoDir, "nuget.config"),
+                """
+                <configuration>
+                  <packageSources>
+                    <clear />
+                    <add key="NuGet" value="https://api.nuget.org/v3/index.json" />
+                    <add key="SP-Tushonka" value="https://nuget.sp-tushonka.com/v3/index.json" />
+                  </packageSources>
+                  <packageSourceMapping>
+                    <packageSource key="SP-Tushonka">
+                      <package pattern="SPTushonka.Analyzers.IL2CPP" />
+                    </packageSource>
+                    <packageSource key="NuGet">
+                      <package pattern="*" />
+                    </packageSource>
+                  </packageSourceMapping>
+                </configuration>
+                """);
+
+            File.WriteAllText(
+                Path.Combine(repoDir, "Directory.Build.props"),
+                """
+                <Project>
+                  <PropertyGroup>
+                    <Authors>liquidwarp</Authors>
+                    <AssemblyName>$(Authors)-$(MSBuildProjectName)</AssemblyName>
+                  </PropertyGroup>
+                </Project>
+                """);
+
+            File.WriteAllText(
+                Path.Combine(projDir, "MunitionsExpert.csproj"),
+                """
+                <Project Sdk="Microsoft.NET.Sdk">
+                  <PropertyGroup>
+                    <TargetFramework>net10.0</TargetFramework>
+                  </PropertyGroup>
+                  <ItemGroup>
+                    <PackageReference Include="SPTushonka.Analyzers.IL2CPP" Version="1.3.5.1-48982.8" PrivateAssets="all" />
+                    <Reference Include="BepInEx.Unity.IL2CPP">
+                      <HintPath>$(Spt5Dir)\BepInEx\core\BepInEx.Unity.IL2CPP.dll</HintPath>
+                    </Reference>
+                  </ItemGroup>
+                </Project>
+                """);
+
+            File.WriteAllText(
+                Path.Combine(projDir, "Plugin.cs"),
+                """
+                namespace MunitionsExpert;
+                public sealed class Plugin { }
+                """);
+
+            var builtDllPath = SyntheticAssemblyCompiler.WriteAssembly(
+                binDir,
+                "liquidwarp-MunitionsExpert",
+                """
+                namespace MunitionsExpert;
+                public sealed class Plugin { }
+                """);
+
+            var report = SptIl2CppDoctor.Core.Analysis.UnifiedEngineScanner.Scan(repoDir, spt5Dir: null);
+
+            Assert.Contains(report.ScannedAssemblies, p => string.Equals(p, Path.GetFullPath(builtDllPath), StringComparison.OrdinalIgnoreCase));
+            Assert.DoesNotContain(report.Diagnostics, static d => d.RuleId == RuleIds.UnbuiltProjectAssembly);
+            Assert.DoesNotContain(report.Diagnostics, static d => d.RuleId == RuleIds.NuGetSourceMapping);
+        }
+        finally
+        {
+            if (Directory.Exists(tempRoot))
+            {
+                Directory.Delete(tempRoot, recursive: true);
+            }
+        }
+    }
 }

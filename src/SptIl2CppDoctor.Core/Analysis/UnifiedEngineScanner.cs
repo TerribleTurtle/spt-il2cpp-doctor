@@ -1432,6 +1432,13 @@ public static class UnifiedEngineScanner
             _ => DoctorSeverity.Info,
         };
 
+    private static readonly EnumerationOptions RecursiveCaseInsensitiveOptions = new()
+    {
+        MatchCasing = MatchCasing.CaseInsensitive,
+        RecurseSubdirectories = true,
+        IgnoreInaccessible = true,
+    };
+
     private static string? TryFindCompiledProjectDll(
         ProjectHealthAnalyzer.DiscoveredProject project,
         string workspaceBoundaryDir)
@@ -1442,7 +1449,7 @@ public static class UnifiedEngineScanner
         var binDir = Path.Combine(project.ProjectDirectory, "bin");
         if (Directory.Exists(binDir))
         {
-            foreach (var dll in Directory.EnumerateFiles(binDir, fileName, SearchOption.AllDirectories))
+            foreach (var dll in Directory.EnumerateFiles(binDir, fileName, RecursiveCaseInsensitiveOptions))
             {
                 if (!IsReferenceAssemblySubdirectory(dll) && HasEcma335Metadata(dll))
                 {
@@ -1454,7 +1461,7 @@ public static class UnifiedEngineScanner
         var repoBuildDir = Path.Combine(workspaceBoundaryDir, "Build");
         if (Directory.Exists(repoBuildDir))
         {
-            foreach (var dll in Directory.EnumerateFiles(repoBuildDir, fileName, SearchOption.AllDirectories))
+            foreach (var dll in Directory.EnumerateFiles(repoBuildDir, fileName, RecursiveCaseInsensitiveOptions))
             {
                 if (!IsReferenceAssemblySubdirectory(dll) && HasEcma335Metadata(dll))
                 {
