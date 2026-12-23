@@ -1465,6 +1465,317 @@ public sealed class ProjectHealthAnalyzerTests
         }
     }
 
+    [Fact]
+    public void TryDiscoverProjects_TemplatedAssemblyName_ExpandsDirectoryBuildPropsAndMsBuildProjectName()
+    {
+        var tempRoot = Path.Combine(Path.GetTempPath(), $"spt_proj_asmname_{Guid.NewGuid():N}");
+        try
+        {
+            // Case 1: Directory.Build.props sets Authors + templated AssemblyName using $(Authors)-$(MSBuildProjectName)
+            var repo1 = Path.Combine(tempRoot, "repo_props_template");
+            var proj1Dir = Path.Combine(repo1, "MunitionsExpert");
+            Directory.CreateDirectory(proj1Dir);
+            File.WriteAllText(
+                Path.Combine(repo1, "Directory.Build.props"),
+                """
+                <Project>
+                  <PropertyGroup>
+                    <Authors>liquidwarp</Authors>
+                    <AssemblyName>$(Authors)-$(MSBuildProjectName)</AssemblyName>
+                  </PropertyGroup>
+                </Project>
+                """);
+            File.WriteAllText(
+                Path.Combine(proj1Dir, "MunitionsExpert.csproj"),
+                """
+                <Project Sdk="Microsoft.NET.Sdk">
+                  <PropertyGroup>
+                    <TargetFramework>net10.0</TargetFramework>
+                  </PropertyGroup>
+                </Project>
+                """);
+
+            Assert.True(ProjectHealthAnalyzer.TryDiscoverProjects(repo1, out var projs1, out _, out _));
+            var p1 = Assert.Single(projs1);
+            Assert.Equal("liquidwarp-MunitionsExpert", p1.AssemblyName);
+
+            // Case 2: Directory.Build.props defines templated AssemblyName referencing Authors set in .csproj
+            var repo2 = Path.Combine(tempRoot, "repo_csproj_authors");
+            var proj2Dir = Path.Combine(repo2, "MunitionsExpert");
+            Directory.CreateDirectory(proj2Dir);
+            File.WriteAllText(
+                Path.Combine(repo2, "Directory.Build.props"),
+                """
+                <Project>
+                  <PropertyGroup>
+                    <AssemblyName>$(Authors)-$(MSBuildProjectName)</AssemblyName>
+                  </PropertyGroup>
+                </Project>
+                """);
+            File.WriteAllText(
+                Path.Combine(proj2Dir, "MunitionsExpert.csproj"),
+                """
+                <Project Sdk="Microsoft.NET.Sdk">
+                  <PropertyGroup>
+                    <TargetFramework>net10.0</TargetFramework>
+                    <Authors>liquidwarp</Authors>
+                  </PropertyGroup>
+                </Project>
+                """);
+
+            Assert.True(ProjectHealthAnalyzer.TryDiscoverProjects(repo2, out var projs2, out _, out _));
+            var p2 = Assert.Single(projs2);
+            Assert.Equal("liquidwarp-MunitionsExpert", p2.AssemblyName);
+
+            // Case 3: Conditional fallback AssemblyName in Directory.Build.targets does not clobber explicit AssemblyName
+            var repo3 = Path.Combine(tempRoot, "repo_targets_fallback");
+            var proj3Dir = Path.Combine(repo3, "MunitionsExpert");
+            Directory.CreateDirectory(proj3Dir);
+            File.WriteAllText(
+                Path.Combine(repo3, "Directory.Build.targets"),
+                """
+                <Project>
+                  <PropertyGroup>
+                    <AssemblyName Condition="'$(AssemblyName)' == ''">fallback-$(MSBuildProjectName)</AssemblyName>
+                  </PropertyGroup>
+                </Project>
+                """);
+            File.WriteAllText(
+                Path.Combine(proj3Dir, "MunitionsExpert.csproj"),
+                """
+                <Project Sdk="Microsoft.NET.Sdk">
+                  <PropertyGroup>
+                    <TargetFramework>net10.0</TargetFramework>
+                    <Authors>liquidwarp</Authors>
+                    <AssemblyName>$(Authors)-$(MSBuildProjectName)</AssemblyName>
+                  </PropertyGroup>
+                </Project>
+                """);
+
+            Assert.True(ProjectHealthAnalyzer.TryDiscoverProjects(repo3, out var projs3, out _, out _));
+            var p3 = Assert.Single(projs3);
+            Assert.Equal("liquidwarp-MunitionsExpert", p3.AssemblyName);
+
+            // Case 4: Self-appending $(AssemblyName).Client does not double-append, and PropertyGroup empty-default does not clobber
+            var repo4 = Path.Combine(tempRoot, "repo_self_append");
+            var proj4Dir = Path.Combine(repo4, "MunitionsExpert");
+            Directory.CreateDirectory(proj4Dir);
+            File.WriteAllText(
+                Path.Combine(repo4, "Directory.Build.props"),
+                """
+                <Project>
+                  <PropertyGroup>
+                    <Authors>liquidwarp</Authors>
+                    <AssemblyName>$(Authors)-$(MSBuildProjectName)</AssemblyName>
+                  </PropertyGroup>
+                </Project>
+                """);
+            File.WriteAllText(
+                Path.Combine(repo4, "Directory.Build.targets"),
+                """
+                <Project>
+                  <PropertyGroup Condition="'' == '$(Authors)'">
+                    <Authors>wrong-fallback</Authors>
+                  </PropertyGroup>
+                </Project>
+                """);
+            File.WriteAllText(
+                Path.Combine(proj4Dir, "MunitionsExpert.csproj"),
+                """
+                <Project Sdk="Microsoft.NET.Sdk">
+                  <PropertyGroup>
+                    <TargetFramework>net10.0</TargetFramework>
+                    <AssemblyName>$(AssemblyName).Client</AssemblyName>
+                  </PropertyGroup>
+                </Project>
+                """);
+
+            Assert.True(ProjectHealthAnalyzer.TryDiscoverProjects(repo4, out var projs4, out _, out _));
+            var p4 = Assert.Single(projs4);
+            Assert.Equal("liquidwarp-MunitionsExpert.Client", p4.AssemblyName);
+        }
+        finally
+        {
+            if (Directory.Exists(tempRoot))
+            {
+                Directory.Delete(tempRoot, recursive: true);
+            }
+        }
+    }
+
+    [Fact]
+    public void Analyze_HybridLocalReferenceProjectWithOnlyAnalyzersPackage_RequiresMappingOnlyForReferencedSptPackages()
+    {
+        var tempRoot = Path.Combine(Path.GetTempPath(), $"spt_proj_hybrid_nuget_{Guid.NewGuid():N}");
+        try
+        {
+            const string hybridCsproj = """
+                <Project Sdk="Microsoft.NET.Sdk">
+                  <PropertyGroup>
+                    <TargetFramework>net10.0</TargetFramework>
+                  </PropertyGroup>
+                  <ItemGroup>
+                    <PackageReference Include="SPTushonka.Analyzers.IL2CPP" Version="1.3.5.1-48982.8" PrivateAssets="all" />
+                    <Reference Include="BepInEx.Unity.IL2CPP">
+                      <HintPath>$(Spt5Dir)\BepInEx\core\BepInEx.Unity.IL2CPP.dll</HintPath>
+                    </Reference>
+                    <Reference Include="Il2CppInterop.Runtime">
+                      <HintPath>$(Spt5Dir)\BepInEx\core\Il2CppInterop.Runtime.dll</HintPath>
+                    </Reference>
+                    <Reference Include="SPTushonka.Common">
+                      <HintPath>$(Spt5Dir)\BepInEx\plugins\sptushonka\SPTushonka.Common.dll</HintPath>
+                    </Reference>
+                  </ItemGroup>
+                </Project>
+                """;
+
+            // Case 1: Exact mapping for SPTushonka.Analyzers.IL2CPP (even with BepInEx feed present) -> zero diagnostics
+            var exactDir = Path.Combine(tempRoot, "hybrid_exact");
+            Directory.CreateDirectory(exactDir);
+            File.WriteAllText(Path.Combine(exactDir, "HybridMod.csproj"), hybridCsproj);
+            File.WriteAllText(
+                Path.Combine(exactDir, "nuget.config"),
+                """
+                <configuration>
+                  <packageSources>
+                    <clear />
+                    <add key="NuGet" value="https://api.nuget.org/v3/index.json" />
+                    <add key="BepInEx" value="https://nuget.bepinex.dev/v3/index.json" />
+                    <add key="SP-Tushonka" value="https://nuget.sp-tushonka.com/v3/index.json" />
+                  </packageSources>
+                  <packageSourceMapping>
+                    <packageSource key="SP-Tushonka">
+                      <package pattern="SPTushonka.Analyzers.IL2CPP" />
+                    </packageSource>
+                    <packageSource key="BepInEx">
+                      <package pattern="BepInEx.*" />
+                    </packageSource>
+                    <packageSource key="NuGet">
+                      <package pattern="*" />
+                    </packageSource>
+                  </packageSourceMapping>
+                </configuration>
+                """);
+
+            var exactReport = ProjectHealthAnalyzer.Analyze(Path.Combine(exactDir, "HybridMod.csproj"));
+            Assert.Empty(exactReport.Diagnostics);
+
+            // Case 2: Wildcard SPTushonka.* mapping -> zero diagnostics
+            var wildcardDir = Path.Combine(tempRoot, "hybrid_wildcard");
+            Directory.CreateDirectory(wildcardDir);
+            File.WriteAllText(Path.Combine(wildcardDir, "HybridMod.csproj"), hybridCsproj);
+            File.WriteAllText(
+                Path.Combine(wildcardDir, "nuget.config"),
+                """
+                <configuration>
+                  <packageSources>
+                    <clear />
+                    <add key="NuGet" value="https://api.nuget.org/v3/index.json" />
+                    <add key="SP-Tushonka" value="https://nuget.sp-tushonka.com/v3/index.json" />
+                  </packageSources>
+                  <packageSourceMapping>
+                    <packageSource key="SP-Tushonka">
+                      <package pattern="SPTushonka.*" />
+                    </packageSource>
+                    <packageSource key="NuGet">
+                      <package pattern="*" />
+                    </packageSource>
+                  </packageSourceMapping>
+                </configuration>
+                """);
+
+            var wildcardReport = ProjectHealthAnalyzer.Analyze(Path.Combine(wildcardDir, "HybridMod.csproj"));
+            Assert.Empty(wildcardReport.Diagnostics);
+
+            // Case 3: Shadowed SPTushonka.Analyzers.IL2CPP (tied with NuGet) -> warns ONLY for SPTushonka.Analyzers.IL2CPP
+            var shadowedDir = Path.Combine(tempRoot, "hybrid_shadowed");
+            Directory.CreateDirectory(shadowedDir);
+            File.WriteAllText(Path.Combine(shadowedDir, "HybridMod.csproj"), hybridCsproj);
+            File.WriteAllText(
+                Path.Combine(shadowedDir, "nuget.config"),
+                """
+                <configuration>
+                  <packageSources>
+                    <clear />
+                    <add key="NuGet" value="https://api.nuget.org/v3/index.json" />
+                    <add key="SP-Tushonka" value="https://nuget.sp-tushonka.com/v3/index.json" />
+                  </packageSources>
+                  <packageSourceMapping>
+                    <packageSource key="SP-Tushonka">
+                      <package pattern="SPTushonka.*" />
+                    </packageSource>
+                    <packageSource key="NuGet">
+                      <package pattern="SPTushonka.*" />
+                      <package pattern="*" />
+                    </packageSource>
+                  </packageSourceMapping>
+                </configuration>
+                """);
+
+            var shadowedReport = ProjectHealthAnalyzer.Analyze(Path.Combine(shadowedDir, "HybridMod.csproj"));
+            var shadowDiag = Assert.Single(shadowedReport.Diagnostics, static d => d.RuleId == RuleIds.NuGetSourceMapping);
+            Assert.Contains("SPTushonka.Analyzers.IL2CPP", shadowDiag.Message, StringComparison.Ordinal);
+            Assert.DoesNotContain("BepInEx.Unity.IL2CPP", shadowDiag.Message, StringComparison.Ordinal);
+            Assert.DoesNotContain("EscapeFromTushonka.GameLibs", shadowDiag.Message, StringComparison.Ordinal);
+
+            // Case 4: Missing nuget.config altogether -> still warns because SPTushonka.Analyzers.IL2CPP requires SPT feed
+            var noConfigDir = Path.Combine(tempRoot, "hybrid_noconfig");
+            Directory.CreateDirectory(noConfigDir);
+            File.WriteAllText(Path.Combine(noConfigDir, "HybridMod.csproj"), hybridCsproj);
+
+            var noConfigReport = ProjectHealthAnalyzer.Analyze(Path.Combine(noConfigDir, "HybridMod.csproj"));
+            Assert.Contains(noConfigReport.Diagnostics, static d => d.RuleId == RuleIds.NuGetSourceMapping);
+
+            // Case 5: Unported 4.1 project with legacy BepInEx.BaseLib PackageReference + incomplete nuget.config -> still guides full 5.0 mapping
+            var legacyPkgDir = Path.Combine(tempRoot, "legacy_bepinex_baselib");
+            Directory.CreateDirectory(legacyPkgDir);
+            File.WriteAllText(
+                Path.Combine(legacyPkgDir, "Legacy41.csproj"),
+                """
+                <Project Sdk="Microsoft.NET.Sdk">
+                  <PropertyGroup>
+                    <TargetFramework>netstandard2.1</TargetFramework>
+                  </PropertyGroup>
+                  <ItemGroup>
+                    <PackageReference Include="BepInEx.BaseLib" Version="5.4.21" />
+                  </ItemGroup>
+                </Project>
+                """);
+            File.WriteAllText(
+                Path.Combine(legacyPkgDir, "nuget.config"),
+                """
+                <configuration>
+                  <packageSources>
+                    <clear />
+                    <add key="NuGet" value="https://api.nuget.org/v3/index.json" />
+                    <add key="SP-Tushonka" value="https://nuget.sp-tushonka.com/v3/index.json" />
+                  </packageSources>
+                  <packageSourceMapping>
+                    <packageSource key="SP-Tushonka">
+                      <package pattern="SPTushonka.*" />
+                    </packageSource>
+                    <packageSource key="NuGet">
+                      <package pattern="*" />
+                    </packageSource>
+                  </packageSourceMapping>
+                </configuration>
+                """);
+
+            var legacyPkgReport = ProjectHealthAnalyzer.Analyze(Path.Combine(legacyPkgDir, "Legacy41.csproj"));
+            Assert.Contains(
+                legacyPkgReport.Diagnostics,
+                static d => d.RuleId == RuleIds.NuGetSourceMapping &&
+                            d.Message.Contains("BepInEx.Unity.IL2CPP", StringComparison.Ordinal));
+        }
+        finally
+        {
+            if (Directory.Exists(tempRoot))
+            {
+                Directory.Delete(tempRoot, recursive: true);
+            }
+        }
+    }
+
     private static void WriteMinimal50Csproj(string directory)
     {
         File.WriteAllText(

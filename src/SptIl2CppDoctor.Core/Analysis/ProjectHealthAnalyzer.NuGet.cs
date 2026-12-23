@@ -122,40 +122,12 @@ public static partial class ProjectHealthAnalyzer
             return;
         }
 
-        // Probe required SPT 5.0 package IDs + project-specific PackageReferences using NuGet's exact specificity precedence
-        var probeIds = new List<string>
-        {
-            "BepInEx.Unity.IL2CPP",
-            "Il2CppInterop.Runtime",
-            "Il2CppInterop.HarmonySupport",
-            "Il2CppInterop.Common",
-            "UnityEngine.Modules.IL2CPP",
-            "EscapeFromTushonka.GameLibs",
-        };
-
-        if (requireSptushonkaModulesMapping)
-        {
-            probeIds.Add("SPTushonka.Modules");
-        }
-
-        if (packageRefs.Any(static p => p.Id.Equals("EscapeFromTushonka.GameLibs", StringComparison.OrdinalIgnoreCase)))
-        {
-            probeIds.Add("SPTushonka.Analyzers.IL2CPP");
-        }
-
-        foreach (var (pkgId, _, _, _, _) in packageRefs)
-        {
-            if (!IsServerOnlySptushonkaPackage(pkgId) &&
-                (pkgId.StartsWith("SPTushonka.", StringComparison.OrdinalIgnoreCase) ||
-                 pkgId.StartsWith("EscapeFromTushonka.", StringComparison.OrdinalIgnoreCase) ||
-                 pkgId.StartsWith("Il2CppInterop.", StringComparison.OrdinalIgnoreCase) ||
-                 pkgId.Equals("BepInEx.Unity.IL2CPP", StringComparison.OrdinalIgnoreCase) ||
-                 pkgId.Equals("UnityEngine.Modules.IL2CPP", StringComparison.OrdinalIgnoreCase)) &&
-                !probeIds.Contains(pkgId, StringComparer.OrdinalIgnoreCase))
-            {
-                probeIds.Add(pkgId);
-            }
-        }
+        // Probe only SPT-feed packages actually referenced by this project (and their SPT-feed dependencies)
+        var probeIds = BuildRequiredSptFeedProbeIds(
+            packageRefs,
+            hasInvalidTfm,
+            hasLegacyRefs,
+            requireSptushonkaModulesMapping);
 
         var unmappedOrShadowed = new List<string>();
         foreach (var probeId in probeIds)
@@ -186,6 +158,99 @@ public static partial class ProjectHealthAnalyzer
                 Line: merged.LeafPackageSourceMappingLine ?? merged.LeafRootLine,
                 Column: merged.LeafPackageSourceMappingLine.HasValue ? merged.LeafPackageSourceMappingColumn : merged.LeafRootColumn));
         }
+    }
+
+    private static List<string> BuildRequiredSptFeedProbeIds(
+        List<(string Id, string? Version, string FilePath, int? Line, int? Column)> packageRefs,
+        bool hasInvalidTfm,
+        bool hasLegacyRefs,
+        bool requireSptushonkaModulesMapping)
+    {
+        var probeIds = new List<string>();
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+        void AddProbe(string id)
+        {
+            if (seen.Add(id))
+            {
+                probeIds.Add(id);
+            }
+        }
+
+        foreach (var (pkgId, _, _, _, _) in packageRefs)
+        {
+            if (IsServerOnlySptushonkaPackage(pkgId))
+            {
+                continue;
+            }
+
+            if (pkgId.Equals("BepInEx.Unity.IL2CPP", StringComparison.OrdinalIgnoreCase))
+            {
+                AddProbe("BepInEx.Unity.IL2CPP");
+                AddProbe("Il2CppInterop.Runtime");
+                AddProbe("Il2CppInterop.HarmonySupport");
+                AddProbe("Il2CppInterop.Common");
+            }
+            else if (pkgId.Equals("EscapeFromTushonka.GameLibs", StringComparison.OrdinalIgnoreCase))
+            {
+                AddProbe("EscapeFromTushonka.GameLibs");
+                AddProbe("UnityEngine.Modules.IL2CPP");
+                AddProbe("Il2CppInterop.Runtime");
+                AddProbe("Il2CppInterop.Common");
+                AddProbe("SPTushonka.Analyzers.IL2CPP");
+            }
+            else if (pkgId.Equals("SPTushonka.Modules", StringComparison.OrdinalIgnoreCase))
+            {
+                AddProbe("SPTushonka.Modules");
+                AddProbe("BepInEx.Unity.IL2CPP");
+                AddProbe("Il2CppInterop.Runtime");
+                AddProbe("Il2CppInterop.HarmonySupport");
+                AddProbe("Il2CppInterop.Common");
+                AddProbe("UnityEngine.Modules.IL2CPP");
+                AddProbe("EscapeFromTushonka.GameLibs");
+            }
+            else if (pkgId.Equals("UnityEngine.Modules.IL2CPP", StringComparison.OrdinalIgnoreCase))
+            {
+                AddProbe("UnityEngine.Modules.IL2CPP");
+                AddProbe("Il2CppInterop.Runtime");
+                AddProbe("Il2CppInterop.Common");
+            }
+            else if (pkgId.Equals("Il2CppInterop.HarmonySupport", StringComparison.OrdinalIgnoreCase))
+            {
+                AddProbe("Il2CppInterop.HarmonySupport");
+                AddProbe("Il2CppInterop.Runtime");
+                AddProbe("Il2CppInterop.Common");
+            }
+            else if (pkgId.Equals("Il2CppInterop.Runtime", StringComparison.OrdinalIgnoreCase))
+            {
+                AddProbe("Il2CppInterop.Runtime");
+                AddProbe("Il2CppInterop.Common");
+            }
+            else if (pkgId.StartsWith("SPTushonka.", StringComparison.OrdinalIgnoreCase) ||
+                     pkgId.StartsWith("EscapeFromTushonka.", StringComparison.OrdinalIgnoreCase) ||
+                     pkgId.StartsWith("Il2CppInterop.", StringComparison.OrdinalIgnoreCase) ||
+                     pkgId.Equals("BepInEx.Core", StringComparison.OrdinalIgnoreCase) ||
+                     pkgId.Equals("BepInEx.Unity.Common", StringComparison.OrdinalIgnoreCase))
+            {
+                AddProbe(pkgId);
+            }
+        }
+
+        if (probeIds.Count == 0 && (hasInvalidTfm || hasLegacyRefs))
+        {
+            AddProbe("BepInEx.Unity.IL2CPP");
+            AddProbe("Il2CppInterop.Runtime");
+            AddProbe("Il2CppInterop.HarmonySupport");
+            AddProbe("Il2CppInterop.Common");
+            AddProbe("UnityEngine.Modules.IL2CPP");
+            AddProbe("EscapeFromTushonka.GameLibs");
+            if (requireSptushonkaModulesMapping)
+            {
+                AddProbe("SPTushonka.Modules");
+            }
+        }
+
+        return probeIds;
     }
 
     private sealed class MergedNuGetConfig

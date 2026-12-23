@@ -241,6 +241,7 @@ public static partial class ProjectHealthAnalyzer
             var hasClientRef = false;
             var hasLegacy41Refs = false;
             var hasModEcosystemRef = false;
+            var hasExplicitAssemblyName = false;
             string? outputType = null;
             var tfms = new List<string>();
 
@@ -265,10 +266,17 @@ public static partial class ProjectHealthAnalyzer
                     var local = el.Name.LocalName;
                     if (local.Equals("AssemblyName", StringComparison.OrdinalIgnoreCase))
                     {
-                        var val = ExpandSimpleProperties(el.Value.Trim(), msbuildProps);
+                        if (hasExplicitAssemblyName && HasMsBuildCondition(el))
+                        {
+                            continue;
+                        }
+
+                        var withSelfExpanded = el.Value.Trim().Replace("$(AssemblyName)", asmName, StringComparison.OrdinalIgnoreCase);
+                        var val = ExpandSimpleProperties(withSelfExpanded, msbuildProps);
                         if (!string.IsNullOrWhiteSpace(val) && !val.Contains("$(", StringComparison.Ordinal))
                         {
                             asmName = val;
+                            hasExplicitAssemblyName = true;
                         }
                     }
                     else if (local.Equals("OutputType", StringComparison.OrdinalIgnoreCase) && !HasMsBuildCondition(el))
