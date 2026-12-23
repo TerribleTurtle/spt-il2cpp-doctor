@@ -15,8 +15,12 @@ public static class CompiledIlTrapAnalyzer
     private const string Il2CppGenericConfiguredAwaitableFullName = "Il2CppSystem.Runtime.CompilerServices.ConfiguredTaskAwaitable`1";
     private const string SptReflectionAssemblyName = "SPTushonka.Reflection";
     private const string Il2CppTaskExtensionsFullName = "SPTushonka.Reflection.Il2Cpp.Il2CppTaskExtensions";
+    private const string Il2CppImplementsAttrFullName = "Il2CppInterop.Runtime.Attributes.Il2CppImplementsAttribute";
+    private const string Il2CppObjectBaseInterfaceFullName = "Il2CppInterop.Runtime.InteropTypes.IIl2CppObjectBase";
 
-    public static List<DoctorDiagnostic> Analyze(IReadOnlyList<string> assemblyPaths)
+    public static List<DoctorDiagnostic> Analyze(
+        IReadOnlyList<string> assemblyPaths,
+        InteropUniverse? universe = null)
     {
         ArgumentNullException.ThrowIfNull(assemblyPaths);
 
@@ -28,13 +32,16 @@ public static class CompiledIlTrapAnalyzer
                 continue;
             }
 
-            AnalyzeAssembly(Path.GetFullPath(assemblyPath), diagnostics);
+            AnalyzeAssembly(Path.GetFullPath(assemblyPath), universe, diagnostics);
         }
 
         return diagnostics;
     }
 
-    private static void AnalyzeAssembly(string fullPath, List<DoctorDiagnostic> diagnostics)
+    private static void AnalyzeAssembly(
+        string fullPath,
+        InteropUniverse? universe,
+        List<DoctorDiagnostic> diagnostics)
     {
         try
         {
@@ -67,6 +74,19 @@ public static class CompiledIlTrapAnalyzer
                 }
 
                 var typeParamNames = ReadGenericParameterNames(mr, typeDef.GetGenericParameters());
+
+                if (universe is not null)
+                {
+                    AnalyzeIl2CppImplementsAttributes(
+                        mr,
+                        sigProvider,
+                        assemblyName,
+                        fullPath,
+                        typeDef,
+                        rawTypeName,
+                        universe,
+                        diagnostics);
+                }
 
                 foreach (var methodHandle in typeDef.GetMethods())
                 {
@@ -404,5 +424,241 @@ public static class CompiledIlTrapAnalyzer
         }
 
         return names;
+    }
+
+    private static void AnalyzeIl2CppImplementsAttributes(
+        MetadataReader mr,
+        EcmaTypeSigProvider sigProvider,
+        string assemblyName,
+        string fullPath,
+        TypeDefinition typeDef,
+        string rawTypeName,
+        InteropUniverse universe,
+        List<DoctorDiagnostic> diagnostics)
+    {
+        foreach (var attrHandle in typeDef.GetCustomAttributes())
+        {
+            var attr = mr.GetCustomAttribute(attrHandle);
+            if (!IsIl2CppImplementsAttribute(mr, sigProvider, assemblyName, attr))
+            {
+                continue;
+            }
+
+            List<(string? AssemblyHint, string FullName)> listed;
+            try
+            {
+                var decoded = attr.DecodeValue(StringCustomAttributeTypeProvider.Instance);
+                listed = ExtractSerializedTypeNames(decoded);
+            }
+            catch (BadImageFormatException)
+            {
+                continue;
+            }
+
+            if (listed.Count == 0)
+            {
+                continue;
+            }
+
+            var explicitNames = new HashSet<string>(listed.Select(static x => x.FullName), StringComparer.Ordinal);
+            var inheritedNames = new HashSet<string>(StringComparer.Ordinal);
+            if (!typeDef.BaseType.IsNil)
+            {
+                try
+                {
+                    var baseSig = MetadataNameHelper.ResolveEntityToTypeSig(mr, sigProvider, assemblyName, typeDef.BaseType);
+                    CollectTransitiveInterfaces(baseSig.AssemblyName, baseSig.FullName, universe, inheritedNames);
+                }
+                catch (BadImageFormatException)
+                {
+                    // Ignore unresolvable base types.
+                }
+            }
+
+            var missing = new SortedSet<string>(StringComparer.Ordinal);
+            foreach (var (asmHint, ifaceName) in listed)
+            {
+                var bases = new HashSet<string>(StringComparer.Ordinal);
+                CollectTransitiveInterfaces(asmHint, ifaceName, universe, bases);
+                bases.Remove(ifaceName);
+
+                foreach (var baseIface in bases)
+                {
+                    if (string.Equals(baseIface, Il2CppObjectBaseInterfaceFullName, StringComparison.Ordinal) ||
+                        explicitNames.Contains(baseIface) ||
+                        inheritedNames.Contains(baseIface))
+                    {
+                        continue;
+                    }
+
+                    missing.Add(baseIface);
+                }
+            }
+
+            if (missing.Count == 0)
+            {
+                continue;
+            }
+
+            var missingFormatted = string.Join(", ", missing.Select(static m => $"'{m}'"));
+            diagnostics.Add(new DoctorDiagnostic(
+                RuleId: RuleIds.Sptil024IncompleteIl2CppInterfaceRegistration,
+                Severity: DiagnosticSeverity.Warning,
+                Certainty: DiagnosticCertainty.ConfirmedTrap,
+                Message: $"Explicit [Il2CppImplements] list on '{rawTypeName}' omits transitive base IL2CPP interface(s) {missingFormatted}; Il2CppInterfaceCollection does not expand base interfaces automatically, which breaks native interface queries (such as Unity ExecuteEvents).",
+                RecommendedFix: "Add the missing transitive base IL2CPP interface(s) to [Il2CppImplements(...)] or omit explicit Interfaces so ClassInjector.RegisterTypeInIl2Cpp<T>() discovers them automatically.",
+                AssemblyName: assemblyName,
+                AssemblyPath: fullPath,
+                SourceType: rawTypeName,
+                SourceMember: null,
+                TargetAssembly: null,
+                TargetType: string.Join(", ", missing),
+                TargetMember: null));
+        }
+    }
+
+    private static bool IsIl2CppImplementsAttribute(
+        MetadataReader mr,
+        EcmaTypeSigProvider sigProvider,
+        string assemblyName,
+        CustomAttribute attr)
+    {
+        EntityHandle ctor = attr.Constructor;
+        EntityHandle declaringType;
+        if (ctor.Kind == HandleKind.MemberReference)
+        {
+            declaringType = mr.GetMemberReference((MemberReferenceHandle)ctor).Parent;
+        }
+        else if (ctor.Kind == HandleKind.MethodDefinition)
+        {
+            declaringType = mr.GetMethodDefinition((MethodDefinitionHandle)ctor).GetDeclaringType();
+        }
+        else
+        {
+            return false;
+        }
+
+        if (declaringType.IsNil)
+        {
+            return false;
+        }
+
+        var sig = MetadataNameHelper.ResolveEntityToTypeSig(mr, sigProvider, assemblyName, declaringType);
+        return string.Equals(sig.FullName, Il2CppImplementsAttrFullName, StringComparison.Ordinal);
+    }
+
+    private static List<(string? AssemblyHint, string FullName)> ExtractSerializedTypeNames(
+        CustomAttributeValue<string> decoded)
+    {
+        var result = new List<(string? AssemblyHint, string FullName)>();
+        foreach (var fixedArg in decoded.FixedArguments)
+        {
+            if (fixedArg.Value is string singleType)
+            {
+                if (TryParseSerializedTypeName(singleType, out var parsed))
+                {
+                    result.Add(parsed);
+                }
+            }
+            else if (fixedArg.Value is System.Collections.Immutable.ImmutableArray<CustomAttributeTypedArgument<string>> arr)
+            {
+                foreach (var elem in arr)
+                {
+                    if (elem.Value is string elemType && TryParseSerializedTypeName(elemType, out var parsed))
+                    {
+                        result.Add(parsed);
+                    }
+                }
+            }
+        }
+
+        return result;
+    }
+
+    private static bool TryParseSerializedTypeName(
+        string raw,
+        out (string? AssemblyHint, string FullName) parsed)
+    {
+        parsed = default;
+        if (string.IsNullOrWhiteSpace(raw))
+        {
+            return false;
+        }
+
+        var commaIdx = raw.IndexOf(',', StringComparison.Ordinal);
+        if (commaIdx < 0)
+        {
+            parsed = (null, raw.Trim());
+            return true;
+        }
+
+        var fullName = raw[..commaIdx].Trim();
+        var rest = raw[(commaIdx + 1)..].Trim();
+        var nextComma = rest.IndexOf(',', StringComparison.Ordinal);
+        var asmName = (nextComma >= 0 ? rest[..nextComma] : rest).Trim();
+        parsed = (string.IsNullOrEmpty(asmName) ? null : asmName, fullName);
+        return !string.IsNullOrEmpty(fullName);
+    }
+
+    private static void CollectTransitiveInterfaces(
+        string? assemblyHint,
+        string typeFullName,
+        InteropUniverse universe,
+        HashSet<string> collected)
+    {
+        var visited = new HashSet<string>(StringComparer.Ordinal);
+        var queue = new Queue<(string? AssemblyHint, string FullName)>();
+        queue.Enqueue((assemblyHint, typeFullName));
+
+        while (queue.Count > 0)
+        {
+            var (hint, currentName) = queue.Dequeue();
+            if (!visited.Add(currentName))
+            {
+                continue;
+            }
+
+            var resolved = universe.ResolveType(hint, currentName, out _);
+            if (resolved is null)
+            {
+                continue;
+            }
+
+            if (resolved.BaseType is not null && !string.IsNullOrEmpty(resolved.BaseType.FullName))
+            {
+                queue.Enqueue((resolved.BaseType.AssemblyName, resolved.BaseType.FullName));
+            }
+
+            foreach (var iface in resolved.Interfaces)
+            {
+                if (string.IsNullOrEmpty(iface.FullName))
+                {
+                    continue;
+                }
+
+                // Only include interfaces resolvable inside the IL2CPP interop universe (excludes pure CLR interfaces like System.IDisposable)
+                if (universe.ResolveType(iface.AssemblyName, iface.FullName, out _) is not null)
+                {
+                    collected.Add(iface.FullName);
+                    queue.Enqueue((iface.AssemblyName, iface.FullName));
+                }
+            }
+        }
+    }
+
+    private sealed class StringCustomAttributeTypeProvider : ICustomAttributeTypeProvider<string>
+    {
+        public static readonly StringCustomAttributeTypeProvider Instance = new();
+
+        public string GetPrimitiveType(PrimitiveTypeCode typeCode) => typeCode.ToString();
+        public string GetSystemType() => "System.Type";
+        public string GetSZArrayType(string elementType) => elementType + "[]";
+        public string GetTypeFromDefinition(MetadataReader reader, TypeDefinitionHandle handle, byte rawTypeKind) =>
+            MetadataNameHelper.GetTypeDefinitionFullName(reader, handle);
+        public string GetTypeFromReference(MetadataReader reader, TypeReferenceHandle handle, byte rawTypeKind) =>
+            MetadataNameHelper.GetTypeReferenceIdentity(reader, string.Empty, handle).FullName;
+        public string GetTypeFromSerializedName(string name) => name;
+        public PrimitiveTypeCode GetUnderlyingEnumType(string type) => PrimitiveTypeCode.Int32;
+        public bool IsSystemType(string type) => string.Equals(type, "System.Type", StringComparison.Ordinal);
     }
 }

@@ -184,71 +184,79 @@ public static class UnifiedEngineScanner
             var upstreamBaseline = projectReport.UpstreamBaseline;
             PatchResolutionSummary? patchSummary = null;
             var engineAPatchFindings = new HashSet<(string AssemblyName, string RuleId, string SourceType)>();
+            InteropUniverse? sharedUniverse = null;
 
-            if (builtDlls.Count > 0)
+            try
             {
-                var extraDirs = CollectAssemblyDirectories(builtDlls);
-                using var sharedUniverse = InteropUniverse.Open(spt5Dir, extraDirs);
-
-                var patchReport = PatchSafetyAnalyzer.Analyze(builtDlls, sharedUniverse);
-                capabilities = patchReport.Capabilities;
-                upstreamBaseline = sharedUniverse.UpstreamBaseline ?? upstreamBaseline;
-                patchSummary = patchReport.PatchResolution;
-                AppendUniqueDiagnostics(combinedDiagnostics, patchReport.Diagnostics);
-
-                foreach (var d in patchReport.Diagnostics)
+                if (builtDlls.Count > 0)
                 {
-                    if (IsSharedPatchRuleId(d.RuleId) && !string.IsNullOrWhiteSpace(d.SourceType))
+                    var extraDirs = CollectAssemblyDirectories(builtDlls);
+                    sharedUniverse = InteropUniverse.Open(spt5Dir, extraDirs);
+
+                    var patchReport = PatchSafetyAnalyzer.Analyze(builtDlls, sharedUniverse);
+                    capabilities = patchReport.Capabilities;
+                    upstreamBaseline = sharedUniverse.UpstreamBaseline ?? upstreamBaseline;
+                    patchSummary = patchReport.PatchResolution;
+                    AppendUniqueDiagnostics(combinedDiagnostics, patchReport.Diagnostics);
+
+                    foreach (var d in patchReport.Diagnostics)
                     {
-                        engineAPatchFindings.Add((d.AssemblyName, d.RuleId, d.SourceType!));
+                        if (IsSharedPatchRuleId(d.RuleId) && !string.IsNullOrWhiteSpace(d.SourceType))
+                        {
+                            engineAPatchFindings.Add((d.AssemblyName, d.RuleId, d.SourceType!));
+                        }
+                    }
+
+                    if (!string.IsNullOrWhiteSpace(spt5Dir))
+                    {
+                        var diffReport = BinaryApiDiffer.Analyze(builtDlls, sharedUniverse);
+                        AppendUniqueDiagnostics(combinedDiagnostics, diffReport.Diagnostics);
+                    }
+
+                    if (!string.IsNullOrWhiteSpace(spt4Dir))
+                    {
+                        SymbolAnchorMapper.EnrichDiagnostics(combinedDiagnostics, sharedUniverse, spt4Dir);
                     }
                 }
 
-                if (!string.IsNullOrWhiteSpace(spt5Dir))
+                // Engine B: In-memory Roslyn semantic analysis (SPTIL001-SPTIL024) for SPT 5.0 net10.0 client projects
+                var roslynAnalyzedDlls = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                foreach (var proj in projects)
                 {
-                    var diffReport = BinaryApiDiffer.Analyze(builtDlls, sharedUniverse);
-                    AppendUniqueDiagnostics(combinedDiagnostics, diffReport.Diagnostics);
+                    if (proj.IsDedicatedServerMod || proj.IsTestOrBenchmarkProject || proj.IsStandaloneExecutableUtility || proj.SuppressesBuildOutput)
+                    {
+                        continue;
+                    }
+
+                    var roslynDiagnostics = AnalyzeProjectWithRoslynInMemory(
+                        proj,
+                        workspaceBoundaryDir,
+                        spt5Dir,
+                        builtDllByCsproj,
+                        engineAPatchFindings,
+                        combinedDiagnostics,
+                        out var roslynRan);
+                    if (roslynRan && builtDllByCsproj.TryGetValue(proj.CsprojPath, out var analyzedDll))
+                    {
+                        roslynAnalyzedDlls.Add(analyzedDll);
+                    }
+
+                    AppendUniqueDiagnostics(combinedDiagnostics, roslynDiagnostics);
                 }
 
-                if (!string.IsNullOrWhiteSpace(spt4Dir))
+                // Engine A compiled-IL trap parity (SPTIL023, SPTIL024): run only on built DLLs where Roslyn Engine B did not run
+                var unanalyzedBuiltDlls = builtDlls
+                    .Where(dll => !roslynAnalyzedDlls.Contains(dll))
+                    .ToArray();
+                if (unanalyzedBuiltDlls.Length > 0)
                 {
-                    SymbolAnchorMapper.EnrichDiagnostics(combinedDiagnostics, sharedUniverse, spt4Dir);
+                    var compiledTrapDiagnostics = CompiledIlTrapAnalyzer.Analyze(unanalyzedBuiltDlls, sharedUniverse);
+                    AppendUniqueDiagnostics(combinedDiagnostics, compiledTrapDiagnostics);
                 }
             }
-
-            // Engine B: In-memory Roslyn semantic analysis (SPTIL001-SPTIL024) for SPT 5.0 net10.0 client projects
-            var roslynAnalyzedDlls = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-            foreach (var proj in projects)
+            finally
             {
-                if (proj.IsDedicatedServerMod || proj.IsTestOrBenchmarkProject || proj.IsStandaloneExecutableUtility || proj.SuppressesBuildOutput)
-                {
-                    continue;
-                }
-
-                var roslynDiagnostics = AnalyzeProjectWithRoslynInMemory(
-                    proj,
-                    workspaceBoundaryDir,
-                    spt5Dir,
-                    builtDllByCsproj,
-                    engineAPatchFindings,
-                    combinedDiagnostics,
-                    out var roslynRan);
-                if (roslynRan && builtDllByCsproj.TryGetValue(proj.CsprojPath, out var analyzedDll))
-                {
-                    roslynAnalyzedDlls.Add(analyzedDll);
-                }
-
-                AppendUniqueDiagnostics(combinedDiagnostics, roslynDiagnostics);
-            }
-
-            // Engine A compiled-IL trap parity (SPTIL023): run only on built DLLs where Roslyn Engine B did not run
-            var unanalyzedBuiltDlls = builtDlls
-                .Where(dll => !roslynAnalyzedDlls.Contains(dll))
-                .ToArray();
-            if (unanalyzedBuiltDlls.Length > 0)
-            {
-                var compiledTrapDiagnostics = CompiledIlTrapAnalyzer.Analyze(unanalyzedBuiltDlls);
-                AppendUniqueDiagnostics(combinedDiagnostics, compiledTrapDiagnostics);
+                sharedUniverse?.Dispose();
             }
 
             return new DoctorReport(
@@ -350,7 +358,7 @@ public static class UnifiedEngineScanner
         var patchReport = PatchSafetyAnalyzer.Analyze(dllPaths, sharedUniverse);
         var diagnostics = new List<DoctorDiagnostic>(patchReport.Diagnostics);
 
-        var compiledTrapDiagnostics = CompiledIlTrapAnalyzer.Analyze(dllPaths);
+        var compiledTrapDiagnostics = CompiledIlTrapAnalyzer.Analyze(dllPaths, sharedUniverse);
         AppendUniqueDiagnostics(diagnostics, compiledTrapDiagnostics);
 
         if (!string.IsNullOrWhiteSpace(spt5Dir))

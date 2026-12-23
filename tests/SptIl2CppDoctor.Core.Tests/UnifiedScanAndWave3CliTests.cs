@@ -2933,4 +2933,96 @@ public sealed class UnifiedScanAndWave3CliTests
             }
         }
     }
+
+    [Fact]
+    public void CompiledIlTrapAnalyzer_DetectsSptil024MissingBaseInterfaceOnStandaloneDll()
+    {
+        var tempRoot = Path.Combine(Path.GetTempPath(), $"spt_sptil024_parity_{Guid.NewGuid():N}");
+        try
+        {
+            var spt5Root = Path.Combine(tempRoot, "spt5");
+            var spt5Core = Path.Combine(spt5Root, "BepInEx", "core");
+            var spt5Interop = Path.Combine(spt5Root, "BepInEx", "interop");
+            var modDir = Path.Combine(tempRoot, "mod");
+            Directory.CreateDirectory(spt5Core);
+            Directory.CreateDirectory(spt5Interop);
+            Directory.CreateDirectory(modDir);
+
+            var il2cppRuntimeBytes = SyntheticAssemblyCompiler.CompileToBytes(
+                "Il2CppInterop.Runtime",
+                """
+                using System;
+                namespace Il2CppInterop.Runtime.InteropTypes
+                {
+                    public interface IIl2CppObjectBase { }
+                    public class Il2CppObjectBase : IIl2CppObjectBase
+                    {
+                        public Il2CppObjectBase(IntPtr p) { }
+                    }
+                }
+                namespace Il2CppInterop.Runtime.Attributes
+                {
+                    [AttributeUsage(AttributeTargets.Class)]
+                    public sealed class Il2CppImplementsAttribute : Attribute
+                    {
+                        public Il2CppImplementsAttribute(params Type[] interfaces) => Interfaces = interfaces;
+                        public Type[] Interfaces { get; }
+                    }
+                }
+                """);
+            File.WriteAllBytes(Path.Combine(spt5Core, "Il2CppInterop.Runtime.dll"), il2cppRuntimeBytes);
+
+            var unityUiBytes = SyntheticAssemblyCompiler.CompileToBytes(
+                "UnityEngine.UI",
+                """
+                using Il2CppInterop.Runtime.InteropTypes;
+                namespace UnityEngine.EventSystems
+                {
+                    public interface IEventSystemHandler : IIl2CppObjectBase { }
+                    public interface IPointerClickHandler : IEventSystemHandler { }
+                }
+                """,
+                [il2cppRuntimeBytes]);
+            File.WriteAllBytes(Path.Combine(spt5Interop, "UnityEngine.UI.dll"), unityUiBytes);
+
+            var modDllPath = Path.Combine(modDir, "InterfaceMod.dll");
+            var modBytes = SyntheticAssemblyCompiler.CompileToBytes(
+                "InterfaceMod",
+                """
+                using System;
+                using Il2CppInterop.Runtime.Attributes;
+                using Il2CppInterop.Runtime.InteropTypes;
+                using UnityEngine.EventSystems;
+
+                namespace InterfaceMod;
+
+                [Il2CppImplements(typeof(IPointerClickHandler))]
+                public sealed class MissingBaseTrigger : Il2CppObjectBase
+                {
+                    public MissingBaseTrigger(IntPtr p) : base(p) { }
+                }
+
+                [Il2CppImplements(typeof(IPointerClickHandler), typeof(IEventSystemHandler))]
+                public sealed class CompleteBaseTrigger : Il2CppObjectBase
+                {
+                    public CompleteBaseTrigger(IntPtr p) : base(p) { }
+                }
+                """,
+                [il2cppRuntimeBytes, unityUiBytes]);
+            File.WriteAllBytes(modDllPath, modBytes);
+
+            var dllReport = SptIl2CppDoctor.Core.Analysis.UnifiedEngineScanner.Scan(modDllPath, spt5Dir: spt5Root);
+            var sptil024 = dllReport.Diagnostics.Where(static d => d.RuleId == RuleIds.Sptil024IncompleteIl2CppInterfaceRegistration).ToArray();
+            var hit = Assert.Single(sptil024);
+            Assert.Equal("InterfaceMod.MissingBaseTrigger", hit.SourceType);
+            Assert.Contains("IEventSystemHandler", hit.Message, StringComparison.Ordinal);
+        }
+        finally
+        {
+            if (Directory.Exists(tempRoot))
+            {
+                Directory.Delete(tempRoot, recursive: true);
+            }
+        }
+    }
 }
