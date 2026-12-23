@@ -133,6 +133,10 @@ Static analysis never runs the game loop. After clearing static findings, launch
 4. Formerly sealed base classes (`override` methods run only through virtual ancestor or interface dispatch).
 5. Background `Task.Run` / `ThreadPool` threads touching IL2CPP objects (`using (MainThread.AttachToIl2Cpp())` or `MainThread.Post(...)`).
 
+## How this is built
+
+AI writes the code; I handle the design, testing, and maintenance.
+
 ## Privacy, Security & Build from Source
 
 `spt-il2cpp-doctor` is a free, open-source ([MIT](https://github.com/TerribleTurtle/spt-il2cpp-doctor/blob/main/LICENSE)), independent community tool—not affiliated with the SPT (`SP-Tushonka`) or `BepInEx` teams. It runs completely offline with zero network calls or telemetry, and the CLI is strictly read-only on mod and game files. See [CHANGELOG.md](https://github.com/TerribleTurtle/spt-il2cpp-doctor/blob/main/CHANGELOG.md), [CONTRIBUTING.md](https://github.com/TerribleTurtle/spt-il2cpp-doctor/blob/main/CONTRIBUTING.md), or open a [GitHub Issue](https://github.com/TerribleTurtle/spt-il2cpp-doctor/issues).
