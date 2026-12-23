@@ -25,12 +25,13 @@ public sealed class CoexistencePolicyTests
         "SPTIL020",
     ];
 
-    private static readonly string[] FourUniqueAlwaysActiveRuleIds =
+    private static readonly string[] FiveUniqueAlwaysActiveRuleIds =
     [
         "SPTIL002",
         "SPTIL003",
         "SPTIL012",
         "SPTIL015",
+        "SPTIL023",
     ];
 
     private const string CoexistenceInteropStubSource = """
@@ -260,6 +261,11 @@ public sealed class CoexistencePolicyTests
 
                 MainThread.AttachToIl2Cpp();
             }
+
+            public static async System.Threading.Tasks.Task AwaitIl2CppTask(Il2CppSystem.Threading.Tasks.Task task)
+            {
+                await task;
+            }
         }
         """;
 
@@ -290,6 +296,7 @@ public sealed class CoexistencePolicyTests
             new AddDisposableAnalyzer(),
             new Il2CppValueTypeMutationAnalyzer(),
             new Il2CppThreadScopeAnalyzer(),
+            new Il2CppTaskAwaitAnalyzer(),
         };
 
         if (includeSuppressorStubs)
@@ -319,7 +326,7 @@ public sealed class CoexistencePolicyTests
             sources.AddRange(additionalSources);
         }
 
-        var refs = new List<MetadataReference> { CoexistenceInteropRef.Value };
+        var refs = new List<MetadataReference> { CoexistenceInteropRef.Value, Il2CppTaskAwaitAnalyzerTests.Il2CppTaskStubRef.Value };
         if (additionalReferences is not null)
         {
             refs.AddRange(additionalReferences);
@@ -388,8 +395,8 @@ public sealed class CoexistencePolicyTests
             Assert.Equal(2, diagnostics.Count(static d => d.Id == "SPTIL020"));
         }
 
-        // All 4 unique rules NEVER defer in any mode
-        foreach (var uniqueId in FourUniqueAlwaysActiveRuleIds)
+        // All 5 unique rules NEVER defer in any mode
+        foreach (var uniqueId in FiveUniqueAlwaysActiveRuleIds)
         {
             Assert.Contains(uniqueId, emittedIds);
         }
@@ -695,6 +702,53 @@ public sealed class CoexistencePolicyTests
             globalOptions: deferOptions,
             extraSources: [AnalyzerTestHarness.UpstreamGameClassAttributesStubSource]);
         Assert.Contains("IL2CPPChainloader.Instance.Plugins.ContainsKey(\"com.other.mod\")", fixed022Defer, StringComparison.Ordinal);
+
+        // 7. Unique rule CodeFix (SPTIL023) stays active and applies cleanly in auto and defer modes
+        const string sptil023UniqueSource = """
+            using System.Threading.Tasks;
+            using SPTushonka.Reflection.Il2Cpp;
+
+            namespace SampleMod;
+
+            public static class BareIl2CppAwaitCompat
+            {
+                public static async Task Run(Il2CppSystem.Threading.Tasks.Task task) => await task;
+            }
+            """;
+
+        var fixed023Defer = await CodeFixTestHarness.ApplySingleFixAsync(
+            sptil023UniqueSource,
+            new Il2CppTaskAwaitAnalyzer(),
+            new Il2CppTaskAsManagedCodeFixProvider(),
+            extraReferences: [Il2CppTaskAwaitAnalyzerTests.Il2CppTaskStubRef.Value],
+            globalOptions: deferOptions,
+            extraSources: [AnalyzerTestHarness.UpstreamGameClassAttributesStubSource]);
+        Assert.Contains("await task.AsManaged();", fixed023Defer, StringComparison.Ordinal);
+
+        // 8. Unique rule CodeFix (SPTIL024) stays active and applies cleanly in auto and defer modes
+        const string sptil024UniqueSource = """
+            using System;
+            using Il2CppInterop.Runtime.Attributes;
+            using UnityEngine;
+            using UnityEngine.EventSystems;
+
+            namespace SampleMod;
+
+            [Il2CppImplements(typeof(IPointerClickHandler))]
+            public sealed class IncompleteInterfaceCompat : MonoBehaviour
+            {
+                public IncompleteInterfaceCompat(IntPtr p) : base(p) { }
+            }
+            """;
+
+        var fixed024Defer = await CodeFixTestHarness.ApplySingleFixAsync(
+            sptil024UniqueSource,
+            new Il2CppInterfaceRegistrationAnalyzer(),
+            new Il2CppInterfaceClosureCodeFixProvider(),
+            extraReferences: [Il2CppInterfaceRegistrationAnalyzerTests.Il2CppInterfaceStubRef.Value],
+            globalOptions: deferOptions,
+            extraSources: [AnalyzerTestHarness.UpstreamGameClassAttributesStubSource]);
+        Assert.Contains("[Il2CppImplements(typeof(IPointerClickHandler), typeof(IEventSystemHandler))]", fixed024Defer, StringComparison.Ordinal);
     }
 
     [Theory]

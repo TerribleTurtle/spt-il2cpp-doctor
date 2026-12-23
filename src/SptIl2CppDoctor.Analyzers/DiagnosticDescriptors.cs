@@ -227,6 +227,26 @@ internal static class DiagnosticDescriptors
         description: "BepInEx 6 IL2CPP replaced static BepInEx.Bootstrap.Chainloader (PluginInfos, DependencyErrors, ManagerObject) with BepInEx.Unity.IL2CPP.IL2CPPChainloader.Instance (Plugins, DependencyErrors, and AddUnityComponent<T>()/AddComponent<T>()), and PluginInfo.Instance is object (cast to BasePlugin to access Config).",
         helpLinkUri: RulesDocBaseUri + "#sptil022");
 
+    public static readonly DiagnosticDescriptor Sptil023BareAwaitOnIl2CppTask = new(
+        id: "SPTIL023",
+        title: "Bare await on Il2CppSystem.Threading.Tasks.Task bypasses MainThread.Context and loses managed cancellation",
+        messageFormat: "{0}",
+        category: "Threading",
+        defaultSeverity: DiagnosticSeverity.Warning,
+        isEnabledByDefault: true,
+        description: "Il2CppInterop implements INotifyCompletion on Il2CppSystem TaskAwaiter so bare await compiles, but CoreCLR 10 AwaitOnCompleted delegates continuation scheduling to IL2CPP TaskAwaiter, bypassing SPTushonka.Reflection.Il2Cpp.MainThread.Context and surfacing cancellation as Il2CppException instead of TaskCanceledException; call .AsManaged() before awaiting.",
+        helpLinkUri: RulesDocBaseUri + "#sptil023");
+
+    public static readonly DiagnosticDescriptor Sptil024IncompleteIl2CppInterfaceRegistration = new(
+        id: "SPTIL024",
+        title: "Explicit IL2CPP interface registration omits transitive base IL2CPP interface",
+        messageFormat: "{0}",
+        category: "ClassInjection",
+        defaultSeverity: DiagnosticSeverity.Warning,
+        isEnabledByDefault: true,
+        description: "Il2CppInterfaceCollection and [Il2CppImplements] register only the exact interface types listed without expanding transitive base IL2CPP interfaces (such as IEventSystemHandler behind IPointer*Handler), breaking native Unity/EFT interface queries like ExecuteEvents; include the missing base IL2CPP interface(s) or omit explicit Interfaces so ClassInjector discovers them automatically from the class's C# interface list.",
+        helpLinkUri: RulesDocBaseUri + "#sptil024");
+
     public static readonly SuppressionDescriptor Sptsup01SuppressBepInEx002OnBasePlugin = new(
         id: "SPTSUP01",
         suppressedDiagnosticId: "BepInEx002",

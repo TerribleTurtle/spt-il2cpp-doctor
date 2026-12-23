@@ -4,6 +4,21 @@ All notable changes to `spt-il2cpp-doctor` are documented in this file.
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.1.0] - 2026-12-23
+
+### Added
+- Add always-active `SPTIL023` (`Threading`, `Warning`, `ConfirmedTrap`) in `Il2CppTaskAwaitAnalyzer` to flag bare `await` on `Il2CppSystem.Threading.Tasks.Task`, `Task<T>`, `ConfiguredTaskAwaitable`, and `ConfiguredTaskAwaitable<T>` (including constrained generic type parameters) while skipping `SPTushonka.Reflection.Il2Cpp.Il2CppTaskExtensions`, managed tasks, `ValueTask`, and non-task custom awaitables.
+- Add deterministic `BatchFixer` `Il2CppTaskAsManagedCodeFixProvider` for `SPTIL023` with zero top-of-file `using` edits: appends `.AsManaged()` (with precedence parentheses where needed) when `SPTushonka.Reflection.Il2Cpp` is in scope, emits locally qualified `Il2CppTaskExtensions.AsManaged(...)` (or `global::...` when shadowed) otherwise, rewrites direct `task.ConfigureAwait(x)` chains to `task.AsManaged().ConfigureAwait(x)`, and declines cleanly when `Il2CppTaskExtensions` is absent or on pre-stored `ConfiguredTaskAwaitable` locals.
+- Add pure ECMA-335 Engine A compiled-DLL parity for `SPTIL023` (`CompiledIlTrapAnalyzer`), normalizing async state machines (`<Method>d__N.MoveNext`) to their enclosing type and method, filtering out synchronous `.GetAwaiter().GetResult()` calls, excluding `SPTushonka.Reflection`, and skipping Engine A `SPTIL023` on `.csproj` scans where Roslyn already analyzed `Il2CppSystem.Threading.Tasks.Task`.
+- Add always-active `SPTIL024` (`ClassInjection`, `Warning`, `ConfirmedTrap`) in `Il2CppInterfaceRegistrationAnalyzer` + deterministic `BatchFixer` `Il2CppInterfaceClosureCodeFixProvider` + Engine A `[Il2CppImplements]` parity (`CompiledIlTrapAnalyzer`) to catch explicit `RegisterTypeOptions.Interfaces`, `Il2CppInterfaceCollection`, and `[Il2CppImplements]` lists that omit transitive base IL2CPP interfaces (such as `IEventSystemHandler` behind `IPointer*Handler` / `IBeginDragHandler`), appending the missing `typeof(...)` entries with local qualification and zero top-of-file `using` edits.
+
+### Changed
+- Refresh `tools/upstream-baseline.json` and [README.md](https://github.com/TerribleTurtle/spt-il2cpp-doctor/blob/main/README.md) to `Il2CppInterop.Runtime` `1.6.27` and `BepInEx.Unity.IL2CPP` `6.0.0-be.96`, and tighten `README.md`, `docs/RULES.md`, and `skills/spt-il2cpp-porting/SKILL.md` to lead with CLI porting workflows.
+- Promote `SPTIL023` and `SPTIL024` into `AnalyzerReleases.Shipped.md` (`Release 1.1.0`), bump package and CLI versions to `1.1.0`, and sync [docs/RULES.md](https://github.com/TerribleTurtle/spt-il2cpp-doctor/blob/main/docs/RULES.md), [README.md](https://github.com/TerribleTurtle/spt-il2cpp-doctor/blob/main/README.md), [skills/spt-il2cpp-porting/SKILL.md](https://github.com/TerribleTurtle/spt-il2cpp-doctor/blob/main/skills/spt-il2cpp-porting/SKILL.md), `RuleCatalog.cs`, NuGet package descriptions, and parity tests to 39 diagnostic rules (24 Roslyn rules, 9 IDE CodeFixes, 13 Engine B analyzers).
+
+### Verification
+- `348/348` unit tests passing (`dotnet build -c Release -warnaserror`, `dotnet test -c Release --no-build`, `dotnet pack -c Release --no-build`), plus live CLI verification hitting 5 bare awaits on pre-fix `Tyfon.UIFixes.dll` (`5 -> 0` after `spt-uifixes` `74a418d`) with `0` false positives on `spt-modules-50` and `D:\real5\BepInEx\plugins\sptushonka`.
+
 ## [1.0.1] - 2026-12-22
 
 ### Fixed

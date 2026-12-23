@@ -255,6 +255,19 @@ internal static class AnalyzerTestHarness
                     public static void InvokeBaseConstructor(Il2CppObjectBase instance, params object?[] arguments) { }
                     public static void InvokeBaseConstructor<TBase>(Il2CppObjectBase instance, params object?[] arguments) where TBase : Il2CppObjectBase { }
                     public static void RegisterTypeInIl2Cpp<T>() where T : class { }
+                    public static void RegisterTypeInIl2Cpp<T>(RegisterTypeOptions options) where T : class { }
+                    public static void RegisterTypeInIl2Cpp(Type type, RegisterTypeOptions options) { }
+                }
+
+                public sealed class Il2CppInterfaceCollection
+                {
+                    public Il2CppInterfaceCollection(System.Collections.Generic.IEnumerable<Type> interfaces) { }
+                    public static implicit operator Il2CppInterfaceCollection(Type[] interfaces) => new(interfaces);
+                }
+
+                public sealed class RegisterTypeOptions
+                {
+                    public Il2CppInterfaceCollection? Interfaces { get; init; }
                 }
             }
 

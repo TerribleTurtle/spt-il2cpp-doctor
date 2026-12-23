@@ -2710,4 +2710,319 @@ public sealed class UnifiedScanAndWave3CliTests
             }
         }
     }
+
+    [Fact]
+    public void CompiledIlTrapAnalyzer_DetectsSptil023OnStandaloneDll_ExcludesSptReflection_AndSkipsDuplicatesWhenRoslynRuns()
+    {
+        var tempRoot = Path.Combine(Path.GetTempPath(), $"spt_sptil023_parity_{Guid.NewGuid():N}");
+        try
+        {
+            var spt5Root = Path.Combine(tempRoot, "spt5");
+            var spt5Core = Path.Combine(spt5Root, "BepInEx", "core");
+            var spt5Interop = Path.Combine(spt5Root, "BepInEx", "interop");
+            var modRepo = Path.Combine(tempRoot, "mod_repo");
+            var projDir = Path.Combine(modRepo, "TaskAwaitMod");
+            var binDir = Path.Combine(projDir, "bin", "Release", "net10.0");
+            Directory.CreateDirectory(spt5Core);
+            Directory.CreateDirectory(spt5Interop);
+            Directory.CreateDirectory(binDir);
+
+            var bepCoreBytes = SyntheticAssemblyCompiler.CompileToBytes(
+                "BepInEx.Core",
+                """
+                using System;
+                namespace BepInEx
+                {
+                    [AttributeUsage(AttributeTargets.Class)]
+                    public sealed class BepInPlugin : Attribute
+                    {
+                        public BepInPlugin(string g, string n, string v) { }
+                    }
+                }
+                """);
+            File.WriteAllBytes(Path.Combine(spt5Core, "BepInEx.Core.dll"), bepCoreBytes);
+
+            var bepIl2CppBytes = SyntheticAssemblyCompiler.CompileToBytes(
+                "BepInEx.Unity.IL2CPP",
+                """
+                namespace BepInEx.Unity.IL2CPP
+                {
+                    public abstract class BasePlugin
+                    {
+                        public abstract void Load();
+                    }
+                }
+                """,
+                [bepCoreBytes]);
+            File.WriteAllBytes(Path.Combine(spt5Core, "BepInEx.Unity.IL2CPP.dll"), bepIl2CppBytes);
+
+            var il2cppTaskBytes = SyntheticAssemblyCompiler.CompileToBytes(
+                "Il2Cppmscorlib",
+                """
+                using System;
+                using System.Runtime.CompilerServices;
+
+                namespace Il2CppSystem.Runtime.CompilerServices
+                {
+                    public sealed class TaskAwaiter : INotifyCompletion
+                    {
+                        public bool IsCompleted => true;
+                        public void OnCompleted(System.Action continuation) => continuation();
+                        public void GetResult() { }
+                    }
+
+                    public sealed class TaskAwaiter<TResult> : INotifyCompletion
+                    {
+                        public bool IsCompleted => true;
+                        public void OnCompleted(System.Action continuation) => continuation();
+                        public TResult GetResult() => default!;
+                    }
+
+                    public sealed class ConfiguredTaskAwaitable
+                    {
+                        public ConfiguredTaskAwaiter GetAwaiter() => new();
+                        public sealed class ConfiguredTaskAwaiter : INotifyCompletion
+                        {
+                            public bool IsCompleted => true;
+                            public void OnCompleted(System.Action continuation) => continuation();
+                            public void GetResult() { }
+                        }
+                    }
+
+                    public sealed class ConfiguredTaskAwaitable<TResult>
+                    {
+                        public ConfiguredTaskAwaiter GetAwaiter() => new();
+                        public sealed class ConfiguredTaskAwaiter : INotifyCompletion
+                        {
+                            public bool IsCompleted => true;
+                            public void OnCompleted(System.Action continuation) => continuation();
+                            public TResult GetResult() => default!;
+                        }
+                    }
+                }
+
+                namespace Il2CppSystem.Threading.Tasks
+                {
+                    public class Task
+                    {
+                        public Il2CppSystem.Runtime.CompilerServices.TaskAwaiter GetAwaiter() => new();
+                        public Il2CppSystem.Runtime.CompilerServices.ConfiguredTaskAwaitable ConfigureAwait(bool c) => new();
+                    }
+
+                    public class Task<TResult> : Task
+                    {
+                        public new Il2CppSystem.Runtime.CompilerServices.TaskAwaiter<TResult> GetAwaiter() => new();
+                        public new Il2CppSystem.Runtime.CompilerServices.ConfiguredTaskAwaitable<TResult> ConfigureAwait(bool c) => new();
+                    }
+                }
+                """);
+            File.WriteAllBytes(Path.Combine(spt5Interop, "Il2Cppmscorlib.dll"), il2cppTaskBytes);
+
+            var sptReflectionBytes = SyntheticAssemblyCompiler.CompileToBytes(
+                "SPTushonka.Reflection",
+                """
+                using System.Threading.Tasks;
+
+                namespace SPTushonka.Reflection.Il2Cpp
+                {
+                    public static class Il2CppTaskExtensions
+                    {
+                        public static async Task AsManaged(this Il2CppSystem.Threading.Tasks.Task task)
+                        {
+                            await task;
+                        }
+
+                        public static async Task<T> AsManaged<T>(this Il2CppSystem.Threading.Tasks.Task<T> task)
+                        {
+                            return await task;
+                        }
+                    }
+                }
+                """,
+                [il2cppTaskBytes]);
+            var sptReflectionPath = Path.Combine(spt5Core, "SPTushonka.Reflection.dll");
+            File.WriteAllBytes(sptReflectionPath, sptReflectionBytes);
+
+            const string modSource = """
+                using System.Threading.Tasks;
+                using SPTushonka.Reflection.Il2Cpp;
+
+                namespace CompiledAwaitMod;
+
+                public static class NetworkHelper
+                {
+                    public static async Task BareUntyped(Il2CppSystem.Threading.Tasks.Task t) => await t;
+                    public static async Task<int> BareGeneric(Il2CppSystem.Threading.Tasks.Task<int> t) => await t;
+                    public static async Task BareConfigured(Il2CppSystem.Threading.Tasks.Task t) => await t.ConfigureAwait(false);
+                    public static async Task SafeManaged(Il2CppSystem.Threading.Tasks.Task t)
+                    {
+                        await t.AsManaged();
+                        await Task.CompletedTask;
+                    }
+
+                    public static void SyncGetResult(Il2CppSystem.Threading.Tasks.Task t)
+                    {
+                        t.GetAwaiter().GetResult();
+                    }
+                }
+                """;
+
+            var modDllPath = Path.Combine(binDir, "TaskAwaitMod.dll");
+            var modBytes = SyntheticAssemblyCompiler.CompileToBytes(
+                "TaskAwaitMod",
+                modSource,
+                [bepCoreBytes, bepIl2CppBytes, il2cppTaskBytes, sptReflectionBytes]);
+            File.WriteAllBytes(modDllPath, modBytes);
+
+            // 1. Standalone .dll scan catches all 3 bare awaits and normalizes async state machines to enclosing methods
+            var dllReport = SptIl2CppDoctor.Core.Analysis.UnifiedEngineScanner.Scan(modDllPath, spt5Dir: null);
+            var dllHits = dllReport.Diagnostics.Where(static d => d.RuleId == RuleIds.Sptil023BareAwaitOnIl2CppTask).ToArray();
+            Assert.Equal(3, dllHits.Length);
+            Assert.Contains(dllHits, static d => d.SourceType == "CompiledAwaitMod.NetworkHelper" && d.SourceMember == "BareUntyped");
+            Assert.Contains(dllHits, static d => d.SourceType == "CompiledAwaitMod.NetworkHelper" && d.SourceMember == "BareGeneric");
+            Assert.Contains(dllHits, static d => d.SourceType == "CompiledAwaitMod.NetworkHelper" && d.SourceMember == "BareConfigured");
+            Assert.DoesNotContain(dllHits, static d => d.SourceMember == "SafeManaged");
+            Assert.DoesNotContain(dllHits, static d => d.SourceMember == "SyncGetResult");
+            Assert.All(dllHits, static d =>
+            {
+                Assert.NotNull(d.AssemblyPath);
+                Assert.Null(d.FilePath);
+            });
+
+            // 2. SPTushonka.Reflection.dll itself emits zero SPTIL023 hits
+            var reflectionHits = SptIl2CppDoctor.Core.Analysis.CompiledIlTrapAnalyzer.Analyze([sptReflectionPath]);
+            Assert.Empty(reflectionHits);
+
+            // 3. .csproj scan with compiled .dll present runs Roslyn Engine B and skips Engine A SPTIL023 (zero duplicates!)
+            var csprojPath = Path.Combine(projDir, "TaskAwaitMod.csproj");
+            File.WriteAllText(
+                csprojPath,
+                """
+                <Project Sdk="Microsoft.NET.Sdk">
+                  <PropertyGroup>
+                    <TargetFramework>net10.0</TargetFramework>
+                  </PropertyGroup>
+                  <ItemGroup>
+                    <PackageReference Include="BepInEx.Unity.IL2CPP" Version="6.0.0-be.83" />
+                  </ItemGroup>
+                </Project>
+                """);
+            File.WriteAllText(Path.Combine(projDir, "NetworkHelper.cs"), modSource);
+
+            var csprojReport = SptIl2CppDoctor.Core.Analysis.UnifiedEngineScanner.Scan(csprojPath, spt5Dir: spt5Root);
+            var csprojHits = csprojReport.Diagnostics.Where(static d => d.RuleId == RuleIds.Sptil023BareAwaitOnIl2CppTask).ToArray();
+            Assert.Equal(3, csprojHits.Length);
+            Assert.All(csprojHits, static d =>
+            {
+                Assert.NotNull(d.FilePath);
+                Assert.True(d.Line > 0);
+            });
+
+            // 4. Degraded .csproj scan (no --spt5-dir -> Roslyn cannot resolve BepInEx.Unity.IL2CPP/Il2CppSystem.Task)
+            //    falls back to Engine A on the built .dll instead of silently dropping SPTIL023
+            var degradedCsprojReport = SptIl2CppDoctor.Core.Analysis.UnifiedEngineScanner.Scan(csprojPath, spt5Dir: null);
+            var degradedHits = degradedCsprojReport.Diagnostics.Where(static d => d.RuleId == RuleIds.Sptil023BareAwaitOnIl2CppTask).ToArray();
+            Assert.Equal(3, degradedHits.Length);
+            Assert.All(degradedHits, static d => Assert.NotNull(d.AssemblyPath));
+        }
+        finally
+        {
+            if (Directory.Exists(tempRoot))
+            {
+                Directory.Delete(tempRoot, recursive: true);
+            }
+        }
+    }
+
+    [Fact]
+    public void CompiledIlTrapAnalyzer_DetectsSptil024MissingBaseInterfaceOnStandaloneDll()
+    {
+        var tempRoot = Path.Combine(Path.GetTempPath(), $"spt_sptil024_parity_{Guid.NewGuid():N}");
+        try
+        {
+            var spt5Root = Path.Combine(tempRoot, "spt5");
+            var spt5Core = Path.Combine(spt5Root, "BepInEx", "core");
+            var spt5Interop = Path.Combine(spt5Root, "BepInEx", "interop");
+            var modDir = Path.Combine(tempRoot, "mod");
+            Directory.CreateDirectory(spt5Core);
+            Directory.CreateDirectory(spt5Interop);
+            Directory.CreateDirectory(modDir);
+
+            var il2cppRuntimeBytes = SyntheticAssemblyCompiler.CompileToBytes(
+                "Il2CppInterop.Runtime",
+                """
+                using System;
+                namespace Il2CppInterop.Runtime.InteropTypes
+                {
+                    public interface IIl2CppObjectBase { }
+                    public class Il2CppObjectBase : IIl2CppObjectBase
+                    {
+                        public Il2CppObjectBase(IntPtr p) { }
+                    }
+                }
+                namespace Il2CppInterop.Runtime.Attributes
+                {
+                    [AttributeUsage(AttributeTargets.Class)]
+                    public sealed class Il2CppImplementsAttribute : Attribute
+                    {
+                        public Il2CppImplementsAttribute(params Type[] interfaces) => Interfaces = interfaces;
+                        public Type[] Interfaces { get; }
+                    }
+                }
+                """);
+            File.WriteAllBytes(Path.Combine(spt5Core, "Il2CppInterop.Runtime.dll"), il2cppRuntimeBytes);
+
+            var unityUiBytes = SyntheticAssemblyCompiler.CompileToBytes(
+                "UnityEngine.UI",
+                """
+                using Il2CppInterop.Runtime.InteropTypes;
+                namespace UnityEngine.EventSystems
+                {
+                    public interface IEventSystemHandler : IIl2CppObjectBase { }
+                    public interface IPointerClickHandler : IEventSystemHandler { }
+                }
+                """,
+                [il2cppRuntimeBytes]);
+            File.WriteAllBytes(Path.Combine(spt5Interop, "UnityEngine.UI.dll"), unityUiBytes);
+
+            var modDllPath = Path.Combine(modDir, "InterfaceMod.dll");
+            var modBytes = SyntheticAssemblyCompiler.CompileToBytes(
+                "InterfaceMod",
+                """
+                using System;
+                using Il2CppInterop.Runtime.Attributes;
+                using Il2CppInterop.Runtime.InteropTypes;
+                using UnityEngine.EventSystems;
+
+                namespace InterfaceMod;
+
+                [Il2CppImplements(typeof(IPointerClickHandler))]
+                public sealed class MissingBaseTrigger : Il2CppObjectBase
+                {
+                    public MissingBaseTrigger(IntPtr p) : base(p) { }
+                }
+
+                [Il2CppImplements(typeof(IPointerClickHandler), typeof(IEventSystemHandler))]
+                public sealed class CompleteBaseTrigger : Il2CppObjectBase
+                {
+                    public CompleteBaseTrigger(IntPtr p) : base(p) { }
+                }
+                """,
+                [il2cppRuntimeBytes, unityUiBytes]);
+            File.WriteAllBytes(modDllPath, modBytes);
+
+            var dllReport = SptIl2CppDoctor.Core.Analysis.UnifiedEngineScanner.Scan(modDllPath, spt5Dir: spt5Root);
+            var sptil024 = dllReport.Diagnostics.Where(static d => d.RuleId == RuleIds.Sptil024IncompleteIl2CppInterfaceRegistration).ToArray();
+            var hit = Assert.Single(sptil024);
+            Assert.Equal("InterfaceMod.MissingBaseTrigger", hit.SourceType);
+            Assert.Contains("IEventSystemHandler", hit.Message, StringComparison.Ordinal);
+        }
+        finally
+        {
+            if (Directory.Exists(tempRoot))
+            {
+                Directory.Delete(tempRoot, recursive: true);
+            }
+        }
+    }
 }
