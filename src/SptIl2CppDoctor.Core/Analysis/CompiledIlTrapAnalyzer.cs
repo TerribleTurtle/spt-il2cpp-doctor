@@ -96,14 +96,19 @@ public static class CompiledIlTrapAnalyzer
                     var methodParamNames = ReadGenericParameterNames(mr, methodDef.GetGenericParameters());
                     var genericContext = new GenericSigContext(typeParamNames, methodParamNames);
 
-                    var (sourceType, sourceMember) = NormalizeAsyncStateMachineOwner(rawTypeName, rawMethodName);
-                    if (IsExcludedTaskExtensionsType(sourceType))
+                    var (sourceType, sourceMember, isAsyncStateMachine) = NormalizeAsyncStateMachineOwner(rawTypeName, rawMethodName);
+                    if (!isAsyncStateMachine || IsExcludedTaskExtensionsType(sourceType))
+                    {
+                        continue;
+                    }
+
+                    var instructions = IlInstructionReader.Decode(ilBytes.AsSpan());
+                    if (!ContainsAwaitContinuationCall(mr, instructions))
                     {
                         continue;
                     }
 
                     Dictionary<(string TargetDisplay, bool IsConfigured, string? TargetAssembly), int>? hits = null;
-                    var instructions = IlInstructionReader.Decode(ilBytes.AsSpan());
                     foreach (var inst in instructions)
                     {
                         if (inst.OpCode != OpCodes.Call && inst.OpCode != OpCodes.Callvirt)
@@ -276,31 +281,72 @@ public static class CompiledIlTrapAnalyzer
         return false;
     }
 
-    internal static (string SourceType, string SourceMember) NormalizeAsyncStateMachineOwner(
+    private static bool ContainsAwaitContinuationCall(MetadataReader mr, List<IlInstruction> instructions)
+    {
+        foreach (var inst in instructions)
+        {
+            if (inst.OpCode != OpCodes.Call && inst.OpCode != OpCodes.Callvirt)
+            {
+                continue;
+            }
+
+            EntityHandle handle;
+            try
+            {
+                handle = MetadataTokens.EntityHandle(inst.OperandToken);
+            }
+            catch (ArgumentException)
+            {
+                continue;
+            }
+
+            if (handle.Kind == HandleKind.MethodSpecification)
+            {
+                handle = mr.GetMethodSpecification((MethodSpecificationHandle)handle).Method;
+            }
+
+            string? name = handle.Kind switch
+            {
+                HandleKind.MemberReference => mr.GetString(mr.GetMemberReference((MemberReferenceHandle)handle).Name),
+                HandleKind.MethodDefinition => mr.GetString(mr.GetMethodDefinition((MethodDefinitionHandle)handle).Name),
+                _ => null,
+            };
+
+            if (string.Equals(name, "AwaitUnsafeOnCompleted", StringComparison.Ordinal) ||
+                string.Equals(name, "AwaitOnCompleted", StringComparison.Ordinal))
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    internal static (string SourceType, string SourceMember, bool IsAsyncStateMachine) NormalizeAsyncStateMachineOwner(
         string rawTypeName,
         string rawMethodName)
     {
         if (!string.Equals(rawMethodName, "MoveNext", StringComparison.Ordinal))
         {
-            return (rawTypeName, rawMethodName);
+            return (rawTypeName, rawMethodName, false);
         }
 
         var plusIdx = rawTypeName.LastIndexOf('+');
         if (plusIdx <= 0 || plusIdx + 1 >= rawTypeName.Length)
         {
-            return (rawTypeName, rawMethodName);
+            return (rawTypeName, rawMethodName, false);
         }
 
         var nestedName = rawTypeName[(plusIdx + 1)..];
         if (nestedName[0] != '<')
         {
-            return (rawTypeName, rawMethodName);
+            return (rawTypeName, rawMethodName, false);
         }
 
         var closeIdx = nestedName.LastIndexOf('>');
         if (closeIdx <= 1 || closeIdx + 1 >= nestedName.Length)
         {
-            return (rawTypeName, rawMethodName);
+            return (rawTypeName, rawMethodName, false);
         }
 
         var suffix = nestedName[(closeIdx + 1)..];
@@ -318,12 +364,12 @@ public static class CompiledIlTrapAnalyzer
 
         if (!isAsyncStateMachine)
         {
-            return (rawTypeName, rawMethodName);
+            return (rawTypeName, rawMethodName, false);
         }
 
         var enclosingType = rawTypeName[..plusIdx];
         var originalMethod = nestedName[1..closeIdx];
-        return (enclosingType, originalMethod);
+        return (enclosingType, originalMethod, true);
     }
 
     private static bool AllDigits(ReadOnlySpan<char> span)

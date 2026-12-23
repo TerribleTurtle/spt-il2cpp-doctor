@@ -129,7 +129,14 @@ public sealed class Il2CppTaskAwaitAnalyzerTests
                     var value = await typedTask;
                     await untypedTask.ConfigureAwait(false);
                     var configuredValue = await typedTask.ConfigureAwait(true);
+                    await RunConstrained(untypedTask);
                     _ = value + configuredValue;
+                }
+
+                public static async Task RunConstrained<T>(T constrainedTask)
+                    where T : Il2CppSystem.Threading.Tasks.Task
+                {
+                    await constrainedTask;
                 }
             }
             """;
@@ -144,7 +151,7 @@ public sealed class Il2CppTaskAwaitAnalyzerTests
             [new Il2CppTaskAwaitAnalyzer()]);
 
         var sptil023 = diagnostics.Where(static d => d.Id == "SPTIL023").ToArray();
-        Assert.Equal(4, sptil023.Length);
+        Assert.Equal(5, sptil023.Length);
         Assert.All(sptil023, static d => Assert.Equal(DiagnosticSeverity.Warning, d.Severity));
         Assert.Contains(sptil023, static d => d.GetMessage(CultureInfo.InvariantCulture).Contains(".AsManaged()", StringComparison.Ordinal));
         Assert.Contains(sptil023, static d => d.GetMessage(CultureInfo.InvariantCulture).Contains(".ConfigureAwait", StringComparison.Ordinal));

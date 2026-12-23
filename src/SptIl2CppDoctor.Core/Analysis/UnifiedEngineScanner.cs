@@ -590,7 +590,10 @@ public static class UnifiedEngineScanner
                 analyzerException);
         }
 
-        roslynRan = true;
+        roslynRan =
+            compilation.ReferencedAssemblyNames.Any(static id =>
+                string.Equals(id.Name, "BepInEx.Unity.IL2CPP", StringComparison.OrdinalIgnoreCase)) &&
+            compilation.GetTypeByMetadataName("Il2CppSystem.Threading.Tasks.Task") is not null;
 
         if (rawDiagnostics.IsEmpty)
         {

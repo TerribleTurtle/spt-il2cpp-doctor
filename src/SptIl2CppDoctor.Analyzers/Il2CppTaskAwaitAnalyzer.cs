@@ -47,18 +47,18 @@ public sealed class Il2CppTaskAwaitAnalyzer : DiagnosticAnalyzer
 
         var awaitOp = (IAwaitOperation)context.Operation;
         var awaitedType = awaitOp.Operation?.Type;
-        if (awaitedType is not INamedTypeSymbol namedType || namedType.TypeKind == TypeKind.Error)
+        if (awaitedType is null || awaitedType.TypeKind == TypeKind.Error)
         {
             return;
         }
 
-        var kind = ClassifyAwaitedType(namedType);
+        var kind = ClassifyAwaitedType(awaitedType);
         if (kind == AwaitedIl2CppTaskKind.None)
         {
             return;
         }
 
-        var displayType = namedType.ToDisplayString(SymbolDisplayFormat.CSharpErrorMessageFormat);
+        var displayType = awaitedType.ToDisplayString(SymbolDisplayFormat.CSharpErrorMessageFormat);
         var message = kind == AwaitedIl2CppTaskKind.ConfiguredTaskAwaitable
             ? $"Bare 'await' on '{displayType}' bypasses SPT's MainThread.Context and surfaces cancellation as Il2CppException; call '.AsManaged()' on the underlying Il2CppSystem.Threading.Tasks.Task before '.ConfigureAwait(...)' (using SPTushonka.Reflection.Il2Cpp)"
             : $"Bare 'await' on '{displayType}' bypasses SPT's MainThread.Context and surfaces cancellation as Il2CppException; call '.AsManaged()' before awaiting (using SPTushonka.Reflection.Il2Cpp)";
@@ -77,8 +77,27 @@ public sealed class Il2CppTaskAwaitAnalyzer : DiagnosticAnalyzer
         ConfiguredTaskAwaitable = 2,
     }
 
-    private static AwaitedIl2CppTaskKind ClassifyAwaitedType(INamedTypeSymbol namedType)
+    private static AwaitedIl2CppTaskKind ClassifyAwaitedType(ITypeSymbol type)
     {
+        if (type is ITypeParameterSymbol typeParam)
+        {
+            foreach (var constraint in typeParam.ConstraintTypes)
+            {
+                var constraintKind = ClassifyAwaitedType(constraint);
+                if (constraintKind != AwaitedIl2CppTaskKind.None)
+                {
+                    return constraintKind;
+                }
+            }
+
+            return AwaitedIl2CppTaskKind.None;
+        }
+
+        if (type is not INamedTypeSymbol namedType || namedType.TypeKind == TypeKind.Error)
+        {
+            return AwaitedIl2CppTaskKind.None;
+        }
+
         var original = namedType.OriginalDefinition;
 
         if (Il2CppSymbols.IsExactType(original, Il2CppTasksNamespace, "Task") ||

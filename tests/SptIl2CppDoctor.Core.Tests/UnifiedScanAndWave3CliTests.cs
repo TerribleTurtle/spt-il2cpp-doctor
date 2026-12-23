@@ -2859,6 +2859,11 @@ public sealed class UnifiedScanAndWave3CliTests
                         await t.AsManaged();
                         await Task.CompletedTask;
                     }
+
+                    public static void SyncGetResult(Il2CppSystem.Threading.Tasks.Task t)
+                    {
+                        t.GetAwaiter().GetResult();
+                    }
                 }
                 """;
 
@@ -2877,6 +2882,7 @@ public sealed class UnifiedScanAndWave3CliTests
             Assert.Contains(dllHits, static d => d.SourceType == "CompiledAwaitMod.NetworkHelper" && d.SourceMember == "BareGeneric");
             Assert.Contains(dllHits, static d => d.SourceType == "CompiledAwaitMod.NetworkHelper" && d.SourceMember == "BareConfigured");
             Assert.DoesNotContain(dllHits, static d => d.SourceMember == "SafeManaged");
+            Assert.DoesNotContain(dllHits, static d => d.SourceMember == "SyncGetResult");
             Assert.All(dllHits, static d =>
             {
                 Assert.NotNull(d.AssemblyPath);
@@ -2911,6 +2917,13 @@ public sealed class UnifiedScanAndWave3CliTests
                 Assert.NotNull(d.FilePath);
                 Assert.True(d.Line > 0);
             });
+
+            // 4. Degraded .csproj scan (no --spt5-dir -> Roslyn cannot resolve BepInEx.Unity.IL2CPP/Il2CppSystem.Task)
+            //    falls back to Engine A on the built .dll instead of silently dropping SPTIL023
+            var degradedCsprojReport = SptIl2CppDoctor.Core.Analysis.UnifiedEngineScanner.Scan(csprojPath, spt5Dir: null);
+            var degradedHits = degradedCsprojReport.Diagnostics.Where(static d => d.RuleId == RuleIds.Sptil023BareAwaitOnIl2CppTask).ToArray();
+            Assert.Equal(3, degradedHits.Length);
+            Assert.All(degradedHits, static d => Assert.NotNull(d.AssemblyPath));
         }
         finally
         {
