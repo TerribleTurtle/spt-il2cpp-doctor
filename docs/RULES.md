@@ -1,6 +1,6 @@
 # Diagnostic Rule Reference (`spt-il2cpp-doctor`)
 
-Reference for all **37 diagnostic rules** (`SPTIL001`–`SPTIL022` plus 15 compiled-DLL, API-diff, and manifest rules), **7 IDE CodeFixes**, and **2 IDE suppressors** (`SPTSUP01`–`SPTSUP02`) used for porting SPT 4.1 client mods to SPT 5.0 (`BepInXDX`, Unity 6 IL2CPP) and auditing SPT 5.0 client mods.
+Reference for all **38 diagnostic rules** (`SPTIL001`–`SPTIL023` plus 15 compiled-DLL, API-diff, and manifest rules), **8 IDE CodeFixes**, and **2 IDE suppressors** (`SPTSUP01`–`SPTSUP02`) used for porting SPT 4.1 client mods to SPT 5.0 (`BepInXDX`, Unity 6 IL2CPP) and auditing SPT 5.0 client mods.
 
 Every diagnostic carries a **Severity** (`Error`, `Warning`, `Info`) and a **Certainty Tier**:
 - **`ConfirmedTrap`**: Deterministic compile-time, load-time, or silent in-raid IL2CPP bug. Fix these first.
@@ -15,7 +15,7 @@ CLI exit gating defaults to `--fail-on error`; pass `--fail-on warn` in CI to al
 
 ## Quick Index
 
-### IL2CPP Semantic & Patch Rules (`SPTIL001`–`SPTIL022`)
+### IL2CPP Semantic & Patch Rules (`SPTIL001`–`SPTIL023`)
 
 | Rule ID | Category | Severity | Certainty | Engine | Summary |
 | :--- | :--- | :--- | :--- | :--- | :--- |
@@ -41,6 +41,7 @@ CLI exit gating defaults to `--fail-on error`; pass `--fail-on warn` in CI to al
 | [`SPTIL020`](#sptil020) | `ClassInjection` | `Error` | `ConfirmedTrap` | Engine B | Managed `Il2CppObjectBase` constructor allocates via `DerivedConstructorPointer<T>()` without calling `ClassInjector.DerivedConstructorBody(this)`. |
 | [`SPTIL021`](#sptil021) | `Reflection` | `Warning` | `ConfirmedTrap` | Engine B | CLR field reflection (`AccessTools.*Field*` / `Type.GetField*`) misses properties generated for IL2CPP wrapper fields. |
 | [`SPTIL022`](#sptil022) | `Lifecycle` | `Error` | `ConfirmedTrap` | Engine B | Legacy BepInEx 5 `Chainloader` API (`PluginInfos` / `DependencyErrors` / `ManagerObject`) does not exist under BepInEx 6 IL2CPP; use `IL2CPPChainloader.Instance`. |
+| [`SPTIL023`](#sptil023) | `Threading` | `Warning` | `ConfirmedTrap` | Engine A + B | Bare `await` on `Il2CppSystem.Threading.Tasks.Task` / `ConfiguredTaskAwaitable` bypasses `MainThread.Context` and loses managed cancellation; call `.AsManaged()`. |
 
 ### Binary Metadata, API Diff, & Project Manifest Rules
 
@@ -76,7 +77,7 @@ CLI exit gating defaults to `--fail-on error`; pass `--fail-on warn` in CI to al
 When `SptIl2CppDoctor.Analyzers` runs inside an IDE or `dotnet build` alongside official `SPTushonka.Analyzers.IL2CPP` (pulled transitively by `EscapeFromTushonka.GameLibs`), the MSBuild property `<SptIl2CppDoctorCoexistenceMode>` controls overlap handling:
 
 - **`auto` (default):** Defers overlapping rules automatically when `SPTushonka.GameClasses.GameClassAttribute` is present in the compilation (emitted unconditionally by `SPTushonka.Analyzers.IL2CPP`). Empty or unknown values resolve to `auto`.
-- **`full`:** Runs all 22 Roslyn rules at full fidelity even when `SPTushonka.Analyzers.IL2CPP` is installed (also used automatically by `spt-il2cpp-doctor scan` so offline CLI reports never self-defer).
+- **`full`:** Runs all 23 Roslyn rules at full fidelity even when `SPTushonka.Analyzers.IL2CPP` is installed (also used automatically by `spt-il2cpp-doctor scan` so offline CLI reports never self-defer).
 - **`defer`:** Forces deferred/narrowed coexistence mode even without `SPTushonka.Analyzers.IL2CPP` detected.
 
 | Rule ID | Doctor Severity | `auto` (detected) / `defer` | Upstream ID(s) | Upstream Severity | Retained Gap-Filling Coverage |
@@ -99,13 +100,13 @@ When `SptIl2CppDoctor.Analyzers` runs inside an IDE or `dotnet build` alongside 
 | `SPTIL020` | `Error` | Narrowed | `SPT0305` | `Warning` | Keeps multi-constructor bypasses where another constructor calls `DerivedConstructorBody(this)` (use `full` mode for single-ctor `SPTIL020` + CodeFix) |
 | `SPTIL021` | `Warning` | Narrowed | `SPT0008` | `Warning` (CodeFix) | Keeps `"Type:field"` colon syntax, dynamic field names, non-`typeof(...)` lookups, `DeclaredField(Type, int)`, bulk `GetDeclaredFields`/`GetFieldNames`/`GetFields`, `TypeInfo.*`, `IReflect.*`, `RuntimeReflectionExtensions` |
 
-- **Always active:** `SPTIL002`, `SPTIL003` (+ CodeFix), `SPTIL012` (+ CodeFix), `SPTIL015`, `SPTIL022` (+ CodeFix), `SPTSUP01`–`SPTSUP02`, and all 37 CLI `scan` rules. CodeFixes for deferred rules emit zero competing lightbulbs because no `SPTIL*` diagnostic is raised where upstream rules fire.
+- **Always active:** `SPTIL002`, `SPTIL003` (+ CodeFix), `SPTIL012` (+ CodeFix), `SPTIL015`, `SPTIL022` (+ CodeFix), `SPTIL023` (+ CodeFix), `SPTSUP01`–`SPTSUP02`, and all 38 CLI `scan` rules. CodeFixes for deferred rules emit zero competing lightbulbs because no `SPTIL*` diagnostic is raised where upstream rules fire.
 
 > **Severity & `.editorconfig` note:** Several upstream `SPT*` diagnostics default to lower severity than their `SPTIL*` counterparts (`SPT0304`/`SPT0005`/`SPT0007`/`SPT0008`/`SPT0010`/`SPT0101`/`SPT0102`/`SPT0301`/`SPT0305` are `Warning` vs `Error`; `SPT0004`/`SPT0306`/`SPT0105` are `Hint` / `Info` vs `Warning` / `Error`; `SPT0106` and `SPT0305` also lack `SPTIL014`/`SPTIL020`'s CodeFixes), and `auto` mode still defers if you disable upstream `SPT*` rules in `.editorconfig`. To keep strict build-breaking errors or override disabled upstream rules, set `<SptIl2CppDoctorCoexistenceMode>full</SptIl2CppDoctorCoexistenceMode>` (or elevate upstream IDs with `<WarningsAsErrors>`).
 
 ---
 
-## IL2CPP Semantic & Patch Rules (`SPTIL001`–`SPTIL022`)
+## IL2CPP Semantic & Patch Rules (`SPTIL001`–`SPTIL023`)
 
 ### SPTIL001
 **Mono `BaseUnityPlugin` cannot load under BepInEx 6 IL2CPP**
@@ -735,6 +736,29 @@ IL2CPPChainloader.Instance.DependencyErrors.Add("Missing required dependency.");
 
 ---
 
+### SPTIL023
+**Bare `await` on `Il2CppSystem.Threading.Tasks.Task` bypasses `MainThread.Context` and loses managed cancellation**
+- **Category:** `Threading` · **Severity:** `Warning` · **Certainty:** `ConfirmedTrap` · **Engine:** `Engine A + B (Compiled DLL + Roslyn)`
+- **IDE CodeFix:** `Alt+Enter` / Fix All (`BatchFixer`) in `SptIl2CppDoctor.Analyzers` appends `.AsManaged()` when `SPTushonka.Reflection.Il2Cpp` is in scope (with precedence parentheses where needed), emits `SPTushonka.Reflection.Il2Cpp.Il2CppTaskExtensions.AsManaged(expr)` (or `global::...` if shadowed) without editing top-of-file `using` directives when not in scope, and rewrites direct `task.ConfigureAwait(x)` to `task.AsManaged().ConfigureAwait(x)`. Declines cleanly if `Il2CppTaskExtensions` is not referenced or on pre-stored `ConfiguredTaskAwaitable` locals.
+- **Trigger:** Code inside a compilation referencing `BepInEx.Unity.IL2CPP` (or a standalone compiled `.dll` scanned by Engine A) directly awaits `Il2CppSystem.Threading.Tasks.Task`, `Il2CppSystem.Threading.Tasks.Task<T>`, `Il2CppSystem.Runtime.CompilerServices.ConfiguredTaskAwaitable`, or `ConfiguredTaskAwaitable<T>`. `SPTushonka.Reflection.Il2Cpp.Il2CppTaskExtensions` itself, managed `System.Threading.Tasks.Task` / `ValueTask`, and non-task custom awaitables (such as `Diz.Jobs.IJobAwaitable`) are ignored.
+- **Why it breaks in SPT 5.0 IL2CPP:** `Il2CppInterop` implements `INotifyCompletion` on `Il2CppSystem` `TaskAwaiter` types so bare `await` compiles cleanly under `.NET 10`, but CoreCLR 10 `AwaitOnCompleted` delegates continuation scheduling to the IL2CPP `TaskAwaiter`, bypassing `SPTushonka.Reflection.Il2Cpp.MainThread.Context` and surfacing cancellation as `Il2CppException` instead of `TaskCanceledException` / `OperationCanceledException`. Always active across `auto`, `full`, and `defer` coexistence modes.
+
+**Before (Bare IL2CPP Task Await):**
+```csharp
+await itemController.TryRunNetworkTransaction(operationResult);
+var items = await session.GetItemsAsync().ConfigureAwait(false);
+```
+
+**After (Managed Bridge via `.AsManaged()`):**
+```csharp
+using SPTushonka.Reflection.Il2Cpp;
+
+await itemController.TryRunNetworkTransaction(operationResult).AsManaged();
+var items = await session.GetItemsAsync().AsManaged().ConfigureAwait(false);
+```
+
+---
+
 ## Binary Metadata, API Diff, & Project Manifest Rules
 
 ### SHARED_NATIVE_BODY
@@ -804,7 +828,7 @@ protected override MethodBase GetTargetMethod() =>
 **Optional SPT 5.0 binary artifacts were omitted; binary-only checks were skipped**
 - **Category:** `Environment` · **Severity:** `Info` · **Certainty:** `ManualCheck` · **Engine:** `Engine A`
 - **Trigger:** `check-patches` or `scan` ran without `--spt-dir` (or against `EscapeFromTushonka.GameLibs` NuGet reference stubs that omit `MethodAddressToToken.db` and `GameAssembly.dll`).
-- **Why it matters in SPT 5.0 IL2CPP:** Offline CI runs still enforce manifest, Roslyn semantic (`SPTIL001`–`SPTIL022`), and self-contained IL rules, while `SHARED_NATIVE_BODY` (`MethodAddressToToken.db`), `.pdata` leaf-size inlining, and interop signature checks require a full SPT 5.0 install directory.
+- **Why it matters in SPT 5.0 IL2CPP:** Offline CI runs still enforce manifest, Roslyn semantic (`SPTIL001`–`SPTIL023`), and self-contained IL rules, while `SHARED_NATIVE_BODY` (`MethodAddressToToken.db`), `.pdata` leaf-size inlining, and interop signature checks require a full SPT 5.0 install directory.
 
 **Before:**
 ```powershell
@@ -1034,7 +1058,7 @@ var runtimeDir = Path.Combine(Environment.CurrentDirectory, "SPT_Runtime");
 ### UNBUILT_PROJECT_ASSEMBLY
 **No compiled output assembly was found on disk for project; binary checks were skipped**
 - **Category:** `Environment` · **Severity:** `Info` · **Certainty:** `ManualCheck` · **Engine:** `Engine A (scan)`
-- **Trigger:** `spt-il2cpp-doctor scan` discovered a client `.csproj`, ran XML manifest checks (`check-project`) and in-memory Roslyn semantic checks (`SPTIL001`–`SPTIL022`), and found no compiled `<AssemblyName>.dll` under `bin/`.
+- **Trigger:** `spt-il2cpp-doctor scan` discovered a client `.csproj`, ran XML manifest checks (`check-project`) and in-memory Roslyn semantic checks (`SPTIL001`–`SPTIL023`), and found no compiled `<AssemblyName>.dll` under `bin/`.
 - **Why it matters in SPT 5.0 IL2CPP:** In-memory Roslyn analysis catches C# source traps even before your first build, while compiled-binary checks (`SHARED_NATIVE_BODY` in `MethodAddressToToken.db`, `.pdata` leaf inlining, `IlTargetResolver` IL body evaluation, and `diff-api`) inspect the compiled `.dll`. Build the project once and re-run `scan` before shipping.
 
 **Before:**
