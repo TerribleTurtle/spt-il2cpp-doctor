@@ -25,12 +25,13 @@ public sealed class CoexistencePolicyTests
         "SPTIL020",
     ];
 
-    private static readonly string[] FourUniqueAlwaysActiveRuleIds =
+    private static readonly string[] FiveUniqueAlwaysActiveRuleIds =
     [
         "SPTIL002",
         "SPTIL003",
         "SPTIL012",
         "SPTIL015",
+        "SPTIL023",
     ];
 
     private const string CoexistenceInteropStubSource = """
@@ -260,6 +261,11 @@ public sealed class CoexistencePolicyTests
 
                 MainThread.AttachToIl2Cpp();
             }
+
+            public static async System.Threading.Tasks.Task AwaitIl2CppTask(Il2CppSystem.Threading.Tasks.Task task)
+            {
+                await task;
+            }
         }
         """;
 
@@ -290,6 +296,7 @@ public sealed class CoexistencePolicyTests
             new AddDisposableAnalyzer(),
             new Il2CppValueTypeMutationAnalyzer(),
             new Il2CppThreadScopeAnalyzer(),
+            new Il2CppTaskAwaitAnalyzer(),
         };
 
         if (includeSuppressorStubs)
@@ -319,7 +326,7 @@ public sealed class CoexistencePolicyTests
             sources.AddRange(additionalSources);
         }
 
-        var refs = new List<MetadataReference> { CoexistenceInteropRef.Value };
+        var refs = new List<MetadataReference> { CoexistenceInteropRef.Value, Il2CppTaskAwaitAnalyzerTests.Il2CppTaskStubRef.Value };
         if (additionalReferences is not null)
         {
             refs.AddRange(additionalReferences);
@@ -388,8 +395,8 @@ public sealed class CoexistencePolicyTests
             Assert.Equal(2, diagnostics.Count(static d => d.Id == "SPTIL020"));
         }
 
-        // All 4 unique rules NEVER defer in any mode
-        foreach (var uniqueId in FourUniqueAlwaysActiveRuleIds)
+        // All 5 unique rules NEVER defer in any mode
+        foreach (var uniqueId in FiveUniqueAlwaysActiveRuleIds)
         {
             Assert.Contains(uniqueId, emittedIds);
         }

@@ -26,6 +26,7 @@ public static class RuleIds
     public const string Sptil020MissingDerivedConstructorBody = "SPTIL020";
     public const string Sptil021ClrFieldReflectionOnIl2CppWrapper = "SPTIL021";
     public const string Sptil022LegacyChainloaderApi = "SPTIL022";
+    public const string Sptil023BareAwaitOnIl2CppTask = "SPTIL023";
 
     public const string SharedNativeBody = "SHARED_NATIVE_BODY";
     public const string MissingTarget = "MISSING_TARGET";
@@ -269,6 +270,16 @@ public static class RuleCatalog
             "Replace BepInEx.Bootstrap.Chainloader.PluginInfos / .DependencyErrors with BepInEx.Unity.IL2CPP.IL2CPPChainloader.Instance.Plugins / .DependencyErrors (and cast PluginInfo.Instance to BasePlugin to reach Config); replace ManagerObject with AddComponent<T>() or IL2CPPChainloader.AddUnityComponent<T>().",
             "using BepInEx.Bootstrap;\n\nif (Chainloader.PluginInfos.TryGetValue(\"com.other.mod\", out var otherMod))\n{\n    Log.LogInfo(otherMod.Metadata.Version);\n}",
             "using BepInEx.Unity.IL2CPP;\n\nif (IL2CPPChainloader.Instance.Plugins.TryGetValue(\"com.other.mod\", out var otherMod))\n{\n    Log.LogInfo(otherMod.Metadata.Version);\n    // Cast otherMod.Instance to BasePlugin to access Config\n}"),
+
+        Create(
+            RuleIds.Sptil023BareAwaitOnIl2CppTask,
+            "Threading",
+            "Bare await on Il2CppSystem.Threading.Tasks.Task / ConfiguredTaskAwaitable bypasses MainThread.Context and loses managed cancellation.",
+            DiagnosticSeverity.Warning,
+            DiagnosticCertainty.ConfirmedTrap,
+            "Call .AsManaged() from SPTushonka.Reflection.Il2Cpp before awaiting an Il2CppSystem.Threading.Tasks.Task or Task<T> (e.g., await task.AsManaged() or await task.AsManaged().ConfigureAwait(false)).",
+            "await itemController.TryRunNetworkTransaction(operationResult);",
+            "using SPTushonka.Reflection.Il2Cpp;\n\nawait itemController.TryRunNetworkTransaction(operationResult).AsManaged();"),
 
         Create(
             RuleIds.SharedNativeBody,
