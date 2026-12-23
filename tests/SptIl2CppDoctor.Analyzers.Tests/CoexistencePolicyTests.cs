@@ -724,6 +724,31 @@ public sealed class CoexistencePolicyTests
             globalOptions: deferOptions,
             extraSources: [AnalyzerTestHarness.UpstreamGameClassAttributesStubSource]);
         Assert.Contains("await task.AsManaged();", fixed023Defer, StringComparison.Ordinal);
+
+        // 8. Unique rule CodeFix (SPTIL024) stays active and applies cleanly in auto and defer modes
+        const string sptil024UniqueSource = """
+            using System;
+            using Il2CppInterop.Runtime.Attributes;
+            using UnityEngine;
+            using UnityEngine.EventSystems;
+
+            namespace SampleMod;
+
+            [Il2CppImplements(typeof(IPointerClickHandler))]
+            public sealed class IncompleteInterfaceCompat : MonoBehaviour
+            {
+                public IncompleteInterfaceCompat(IntPtr p) : base(p) { }
+            }
+            """;
+
+        var fixed024Defer = await CodeFixTestHarness.ApplySingleFixAsync(
+            sptil024UniqueSource,
+            new Il2CppInterfaceRegistrationAnalyzer(),
+            new Il2CppInterfaceClosureCodeFixProvider(),
+            extraReferences: [Il2CppInterfaceRegistrationAnalyzerTests.Il2CppInterfaceStubRef.Value],
+            globalOptions: deferOptions,
+            extraSources: [AnalyzerTestHarness.UpstreamGameClassAttributesStubSource]);
+        Assert.Contains("[Il2CppImplements(typeof(IPointerClickHandler), typeof(IEventSystemHandler))]", fixed024Defer, StringComparison.Ordinal);
     }
 
     [Theory]

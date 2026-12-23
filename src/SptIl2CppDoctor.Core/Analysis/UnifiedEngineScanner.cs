@@ -216,7 +216,7 @@ public static class UnifiedEngineScanner
                 }
             }
 
-            // Engine B: In-memory Roslyn semantic analysis (SPTIL001-SPTIL023) for SPT 5.0 net10.0 client projects
+            // Engine B: In-memory Roslyn semantic analysis (SPTIL001-SPTIL024) for SPT 5.0 net10.0 client projects
             var roslynAnalyzedDlls = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             foreach (var proj in projects)
             {
@@ -747,6 +747,7 @@ public static class UnifiedEngineScanner
         new Il2CppThreadScopeAnalyzer(),
         new Il2CppFieldReflectionAnalyzer(),
         new Il2CppTaskAwaitAnalyzer(),
+        new Il2CppInterfaceRegistrationAnalyzer(),
     ];
 
     private const string GameClassAttributeStubSource = """

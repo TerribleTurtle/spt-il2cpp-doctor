@@ -27,6 +27,7 @@ public static class RuleIds
     public const string Sptil021ClrFieldReflectionOnIl2CppWrapper = "SPTIL021";
     public const string Sptil022LegacyChainloaderApi = "SPTIL022";
     public const string Sptil023BareAwaitOnIl2CppTask = "SPTIL023";
+    public const string Sptil024IncompleteIl2CppInterfaceRegistration = "SPTIL024";
 
     public const string SharedNativeBody = "SHARED_NATIVE_BODY";
     public const string MissingTarget = "MISSING_TARGET";
@@ -280,6 +281,16 @@ public static class RuleCatalog
             "Call .AsManaged() from SPTushonka.Reflection.Il2Cpp before awaiting an Il2CppSystem.Threading.Tasks.Task or Task<T> (e.g., await task.AsManaged() or await task.AsManaged().ConfigureAwait(false)).",
             "await itemController.TryRunNetworkTransaction(operationResult);",
             "using SPTushonka.Reflection.Il2Cpp;\n\nawait itemController.TryRunNetworkTransaction(operationResult).AsManaged();"),
+
+        Create(
+            RuleIds.Sptil024IncompleteIl2CppInterfaceRegistration,
+            "ClassInjection",
+            "Explicit RegisterTypeOptions.Interfaces / [Il2CppImplements] list omits transitive base IL2CPP interface(s).",
+            DiagnosticSeverity.Warning,
+            DiagnosticCertainty.ConfirmedTrap,
+            "Include all transitive base IL2CPP interfaces (e.g., typeof(IEventSystemHandler) alongside IPointer*Handler) in RegisterTypeOptions.Interfaces / [Il2CppImplements], or omit explicit Interfaces so ClassInjector.RegisterTypeInIl2Cpp<T>() discovers them automatically from the class's C# interface list.",
+            "ClassInjector.RegisterTypeInIl2Cpp<MyTrigger>(new RegisterTypeOptions\n{\n    Interfaces = new Il2CppInterfaceCollection(new[] { typeof(IPointerClickHandler) })\n});",
+            "ClassInjector.RegisterTypeInIl2Cpp<MyTrigger>(new RegisterTypeOptions\n{\n    Interfaces = new Il2CppInterfaceCollection(new[] { typeof(IPointerClickHandler), typeof(IEventSystemHandler) })\n});"),
 
         Create(
             RuleIds.SharedNativeBody,

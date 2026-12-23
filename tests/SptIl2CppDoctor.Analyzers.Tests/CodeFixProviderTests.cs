@@ -1676,4 +1676,118 @@ public sealed class CodeFixProviderTests
             extraReferences: [noExtRef]);
         Assert.Empty(noExtActions);
     }
+
+    // -------------------------------------------------------------------------
+    // SPTIL024 — Il2CppInterfaceClosureCodeFixProvider
+    // -------------------------------------------------------------------------
+
+    [Fact]
+    public async Task Sptil024_CodeFix_AppendsMissingBaseInterfaces_WithLocalQualificationAndBatchFixAll()
+    {
+        // 1. With using UnityEngine.EventSystems, appends short typeof(IEventSystemHandler) across all 4 syntax shapes in BatchFixAll
+        const string withUsingSource = """
+            using System;
+            using Il2CppInterop.Runtime.Attributes;
+            using Il2CppInterop.Runtime.Injection;
+            using UnityEngine;
+            using UnityEngine.EventSystems;
+
+            namespace SampleMod;
+
+            [Il2CppImplements(typeof(IPointerClickHandler))]
+            public sealed class AttrTrigger : MonoBehaviour, IPointerClickHandler
+            {
+                public AttrTrigger(IntPtr p) : base(p) { }
+            }
+
+            public sealed class CollectionTrigger : MonoBehaviour, IPointerClickHandler
+            {
+                public CollectionTrigger(IntPtr p) : base(p) { }
+
+                public static void Register()
+                {
+                    ClassInjector.RegisterTypeInIl2Cpp<CollectionTrigger>(new RegisterTypeOptions
+                    {
+                        Interfaces = new Il2CppInterfaceCollection(new[] { typeof(IPointerClickHandler) })
+                    });
+                    ClassInjector.RegisterTypeInIl2Cpp<CollectionTrigger>(new RegisterTypeOptions
+                    {
+                        Interfaces = new[] { typeof(IBeginDragHandler) }
+                    });
+                    ClassInjector.RegisterTypeInIl2Cpp<CollectionTrigger>(new RegisterTypeOptions
+                    {
+                        Interfaces = new Il2CppInterfaceCollection([typeof(IPointerEnterHandler)])
+                    });
+                }
+            }
+            """;
+
+        var fixedWithUsing = await CodeFixTestHarness.ApplyBatchFixAllAsync(
+            withUsingSource,
+            new Il2CppInterfaceRegistrationAnalyzer(),
+            new Il2CppInterfaceClosureCodeFixProvider(),
+            extraReferences: [Il2CppInterfaceRegistrationAnalyzerTests.Il2CppInterfaceStubRef.Value],
+            expectedInitialDiagnostics: 4);
+
+        Assert.Contains("[Il2CppImplements(typeof(IPointerClickHandler), typeof(IEventSystemHandler))]", fixedWithUsing, StringComparison.Ordinal);
+        Assert.Contains("new[] { typeof(IPointerClickHandler), typeof(IEventSystemHandler) }", fixedWithUsing, StringComparison.Ordinal);
+        Assert.Contains("new[] { typeof(IBeginDragHandler), typeof(IEventSystemHandler) }", fixedWithUsing, StringComparison.Ordinal);
+        Assert.Contains("[typeof(IPointerEnterHandler), typeof(IEventSystemHandler)]", fixedWithUsing, StringComparison.Ordinal);
+        Assert.DoesNotContain("UnityEngine.EventSystems.IEventSystemHandler", fixedWithUsing, StringComparison.Ordinal);
+
+        // 2. Without using UnityEngine.EventSystems, qualifies locally without adding a top-of-file using
+        const string withoutUsingSource = """
+            using System;
+            using Il2CppInterop.Runtime.Attributes;
+            using UnityEngine;
+
+            namespace SampleMod;
+
+            [Il2CppImplements(typeof(UnityEngine.EventSystems.IPointerClickHandler))]
+            public sealed class QualifiedTrigger : MonoBehaviour
+            {
+                public QualifiedTrigger(IntPtr p) : base(p) { }
+            }
+            """;
+
+        var fixedWithoutUsing = await CodeFixTestHarness.ApplySingleFixAsync(
+            withoutUsingSource,
+            new Il2CppInterfaceRegistrationAnalyzer(),
+            new Il2CppInterfaceClosureCodeFixProvider(),
+            extraReferences: [Il2CppInterfaceRegistrationAnalyzerTests.Il2CppInterfaceStubRef.Value]);
+
+        Assert.Contains("typeof(UnityEngine.EventSystems.IEventSystemHandler)", fixedWithoutUsing, StringComparison.Ordinal);
+        Assert.DoesNotContain("using UnityEngine.EventSystems;", fixedWithoutUsing, StringComparison.Ordinal);
+
+        // 3. When root 'UnityEngine' is shadowed by a local variable, falls back to global::
+        const string shadowedSource = """
+            using System;
+            using Il2CppInterop.Runtime.Injection;
+
+            namespace SampleMod;
+
+            public sealed class ShadowedTrigger : global::UnityEngine.MonoBehaviour
+            {
+                public ShadowedTrigger(IntPtr p) : base(p) { }
+
+                public static void Register()
+                {
+                    var UnityEngine = 0;
+                    _ = UnityEngine;
+                    ClassInjector.RegisterTypeInIl2Cpp<ShadowedTrigger>(new RegisterTypeOptions
+                    {
+                        Interfaces = new[] { typeof(global::UnityEngine.EventSystems.IPointerClickHandler) }
+                    });
+                }
+            }
+            """;
+
+        var fixedShadowed = await CodeFixTestHarness.ApplySingleFixAsync(
+            shadowedSource,
+            new Il2CppInterfaceRegistrationAnalyzer(),
+            new Il2CppInterfaceClosureCodeFixProvider(),
+            extraReferences: [Il2CppInterfaceRegistrationAnalyzerTests.Il2CppInterfaceStubRef.Value]);
+
+        Assert.Contains("typeof(global::UnityEngine.EventSystems.IEventSystemHandler)", fixedShadowed, StringComparison.Ordinal);
+    }
 }

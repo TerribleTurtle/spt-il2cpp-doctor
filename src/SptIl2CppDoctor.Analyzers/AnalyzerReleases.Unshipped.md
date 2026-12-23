@@ -6,3 +6,4 @@
 Rule ID | Category | Severity | Notes
 --------|----------|----------|-------
 SPTIL023 | Threading | Warning | Il2CppTaskAwaitAnalyzer
+SPTIL024 | ClassInjection | Warning | Il2CppInterfaceRegistrationAnalyzer
