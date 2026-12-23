@@ -513,6 +513,39 @@ public static class CliOptionsParser
         inlineValue = null;
     }
 
+    private static bool IsKnownOptionToken(string token)
+    {
+        if (token == "--")
+        {
+            return true;
+        }
+
+        if (!token.StartsWith('-') || token.Length <= 1)
+        {
+            return false;
+        }
+
+        SplitOptionToken(token, out var name, out _);
+        return name is "--spt4-dir"
+            or "--spt-dir"
+            or "--spt5-dir"
+            or "-f"
+            or "--format"
+            or "-o"
+            or "--out"
+            or "--sarif"
+            or "--full"
+            or "--fail-on"
+            or "--certainty"
+            or "--rule"
+            or "--limit"
+            or "--include-field-accessors"
+            or "-h"
+            or "--help"
+            or "-v"
+            or "--version";
+    }
+
     private static string ConsumeRequiredOptionValue(
         IReadOnlyList<string> args,
         ref int index,
@@ -528,7 +561,7 @@ public static class CliOptionsParser
         }
         else
         {
-            if (index + 1 >= args.Count)
+            if (index + 1 >= args.Count || IsKnownOptionToken(args[index + 1]))
             {
                 throw new CliUsageException($"Missing {expectedDescription} value after '{optionName}'.");
             }

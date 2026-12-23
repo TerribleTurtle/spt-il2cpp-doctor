@@ -1,0 +1,111 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://raw.githubusercontent.com/TerribleTurtle/spt-il2cpp-doctor/main/schemas/explain.v1.schema.json",
+  "title": "spt-il2cpp-doctor Rule Reference Report (v1)",
+  "description": "Read-only diagnostic rule reference emitted by spt-il2cpp-doctor explain [ruleId] (--format json).",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schemaVersion",
+    "toolVersion",
+    "command",
+    "totalRules",
+    "rules"
+  ],
+  "properties": {
+    "schemaVersion": {
+      "type": "integer",
+      "const": 1,
+      "description": "Integer report contract version."
+    },
+    "toolVersion": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Semantic version of spt-il2cpp-doctor that produced this report."
+    },
+    "command": {
+      "type": "string",
+      "const": "explain"
+    },
+    "totalRules": {
+      "type": "integer",
+      "minimum": 1,
+      "description": "Number of rule entries returned in this response."
+    },
+    "rules": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/ruleEntry"
+      }
+    }
+  },
+  "$defs": {
+    "ruleEntry": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "category",
+        "severity",
+        "certainty",
+        "shortDescription",
+        "recommendedFix",
+        "helpUri",
+        "beforeSnippet",
+        "afterSnippet"
+      ],
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "category": {
+          "type": "string",
+          "minLength": 1
+        },
+        "severity": {
+          "type": "string",
+          "enum": [
+            "Info",
+            "Warning",
+            "Error"
+          ]
+        },
+        "certainty": {
+          "type": "string",
+          "enum": [
+            "ConfirmedTrap",
+            "ManualCheck",
+            "ApiDiffHandoff"
+          ]
+        },
+        "shortDescription": {
+          "type": "string",
+          "minLength": 1
+        },
+        "recommendedFix": {
+          "type": "string",
+          "minLength": 1
+        },
+        "helpUri": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "beforeSnippet": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "afterSnippet": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      }
+    }
+  }
+}

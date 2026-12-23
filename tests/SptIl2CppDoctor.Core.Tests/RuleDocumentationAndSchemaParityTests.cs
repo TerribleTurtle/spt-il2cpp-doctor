@@ -3,11 +3,14 @@ using System.Reflection;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
+using System.Text.RegularExpressions;
 using System.Xml.Linq;
 using Microsoft.CodeAnalysis.Diagnostics;
 using SptIl2CppDoctor.Analyzers;
+using SptIl2CppDoctor.Cli;
 using SptIl2CppDoctor.Core.Analysis;
 using SptIl2CppDoctor.Core.Formatting;
+using SptIl2CppDoctor.Core.Metadata;
 using SptIl2CppDoctor.Core.Models;
 using Xunit;
 using DoctorSeverity = SptIl2CppDoctor.Core.Models.DiagnosticSeverity;
@@ -913,6 +916,326 @@ public sealed class RuleDocumentationAndSchemaParityTests
         {
             AssertInvalidAgainstDraft202012Schema(schemaDoc.RootElement, schemaPath, badJson);
         }
+    }
+
+    [Fact]
+    public void DocsAndSkill_CliExamples_ParseCleanly_AndMatchRuleCatalogAndSchemas()
+    {
+        var repoRoot = FindRepositoryRoot();
+        var skillPath = Path.Combine(repoRoot, "skills", "spt-il2cpp-porting", "SKILL.md");
+        var readmePath = Path.Combine(repoRoot, "README.md");
+        var rulesPath = Path.Combine(repoRoot, "docs", "RULES.md");
+        var doctorSchemaPath = Path.Combine(repoRoot, "schemas", "doctor-report.v1.schema.json");
+
+        var skillText = File.ReadAllText(skillPath);
+        var readmeText = File.ReadAllText(readmePath);
+        var rulesText = File.ReadAllText(rulesPath);
+
+        // 1. SKILL.md rule count and warning-level ConfirmedTrap list match RuleCatalog 100%
+        Assert.Contains($"all {RuleCatalog.All.Count} rules", skillText, StringComparison.Ordinal);
+
+        var expectedWarnTraps = RuleCatalog.All
+            .Where(static r => r.DefaultCertainty == DiagnosticCertainty.ConfirmedTrap && r.DefaultSeverity == DoctorSeverity.Warning)
+            .Select(static r => r.Id)
+            .OrderBy(static x => x, StringComparer.Ordinal)
+            .ToArray();
+        var warnListMatch = Regex.Match(skillText, @"including warning-level traps \(([^)]+)\)");
+        Assert.True(warnListMatch.Success, "Missing warning-level ConfirmedTrap list in SKILL.md.");
+        var documentedWarnTraps = Regex.Matches(warnListMatch.Groups[1].Value, @"`([A-Z0-9_]+)`")
+            .Select(static m => m.Groups[1].Value)
+            .OrderBy(static x => x, StringComparer.Ordinal)
+            .ToArray();
+        Assert.Equal(expectedWarnTraps, documentedWarnTraps);
+
+        // 2. SKILL.md must not pass redundant/hazardous --spt4-dir $env:SPT4_DIR (breaks in PowerShell when unset)
+        Assert.DoesNotContain("--spt4-dir $env:SPT4_DIR", skillText, StringComparison.Ordinal);
+
+        // 3. SKILL.md JSON summary fields exist in schemas/doctor-report.v1.schema.json
+        using var doctorSchemaDoc = JsonDocument.Parse(File.ReadAllText(doctorSchemaPath));
+        var summaryProps = doctorSchemaDoc.RootElement
+            .GetProperty("$defs")
+            .GetProperty("reportSummary")
+            .GetProperty("properties")
+            .EnumerateObject()
+            .Select(static p => p.Name)
+            .ToHashSet(StringComparer.Ordinal);
+        Assert.Contains("confirmedTrapCount", summaryProps);
+        Assert.Contains("apiDiffHandoffCount", summaryProps);
+        Assert.Contains("summary.confirmedTrapCount", skillText, StringComparison.Ordinal);
+        Assert.Contains("apiDiffHandoffCount", skillText, StringComparison.Ordinal);
+
+        // 4. Every concrete 'spt-il2cpp-doctor ...' invocation in SKILL.md, README.md, docs/RULES.md, and CLI --help parses cleanly
+        var syntheticEnv = new Dictionary<string, string?>(StringComparer.OrdinalIgnoreCase)
+        {
+            ["SPT_DIR"] = @"D:\SPT5.0",
+            ["SPT4_DIR"] = @"D:\SPT",
+        };
+        Func<string, string?> readEnv = key => syntheticEnv.GetValueOrDefault(key);
+
+        var helpTexts = new List<(string Label, string Content)>
+        {
+            ("SKILL.md", skillText),
+            ("README.md", readmeText),
+            ("docs/RULES.md", rulesText),
+        };
+        foreach (var topic in CliOptionsParser.KnownCommands.Prepend(null))
+        {
+            using var sw = new StringWriter();
+            using var err = new StringWriter();
+            var args = topic is null ? new[] { "--help" } : new[] { topic, "--help" };
+            Assert.Equal(0, CliRunner.Run(args, sw, err, getEnvironmentVariable: static _ => null));
+            helpTexts.Add((topic is null ? "--help" : $"{topic} --help", sw.ToString()));
+        }
+
+        var checkedInvocations = 0;
+        foreach (var (label, content) in helpTexts)
+        {
+            foreach (var rawLine in content.Split('\n'))
+            {
+                var line = rawLine.TrimEnd('\r').Trim();
+                // Strip comment suffix, prose quotes, and markdown delimiters
+                var cmdMatches = Regex.Matches(line, @"(?:\.\\)?spt-il2cpp-doctor(?:\.exe)?\s+([^`|#'""]+)");
+                foreach (Match match in cmdMatches)
+                {
+                    var argPart = match.Groups[1].Value.Trim();
+                    if (string.IsNullOrWhiteSpace(argPart) ||
+                        argPart.Contains('<', StringComparison.Ordinal) ||
+                        argPart.Contains('[', StringComparison.Ordinal) ||
+                        argPart.Contains("...", StringComparison.Ordinal))
+                    {
+                        continue;
+                    }
+
+                    // Drop trailing prose after sentence punctuation or closing paren
+                    argPart = Regex.Replace(argPart, @"[).,;]+$", string.Empty).Trim();
+                    var tokens = argPart.Split(' ', StringSplitOptions.RemoveEmptyEntries);
+                    if (tokens.Length == 0)
+                    {
+                        continue;
+                    }
+
+                    // Keep only invocations starting with a known command or help/version flag
+                    if (!CliOptionsParser.IsKnownCommand(tokens[0]) &&
+                        tokens[0] is not ("-h" or "--help" or "help" or "-v" or "--version" or "version"))
+                    {
+                        continue;
+                    }
+
+                    // Skip bare 1-word prose mentions of commands that require a positional target (e.g. "run `spt-il2cpp-doctor map-symbols`")
+                    if (tokens.Length == 1 && tokens[0] is "map-symbols" or "inspect" or "check-patches" or "diff-api")
+                    {
+                        continue;
+                    }
+
+                    var parsed = CliOptionsParser.Parse(tokens, readEnv);
+                    Assert.NotNull(parsed);
+                    checkedInvocations++;
+                }
+            }
+        }
+
+        Assert.True(checkedInvocations >= 25, $"Expected >= 25 parsed CLI invocations across docs/skill/help, got {checkedInvocations}.");
+    }
+
+    [Fact]
+    public void RulesQuickIndex_CoexistenceUpstreamSeverities_AndReadmeCategories_MatchSources()
+    {
+        var repoRoot = FindRepositoryRoot();
+        var rulesPath = Path.Combine(repoRoot, "docs", "RULES.md");
+        var readmePath = Path.Combine(repoRoot, "README.md");
+        var baselinePath = Path.Combine(repoRoot, "tools", "upstream-baseline.json");
+        var codeFixesDir = Path.Combine(repoRoot, "src", "SptIl2CppDoctor.CodeFixes");
+
+        var rulesLines = File.ReadAllLines(rulesPath);
+        var readmeText = File.ReadAllText(readmePath);
+        var catalogById = RuleCatalog.All.ToDictionary(static r => r.Id, StringComparer.Ordinal);
+
+        // 1. Every Quick Index row in docs/RULES.md matches RuleCatalog Category, Severity, and Certainty
+        var quickIndexIds = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var line in rulesLines)
+        {
+            var m = Regex.Match(
+                line,
+                @"^\|\s*\[`([^`]+)`\]\(#([^)]+)\)\s*\|\s*`([^`]+)`\s*\|\s*`([^`]+)`\s*\|\s*`([^`]+)`\s*\|");
+            if (!m.Success)
+            {
+                continue;
+            }
+
+            var id = m.Groups[1].Value;
+            var slug = m.Groups[2].Value;
+            var category = m.Groups[3].Value;
+            var severity = m.Groups[4].Value;
+            var certainty = m.Groups[5].Value;
+
+            Assert.True(catalogById.TryGetValue(id, out var expected), $"Unknown rule '{id}' in docs/RULES.md Quick Index.");
+            Assert.True(quickIndexIds.Add(id), $"Duplicate rule '{id}' in docs/RULES.md Quick Index.");
+            Assert.Equal(id.ToLowerInvariant(), slug);
+            Assert.Equal(expected.Category, category);
+            Assert.Equal(expected.DefaultSeverity.ToString(), severity);
+            Assert.Equal(expected.DefaultCertainty.ToString(), certainty);
+        }
+
+        Assert.Equal(RuleCatalog.All.Count, quickIndexIds.Count);
+
+        // 2. Every coexistence matrix row matches tools/upstream-baseline.json severity and (CodeFix) marker
+        using var baselineDoc = JsonDocument.Parse(File.ReadAllText(baselinePath));
+        var upstreamRules = baselineDoc.RootElement
+            .GetProperty("analyzersSurface")
+            .GetProperty("rules")
+            .EnumerateObject()
+            .ToDictionary(static p => p.Name, static p => p.Value.GetString()!, StringComparer.Ordinal);
+
+        var coexRows = 0;
+        foreach (var line in rulesLines)
+        {
+            var m = Regex.Match(
+                line,
+                @"^\|\s*`(SPTIL\d{3})`\s*\|\s*`([^`]+)`\s*\|\s*([^|]+)\|\s*([^|]+)\|\s*([^|]+)\|");
+            if (!m.Success)
+            {
+                continue;
+            }
+
+            coexRows++;
+            var ruleId = m.Groups[1].Value;
+            var docDoctorSev = m.Groups[2].Value;
+            var upstreamIdsRaw = m.Groups[4].Value.Trim();
+            var upstreamSevsRaw = m.Groups[5].Value.Trim();
+
+            Assert.Equal(catalogById[ruleId].DefaultSeverity.ToString(), docDoctorSev);
+
+            var upstreamIds = Regex.Matches(upstreamIdsRaw, @"SPT\d{4}")
+                .Select(static x => x.Value)
+                .ToArray();
+            var upstreamSevCells = upstreamSevsRaw.Split(',', StringSplitOptions.TrimEntries);
+            Assert.Equal(upstreamIds.Length, upstreamSevCells.Length);
+
+            for (var i = 0; i < upstreamIds.Length; i++)
+            {
+                var upId = upstreamIds[i];
+                var cell = upstreamSevCells[i];
+                Assert.True(upstreamRules.TryGetValue(upId, out var baselineSev), $"Missing upstream rule '{upId}' in upstream-baseline.json.");
+                var expectedHasCodeFix = baselineSev.EndsWith('*');
+                var expectedBaseSev = baselineSev.TrimEnd('*');
+                var docHasCodeFix = cell.Contains("(CodeFix)", StringComparison.Ordinal);
+                var docBaseMatch = Regex.Match(cell, @"`(\w+)`");
+                Assert.True(docBaseMatch.Success, $"Could not parse upstream severity cell '{cell}' for {ruleId} -> {upId}.");
+                Assert.Equal(expectedBaseSev, docBaseMatch.Groups[1].Value);
+                Assert.True(
+                    expectedHasCodeFix == docHasCodeFix,
+                    $"Coexistence table CodeFix mismatch for {ruleId} -> {upId}: docs='{cell}', baseline='{baselineSev}'.");
+            }
+        }
+
+        Assert.Equal(17, coexRows);
+
+        // 3. README.md Rule Categories table lists every distinct RuleCatalog category and exact rule/CodeFix/suppressor counts
+        var actualCodeFixCount = Directory.EnumerateFiles(codeFixesDir, "*CodeFixProvider.cs", SearchOption.TopDirectoryOnly).Count();
+        Assert.Equal(9, actualCodeFixCount);
+        Assert.Contains(
+            $"## Rule Categories ({RuleCatalog.All.Count} Rules · {actualCodeFixCount} IDE CodeFixes · 2 Suppressors)",
+            readmeText,
+            StringComparison.Ordinal);
+
+        var catStart = readmeText.IndexOf("## Rule Categories", StringComparison.Ordinal);
+        Assert.True(catStart >= 0);
+        var catEnd = readmeText.IndexOf("\n## ", catStart + 18, StringComparison.Ordinal);
+        var catSection = catEnd >= 0 ? readmeText[catStart..catEnd] : readmeText[catStart..];
+
+        foreach (var category in RuleCatalog.All.Select(static r => r.Category).Distinct(StringComparer.Ordinal))
+        {
+            Assert.Contains($"`{category}`", catSection, StringComparison.Ordinal);
+        }
+
+        // 4. README.md links schemas/explain.v1.schema.json and accurately describes offline baseline drift DLL scope
+        Assert.Contains("schemas/explain.v1.schema.json", readmeText, StringComparison.Ordinal);
+        var baselineLine = readmeText.Split('\n')
+            .Select(static l => l.TrimEnd('\r'))
+            .Single(static l => l.StartsWith("**Verified against SPT 5.0 baseline:**", StringComparison.Ordinal));
+        Assert.Contains("Il2CppInterop.Runtime", baselineLine, StringComparison.Ordinal);
+        Assert.Contains("BepInEx.Unity.IL2CPP", baselineLine, StringComparison.Ordinal);
+        Assert.DoesNotContain("(scan and inspect warn offline if your local SPT 5.0 DLLs drift)", baselineLine, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void AllSchemaEnums_AndExplainJsonSchema_MatchCodeModels()
+    {
+        var repoRoot = FindRepositoryRoot();
+        var doctorSchemaPath = Path.Combine(repoRoot, "schemas", "doctor-report.v1.schema.json");
+        var inspectSchemaPath = Path.Combine(repoRoot, "schemas", "inspect.v1.schema.json");
+        var symbolSchemaPath = Path.Combine(repoRoot, "schemas", "symbol-mapping.v1.schema.json");
+        var explainSchemaPath = Path.Combine(repoRoot, "schemas", "explain.v1.schema.json");
+
+        using var doctorSchema = JsonDocument.Parse(File.ReadAllText(doctorSchemaPath));
+        using var inspectSchema = JsonDocument.Parse(File.ReadAllText(inspectSchemaPath));
+        using var symbolSchema = JsonDocument.Parse(File.ReadAllText(symbolSchemaPath));
+
+        // 1. Reflect all serialized enums against Draft 2020-12 schema enum arrays
+        AssertSchemaEnumMatches<DoctorSeverity>(doctorSchema.RootElement.GetProperty("$defs").GetProperty("doctorDiagnostic").GetProperty("properties").GetProperty("severity"));
+        AssertSchemaEnumMatches<DiagnosticCertainty>(doctorSchema.RootElement.GetProperty("$defs").GetProperty("doctorDiagnostic").GetProperty("properties").GetProperty("certainty"));
+        AssertSchemaEnumMatches<InspectTargetKind>(inspectSchema.RootElement.GetProperty("properties").GetProperty("targetKind"));
+        AssertSchemaEnumMatches<AssemblyOriginTier>(inspectSchema.RootElement.GetProperty("$defs").GetProperty("inspectedType").GetProperty("properties").GetProperty("originTier"));
+        AssertSchemaEnumMatches<CallerRelationKind>(inspectSchema.RootElement.GetProperty("$defs").GetProperty("inspectedCallerResolution").GetProperty("properties").GetProperty("relation"));
+        AssertSchemaEnumMatches<CallerResolutionStatus>(inspectSchema.RootElement.GetProperty("$defs").GetProperty("inspectedCallerResolution").GetProperty("properties").GetProperty("status"));
+        AssertSchemaEnumMatches<Il2CppBackingKind>(inspectSchema.RootElement.GetProperty("$defs").GetProperty("il2CppBackingKind"));
+        AssertSchemaEnumMatches<SharedBodyGuardStatus>(inspectSchema.RootElement.GetProperty("$defs").GetProperty("sharedBodyGuardStatus"));
+        AssertSchemaEnumMatches<PatchabilityVerdict>(inspectSchema.RootElement.GetProperty("$defs").GetProperty("patchabilityVerdict"));
+        AssertSchemaEnumMatches<SymbolConfidenceBand>(symbolSchema.RootElement.GetProperty("$defs").GetProperty("symbolMappingEntry").GetProperty("properties").GetProperty("confidence"));
+
+        // 2. Validate schemas/explain.v1.schema.json against live explain --format json payloads (all rules + single rule + negative mutations)
+        Assert.True(File.Exists(explainSchemaPath), $"Missing {explainSchemaPath}.");
+        using var explainSchema = JsonDocument.Parse(File.ReadAllText(explainSchemaPath));
+        Assert.Equal("https://json-schema.org/draft/2020-12/schema", explainSchema.RootElement.GetProperty("$schema").GetString());
+        AssertAllObjectsDisallowAdditionalProperties(explainSchema.RootElement);
+        AssertSchemaEnumMatches<DoctorSeverity>(explainSchema.RootElement.GetProperty("$defs").GetProperty("ruleEntry").GetProperty("properties").GetProperty("severity"));
+        AssertSchemaEnumMatches<DiagnosticCertainty>(explainSchema.RootElement.GetProperty("$defs").GetProperty("ruleEntry").GetProperty("properties").GetProperty("certainty"));
+
+        using var outAll = new StringWriter();
+        using var errAll = new StringWriter();
+        Assert.Equal(0, CliRunner.Run(["explain", "--format", "json"], outAll, errAll, getEnvironmentVariable: static _ => null));
+        Assert.Empty(errAll.ToString());
+
+        using var outSingle = new StringWriter();
+        using var errSingle = new StringWriter();
+        Assert.Equal(0, CliRunner.Run(["explain", "SPTIL018", "--format", "json"], outSingle, errSingle, getEnvironmentVariable: static _ => null));
+        Assert.Empty(errSingle.ToString());
+
+        AssertValidAgainstDraft202012Schema(explainSchema.RootElement, explainSchemaPath, outAll.ToString());
+        AssertValidAgainstDraft202012Schema(explainSchema.RootElement, explainSchemaPath, outSingle.ToString());
+
+        var baseNode = JsonNode.Parse(outSingle.ToString())!.AsObject();
+        var wrongCommand = baseNode.DeepClone().AsObject();
+        wrongCommand["command"] = "scan";
+        var extraProp = baseNode.DeepClone().AsObject();
+        extraProp["rules"]![0]!.AsObject()["unexpected"] = true;
+        var badSeverity = baseNode.DeepClone().AsObject();
+        badSeverity["rules"]![0]!.AsObject()["severity"] = "Critical";
+        var missingRules = baseNode.DeepClone().AsObject();
+        missingRules.Remove("rules");
+
+        foreach (var badJson in new[]
+                 {
+                     wrongCommand.ToJsonString(),
+                     extraProp.ToJsonString(),
+                     badSeverity.ToJsonString(),
+                     missingRules.ToJsonString(),
+                 })
+        {
+            AssertInvalidAgainstDraft202012Schema(explainSchema.RootElement, explainSchemaPath, badJson);
+        }
+    }
+
+    private static void AssertSchemaEnumMatches<TEnum>(JsonElement schemaProperty)
+        where TEnum : struct, Enum
+    {
+        var expected = Enum.GetNames<TEnum>().OrderBy(static x => x, StringComparer.Ordinal).ToArray();
+        var actual = schemaProperty.GetProperty("enum")
+            .EnumerateArray()
+            .Select(static e => e.GetString()!)
+            .OrderBy(static x => x, StringComparer.Ordinal)
+            .ToArray();
+        Assert.Equal(expected, actual);
     }
 
     private static string RenderDoctorJson(DoctorReport report)

@@ -1949,6 +1949,154 @@ public sealed class CliOptionsAndSlicingTests
         }
     }
 
+    [Fact]
+    public void OverviewHelp_CanonicalSptDirEndToEnd_OptionAliases_AndMissingOptionValueGuard_AreInParity()
+    {
+        // 1. Overview help (no args, -h, --help, help) matches across forms and lists all commands, --include-field-accessors, repeatable filters, and scoped exit codes
+        string? baselineOverview = null;
+        foreach (var helpArgs in new[] { Array.Empty<string>(), new[] { "-h" }, new[] { "--help" }, new[] { "help" } })
+        {
+            using var stdout = new StringWriter();
+            using var stderr = new StringWriter();
+            Assert.Equal(0, CliRunner.Run(helpArgs, stdout, stderr, getEnvironmentVariable: static _ => null));
+            Assert.Empty(stderr.ToString());
+            var text = stdout.ToString();
+            baselineOverview ??= text;
+            Assert.Equal(baselineOverview, text);
+        }
+
+        Assert.NotNull(baselineOverview);
+        foreach (var cmd in CliOptionsParser.KnownCommands)
+        {
+            Assert.Contains($"  {cmd} ", baselineOverview, StringComparison.Ordinal);
+        }
+
+        Assert.Contains("--include-field-accessors", baselineOverview, StringComparison.Ordinal);
+        Assert.Contains("repeatable/comma-separated", baselineOverview, StringComparison.Ordinal);
+        Assert.Contains("inspect, map-symbols, and explain exit 0 or 2", baselineOverview, StringComparison.Ordinal);
+
+        // 2. Option aliases & mechanics: repeatable --certainty/--rule, --format md, --fail-on warning, version subcommand, and '--' terminator
+        var parsedRepeatable = Assert.IsType<AnalyzeCliCommand>(
+            CliOptionsParser.Parse(
+                [
+                    "scan",
+                    "--certainty", "ConfirmedTrap",
+                    "--certainty", "ManualCheck",
+                    "--rule", "SPTIL008",
+                    "--rule", "SHARED_NATIVE_BODY",
+                    "--format", "md",
+                    "--fail-on", "warning",
+                    "--",
+                    "-leading-dash-mod.dll",
+                ],
+                static _ => null));
+        Assert.Equal(ReportFormat.Markdown, parsedRepeatable.Format);
+        Assert.Equal(FailOnThreshold.Warn, parsedRepeatable.FailOn);
+        Assert.Equal("-leading-dash-mod.dll", parsedRepeatable.Target);
+        Assert.NotNull(parsedRepeatable.Certainties);
+        Assert.Contains(DiagnosticCertainty.ConfirmedTrap, parsedRepeatable.Certainties);
+        Assert.Contains(DiagnosticCertainty.ManualCheck, parsedRepeatable.Certainties);
+        Assert.NotNull(parsedRepeatable.RuleIds);
+        Assert.Contains(RuleIds.Sptil008InlinedTarget, parsedRepeatable.RuleIds);
+        Assert.Contains(RuleIds.SharedNativeBody, parsedRepeatable.RuleIds);
+
+        using (var outVer = new StringWriter())
+        using (var errVer = new StringWriter())
+        {
+            Assert.Equal(0, CliRunner.Run(["version"], outVer, errVer, getEnvironmentVariable: static _ => null));
+            Assert.Empty(errVer.ToString());
+            Assert.Equal(DoctorReport.CurrentToolVersion, outVer.ToString().Trim());
+        }
+
+        // 3. Missing required option value followed by another known option fails with missing-value message (never silently eats next flag)
+        foreach (var missingValArgs in new[]
+                 {
+                     new[] { "scan", "./MyMod41.dll", "--spt4-dir", "--format", "json" },
+                     new[] { "inspect", "EFT.Player", "--spt-dir", "--format", "json" },
+                     new[] { "scan", "./MyMod.sln", "-o", "--sarif", "../out.sarif" },
+                 })
+        {
+            using var stdout = new StringWriter();
+            using var stderr = new StringWriter();
+            var exit = CliRunner.Run(missingValArgs, stdout, stderr, getEnvironmentVariable: static _ => null);
+            Assert.Equal(2, exit);
+            Assert.Empty(stdout.ToString());
+            Assert.Contains("Missing ", stderr.ToString(), StringComparison.Ordinal);
+        }
+
+        // 4. End-to-end CliRunner.Run with canonical --spt-dir and $env:SPT_DIR on inspect and map-symbols
+        var tempRoot = Path.Combine(Path.GetTempPath(), $"spt_canonical_e2e_{Guid.NewGuid():N}");
+        try
+        {
+            var spt4Dir = Path.Combine(tempRoot, "spt4");
+            var spt5Dir = Path.Combine(tempRoot, "spt5");
+            var spt5Interop = Path.Combine(spt5Dir, "BepInEx", "interop");
+            Directory.CreateDirectory(spt4Dir);
+            Directory.CreateDirectory(spt5Interop);
+
+            SyntheticAssemblyCompiler.WriteAssembly(
+                spt4Dir,
+                "Assembly-CSharp",
+                "namespace EFT { public class LocalGame { public void StartRaid() { } public void method_1(int x) { } public void EndRaid() { } } }");
+            SyntheticAssemblyCompiler.WriteAssembly(
+                spt5Interop,
+                "Assembly-CSharp",
+                """
+                using System;
+                namespace EFT
+                {
+                    public class LocalGame
+                    {
+                        private static readonly IntPtr NativeMethodInfoPtr_Stub = new IntPtr(1);
+                        public void StartRaid() { _ = NativeMethodInfoPtr_Stub; }
+                        public void TickRaidTimer(int x) { _ = NativeMethodInfoPtr_Stub; }
+                        public void EndRaid() { _ = NativeMethodInfoPtr_Stub; }
+                    }
+                }
+                """);
+
+            using (var stdout = new StringWriter())
+            using (var stderr = new StringWriter())
+            {
+                var exit = CliRunner.Run(
+                    ["inspect", "EFT.LocalGame.TickRaidTimer", "--spt-dir", spt5Dir, "--format", "json"],
+                    stdout,
+                    stderr,
+                    getEnvironmentVariable: static _ => null);
+                Assert.Equal(0, exit);
+                Assert.Empty(stderr.ToString());
+                using var doc = JsonDocument.Parse(stdout.ToString());
+                Assert.True(doc.RootElement.GetProperty("found").GetBoolean());
+            }
+
+            using (var stdout = new StringWriter())
+            using (var stderr = new StringWriter())
+            {
+                var exit = CliRunner.Run(
+                    ["map-symbols", "EFT.LocalGame.method_1", "--format", "json"],
+                    stdout,
+                    stderr,
+                    getEnvironmentVariable: key => key switch
+                    {
+                        "SPT_DIR" => spt5Dir,
+                        "SPT4_DIR" => spt4Dir,
+                        _ => null,
+                    });
+                Assert.Equal(0, exit);
+                Assert.Empty(stderr.ToString());
+                using var doc = JsonDocument.Parse(stdout.ToString());
+                Assert.Equal("TickRaidTimer", doc.RootElement.GetProperty("entries")[0].GetProperty("bestMatch").GetProperty("targetMethod").GetString());
+            }
+        }
+        finally
+        {
+            if (Directory.Exists(tempRoot))
+            {
+                Directory.Delete(tempRoot, recursive: true);
+            }
+        }
+    }
+
     private static byte[] CreateMinimalNativePe64WithoutClrMetadata()
     {
         // Minimal valid 512-byte x64 PE DLL with 1 .text section and 16 zeroed data directories (HasMetadata == false)
