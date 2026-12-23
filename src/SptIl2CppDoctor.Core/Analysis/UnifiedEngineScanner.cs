@@ -217,6 +217,7 @@ public static class UnifiedEngineScanner
             }
 
             // Engine B: In-memory Roslyn semantic analysis (SPTIL001-SPTIL023) for SPT 5.0 net10.0 client projects
+            var roslynAnalyzedDlls = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             foreach (var proj in projects)
             {
                 if (proj.IsDedicatedServerMod || proj.IsTestOrBenchmarkProject || proj.IsStandaloneExecutableUtility || proj.SuppressesBuildOutput)
@@ -230,8 +231,24 @@ public static class UnifiedEngineScanner
                     spt5Dir,
                     builtDllByCsproj,
                     engineAPatchFindings,
-                    combinedDiagnostics);
+                    combinedDiagnostics,
+                    out var roslynRan);
+                if (roslynRan && builtDllByCsproj.TryGetValue(proj.CsprojPath, out var analyzedDll))
+                {
+                    roslynAnalyzedDlls.Add(analyzedDll);
+                }
+
                 AppendUniqueDiagnostics(combinedDiagnostics, roslynDiagnostics);
+            }
+
+            // Engine A compiled-IL trap parity (SPTIL023): run only on built DLLs where Roslyn Engine B did not run
+            var unanalyzedBuiltDlls = builtDlls
+                .Where(dll => !roslynAnalyzedDlls.Contains(dll))
+                .ToArray();
+            if (unanalyzedBuiltDlls.Length > 0)
+            {
+                var compiledTrapDiagnostics = CompiledIlTrapAnalyzer.Analyze(unanalyzedBuiltDlls);
+                AppendUniqueDiagnostics(combinedDiagnostics, compiledTrapDiagnostics);
             }
 
             return new DoctorReport(
@@ -333,6 +350,9 @@ public static class UnifiedEngineScanner
         var patchReport = PatchSafetyAnalyzer.Analyze(dllPaths, sharedUniverse);
         var diagnostics = new List<DoctorDiagnostic>(patchReport.Diagnostics);
 
+        var compiledTrapDiagnostics = CompiledIlTrapAnalyzer.Analyze(dllPaths);
+        AppendUniqueDiagnostics(diagnostics, compiledTrapDiagnostics);
+
         if (!string.IsNullOrWhiteSpace(spt5Dir))
         {
             var diffReport = BinaryApiDiffer.Analyze(dllPaths, sharedUniverse);
@@ -367,8 +387,10 @@ public static class UnifiedEngineScanner
         string? spt5Dir,
         IReadOnlyDictionary<string, string> builtDllByCsproj,
         HashSet<(string AssemblyName, string RuleId, string SourceType)> engineAPatchFindings,
-        List<DoctorDiagnostic> existingDiagnostics)
+        List<DoctorDiagnostic> existingDiagnostics,
+        out bool roslynRan)
     {
+        roslynRan = false;
         List<(string Path, XDocument Doc)> xmlChain;
         try
         {
@@ -567,6 +589,8 @@ public static class UnifiedEngineScanner
                 $"Roslyn analyzer threw an unhandled exception while scanning '{project.CsprojPath}'.",
                 analyzerException);
         }
+
+        roslynRan = true;
 
         if (rawDiagnostics.IsEmpty)
         {
