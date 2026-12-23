@@ -3,7 +3,7 @@ name: spt-il2cpp-porting
 description: Use when porting SPT 4.1 client mods to SPT 5.0 or writing and auditing SPT 5.0 .NET 10 IL2CPP client mods with spt-il2cpp-doctor.
 ---
 
-<!-- last_verified: 2026-12-22 -->
+<!-- last_verified: 2026-12-23 -->
 
 # SPT 4.1 -> 5.0 Porting & SPT 5.0 Client Mod Loop
 

@@ -36,3 +36,12 @@ Rule ID | Category | Severity | Notes
 SPTIL020 | ClassInjection | Error | ClassInjectionAnalyzer
 SPTIL021 | Reflection | Warning | Il2CppFieldReflectionAnalyzer
 SPTIL022 | Lifecycle | Error | PluginLifecycleAnalyzer
+
+## Release 1.1.0
+
+### New Rules
+
+Rule ID | Category | Severity | Notes
+--------|----------|----------|-------
+SPTIL023 | Threading | Warning | Il2CppTaskAwaitAnalyzer
+SPTIL024 | ClassInjection | Warning | Il2CppInterfaceRegistrationAnalyzer
