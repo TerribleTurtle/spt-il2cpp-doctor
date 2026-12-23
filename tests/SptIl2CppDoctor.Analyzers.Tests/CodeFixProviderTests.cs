@@ -1477,4 +1477,203 @@ public sealed class CodeFixProviderTests
 
         Assert.Contains("global::BepInEx.Unity.IL2CPP.IL2CPPChainloader.Instance.Plugins.ContainsKey(\"com.other.mod\")", fixedShadowed, StringComparison.Ordinal);
     }
+
+    // -------------------------------------------------------------------------
+    // SPTIL023 — Il2CppTaskAsManagedCodeFixProvider
+    // -------------------------------------------------------------------------
+
+    [Fact]
+    public async Task Sptil023_CodeFix_AppendsAsManaged_HandlesPrecedenceConfigureAwaitQualificationAndDeclines()
+    {
+        // 1. When SPTushonka.Reflection.Il2Cpp is imported, appends .AsManaged() with precedence parens & BatchFixAll
+        const string withUsingSource = """
+            using System.Threading.Tasks;
+            using SPTushonka.Reflection.Il2Cpp;
+
+            namespace SampleMod;
+
+            public static class TaskOpsWithUsing
+            {
+                public static async Task Run(
+                    Il2CppSystem.Threading.Tasks.Task t1,
+                    Il2CppSystem.Threading.Tasks.Task t2,
+                    Il2CppSystem.Threading.Tasks.Task<int> typed,
+                    bool flag)
+                {
+                    await t1;
+                    var v = await typed;
+                    await (flag ? t1 : t2);
+                    await (t1 ?? t2);
+                    await t1.ConfigureAwait(false);
+                    var v2 = await typed.ConfigureAwait(true);
+                    _ = v + v2;
+                }
+            }
+            """;
+
+        var fixedWithUsing = await CodeFixTestHarness.ApplyBatchFixAllAsync(
+            withUsingSource,
+            new Il2CppTaskAwaitAnalyzer(),
+            new Il2CppTaskAsManagedCodeFixProvider(),
+            extraReferences: [Il2CppTaskAwaitAnalyzerTests.Il2CppTaskStubRef.Value],
+            expectedInitialDiagnostics: 6);
+
+        Assert.Contains("await t1.AsManaged();", fixedWithUsing, StringComparison.Ordinal);
+        Assert.Contains("var v = await typed.AsManaged();", fixedWithUsing, StringComparison.Ordinal);
+        Assert.Contains("await (flag ? t1 : t2).AsManaged();", fixedWithUsing, StringComparison.Ordinal);
+        Assert.Contains("await (t1 ?? t2).AsManaged();", fixedWithUsing, StringComparison.Ordinal);
+        Assert.Contains("await t1.AsManaged().ConfigureAwait(false);", fixedWithUsing, StringComparison.Ordinal);
+        Assert.Contains("var v2 = await typed.AsManaged().ConfigureAwait(true);", fixedWithUsing, StringComparison.Ordinal);
+        Assert.DoesNotContain("Il2CppTaskExtensions.AsManaged", fixedWithUsing, StringComparison.Ordinal);
+
+        // 2. Unparenthesized low-precedence expression (cast / conditional) gets wrapped in parentheses before .AsManaged()
+        const string castPrecedenceSource = """
+            using System.Threading.Tasks;
+            using SPTushonka.Reflection.Il2Cpp;
+
+            namespace SampleMod;
+
+            public static class CastPrecedenceOps
+            {
+                public static async Task Run(object raw)
+                {
+                    await (Il2CppSystem.Threading.Tasks.Task)raw;
+                }
+            }
+            """;
+
+        var fixedCast = await CodeFixTestHarness.ApplySingleFixAsync(
+            castPrecedenceSource,
+            new Il2CppTaskAwaitAnalyzer(),
+            new Il2CppTaskAsManagedCodeFixProvider(),
+            extraReferences: [Il2CppTaskAwaitAnalyzerTests.Il2CppTaskStubRef.Value]);
+
+        Assert.Contains("await ((Il2CppSystem.Threading.Tasks.Task)raw).AsManaged();", fixedCast, StringComparison.Ordinal);
+
+        // 3. When SPTushonka.Reflection.Il2Cpp is NOT imported, qualifies locally without adding a 'using' directive
+        const string withoutUsingSource = """
+            using System.Threading.Tasks;
+
+            namespace SampleMod;
+
+            public static class TaskOpsWithoutUsing
+            {
+                public static async Task Run(
+                    Il2CppSystem.Threading.Tasks.Task t1,
+                    Il2CppSystem.Threading.Tasks.Task<int> typed)
+                {
+                    await t1;
+                    var v = await typed.ConfigureAwait(false);
+                    _ = v;
+                }
+            }
+            """;
+
+        var fixedWithoutUsing = await CodeFixTestHarness.ApplyBatchFixAllAsync(
+            withoutUsingSource,
+            new Il2CppTaskAwaitAnalyzer(),
+            new Il2CppTaskAsManagedCodeFixProvider(),
+            extraReferences: [Il2CppTaskAwaitAnalyzerTests.Il2CppTaskStubRef.Value],
+            expectedInitialDiagnostics: 2);
+
+        Assert.Contains("await SPTushonka.Reflection.Il2Cpp.Il2CppTaskExtensions.AsManaged(t1);", fixedWithoutUsing, StringComparison.Ordinal);
+        Assert.Contains("var v = await SPTushonka.Reflection.Il2Cpp.Il2CppTaskExtensions.AsManaged(typed).ConfigureAwait(false);", fixedWithoutUsing, StringComparison.Ordinal);
+        Assert.DoesNotContain("using SPTushonka.Reflection.Il2Cpp;", fixedWithoutUsing, StringComparison.Ordinal);
+
+        // 4. When root 'SPTushonka' is shadowed by a local symbol, falls back to global::
+        const string shadowedRootSource = """
+            using System.Threading.Tasks;
+
+            namespace SampleMod;
+
+            public static class ShadowedRootTaskOps
+            {
+                public static async Task Run(Il2CppSystem.Threading.Tasks.Task t1)
+                {
+                    var SPTushonka = 0;
+                    _ = SPTushonka;
+                    await t1;
+                }
+            }
+            """;
+
+        var fixedShadowedTask = await CodeFixTestHarness.ApplySingleFixAsync(
+            shadowedRootSource,
+            new Il2CppTaskAwaitAnalyzer(),
+            new Il2CppTaskAsManagedCodeFixProvider(),
+            extraReferences: [Il2CppTaskAwaitAnalyzerTests.Il2CppTaskStubRef.Value]);
+
+        Assert.Contains("await global::SPTushonka.Reflection.Il2Cpp.Il2CppTaskExtensions.AsManaged(t1);", fixedShadowedTask, StringComparison.Ordinal);
+
+        // 5. Pre-stored ConfiguredTaskAwaitable local declines cleanly without offering a broken rewrite
+        const string preStoredConfiguredSource = """
+            using System.Threading.Tasks;
+            using SPTushonka.Reflection.Il2Cpp;
+
+            namespace SampleMod;
+
+            public static class PreStoredConfiguredOps
+            {
+                public static async Task Run(Il2CppSystem.Threading.Tasks.Task t1)
+                {
+                    var configured = t1.ConfigureAwait(false);
+                    await configured;
+                }
+            }
+            """;
+
+        var preStoredActions = await CodeFixTestHarness.GetRegisteredCodeActionsAsync(
+            preStoredConfiguredSource,
+            new Il2CppTaskAwaitAnalyzer(),
+            new Il2CppTaskAsManagedCodeFixProvider(),
+            extraReferences: [Il2CppTaskAwaitAnalyzerTests.Il2CppTaskStubRef.Value]);
+        Assert.Empty(preStoredActions);
+
+        // 6. When Il2CppTaskExtensions is absent from compilation, declines cleanly
+        const string noExtensionsStub = """
+            using System;
+            using System.Runtime.CompilerServices;
+            using Il2CppInterop.Runtime.InteropTypes;
+
+            namespace Il2CppSystem.Runtime.CompilerServices
+            {
+                public sealed class TaskAwaiter : Il2CppSystem.ValueType, INotifyCompletion
+                {
+                    public TaskAwaiter(IntPtr ptr) : base(ptr) { }
+                    public bool IsCompleted => true;
+                    public void OnCompleted(System.Action continuation) => continuation();
+                    public void GetResult() { }
+                }
+            }
+
+            namespace Il2CppSystem.Threading.Tasks
+            {
+                public class Task : Il2CppSystem.Object
+                {
+                    public Task(IntPtr ptr) : base(ptr) { }
+                    public Il2CppSystem.Runtime.CompilerServices.TaskAwaiter GetAwaiter() =>
+                        new Il2CppSystem.Runtime.CompilerServices.TaskAwaiter(IntPtr.Zero);
+                }
+            }
+            """;
+
+        var noExtRef = AnalyzerTestHarness.CompileInteropStubReference("NoTaskExtensionsStub", noExtensionsStub);
+        const string noExtSource = """
+            using System.Threading.Tasks;
+
+            namespace SampleMod;
+
+            public static class NoExtOps
+            {
+                public static async Task Run(Il2CppSystem.Threading.Tasks.Task t1) => await t1;
+            }
+            """;
+
+        var noExtActions = await CodeFixTestHarness.GetRegisteredCodeActionsAsync(
+            noExtSource,
+            new Il2CppTaskAwaitAnalyzer(),
+            new Il2CppTaskAsManagedCodeFixProvider(),
+            extraReferences: [noExtRef]);
+        Assert.Empty(noExtActions);
+    }
 }

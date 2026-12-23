@@ -702,6 +702,28 @@ public sealed class CoexistencePolicyTests
             globalOptions: deferOptions,
             extraSources: [AnalyzerTestHarness.UpstreamGameClassAttributesStubSource]);
         Assert.Contains("IL2CPPChainloader.Instance.Plugins.ContainsKey(\"com.other.mod\")", fixed022Defer, StringComparison.Ordinal);
+
+        // 7. Unique rule CodeFix (SPTIL023) stays active and applies cleanly in auto and defer modes
+        const string sptil023UniqueSource = """
+            using System.Threading.Tasks;
+            using SPTushonka.Reflection.Il2Cpp;
+
+            namespace SampleMod;
+
+            public static class BareIl2CppAwaitCompat
+            {
+                public static async Task Run(Il2CppSystem.Threading.Tasks.Task task) => await task;
+            }
+            """;
+
+        var fixed023Defer = await CodeFixTestHarness.ApplySingleFixAsync(
+            sptil023UniqueSource,
+            new Il2CppTaskAwaitAnalyzer(),
+            new Il2CppTaskAsManagedCodeFixProvider(),
+            extraReferences: [Il2CppTaskAwaitAnalyzerTests.Il2CppTaskStubRef.Value],
+            globalOptions: deferOptions,
+            extraSources: [AnalyzerTestHarness.UpstreamGameClassAttributesStubSource]);
+        Assert.Contains("await task.AsManaged();", fixed023Defer, StringComparison.Ordinal);
     }
 
     [Theory]
