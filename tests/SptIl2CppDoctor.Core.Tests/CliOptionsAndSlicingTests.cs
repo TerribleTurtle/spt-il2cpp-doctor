@@ -1008,7 +1008,7 @@ public sealed class CliOptionsAndSlicingTests
     }
 
     [Fact]
-    public void ExplainCommand_ListsAll39Rules_ExplainsSingleRuleCaseInsensitively_AndRejectsUnknownRuleId()
+    public void ExplainCommand_ListsAll40Rules_ExplainsSingleRuleCaseInsensitively_AndRejectsUnknownRuleId()
     {
         // 1. explain (all rules) in JSON and Text
         using (var outAllJson = new StringWriter())
@@ -1021,9 +1021,9 @@ public sealed class CliOptionsAndSlicingTests
             using var doc = JsonDocument.Parse(outAllJson.ToString());
             Assert.Equal(SchemaConstants.CurrentSchemaVersion, doc.RootElement.GetProperty("schemaVersion").GetInt32());
             Assert.Equal("explain", doc.RootElement.GetProperty("command").GetString());
-            Assert.Equal(39, doc.RootElement.GetProperty("totalRules").GetInt32());
+            Assert.Equal(40, doc.RootElement.GetProperty("totalRules").GetInt32());
             var rules = doc.RootElement.GetProperty("rules").EnumerateArray().ToArray();
-            Assert.Equal(39, rules.Length);
+            Assert.Equal(40, rules.Length);
             Assert.All(rules, static r =>
             {
                 Assert.False(string.IsNullOrWhiteSpace(r.GetProperty("id").GetString()));
@@ -1046,6 +1046,7 @@ public sealed class CliOptionsAndSlicingTests
             Assert.Contains("SPTIL022", outAllText.ToString(), StringComparison.Ordinal);
             Assert.Contains("SPTIL023", outAllText.ToString(), StringComparison.Ordinal);
             Assert.Contains("SPTIL024", outAllText.ToString(), StringComparison.Ordinal);
+            Assert.Contains("SPTIL025", outAllText.ToString(), StringComparison.Ordinal);
             Assert.Contains("TARGET_FRAMEWORK_MISMATCH", outAllText.ToString(), StringComparison.Ordinal);
         }
 
@@ -1119,6 +1120,19 @@ public sealed class CliOptionsAndSlicingTests
             Assert.Contains("SPTIL024", text, StringComparison.Ordinal);
             Assert.Contains("docs/RULES.md#sptil024", text, StringComparison.Ordinal);
             Assert.Contains("IEventSystemHandler", text, StringComparison.Ordinal);
+            Assert.Contains("Before:", text, StringComparison.Ordinal);
+            Assert.Contains("After:", text, StringComparison.Ordinal);
+        }
+
+        using (var outSptil025 = new StringWriter())
+        using (var errSptil025 = new StringWriter())
+        {
+            var exit = CliRunner.Run(["explain", "SPTIL025"], outSptil025, errSptil025, getEnvironmentVariable: static _ => null);
+            Assert.Equal(0, exit);
+            var text = outSptil025.ToString();
+            Assert.Contains("SPTIL025", text, StringComparison.Ordinal);
+            Assert.Contains("docs/RULES.md#sptil025", text, StringComparison.Ordinal);
+            Assert.Contains("EnumInjector.InjectEnumValues", text, StringComparison.Ordinal);
             Assert.Contains("Before:", text, StringComparison.Ordinal);
             Assert.Contains("After:", text, StringComparison.Ordinal);
         }

@@ -247,6 +247,16 @@ internal static class DiagnosticDescriptors
         description: "Il2CppInterfaceCollection and [Il2CppImplements] register only the exact interface types listed without expanding transitive base IL2CPP interfaces (such as IEventSystemHandler behind IPointer*Handler), breaking native Unity/EFT interface queries like ExecuteEvents; include the missing base IL2CPP interface(s) or omit explicit Interfaces so ClassInjector discovers them automatically from the class's C# interface list.",
         helpLinkUri: RulesDocBaseUri + "#sptil024");
 
+    public static readonly DiagnosticDescriptor Sptil025CustomEnumInIl2CppGeneric = new(
+        id: "SPTIL025",
+        title: "Custom managed enum cannot be used as a generic type argument on generated IL2CPP generic",
+        messageFormat: "{0}",
+        category: "ClassInjection",
+        defaultSeverity: DiagnosticSeverity.Warning,
+        isEnabledByDefault: true,
+        description: "Passing a custom managed (non-IL2CPP) enum as a generic type argument to a generated IL2CPP generic class, interface, or method fails at runtime because IL2CPP lacks an AOT value-type specialization (even with EnumInjector.RegisterEnumInIl2Cpp<T>()) and nested enums in generic base lists trigger circular Il2CppClassPointerStore<Outer.E>..cctor() initialization; use a built-in IL2CPP enum (or EnumInjector.InjectEnumValues<T>) or a non-generic/dynamic base instead.",
+        helpLinkUri: RulesDocBaseUri + "#sptil025");
+
     public static readonly SuppressionDescriptor Sptsup01SuppressBepInEx002OnBasePlugin = new(
         id: "SPTSUP01",
         suppressedDiagnosticId: "BepInEx002",

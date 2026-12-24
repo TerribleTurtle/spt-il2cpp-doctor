@@ -28,6 +28,7 @@ public static class RuleIds
     public const string Sptil022LegacyChainloaderApi = "SPTIL022";
     public const string Sptil023BareAwaitOnIl2CppTask = "SPTIL023";
     public const string Sptil024IncompleteIl2CppInterfaceRegistration = "SPTIL024";
+    public const string Sptil025CustomEnumInIl2CppGeneric = "SPTIL025";
 
     public const string SharedNativeBody = "SHARED_NATIVE_BODY";
     public const string MissingTarget = "MISSING_TARGET";
@@ -291,6 +292,16 @@ public static class RuleCatalog
             "Include all transitive base IL2CPP interfaces (e.g., typeof(IEventSystemHandler) alongside IPointer*Handler) in RegisterTypeOptions.Interfaces / [Il2CppImplements], or omit explicit Interfaces so ClassInjector.RegisterTypeInIl2Cpp<T>() discovers them automatically from the class's C# interface list.",
             "ClassInjector.RegisterTypeInIl2Cpp<MyTrigger>(new RegisterTypeOptions\n{\n    Interfaces = new Il2CppInterfaceCollection(new[] { typeof(IPointerClickHandler) })\n});",
             "ClassInjector.RegisterTypeInIl2Cpp<MyTrigger>(new RegisterTypeOptions\n{\n    Interfaces = new Il2CppInterfaceCollection(new[] { typeof(IPointerClickHandler), typeof(IEventSystemHandler) })\n});"),
+
+        Create(
+            RuleIds.Sptil025CustomEnumInIl2CppGeneric,
+            "ClassInjection",
+            "Custom managed enum passed as a generic type argument to a generated IL2CPP generic.",
+            DiagnosticSeverity.Warning,
+            DiagnosticCertainty.ConfirmedTrap,
+            "Replace the custom managed enum on the generated IL2CPP generic with a built-in IL2CPP enum (optionally extended via EnumInjector.InjectEnumValues<T>) or inherit a non-generic/dynamic IL2CPP base such as DynamicContextInteractions.",
+            "public sealed class InsuranceInteractions : ContextInteractions<InsuranceInteractions.EInsuranceAction>\n{\n    public enum EInsuranceAction { Insure }\n}",
+            "public sealed class InsuranceInteractions : ContextInteractions<EItemInfoButton>\n{\n    // Or inherit a non-generic/dynamic base such as DynamicContextInteractions\n}"),
 
         Create(
             RuleIds.SharedNativeBody,

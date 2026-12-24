@@ -29,14 +29,14 @@ public sealed class RuleDocumentationAndSchemaParityTests
             .Where(static f => f.IsLiteral && !f.IsInitOnly && f.FieldType == typeof(string))
             .ToArray();
 
-        Assert.Equal(39, ruleIdFields.Length);
+        Assert.Equal(40, ruleIdFields.Length);
         var reflectedRuleIds = ruleIdFields
             .Select(static f => (string)f.GetRawConstantValue()!)
             .ToArray();
-        Assert.Equal(39, reflectedRuleIds.Distinct(StringComparer.Ordinal).Count());
+        Assert.Equal(40, reflectedRuleIds.Distinct(StringComparer.Ordinal).Count());
 
         // 2. Verify 100% set equality and metadata completeness in RuleCatalog.All
-        Assert.Equal(39, RuleCatalog.All.Count);
+        Assert.Equal(40, RuleCatalog.All.Count);
         var catalogIds = RuleCatalog.All.Select(static r => r.Id).ToArray();
         Assert.Equal(
             reflectedRuleIds.OrderBy(static x => x, StringComparer.Ordinal),
@@ -54,7 +54,7 @@ public sealed class RuleDocumentationAndSchemaParityTests
             Assert.False(string.IsNullOrWhiteSpace(rule.AfterSnippet), $"Rule {rule.Id} missing AfterSnippet.");
         }
 
-        // 3. Reflect DiagnosticDescriptors (SPTIL001-SPTIL024 + SPTSUP01-SPTSUP02) and live Roslyn analyzers/suppressors
+        // 3. Reflect DiagnosticDescriptors (SPTIL001-SPTIL025 + SPTSUP01-SPTSUP02) and live Roslyn analyzers/suppressors
         var analyzersAssembly = typeof(PluginLifecycleAnalyzer).Assembly;
         var descriptorsClass = analyzersAssembly.GetType("SptIl2CppDoctor.Analyzers.DiagnosticDescriptors", throwOnError: true)!;
 
@@ -70,7 +70,7 @@ public sealed class RuleDocumentationAndSchemaParityTests
             .Select(static f => (Microsoft.CodeAnalysis.SuppressionDescriptor)f.GetValue(null)!)
             .ToArray();
 
-        Assert.Equal(24, descriptorFields.Length);
+        Assert.Equal(25, descriptorFields.Length);
         Assert.Equal(2, suppressionFields.Length);
         Assert.Equal(["SPTSUP01", "SPTSUP02"], suppressionFields.Select(static s => s.Id).OrderBy(static x => x, StringComparer.Ordinal).ToArray());
 
@@ -83,7 +83,7 @@ public sealed class RuleDocumentationAndSchemaParityTests
             .SelectMany(static a => a.SupportedDiagnostics)
             .DistinctBy(static d => d.Id)
             .ToArray();
-        Assert.Equal(24, supportedByAnalyzers.Length);
+        Assert.Equal(25, supportedByAnalyzers.Length);
 
         var concreteSuppressors = analyzersAssembly
             .GetExportedTypes()
@@ -124,14 +124,14 @@ public sealed class RuleDocumentationAndSchemaParityTests
             .OrderBy(static t => t.FullName, StringComparer.Ordinal)
             .ToArray();
 
-        Assert.Equal(13, expectedTypes.Length);
+        Assert.Equal(14, expectedTypes.Length);
         Assert.Equal(expectedTypes.Length, registered.Length);
         Assert.Equal(expectedTypes.Length, registeredTypes.Distinct().Count());
         Assert.Equal(expectedTypes, registeredTypes);
     }
 
     [Fact]
-    public void RulesMarkdown_Anchors_QuickIndexLinks_AndCodeBlocks_MatchAll39RulesAnd2Suppressors()
+    public void RulesMarkdown_Anchors_QuickIndexLinks_AndCodeBlocks_MatchAll40RulesAnd2Suppressors()
     {
         var repoRoot = FindRepositoryRoot();
         var rulesMdPath = Path.Combine(repoRoot, "docs", "RULES.md");
@@ -403,7 +403,7 @@ public sealed class RuleDocumentationAndSchemaParityTests
         // Guard BL-73: SPTIL005 maps to upstream SPT0008 (not SPT0007)
         Assert.Contains("| `SPTIL005` | `Error` | Deferred | `SPT0008` |", coexistenceSection, StringComparison.Ordinal);
 
-        string[] narrowedRules = ["SPTIL001", "SPTIL007", "SPTIL011", "SPTIL013", "SPTIL016", "SPTIL017", "SPTIL018", "SPTIL020", "SPTIL021"];
+        string[] narrowedRules = ["SPTIL001", "SPTIL007", "SPTIL011", "SPTIL013", "SPTIL016", "SPTIL017", "SPTIL018", "SPTIL020", "SPTIL021", "SPTIL025"];
         foreach (var ruleId in narrowedRules)
         {
             Assert.Contains($"| `{ruleId}` |", coexistenceSection, StringComparison.Ordinal);
@@ -1155,7 +1155,7 @@ public sealed class RuleDocumentationAndSchemaParityTests
             }
         }
 
-        Assert.Equal(17, coexRows);
+        Assert.Equal(18, coexRows);
 
         // 3. README.md Rule Categories table lists every distinct RuleCatalog category and exact rule/CodeFix/suppressor counts
         var actualCodeFixCount = Directory.EnumerateFiles(codeFixesDir, "*CodeFixProvider.cs", SearchOption.TopDirectoryOnly).Count();

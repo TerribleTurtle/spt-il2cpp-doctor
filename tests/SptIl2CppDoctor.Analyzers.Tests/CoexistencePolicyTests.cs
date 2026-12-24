@@ -861,4 +861,79 @@ public sealed class CoexistencePolicyTests
             [new HarmonyPatchSafetyAnalyzer()]);
         Assert.Contains(autoUndetectedDiags, static d => d.Id == "SPTIL004");
     }
+
+    [Theory]
+    [InlineData("auto", false, false)]
+    [InlineData("auto", true, true)]
+    [InlineData("full", true, false)]
+    [InlineData("defer", false, true)]
+    public async Task Sptil025_CoexistenceNarrowing_KeepsBaseAndInterfaceLists_AndDefersOperationsToSpt0106(
+        string mode,
+        bool includeUpstreamGameClassAttribute,
+        bool expectOperationsDeferred)
+    {
+        const string source = """
+            using System;
+            using EFT.UI;
+
+            namespace SampleMod;
+
+            public enum ECoexistCustomAction
+            {
+                Toggle = 1,
+            }
+
+            public sealed class CoexistInteractions : ContextInteractions<CoexistInteractions.ENestedAction>
+            {
+                public CoexistInteractions(IntPtr ptr) : base(ptr) { }
+
+                public enum ENestedAction
+                {
+                    Run = 1,
+                }
+            }
+
+            public sealed class CoexistInterfaceImpl : Il2CppSystem.Object, IGeneratedGenericInterface<ECoexistCustomAction>
+            {
+                public CoexistInterfaceImpl(IntPtr ptr) : base(ptr) { }
+                public void Handle(ECoexistCustomAction action) => _ = action;
+            }
+
+            public static class CoexistOperations
+            {
+                public static void Execute()
+                {
+                    _ = new Il2CppGenericBox<ECoexistCustomAction>();
+                    _ = Il2CppGenericBox<ECoexistCustomAction>.DefaultValue;
+                    Il2CppGenericBox<ECoexistCustomAction>.Touch();
+                    GeneratedHelper.Process<ECoexistCustomAction>();
+                }
+            }
+            """;
+
+        var sources = includeUpstreamGameClassAttribute
+            ? new[] { source, AnalyzerTestHarness.UpstreamGameClassAttributesStubSource }
+            : new[] { source };
+
+        var compilation = AnalyzerTestHarness.CreateMultiFileModCompilation(
+            sources,
+            includeBepInExIl2Cpp: true,
+            extraReferences: [Il2CppGenericCustomEnumAnalyzerTests.Il2CppGenericEnumStubRef.Value]);
+
+        Assert.Empty(compilation.GetDiagnostics().Where(static d => d.Severity == DiagnosticSeverity.Error));
+
+        var diagnostics = await AnalyzerTestHarness.RunAnalyzersAsync(
+            compilation,
+            [new Il2CppGenericCustomEnumAnalyzer()],
+            globalOptions: AnalyzerTestHarness.CreateCoexistenceGlobalOptions(mode));
+
+        var sptil025 = diagnostics.Where(static d => d.Id == "SPTIL025").ToArray();
+
+        // Base-type (ContextInteractions<ENestedAction>) and interface-list (IGeneratedGenericInterface<ECoexistCustomAction>)
+        // stay active in EVERY mode; the 4 operation sites (new, static property, static method, generic method)
+        // defer to upstream SPT0106 in auto (with upstream) and defer modes.
+        Assert.Equal(expectOperationsDeferred ? 2 : 6, sptil025.Length);
+        Assert.Contains(sptil025, static d => d.GetMessage(CultureInfo.InvariantCulture).Contains("ENestedAction", StringComparison.Ordinal));
+        Assert.Contains(sptil025, static d => d.GetMessage(CultureInfo.InvariantCulture).Contains("IGeneratedGenericInterface", StringComparison.Ordinal));
+    }
 }
