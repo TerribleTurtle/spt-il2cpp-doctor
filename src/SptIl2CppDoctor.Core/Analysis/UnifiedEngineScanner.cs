@@ -221,6 +221,7 @@ public static class UnifiedEngineScanner
 
                 // Engine B: In-memory Roslyn semantic analysis (SPTIL001-SPTIL024) for SPT 5.0 net10.0 client projects
                 var roslynAnalyzedDlls = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                var suppressedInSourceCount = 0;
                 foreach (var proj in projects)
                 {
                     if (proj.IsDedicatedServerMod || proj.IsTestOrBenchmarkProject || proj.IsStandaloneExecutableUtility || proj.SuppressesBuildOutput)
@@ -235,7 +236,9 @@ public static class UnifiedEngineScanner
                         builtDllByCsproj,
                         engineAPatchFindings,
                         combinedDiagnostics,
-                        out var roslynRan);
+                        out var roslynRan,
+                        out var projectSuppressedCount);
+                    suppressedInSourceCount += projectSuppressedCount;
                     if (roslynRan && builtDllByCsproj.TryGetValue(proj.CsprojPath, out var analyzedDll))
                     {
                         roslynAnalyzedDlls.Add(analyzedDll);
@@ -253,19 +256,20 @@ public static class UnifiedEngineScanner
                     var compiledTrapDiagnostics = CompiledIlTrapAnalyzer.Analyze(unanalyzedBuiltDlls, sharedUniverse);
                     AppendUniqueDiagnostics(combinedDiagnostics, compiledTrapDiagnostics);
                 }
+
+                return new DoctorReport(
+                    Command: "scan",
+                    ScannedAssemblies: combinedScanned,
+                    Capabilities: capabilities,
+                    PatchResolution: patchSummary,
+                    Diagnostics: combinedDiagnostics,
+                    UpstreamBaseline: upstreamBaseline,
+                    SuppressedInSourceCount: suppressedInSourceCount);
             }
             finally
             {
                 sharedUniverse?.Dispose();
             }
-
-            return new DoctorReport(
-                Command: "scan",
-                ScannedAssemblies: combinedScanned,
-                Capabilities: capabilities,
-                PatchResolution: patchSummary,
-                Diagnostics: combinedDiagnostics,
-                UpstreamBaseline: upstreamBaseline);
         }
 
         // 3. Directory containing only compiled .dll assemblies (e.g. BepInEx/plugins/mymod)
@@ -396,9 +400,11 @@ public static class UnifiedEngineScanner
         IReadOnlyDictionary<string, string> builtDllByCsproj,
         HashSet<(string AssemblyName, string RuleId, string SourceType)> engineAPatchFindings,
         List<DoctorDiagnostic> existingDiagnostics,
-        out bool roslynRan)
+        out bool roslynRan,
+        out int suppressedInSourceCount)
     {
         roslynRan = false;
+        suppressedInSourceCount = 0;
         List<(string Path, XDocument Doc)> xmlChain;
         try
         {
@@ -588,7 +594,7 @@ public static class UnifiedEngineScanner
                 onAnalyzerException: (ex, _, _) => analyzerException ??= ex,
                 concurrentAnalysis: true,
                 logAnalyzerExecutionTime: false,
-                reportSuppressedDiagnostics: false));
+                reportSuppressedDiagnostics: true));
 
         var rawDiagnostics = withAnalyzers.GetAnalyzerDiagnosticsAsync().GetAwaiter().GetResult();
         if (analyzerException is not null)
@@ -616,10 +622,30 @@ public static class UnifiedEngineScanner
             .ToArray();
 
         var results = new List<DoctorDiagnostic>(orderedRaw.Length);
+        var suppressedSharedPatchKeys = new HashSet<(string AssemblyName, string RuleId, string SourceType)>();
+        var activeSharedPatchKeys = new HashSet<(string AssemblyName, string RuleId, string SourceType)>();
+
         foreach (var diag in orderedRaw)
         {
             var (filePath, line, column, endLine) = ExtractRoslynProvenance(diag.Location, project.CsprojPath);
             var (sourceType, sourceMember) = ResolveSourceSymbolContext(compilation, semanticModels, diag.Location);
+
+            if (diag.IsSuppressed)
+            {
+                suppressedInSourceCount++;
+                if (IsSharedPatchRuleId(diag.Id) && sourceType is not null)
+                {
+                    suppressedSharedPatchKeys.Add((project.AssemblyName, diag.Id, sourceType));
+                }
+
+                continue;
+            }
+
+            if (IsSharedPatchRuleId(diag.Id) && sourceType is not null)
+            {
+                activeSharedPatchKeys.Add((project.AssemblyName, diag.Id, sourceType));
+            }
+
             if (IsSharedPatchRuleId(diag.Id) &&
                 sourceType is not null &&
                 engineAPatchFindings.Contains((project.AssemblyName, diag.Id, sourceType)))
@@ -663,7 +689,37 @@ public static class UnifiedEngineScanner
                 Category: descriptor.Category));
         }
 
+        if (suppressedSharedPatchKeys.Count > 0)
+        {
+            suppressedSharedPatchKeys.ExceptWith(activeSharedPatchKeys);
+            if (suppressedSharedPatchKeys.Count > 0)
+            {
+                RemoveSuppressedEngineAPatchTwins(existingDiagnostics, suppressedSharedPatchKeys);
+            }
+        }
+
         return results;
+    }
+
+    private static void RemoveSuppressedEngineAPatchTwins(
+        List<DoctorDiagnostic> existingDiagnostics,
+        HashSet<(string AssemblyName, string RuleId, string SourceType)> suppressedSharedPatchKeys)
+    {
+        for (var i = existingDiagnostics.Count - 1; i >= 0; i--)
+        {
+            var d = existingDiagnostics[i];
+            if (d.AssemblyPath is null ||
+                string.IsNullOrWhiteSpace(d.SourceType) ||
+                !IsSharedPatchRuleId(d.RuleId))
+            {
+                continue;
+            }
+
+            if (suppressedSharedPatchKeys.Contains((d.AssemblyName, d.RuleId, d.SourceType!)))
+            {
+                existingDiagnostics.RemoveAt(i);
+            }
+        }
     }
 
     private static (string FilePath, int? Line, int? Column, int? EndLine) ExtractRoslynProvenance(

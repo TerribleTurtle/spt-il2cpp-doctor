@@ -1078,6 +1078,43 @@ public sealed class ReportFormatterTests
         Assert.Contains("\u001b[31m[Unmatched]\u001b[0m", ansi, StringComparison.Ordinal);
     }
 
+    [Fact]
+    public void SuppressedInSourceCount_RendersInTextAndMarkdownOnly_PreservesAcrossSlice_AndStaysOutOfJsonAndSarif()
+    {
+        var report = new DoctorReport(
+            Command: "scan",
+            ScannedAssemblies: [@"C:\mods\WaiverMod\WaiverMod.csproj"],
+            Capabilities: new ScanCapabilities(true, false, true, true),
+            PatchResolution: new PatchResolutionSummary(2, 2, 0, 0, 2),
+            Diagnostics: [],
+            SuppressedInSourceCount: 2);
+
+        var sliced = report.Slice(limit: 0);
+        Assert.Equal(2, sliced.SuppressedInSourceCount);
+
+        var text = Render(sliced, ReportFormat.Text, baseDirectory: @"C:\mods");
+        Assert.Contains("Suppressed in source: 2 diagnostic(s) waived via #pragma/[SuppressMessage].", text, StringComparison.Ordinal);
+
+        var markdown = Render(sliced, ReportFormat.Markdown, baseDirectory: @"C:\mods");
+        Assert.Contains("- **Suppressed in source:** 2 diagnostic(s) waived via `#pragma`/`[SuppressMessage]`.", markdown, StringComparison.Ordinal);
+
+        var json = Render(sliced, ReportFormat.Json, baseDirectory: @"C:\mods");
+        Assert.DoesNotContain("suppressedInSourceCount", json, StringComparison.OrdinalIgnoreCase);
+
+        var sarif = Render(sliced, ReportFormat.Sarif, baseDirectory: @"C:\mods");
+        Assert.DoesNotContain("suppressedInSourceCount", sarif, StringComparison.OrdinalIgnoreCase);
+
+        // Zero count emits no suppression line
+        var zeroReport = new DoctorReport(
+            Command: "scan",
+            ScannedAssemblies: [@"C:\mods\CleanMod\CleanMod.csproj"],
+            Capabilities: new ScanCapabilities(true, false, true, true),
+            PatchResolution: null,
+            Diagnostics: []);
+        Assert.DoesNotContain("Suppressed in source", Render(zeroReport, ReportFormat.Text), StringComparison.Ordinal);
+        Assert.DoesNotContain("Suppressed in source", Render(zeroReport, ReportFormat.Markdown), StringComparison.Ordinal);
+    }
+
     private static int CountOccurrences(string haystack, string needle)
     {
         var count = 0;

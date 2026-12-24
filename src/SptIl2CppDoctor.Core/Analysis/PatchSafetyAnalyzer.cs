@@ -600,11 +600,12 @@ public static class PatchSafetyAnalyzer
 
         if (hasRefTypeArg)
         {
+            var displayTargetType = FormatGenericTargetTypeDisplay(query.TargetType, targetType, effectiveTypeArgs);
             diagnostics.Add(new DoctorDiagnostic(
                 RuleId: RuleIds.Sptil009GenericSharedBody,
                 Severity: DiagnosticSeverity.Warning,
                 Certainty: DiagnosticCertainty.ConfirmedTrap,
-                Message: $"Target '{query.TargetType.ToDisplayString()}.{targetMethod.Name}' is declared on a generic IL2CPP class with reference-type generic parameter(s), sharing one native body across all reference-type instantiations.",
+                Message: $"Target '{displayTargetType}.{targetMethod.Name}' is declared on a generic IL2CPP class with reference-type generic parameter(s), sharing one native body across all reference-type instantiations.",
                 RecommendedFix: "Patch a non-generic subclass/caller or guard __instance runtime type carefully.",
                 AssemblyName: modAsm.ShortAssemblyName,
                 AssemblyPath: modAsm.FilePath,
@@ -614,6 +615,51 @@ public static class PatchSafetyAnalyzer
                 TargetType: targetType.FullName,
                 TargetMember: targetMethod.Name));
         }
+    }
+
+    private static string FormatGenericTargetTypeDisplay(
+        TypeSig queryTargetType,
+        IndexedType targetType,
+        IReadOnlyList<TypeSig>? effectiveTypeArgs)
+    {
+        var typeArgs = effectiveTypeArgs is { Count: > 0 } && effectiveTypeArgs.Count == targetType.GenericArity
+            ? effectiveTypeArgs
+            : queryTargetType.Kind == TypeSigKind.GenericInstantiation
+                ? queryTargetType.GenericArguments
+                : null;
+
+        if (typeArgs is not { Count: > 0 } ||
+            !targetType.FullName.Contains('+', StringComparison.Ordinal))
+        {
+            return queryTargetType.ToDisplayString();
+        }
+
+        var segments = targetType.FullName.Split('+');
+        var formatted = new string[segments.Length];
+        var argIndex = 0;
+
+        for (var i = 0; i < segments.Length; i++)
+        {
+            var seg = segments[i];
+            var tickIdx = seg.IndexOf('`', StringComparison.Ordinal);
+            if (tickIdx > 0 &&
+                int.TryParse(seg.AsSpan(tickIdx + 1), System.Globalization.NumberStyles.Integer, System.Globalization.CultureInfo.InvariantCulture, out var arity) &&
+                arity > 0 &&
+                argIndex + arity <= typeArgs.Count)
+            {
+                var argDisplay = string.Join(
+                    ", ",
+                    typeArgs.Skip(argIndex).Take(arity).Select(static a => a.ToDisplayString()));
+                formatted[i] = $"{seg[..tickIdx]}<{argDisplay}>";
+                argIndex += arity;
+            }
+            else
+            {
+                formatted[i] = seg;
+            }
+        }
+
+        return string.Join('+', formatted);
     }
 
     private static void CheckSelfContainedHandlerTrapsWhenTargetUnresolved(

@@ -198,12 +198,17 @@ public sealed class DoctorReport
         IReadOnlyList<DoctorDiagnostic> Diagnostics,
         int SchemaVersion = SchemaConstants.CurrentSchemaVersion,
         string? ToolVersion = null,
-        UpstreamBaselineDrift? UpstreamBaseline = null)
+        UpstreamBaselineDrift? UpstreamBaseline = null,
+        int SuppressedInSourceCount = 0)
     {
         ArgumentNullException.ThrowIfNull(Command);
         ArgumentNullException.ThrowIfNull(ScannedAssemblies);
         ArgumentNullException.ThrowIfNull(Capabilities);
         ArgumentNullException.ThrowIfNull(Diagnostics);
+        if (SuppressedInSourceCount < 0)
+        {
+            throw new ArgumentOutOfRangeException(nameof(SuppressedInSourceCount), SuppressedInSourceCount, "SuppressedInSourceCount must be >= 0.");
+        }
 
         this.Command = Command;
         this.ScannedAssemblies = ScannedAssemblies;
@@ -213,6 +218,7 @@ public sealed class DoctorReport
         this.SchemaVersion = SchemaVersion;
         this.ToolVersion = string.IsNullOrWhiteSpace(ToolVersion) ? CurrentToolVersion : ToolVersion;
         this.UpstreamBaseline = UpstreamBaseline;
+        this.SuppressedInSourceCount = SuppressedInSourceCount;
         TotalDiagnostics = Diagnostics.Count;
         OmittedDiagnostics = 0;
         _matchedRuleIds = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
@@ -267,7 +273,8 @@ public sealed class DoctorReport
         HashSet<string> matchedRuleIds,
         UpstreamBaselineDrift? upstreamBaseline,
         bool isFiltered,
-        int filteredOutDiagnostics)
+        int filteredOutDiagnostics,
+        int suppressedInSourceCount)
     {
         Command = command;
         ScannedAssemblies = scannedAssemblies;
@@ -288,6 +295,7 @@ public sealed class DoctorReport
         UpstreamBaseline = upstreamBaseline;
         IsFiltered = isFiltered;
         FilteredOutDiagnostics = filteredOutDiagnostics;
+        SuppressedInSourceCount = suppressedInSourceCount;
     }
 
     public int SchemaVersion { get; }
@@ -303,6 +311,8 @@ public sealed class DoctorReport
     public bool IsFiltered { get; }
     [JsonIgnore]
     public int FilteredOutDiagnostics { get; }
+    [JsonIgnore]
+    public int SuppressedInSourceCount { get; }
 
     public int TotalDiagnostics { get; }
     public int ReturnedDiagnostics => Diagnostics.Count;
@@ -582,7 +592,8 @@ public sealed class DoctorReport
             matchedRuleIds: matchedRuleIds,
             upstreamBaseline: UpstreamBaseline,
             isFiltered: isFiltered,
-            filteredOutDiagnostics: filteredOutDiagnostics);
+            filteredOutDiagnostics: filteredOutDiagnostics,
+            suppressedInSourceCount: SuppressedInSourceCount);
     }
 
     internal static string ResolveCurrentToolVersion(

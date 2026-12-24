@@ -1694,6 +1694,89 @@ public sealed class PatchSafetyAnalyzerTests
         }
     }
 
+    [Fact]
+    public void Analyze_NestedInGenericTarget_PreservesNestedTypeNameInSptil009Message()
+    {
+        var tempRoot = Path.Combine(Path.GetTempPath(), $"spt_patch_nested_generic_{Guid.NewGuid():N}");
+        try
+        {
+            var interopDir = Path.Combine(tempRoot, "BepInEx", "interop");
+            var pluginsDir = Path.Combine(tempRoot, "BepInEx", "plugins", "sptushonka");
+            var modDir = Path.Combine(tempRoot, "mod");
+            Directory.CreateDirectory(interopDir);
+            Directory.CreateDirectory(pluginsDir);
+            Directory.CreateDirectory(modDir);
+
+            var interopBytes = SyntheticAssemblyCompiler.CompileToBytes(
+                "Assembly-CSharp",
+                """
+                using System;
+                namespace Il2CppInterop.Runtime.InteropTypes
+                {
+                    public interface IIl2CppObjectBase { }
+                    public class Il2CppObjectBase : IIl2CppObjectBase
+                    {
+                        public Il2CppObjectBase(IntPtr p) { }
+                    }
+                }
+                namespace EFT.HealthSystem
+                {
+                    using Il2CppInterop.Runtime.InteropTypes;
+                    public class ActiveEffect : Il2CppObjectBase { public ActiveEffect(IntPtr p) : base(p) { } }
+                    public class BaseHealthController<TEffect> : Il2CppObjectBase
+                    {
+                        public BaseHealthController(IntPtr p) : base(p) { }
+                        public class BodyPartHealHelper : Il2CppObjectBase
+                        {
+                            private static readonly IntPtr NativeMethodInfoPtr_Heal = new IntPtr(1);
+                            public BodyPartHealHelper(IntPtr p) : base(p) { }
+                            public void Heal() { _ = NativeMethodInfoPtr_Heal; }
+                        }
+                    }
+                }
+                """);
+            File.WriteAllBytes(Path.Combine(interopDir, "Assembly-CSharp.dll"), interopBytes);
+
+            var frameworkBytes = SyntheticAssemblyCompiler.CompileToBytes("SPTushonka.Reflection", SyntheticPatchFrameworkSource);
+            File.WriteAllBytes(Path.Combine(pluginsDir, "SPTushonka.Reflection.dll"), frameworkBytes);
+
+            var modPath = SyntheticAssemblyCompiler.WriteAssembly(
+                modDir,
+                "NestedGenericMod",
+                """
+                using System.Reflection;
+                using EFT.HealthSystem;
+                using HarmonyLib;
+                using SPTushonka.Reflection.Patching;
+
+                namespace NestedGenericMod;
+
+                public sealed class ClosedNestedGenericPatch : ModulePatch
+                {
+                    protected override MethodBase? GetTargetMethod() =>
+                        AccessTools.Method(typeof(BaseHealthController<ActiveEffect>.BodyPartHealHelper), nameof(BaseHealthController<ActiveEffect>.BodyPartHealHelper.Heal));
+
+                    [PatchPrefix]
+                    public static void Prefix() { }
+                }
+                """,
+                [interopBytes, frameworkBytes]);
+
+            var report = PatchSafetyAnalyzer.Analyze([modPath], tempRoot);
+            var diag = Assert.Single(report.Diagnostics, static d => d.RuleId == RuleIds.Sptil009GenericSharedBody);
+            Assert.Contains("+BodyPartHealHelper.Heal", diag.Message, StringComparison.Ordinal);
+            Assert.Contains("BaseHealthController<EFT.HealthSystem.ActiveEffect>+BodyPartHealHelper.Heal", diag.Message, StringComparison.Ordinal);
+            Assert.Equal("EFT.HealthSystem.BaseHealthController`1+BodyPartHealHelper", diag.TargetType);
+        }
+        finally
+        {
+            if (Directory.Exists(tempRoot))
+            {
+                Directory.Delete(tempRoot, recursive: true);
+            }
+        }
+    }
+
     private static void AssertRuleForPatch(
         DoctorReport report,
         string sourceType,

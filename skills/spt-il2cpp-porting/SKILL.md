@@ -17,7 +17,7 @@ spt-il2cpp-doctor map-symbols EFT.LocalGame.smethod_8 --format json
 spt-il2cpp-doctor inspect EFT.AbstractGame.get_InRaid --format json
 ```
 - Apply `High` confidence `map-symbols` matches directly; verify `Medium` / `Ambiguous` candidates at call sites.
-- Whole-type `inspect EFT.Player --limit 10` hides unpatchable field accessors by default (`--include-field-accessors` shows all).
+- Whole-type `inspect EFT.Player --limit 10` hides unpatchable field accessors by default (`--include-field-accessors` shows all; `--members` adds grouped properties and non-plumbing CLR fields). In PowerShell, single-quote backtick generic names (`'EFT.HealthSystem.BaseHealthController`1+BodyPartHealHelper'`) or use C# `<T>` syntax.
 - **Done when:** Every broken 4.1 target is mapped to a verified patchable 5.0 target or 1-hop `[InlinedInto]` caller.
 
 ## 2. Fix Project Setup & Clear `ConfirmedTrap` Findings
@@ -35,13 +35,15 @@ Once the `net10.0` `.dll` builds, run an unfiltered `scan` to check `MethodAddre
 spt-il2cpp-doctor scan ./MyMod.sln --format json --fail-on warn
 ```
 - Save reports outside mod and game folders if needed (`-o ../doctor-report.md --sarif ../doctor-report.sarif`).
+- Intentionally guarded shared-generic patches waived with `#pragma warning disable SPTIL009` or `[SuppressMessage]` in C# source are honored by CLI `scan` (raw compiled-DLL-only scans stay strict).
 - **Done when:** `scan` reports `confirmedTrapCount == 0`, `apiDiffHandoffCount == 0`, and exits `0`.
 
-## 4. Complete the 5-Item Runtime Checklist in BepInXDX
+## 4. Complete the 6-Item Runtime Checklist in BepInXDX
 Static analysis never runs the game loop. Verify in SPT 5.0 under `BepInXDX` (or flag explicitly for manual in-game testing):
 1. `BepInEx/LogOutput.log` shows clean plugin load, `Il2CppInjection.RegisterAll(...)`, and zero `[Warning:Il2CppInterop]` detour notices.
 2. Any `UNRESOLVED_DYNAMIC_TARGET` (`ManualCheck`) patches bind and fire in raid.
 3. Background `Task.Run` / `ThreadPool` workers use `using (MainThread.AttachToIl2Cpp())` or `MainThread.Post(...)`.
 4. Unity 6 (`6000.5.7f1`) AssetBundles load shaders cleanly and re-attach custom prefab scripts in code.
 5. Injected `Il2Cpp*Field` payloads and managed DTO JSON round-trip cleanly in raid.
-- **Done when:** All 5 runtime checks pass in SPT 5.0 or are explicitly noted for in-game testing.
+6. Raid-scoped `Il2CppObjectBase` static caches (`Dictionary`/`List`/`HashSet`) are cleared on `GameWorld.OnDispose`.
+- **Done when:** All 6 runtime checks pass in SPT 5.0 or are explicitly noted for in-game testing.
