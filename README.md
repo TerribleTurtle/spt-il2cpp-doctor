@@ -15,7 +15,7 @@ Quick read-only try (`.NET 10`, zero install; [all install options: Windows Zip,
 ```powershell
 dnx SptIl2CppDoctor.Cli@1.1.0 -- scan ./MyMod41.dll --spt4-dir D:\SPT --spt-dir D:\SPT5.0
 ```
-*(For an SPT 5.0 solution, run `dnx SptIl2CppDoctor.Cli@1.1.0 -- scan ./MyMod.sln --spt-dir D:\SPT5.0`. Set `$env:SPT_DIR = "D:\SPT5.0"` once per shell as a default; `--spt5-dir` / `$env:SPT5_DIR` remain accepted aliases and cannot be combined with `--spt-dir`.)*
+*(For an SPT 5.0 solution, run `dnx SptIl2CppDoctor.Cli@1.1.0 -- scan ./MyMod.sln --spt-dir D:\SPT5.0`. Set `$env:SPT_DIR = "D:\SPT5.0"` once per shell as a default; `--spt5-dir` / `$env:SPT5_DIR` remain accepted aliases, though the `--spt-dir` and `--spt5-dir` CLI flags cannot be combined.)*
 
 ## Pick Your Workflow
 

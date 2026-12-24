@@ -1213,6 +1213,8 @@ public sealed class RuleDocumentationAndSchemaParityTests
         badSeverity["rules"]![0]!.AsObject()["severity"] = "Critical";
         var missingRules = baseNode.DeepClone().AsObject();
         missingRules.Remove("rules");
+        var emptyRules = baseNode.DeepClone().AsObject();
+        emptyRules["rules"] = new JsonArray();
 
         foreach (var badJson in new[]
                  {
@@ -1220,6 +1222,7 @@ public sealed class RuleDocumentationAndSchemaParityTests
                      extraProp.ToJsonString(),
                      badSeverity.ToJsonString(),
                      missingRules.ToJsonString(),
+                     emptyRules.ToJsonString(),
                  })
         {
             AssertInvalidAgainstDraft202012Schema(explainSchema.RootElement, explainSchemaPath, badJson);
@@ -1424,13 +1427,22 @@ public sealed class RuleDocumentationAndSchemaParityTests
             }
         }
 
-        if (instance.ValueKind == JsonValueKind.Array && schema.TryGetProperty("items", out var itemsSchema))
+        if (instance.ValueKind == JsonValueKind.Array)
         {
-            var idx = 0;
-            foreach (var elem in instance.EnumerateArray())
+            if (schema.TryGetProperty("minItems", out var minItemsProp) &&
+                instance.GetArrayLength() < minItemsProp.GetInt32())
             {
-                ValidateElementAgainstSchema(elem, itemsSchema, rootSchema, $"{path}[{idx}]", errors);
-                idx++;
+                errors.Add($"{path}: array length {instance.GetArrayLength()} < minItems {minItemsProp.GetInt32()}.");
+            }
+
+            if (schema.TryGetProperty("items", out var itemsSchema))
+            {
+                var idx = 0;
+                foreach (var elem in instance.EnumerateArray())
+                {
+                    ValidateElementAgainstSchema(elem, itemsSchema, rootSchema, $"{path}[{idx}]", errors);
+                    idx++;
+                }
             }
         }
 

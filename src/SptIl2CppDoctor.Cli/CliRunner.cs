@@ -1327,7 +1327,7 @@ public static class CliRunner
                 writer.WriteLine();
                 writer.WriteLine("Options:");
                 writer.WriteLine("  --spt4-dir <dir>         SPT 4.1 root or Managed directory (defaults to $env:SPT4_DIR)");
-                writer.WriteLine("  --spt-dir <dir>          Target SPT IL2CPP root or BepInEx/interop directory (alias: --spt5-dir; defaults to $env:SPT_DIR / $env:SPT5_DIR)");
+                writer.WriteLine("  --spt-dir <dir>          Target SPT IL2CPP root or BepInEx/interop directory (alias: --spt5-dir, mutually exclusive; defaults to $env:SPT_DIR / $env:SPT5_DIR)");
                 writer.WriteLine("  -f, --format <fmt>       Output format: text or json (inferred from -o .json)");
                 writer.WriteLine("  -o, --out <file>         Write report to file (guarded against input/SPT-dir overlap)");
                 writer.WriteLine("  -h, --help               Show command help");
@@ -1346,7 +1346,7 @@ public static class CliRunner
                 writer.WriteLine("  spt-il2cpp-doctor inspect <TypeOrMember> --spt-dir <dir> [--limit <N>] [--include-field-accessors] [--format text|json] [-o <file>]");
                 writer.WriteLine();
                 writer.WriteLine("Options:");
-                writer.WriteLine("  --spt-dir <dir>              Target SPT IL2CPP root or BepInEx/interop directory (alias: --spt5-dir; defaults to $env:SPT_DIR / $env:SPT5_DIR)");
+                writer.WriteLine("  --spt-dir <dir>              Target SPT IL2CPP root or BepInEx/interop directory (alias: --spt5-dir, mutually exclusive; defaults to $env:SPT_DIR / $env:SPT5_DIR)");
                 writer.WriteLine("  --limit <N>                  Cap returned methods (>= 0; 0 = summary-only, preserving full type summary counts)");
                 writer.WriteLine("  --include-field-accessors    Include unpatchable generated field accessors on whole-type queries");
                 writer.WriteLine("  -f, --format <fmt>           Output format: text or json (inferred from -o .json)");
@@ -1432,20 +1432,20 @@ public static class CliRunner
         writer.WriteLine();
         writer.WriteLine("Options:");
         writer.WriteLine(spt5Required
-            ? "  --spt-dir <dir>          Required target SPT IL2CPP root directory (alias: --spt5-dir; defaults to $env:SPT_DIR / $env:SPT5_DIR)"
-            : "  --spt-dir <dir>          Optional target SPT IL2CPP root directory (alias: --spt5-dir; defaults to $env:SPT_DIR / $env:SPT5_DIR)");
+            ? "  --spt-dir <dir>          Required target SPT IL2CPP root directory (alias: --spt5-dir, mutually exclusive; defaults to $env:SPT_DIR / $env:SPT5_DIR)"
+            : "  --spt-dir <dir>          Optional target SPT IL2CPP root directory (alias: --spt5-dir, mutually exclusive; defaults to $env:SPT_DIR / $env:SPT5_DIR)");
         if (supportsSpt4)
         {
             writer.WriteLine("  --spt4-dir <dir>         Optional SPT 4.1 root directory for inline method_N mapping (defaults to $env:SPT4_DIR when --spt-dir is active)");
         }
-        writer.WriteLine("  -f, --format <fmt>       text (default) | markdown | json | sarif (inferred from -o extension)");
+        writer.WriteLine("  -f, --format <fmt>       text (default) | markdown (md) | json | sarif (inferred from -o extension)");
         writer.WriteLine("  -o, --out <file>         Write report to file (UTF-8 no BOM; guarded against input/SPT-dir overlap)");
         writer.WriteLine("  --sarif <file>           Also write SARIF 2.1.0 sidecar file in the same analysis pass");
         writer.WriteLine("  --certainty <tiers>      Filter by ConfirmedTrap, ManualCheck, ApiDiffHandoff (repeatable/comma-separated)");
         writer.WriteLine("  --rule <ids>             Filter by rule ID(s) (repeatable/comma-separated, case-insensitive)");
         writer.WriteLine("  --limit <N>              Cap returned diagnostics (>= 0; 0 = summary-only, preserving --fail-on truth)");
         writer.WriteLine("  --full                   Disable 20-row ApiDiffHandoff display cap in text/markdown output");
-        writer.WriteLine("  --fail-on <level>        Exit 1 threshold: error (default) | warn | none");
+        writer.WriteLine("  --fail-on <level>        Exit 1 threshold: error (default) | warn (warning) | none");
         writer.WriteLine("  -h, --help               Show command help");
     }
 }
