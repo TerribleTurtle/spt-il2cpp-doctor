@@ -4,10 +4,23 @@ All notable changes to `spt-il2cpp-doctor` are documented in this file.
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## [1.2.0] - 2026-12-24
 
 ### Added
-- Add `SPTIL025` (`ClassInjection`, `Warning`, `ConfirmedTrap`) in `Il2CppGenericCustomEnumAnalyzer` to flag custom managed (non-IL2CPP) enums passed as generic type arguments to generated IL2CPP generic classes, interfaces, or methods (including through open managed generic wrappers). Base-type and interface lists stay active across all coexistence modes with a tailored circular-initialization diagnostic when a type passes its own nested enum, while `new`, static property, and method-call overlaps defer to upstream `SPT0106` in `auto` / `defer` modes and run in `full` mode and offline CLI `scan`.
+- Add `SPTIL025` (`ClassInjection`, `Warning`, `ConfirmedTrap`) in `Il2CppGenericCustomEnumAnalyzer` to flag managed (non-IL2CPP) enums passed as generic type arguments to generated IL2CPP generic classes, interfaces, or methods (including through open managed generic wrappers). Base-type and interface lists stay active across all coexistence modes with a tailored circular-initialization diagnostic when a type passes its own nested enum, while `new`, static property, and method-call overlaps defer to upstream `SPT0106` in `auto` / `defer` modes and run in `full` mode and offline CLI `scan`.
+- Add `inspect --members` (grouped properties and non-plumbing CLR fields), generic-arity hints (``BaseHealthController`1`` / `<T>`), and CLI `scan` source-suppression parity (`#pragma warning disable` / `[SuppressMessage]` honored on `.sln`/`.csproj` scans while raw compiled-DLL-only scans stay strict).
+- Add Draft 2020-12 JSON schema for `explain` (`schemas/explain.v1.schema.json`) and an AI transparency section in [README.md](https://github.com/TerribleTurtle/spt-il2cpp-doctor/blob/main/README.md).
+
+### Fixed
+- Expand MSBuild templated `<AssemblyName>` values (such as `$(MSBuildProjectName)`) and scope `nuget.config` source-mapping probes accurately during folder scans.
+- Tighten CLI option parsing and align `--help`, [docs/RULES.md](https://github.com/TerribleTurtle/spt-il2cpp-doctor/blob/main/docs/RULES.md), and [skills/spt-il2cpp-porting/SKILL.md](https://github.com/TerribleTurtle/spt-il2cpp-doctor/blob/main/skills/spt-il2cpp-porting/SKILL.md).
+
+### Changed
+- Refresh `tools/upstream-baseline.json` and [README.md](https://github.com/TerribleTurtle/spt-il2cpp-doctor/blob/main/README.md) to `Il2CppInterop.Runtime` `1.6.29` and `BepInEx.Unity.IL2CPP` `6.0.0-be.100`.
+- Promote `SPTIL025` into `AnalyzerReleases.Shipped.md` (`Release 1.2.0`), bump package and CLI versions to `1.2.0`, and sync docs, `CONTRIBUTING.md`, `RuleCatalog.cs`, NuGet package descriptions, and parity tests to 40 diagnostic rules (25 Roslyn rules, 9 IDE CodeFixes, 14 Engine B analyzers).
+
+### Verification
+- `367/367` unit tests passing (`dotnet build -c Release -warnaserror`, `dotnet test -c Release --no-build`, `dotnet pack -c Release --no-build`), plus live CLI verification hitting 4 base-list `SPTIL025` sites on pre-fix `uifixes-50` (`4 -> 0` vs `spt-uifixes` `HEAD`) with `0` false positives on `spt-modules-50` and 8 personal SPT 5.0 mods.
 
 ## [1.1.0] - 2026-12-23
 

@@ -338,15 +338,15 @@ public sealed class Il2CppGenericCustomEnumAnalyzer : DiagnosticAnalyzer
         {
             var enclosingDisplay = enclosingCircularType.ToDisplayString(SymbolDisplayFormat.CSharpErrorMessageFormat);
             message =
-                $"Type '{enclosingDisplay}' passes its own nested custom managed enum '{enumDisplay}' to generated IL2CPP generic '{genericSymbolDisplay}'; " +
+                $"Type '{enclosingDisplay}' passes its own nested managed (non-IL2CPP) enum '{enumDisplay}' to generated IL2CPP generic '{genericSymbolDisplay}'; " +
                 $"this causes circular static constructor initialization in Il2CppClassPointerStore<{enumDisplay}>..cctor() (NullReferenceException) and EnumInjector cannot synthesize a complete native generic value-type specialization — " +
                 "use a built-in IL2CPP enum (optionally extended via EnumInjector.InjectEnumValues<T>) or a non-generic/dynamic IL2CPP base instead";
         }
         else
         {
             message =
-                $"Custom managed enum '{enumDisplay}' cannot be used as a generic type argument on generated IL2CPP generic '{genericSymbolDisplay}'; " +
-                "IL2CPP has no AOT value-type specialization for custom managed enums (even after EnumInjector.RegisterEnumInIl2Cpp<T>(), which constructs an incomplete native Il2CppClass) — " +
+                $"Managed (non-IL2CPP) enum '{enumDisplay}' cannot be used as a generic type argument on generated IL2CPP generic '{genericSymbolDisplay}'; " +
+                "IL2CPP has no AOT value-type specialization for managed enums (even after EnumInjector.RegisterEnumInIl2Cpp<T>(), which constructs an incomplete native Il2CppClass) — " +
                 "use a built-in IL2CPP enum (optionally extended via EnumInjector.InjectEnumValues<T>) or a non-generic/dynamic IL2CPP base instead";
         }
 

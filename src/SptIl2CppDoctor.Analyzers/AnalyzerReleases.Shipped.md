@@ -45,3 +45,11 @@ Rule ID | Category | Severity | Notes
 --------|----------|----------|-------
 SPTIL023 | Threading | Warning | Il2CppTaskAwaitAnalyzer
 SPTIL024 | ClassInjection | Warning | Il2CppInterfaceRegistrationAnalyzer
+
+## Release 1.2.0
+
+### New Rules
+
+Rule ID | Category | Severity | Notes
+--------|----------|----------|-------
+SPTIL025 | ClassInjection | Warning | Il2CppGenericCustomEnumAnalyzer
