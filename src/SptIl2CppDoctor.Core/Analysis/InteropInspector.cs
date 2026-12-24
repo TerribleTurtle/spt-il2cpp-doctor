@@ -443,7 +443,23 @@ public static class InteropInspector
                 BackingKind: backingKind));
         }
 
-        results.Sort(static (a, b) => StringComparer.Ordinal.Compare(a.Name, b.Name));
+        results.Sort(static (a, b) =>
+        {
+            var cmp = StringComparer.Ordinal.Compare(a.Name, b.Name);
+            if (cmp != 0)
+            {
+                return cmp;
+            }
+
+            cmp = StringComparer.Ordinal.Compare(a.Type, b.Type);
+            if (cmp != 0)
+            {
+                return cmp;
+            }
+
+            cmp = a.HasGetter.CompareTo(b.HasGetter);
+            return cmp != 0 ? cmp : a.HasSetter.CompareTo(b.HasSetter);
+        });
         return results;
     }
 
@@ -471,7 +487,11 @@ public static class InteropInspector
                 IsPublic: field.IsPublic));
         }
 
-        results.Sort(static (a, b) => StringComparer.Ordinal.Compare(a.Name, b.Name));
+        results.Sort(static (a, b) =>
+        {
+            var cmp = StringComparer.Ordinal.Compare(a.Name, b.Name);
+            return cmp != 0 ? cmp : StringComparer.Ordinal.Compare(a.Type, b.Type);
+        });
         return results;
     }
 

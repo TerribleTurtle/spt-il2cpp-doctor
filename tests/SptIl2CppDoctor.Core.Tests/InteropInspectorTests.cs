@@ -1456,7 +1456,7 @@ public sealed class InteropInspectorTests
                 Assert.False(defaultDoc.RootElement.TryGetProperty("fields", out _));
             }
 
-            // 2. Opt-in inspect --members includes grouped properties & non-plumbing CLR fields, filtering all 4 Native* plumbing prefixes
+            // 2. Opt-in inspect --members includes grouped properties & non-plumbing CLR fields, filtering all 5 Native* plumbing prefixes
             var membersReport = InteropInspector.Inspect(
                 "EFT.HealthSystem.ActiveHealthController",
                 universe,
