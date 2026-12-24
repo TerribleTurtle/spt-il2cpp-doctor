@@ -1,6 +1,6 @@
 # Diagnostic Rule Reference (`spt-il2cpp-doctor`)
 
-Reference for all **39 diagnostic rules** (`SPTIL001`–`SPTIL024` plus 15 compiled-DLL, API-diff, and manifest rules), **9 IDE CodeFixes**, and **2 IDE suppressors** (`SPTSUP01`–`SPTSUP02`) used for porting SPT 4.1 client mods to SPT 5.0 (`BepInXDX`, Unity 6 IL2CPP) and auditing SPT 5.0 client mods.
+Reference for all **40 diagnostic rules** (`SPTIL001`–`SPTIL025` plus 15 compiled-DLL, API-diff, and manifest rules), **9 IDE CodeFixes**, and **2 IDE suppressors** (`SPTSUP01`–`SPTSUP02`) used for porting SPT 4.1 client mods to SPT 5.0 (`BepInXDX`, Unity 6 IL2CPP) and auditing SPT 5.0 client mods.
 
 Every diagnostic carries a **Severity** (`Error`, `Warning`, `Info`) and a **Certainty Tier**:
 - **`ConfirmedTrap`**: Deterministic compile-time, load-time, or silent in-raid IL2CPP bug. Fix these first.
@@ -15,7 +15,7 @@ CLI exit gating defaults to `--fail-on error`; pass `--fail-on warn` in CI to al
 
 ## Quick Index
 
-### IL2CPP Semantic & Patch Rules (`SPTIL001`–`SPTIL024`)
+### IL2CPP Semantic & Patch Rules (`SPTIL001`–`SPTIL025`)
 
 | Rule ID | Category | Severity | Certainty | Engine | Summary |
 | :--- | :--- | :--- | :--- | :--- | :--- |
@@ -43,6 +43,7 @@ CLI exit gating defaults to `--fail-on error`; pass `--fail-on warn` in CI to al
 | [`SPTIL022`](#sptil022) | `Lifecycle` | `Error` | `ConfirmedTrap` | Engine B | Legacy BepInEx 5 `Chainloader` API (`PluginInfos` / `DependencyErrors` / `ManagerObject`) does not exist under BepInEx 6 IL2CPP; use `IL2CPPChainloader.Instance`. |
 | [`SPTIL023`](#sptil023) | `Threading` | `Warning` | `ConfirmedTrap` | Engine A + B | Bare `await` on `Il2CppSystem.Threading.Tasks.Task` / `ConfiguredTaskAwaitable` bypasses `MainThread.Context` and loses managed cancellation; call `.AsManaged()`. |
 | [`SPTIL024`](#sptil024) | `ClassInjection` | `Warning` | `ConfirmedTrap` | Engine A + B | Explicit `RegisterTypeOptions.Interfaces` / `[Il2CppImplements]` list omits transitive base IL2CPP interface(s) such as `IEventSystemHandler`. |
+| [`SPTIL025`](#sptil025) | `ClassInjection` | `Warning` | `ConfirmedTrap` | Engine B | Custom managed enum passed as a generic type argument to a generated IL2CPP generic class, interface, or method. |
 
 ### Binary Metadata, API Diff, & Project Manifest Rules
 
@@ -78,7 +79,7 @@ CLI exit gating defaults to `--fail-on error`; pass `--fail-on warn` in CI to al
 When `SptIl2CppDoctor.Analyzers` runs inside an IDE or `dotnet build` alongside official `SPTushonka.Analyzers.IL2CPP` (pulled transitively by `EscapeFromTushonka.GameLibs`), the MSBuild property `<SptIl2CppDoctorCoexistenceMode>` controls overlap handling:
 
 - **`auto` (default):** Defers overlapping rules automatically when `SPTushonka.GameClasses.GameClassAttribute` is present in the compilation (emitted unconditionally by `SPTushonka.Analyzers.IL2CPP`). Empty or unknown values resolve to `auto`.
-- **`full`:** Runs all 24 Roslyn rules at full fidelity even when `SPTushonka.Analyzers.IL2CPP` is installed (also used automatically by `spt-il2cpp-doctor scan` so offline CLI reports never self-defer).
+- **`full`:** Runs all 25 Roslyn rules at full fidelity even when `SPTushonka.Analyzers.IL2CPP` is installed (also used automatically by `spt-il2cpp-doctor scan` so offline CLI reports never self-defer).
 - **`defer`:** Forces deferred/narrowed coexistence mode even without `SPTushonka.Analyzers.IL2CPP` detected.
 
 | Rule ID | Doctor Severity | `auto` (detected) / `defer` | Upstream ID(s) | Upstream Severity | Retained Gap-Filling Coverage |
@@ -100,14 +101,15 @@ When `SptIl2CppDoctor.Analyzers` runs inside an IDE or `dotnet build` alongside 
 | `SPTIL019` | `Warning` | Deferred | `SPT0201` | `Warning` (CodeFix) | Handled upstream; no competing `SPTIL019` lightbulb |
 | `SPTIL020` | `Error` | Narrowed | `SPT0305` | `Warning` | Keeps multi-constructor bypasses where another constructor calls `DerivedConstructorBody(this)` (use `full` mode for single-ctor `SPTIL020` + CodeFix) |
 | `SPTIL021` | `Warning` | Narrowed | `SPT0008` | `Warning` (CodeFix) | Keeps `"Type:field"` colon syntax, dynamic field names, non-`typeof(...)` lookups, `DeclaredField(Type, int)`, bulk `GetDeclaredFields`/`GetFieldNames`/`GetFields`, `TypeInfo.*`, `IReflect.*`, `RuntimeReflectionExtensions` |
+| `SPTIL025` | `Warning` | Narrowed | `SPT0106` | `Warning` | Keeps base-type and interface lists on generated IL2CPP generics (always active, including nested circular enums); defers `new`, static property, and method-call overlaps to `SPT0106` |
 
-- **Always active:** `SPTIL002`, `SPTIL003` (+ CodeFix), `SPTIL012` (+ CodeFix), `SPTIL015`, `SPTIL022` (+ CodeFix), `SPTIL023` (+ CodeFix), `SPTIL024` (+ CodeFix), `SPTSUP01`–`SPTSUP02`, and all 39 CLI `scan` rules. CodeFixes for deferred rules emit zero competing lightbulbs because no `SPTIL*` diagnostic is raised where upstream rules fire.
+- **Always active:** `SPTIL002`, `SPTIL003` (+ CodeFix), `SPTIL012` (+ CodeFix), `SPTIL015`, `SPTIL022` (+ CodeFix), `SPTIL023` (+ CodeFix), `SPTIL024` (+ CodeFix), `SPTSUP01`–`SPTSUP02`, and all 40 CLI `scan` rules. CodeFixes for deferred rules emit zero competing lightbulbs because no `SPTIL*` diagnostic is raised where upstream rules fire.
 
 > **Severity & `.editorconfig` note:** Several upstream `SPT*` diagnostics default to lower severity than their `SPTIL*` counterparts (`SPT0304`/`SPT0005`/`SPT0007`/`SPT0008`/`SPT0010`/`SPT0101`/`SPT0102`/`SPT0301`/`SPT0305` are `Warning` vs `Error`; `SPT0004`/`SPT0306`/`SPT0105` are `Hint` / `Info` vs `Warning` / `Error`; `SPT0106` and `SPT0305` also lack `SPTIL014`/`SPTIL020`'s CodeFixes), and `auto` mode still defers if you disable upstream `SPT*` rules in `.editorconfig`. To keep strict build-breaking errors or override disabled upstream rules, set `<SptIl2CppDoctorCoexistenceMode>full</SptIl2CppDoctorCoexistenceMode>` (or elevate upstream IDs with `<WarningsAsErrors>`).
 
 ---
 
-## IL2CPP Semantic & Patch Rules (`SPTIL001`–`SPTIL024`)
+## IL2CPP Semantic & Patch Rules (`SPTIL001`–`SPTIL025`)
 
 ### SPTIL001
 **Mono `BaseUnityPlugin` cannot load under BepInEx 6 IL2CPP**
@@ -787,6 +789,34 @@ ClassInjector.RegisterTypeInIl2Cpp<EmptySlotMenuTrigger>(new RegisterTypeOptions
 
 ---
 
+### SPTIL025
+**Custom managed enum cannot be used as a generic type argument on generated IL2CPP generic**
+- **Category:** `ClassInjection` · **Severity:** `Warning` · **Certainty:** `ConfirmedTrap` · **Engine:** `Engine B (Roslyn)`
+- **Trigger:** A non-IL2CPP (custom managed) enum is passed as a generic type argument to a generated IL2CPP generic class, interface, or method — in base-type/interface lists (always active, with a tailored diagnostic when a type passes its own nested enum) or in `new`, static property, and method-call operations (`full` mode and offline CLI `scan`). Built-in interop enums (`[OriginalName]`/`[ObfuscatedName]`/interop assemblies, including `EnumInjector.InjectEnumValues<T>`), managed generics, `Il2CppInterop.Runtime` helpers (`Il2CppValueField<T>`, `Il2CppStructArray<T>`, `EnumInjector.RegisterEnumInIl2Cpp<T>`), open type parameters, and non-IL2CPP projects are exempt.
+- **Why it breaks in SPT 5.0 IL2CPP:** Generated IL2CPP generics lack an AOT value-type specialization for custom managed enums. Passing a nested enum in a generic base list (such as `class MyInteractions : ContextInteractions<MyInteractions.EMyAction>`) triggers circular static constructor initialization in `Il2CppClassPointerStore<Outer.E>..cctor()` (`NullReferenceException`). Even for top-level enums registered with `EnumInjector.RegisterEnumInIl2Cpp<T>()`, `EnumInjector` constructs an incomplete native `Il2CppClass` that fails during native generic initialization (`Class::Init`). Use a built-in IL2CPP enum (optionally extended via `EnumInjector.InjectEnumValues<T>`) or inherit a non-generic/dynamic IL2CPP base (such as `DynamicContextInteractions`).
+- **Coexistence (`auto` / `defer`):** Base-type and interface lists stay active in every mode (upstream `SPT0106` does not inspect base lists); `new`, static property, and method-call overlaps defer to `SPT0106` in `auto` (when `SPTushonka.Analyzers.IL2CPP` is detected) and `defer` modes.
+
+**Before (Custom Nested Enum on Generated IL2CPP Generic Base):**
+```csharp
+public sealed class InsuranceInteractions : ContextInteractions<InsuranceInteractions.EInsuranceAction>
+{
+    public InsuranceInteractions(IntPtr ptr) : base(ptr) { }
+
+    public enum EInsuranceAction { Insure }
+}
+```
+
+**After (Use Built-In IL2CPP Enum or Non-Generic/Dynamic Base):**
+```csharp
+public sealed class InsuranceInteractions : ContextInteractions<EItemInfoButton>
+{
+    public InsuranceInteractions(IntPtr ptr) : base(ptr) { }
+    // Or inherit a non-generic/dynamic IL2CPP base such as DynamicContextInteractions
+}
+```
+
+---
+
 ## Binary Metadata, API Diff, & Project Manifest Rules
 
 ### SHARED_NATIVE_BODY
@@ -856,7 +886,7 @@ protected override MethodBase GetTargetMethod() =>
 **Optional SPT 5.0 binary artifacts were omitted; binary-only checks were skipped**
 - **Category:** `Environment` · **Severity:** `Info` · **Certainty:** `ManualCheck` · **Engine:** `Engine A`
 - **Trigger:** `check-patches` or `scan` ran without `--spt-dir` (or against `EscapeFromTushonka.GameLibs` NuGet reference stubs that omit `MethodAddressToToken.db` and `GameAssembly.dll`).
-- **Why it matters in SPT 5.0 IL2CPP:** Offline CI runs still enforce manifest, Roslyn semantic (`SPTIL001`–`SPTIL024`), and self-contained IL rules, while `SHARED_NATIVE_BODY` (`MethodAddressToToken.db`), `.pdata` leaf-size inlining, and interop signature checks require a full SPT 5.0 install directory.
+- **Why it matters in SPT 5.0 IL2CPP:** Offline CI runs still enforce manifest, Roslyn semantic (`SPTIL001`–`SPTIL025`), and self-contained IL rules, while `SHARED_NATIVE_BODY` (`MethodAddressToToken.db`), `.pdata` leaf-size inlining, and interop signature checks require a full SPT 5.0 install directory.
 
 **Before:**
 ```powershell
@@ -1086,7 +1116,7 @@ var runtimeDir = Path.Combine(Environment.CurrentDirectory, "SPT_Runtime");
 ### UNBUILT_PROJECT_ASSEMBLY
 **No compiled output assembly was found on disk for project; binary checks were skipped**
 - **Category:** `Environment` · **Severity:** `Info` · **Certainty:** `ManualCheck` · **Engine:** `Engine A (scan)`
-- **Trigger:** `spt-il2cpp-doctor scan` discovered a client `.csproj`, ran XML manifest checks (`check-project`) and in-memory Roslyn semantic checks (`SPTIL001`–`SPTIL024`), and found no compiled `<AssemblyName>.dll` under `bin/`.
+- **Trigger:** `spt-il2cpp-doctor scan` discovered a client `.csproj`, ran XML manifest checks (`check-project`) and in-memory Roslyn semantic checks (`SPTIL001`–`SPTIL025`), and found no compiled `<AssemblyName>.dll` under `bin/`.
 - **Why it matters in SPT 5.0 IL2CPP:** In-memory Roslyn analysis catches C# source traps even before your first build, while compiled-binary checks (`SHARED_NATIVE_BODY` in `MethodAddressToToken.db`, `.pdata` leaf inlining, `IlTargetResolver` IL body evaluation, and `diff-api`) inspect the compiled `.dll`. Build the project once and re-run `scan` before shipping.
 
 **Before:**
