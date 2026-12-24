@@ -12,7 +12,7 @@ Use this CLI workflow when porting an SPT 4.1 client mod or authoring/auditing a
 ## 1. Porting Triage (4.1 -> 5.0) & Offline Target Inspection
 When porting a 4.1 mod, scan the existing compiled `.dll` first to surface API moves/removals, broken patches, and ranked `method_N` / `smethod_N` renames before editing code. Before writing any new 5.0 patch, inspect the target offline:
 ```powershell
-spt-il2cpp-doctor scan ./MyMod41.dll --spt4-dir $env:SPT4_DIR --format json
+spt-il2cpp-doctor scan ./MyMod41.dll --format json
 spt-il2cpp-doctor map-symbols EFT.LocalGame.smethod_8 --format json
 spt-il2cpp-doctor inspect EFT.AbstractGame.get_InRaid --format json
 ```

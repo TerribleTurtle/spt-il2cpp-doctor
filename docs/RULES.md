@@ -85,7 +85,7 @@ When `SptIl2CppDoctor.Analyzers` runs inside an IDE or `dotnet build` alongside 
 | :--- | :--- | :--- | :--- | :--- | :--- |
 | `SPTIL001` | `Error` | Narrowed | `SPT0304` | `Warning` (CodeFix) | Keeps resolved `BepInEx.BaseUnityPlugin` / `BepInEx.Unity.Mono.BaseUnityPlugin` (skips unresolved error symbols) |
 | `SPTIL004` | `Error` | Deferred | `SPT0005` | `Warning` | Handled upstream (`full` / CLI `scan` keep `Error`) |
-| `SPTIL005` | `Error` | Deferred | `SPT0008` | `Warning` | Handled upstream (`full` / CLI `scan` keep `Error`) |
+| `SPTIL005` | `Error` | Deferred | `SPT0008` | `Warning` (CodeFix) | Handled upstream (`full` / CLI `scan` keep `Error`) |
 | `SPTIL006` | `Error` | Deferred | `SPT0007` | `Warning` | Handled upstream (`full` / CLI `scan` keep `Error`) |
 | `SPTIL007` | `Error` | Narrowed | `SPT0010` | `Warning` | Keeps synthetic `[OverloadResolutionPriority(-1)]` overloads |
 | `SPTIL008` | `Warning` | Deferred | `SPT0001`, `SPT0002` | `Warning`, `Warning` | Handled upstream (CLI `scan` + `inspect` add `.pdata` & 1-hop callers) |
@@ -210,7 +210,7 @@ public sealed class HotkeyBehaviour : MonoBehaviour
 
 ### SPTIL004
 **IL transpilers and `ILManipulator`s cannot patch IL2CPP targets**
-- **Category:** `Patching` · **Severity:** `Error` · **Certainty:** `ConfirmedTrap` · **Engine:** `Engine A + Engine B`
+- **Category:** `Patching` · **Severity:** `Error` · **Certainty:** `ConfirmedTrap` · **Engine:** `Engine A + B`
 - **Trigger:** A patch class or method uses `[PatchTranspiler]`, `[PatchILManipulator]`, `[HarmonyTranspiler]`, `[HarmonyILManipulator]`, or convention `Transpiler`/`ILManipulator` against an IL2CPP-backed target type. Reverse patches (`[HarmonyReversePatch]`, convention `ReversePatch`, and resolved `[PatchReverse]`) are allowed; an unresolved `[PatchReverse]` against an older `SPTushonka.Modules` build that omits `PatchReverseAttribute` still emits `SPTIL004` (`Error`) with an `"upgrade SPTushonka.Modules"` message in Engine B (`full` mode and CLI `scan`; deferred in `auto`/`defer` mode).
 - **Why it breaks in SPT 5.0 IL2CPP:** EFT's game logic was AOT-compiled by Unity IL2CPP into native x64 machine code inside `GameAssembly.dll`. Interop DLL methods only contain thin `il2cpp_runtime_invoke` stubs rather than original CIL instructions, so CIL transpilers and `ILManipulator`s have no game instructions to rewrite and `SPTushonka.Reflection` removed `[PatchTranspiler]` and `[PatchILManipulator]`.
 
@@ -238,7 +238,7 @@ private static bool PatchPrefix(Player __instance)
 
 ### SPTIL005
 **Harmony triple-underscore (`___field`) injection fails on IL2CPP wrapper properties**
-- **Category:** `Patching` · **Severity:** `Error` · **Certainty:** `ConfirmedTrap` · **Engine:** `Engine A + Engine B`
+- **Category:** `Patching` · **Severity:** `Error` · **Certainty:** `ConfirmedTrap` · **Engine:** `Engine A + B`
 - **Trigger:** A `[PatchPrefix]`, `[PatchPostfix]`, `[PatchFinalizer]`, or Harmony patch handler targeting an IL2CPP type declares a `___fieldName` parameter.
 - **Why it breaks in SPT 5.0 IL2CPP:** `Il2CppInterop` exposes native C++ instance and static fields as generated C# **properties** (reading/writing raw memory at `IL2CPP.Il2CppObjectBaseToPtrNotNull(this) + offset`) rather than CLR `FieldInfo` metadata. Harmony's `___fieldName` binding searches for CLR fields and throws a patch initialization exception at startup.
 
@@ -264,7 +264,7 @@ private static void Postfix(Player __instance)
 
 ### SPTIL006
 **Patch parameter type conflicts with IL2CPP target signature**
-- **Category:** `Patching` · **Severity:** `Error` · **Certainty:** `ConfirmedTrap` · **Engine:** `Engine A + Engine B`
+- **Category:** `Patching` · **Severity:** `Error` · **Certainty:** `ConfirmedTrap` · **Engine:** `Engine A + B`
 - **Trigger:** A patch handler's `__instance`, `__result`, `__N` positional parameter, or named target parameter uses a managed CLR type (such as `System.Collections.Generic.List<T>`, `T[]`, `System.Action`, or an incompatible wrapper) that is not assignable from the IL2CPP target method's `Il2CppSystem.*` / `Il2CppArrayBase<T>` parameter or return type (`PatchSignatureCheck` parity).
 - **Why it breaks in SPT 5.0 IL2CPP:** Native-to-managed detours marshal IL2CPP pointers into `Il2CppInterop` wrapper types (`Il2CppSystem.Collections.Generic.List<T>`, `Il2CppReferenceArray<T>`, `Il2CppStructArray<T>`), never auto-converting them into managed `System.Collections.Generic.List<T>` or CLR arrays. Signature mismatches fail `PatchSignatureCheck` or throw `InvalidCastException` on detour entry.
 
@@ -284,7 +284,7 @@ private static void Prefix(Il2CppSystem.Collections.Generic.List<Item> items) { 
 
 ### SPTIL007
 **Patch targets an unpatchable IL2CPP field accessor or synthetic `[OverloadResolutionPriority(-1)]` overload**
-- **Category:** `Patching` · **Severity:** `Error` · **Certainty:** `ConfirmedTrap` · **Engine:** `Engine A + Engine B`
+- **Category:** `Patching` · **Severity:** `Error` · **Certainty:** `ConfirmedTrap` · **Engine:** `Engine A + B`
 - **Trigger:** `GetTargetMethod()` or `[HarmonyPatch]` resolves to a generated `Il2CppInterop` property getter/setter marked `[FieldAccessor]` or backed solely by `NativeFieldInfoPtr_*` / `NativeFieldOffset_*` (no `NativeMethodInfoPtr_*`), or resolves to a synthetic convenience overload marked `[OverloadResolutionPriority(-1)]`.
 - **Why it breaks in SPT 5.0 IL2CPP:** Field-backed interop properties are pure managed pointer-offset helpers with no native function address in `GameAssembly.dll` to detour. Synthetic `[OverloadResolutionPriority(-1)]` overloads (`PassSptArgumentExtensions` / `System.Collections.IEnumerator` convenience wrappers) exist only in managed interop assemblies and are never called by native C++ game code.
 - **Coexistence (`auto` / `defer`):** Skips generated IL2CPP field accessors (covered by upstream `SPT0010`) while keeping synthetic `[OverloadResolutionPriority(-1)]` overload checks active; `full` mode and CLI `scan` check both.
@@ -309,7 +309,7 @@ protected override MethodBase GetTargetMethod() =>
 
 ### SPTIL008
 **Patch targets an AOT-inlined IL2CPP method whose native callers bypass detours**
-- **Category:** `Patching` · **Severity:** `Warning` · **Certainty:** `ConfirmedTrap` · **Engine:** `Engine A + Engine B`
+- **Category:** `Patching` · **Severity:** `Warning` · **Certainty:** `ConfirmedTrap` · **Engine:** `Engine A + B`
 - **Trigger:** `GetTargetMethod()` or `[HarmonyPatch]` resolves to an IL2CPP method carrying `[InlinedInto]` (`Count > 0` or `DirectCalls == 0`) or a zero-caller leaf method with no `GameAssembly.dll` `.pdata` runtime-function entry.
 - **Why it breaks in SPT 5.0 IL2CPP:** During C++ AOT compilation, MSVC inlined small getters and helpers (such as `AbstractGame.get_InRaid` or `Succeed = true` wrappers) directly into their C++ callers. Hooking the standalone function entry point succeeds without throwing an exception, yet inlined native call sites execute their embedded copy and bypass your patch in raid. `SP-Tushonka/Il2CppInterop` (`BepInXDX`) warns about this at runtime when the detour applies; `SPTIL008` reads the same `[InlinedInto]` metadata and `.pdata` table offline so you catch it before launching the game, and `spt-il2cpp-doctor inspect <Type.Method> --spt-dir <dir>` resolves 1-hop `[InlinedInto.Callers]` / `ForwardsTo` patchability (flagging callers that are themselves transitively inlined or shared-RVA). (Global `UnityEngine.*` and `System.*` `ForwardsTo` thunks are automatically filtered out of fix hints so you never hook engine-wide primitives.)
 
@@ -330,7 +330,7 @@ protected override MethodBase GetTargetMethod() =>
 
 ### SPTIL009
 **Patch targets a generic method or reference-type generic IL2CPP class sharing one native body**
-- **Category:** `Patching` · **Severity:** `Warning` · **Certainty:** `ConfirmedTrap` · **Engine:** `Engine A + Engine B`
+- **Category:** `Patching` · **Severity:** `Warning` · **Certainty:** `ConfirmedTrap` · **Engine:** `Engine A + B`
 - **Trigger:** `GetTargetMethod()` or `[HarmonyPatch]` targets a generic method (`IsGenericMethod`, including closed `MakeGenericMethod(...)` instantiations) or an instance/static method on a generic IL2CPP type instantiated with reference-type arguments.
 - **Why it breaks in SPT 5.0 IL2CPP:** IL2CPP generic sharing compiles one shared C++ function body (`__Canon`) for all reference-type instantiations (`PoolManager.CreateFromPool<Player>`, `PoolManager.CreateFromPool<LootItem>`, `BaseLocalGame<TPlayerOwner>`). Placing a native detour on one closed instantiation intercepts **every** reference-type call across the game, corrupting state or failing type checks on unrelated `T` instances.
 

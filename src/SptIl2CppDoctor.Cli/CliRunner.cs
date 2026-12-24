@@ -1327,7 +1327,7 @@ public static class CliRunner
                 writer.WriteLine();
                 writer.WriteLine("Options:");
                 writer.WriteLine("  --spt4-dir <dir>         SPT 4.1 root or Managed directory (defaults to $env:SPT4_DIR)");
-                writer.WriteLine("  --spt-dir <dir>          Target SPT IL2CPP root or BepInEx/interop directory (alias: --spt5-dir; defaults to $env:SPT_DIR / $env:SPT5_DIR)");
+                writer.WriteLine("  --spt-dir <dir>          Target SPT IL2CPP root or BepInEx/interop directory (alias: --spt5-dir, mutually exclusive; defaults to $env:SPT_DIR / $env:SPT5_DIR)");
                 writer.WriteLine("  -f, --format <fmt>       Output format: text or json (inferred from -o .json)");
                 writer.WriteLine("  -o, --out <file>         Write report to file (guarded against input/SPT-dir overlap)");
                 writer.WriteLine("  -h, --help               Show command help");
@@ -1346,7 +1346,7 @@ public static class CliRunner
                 writer.WriteLine("  spt-il2cpp-doctor inspect <TypeOrMember> --spt-dir <dir> [--limit <N>] [--include-field-accessors] [--format text|json] [-o <file>]");
                 writer.WriteLine();
                 writer.WriteLine("Options:");
-                writer.WriteLine("  --spt-dir <dir>              Target SPT IL2CPP root or BepInEx/interop directory (alias: --spt5-dir; defaults to $env:SPT_DIR / $env:SPT5_DIR)");
+                writer.WriteLine("  --spt-dir <dir>              Target SPT IL2CPP root or BepInEx/interop directory (alias: --spt5-dir, mutually exclusive; defaults to $env:SPT_DIR / $env:SPT5_DIR)");
                 writer.WriteLine("  --limit <N>                  Cap returned methods (>= 0; 0 = summary-only, preserving full type summary counts)");
                 writer.WriteLine("  --include-field-accessors    Include unpatchable generated field accessors on whole-type queries");
                 writer.WriteLine("  -f, --format <fmt>           Output format: text or json (inferred from -o .json)");
@@ -1387,18 +1387,19 @@ public static class CliRunner
                 writer.WriteLine("  map-symbols <sym|dll>    Map SPT 4.1 method_N/smethod_N symbols to SPT 5.0 targets");
                 writer.WriteLine();
                 writer.WriteLine("Common Options:");
-                writer.WriteLine("  --spt-dir <dir>          Target SPT IL2CPP root directory (alias: --spt5-dir; falls back to $env:SPT_DIR / $env:SPT5_DIR)");
-                writer.WriteLine("  --spt4-dir <dir>         SPT 4.1 root directory for map-symbols & inline enrichment on scan/check-patches/diff-api (falls back to $env:SPT4_DIR)");
-                writer.WriteLine("  -f, --format <fmt>       text | markdown | json | sarif (text | json for inspect, map-symbols & explain)");
-                writer.WriteLine("  -o, --out <file>         Write report to file (inferred format from .md/.json/.sarif; overlap-guarded)");
-                writer.WriteLine("  --sarif <file>           Also emit SARIF 2.1.0 report in the same analysis pass");
-                writer.WriteLine("  --certainty <tiers>      Filter by ConfirmedTrap, ManualCheck, ApiDiffHandoff (comma-separated)");
-                writer.WriteLine("  --rule <ids>             Filter by rule ID(s) (comma-separated, case-insensitive)");
-                writer.WriteLine("  --limit <N>              Cap returned diagnostics/methods (0 = summary-only; preserves full summary & --fail-on)");
-                writer.WriteLine("  --full                   Show all ApiDiffHandoff rows in text/markdown output");
-                writer.WriteLine("  --fail-on <level>        Exit 1 threshold: error (default) | warn | none");
-                writer.WriteLine("  -h, --help               Show overview or 'spt-il2cpp-doctor <command> --help'");
-                writer.WriteLine("  -v, --version            Print tool version");
+                writer.WriteLine("  --spt-dir <dir>              Target SPT IL2CPP root directory (alias: --spt5-dir, mutually exclusive; falls back to $env:SPT_DIR / $env:SPT5_DIR)");
+                writer.WriteLine("  --spt4-dir <dir>             SPT 4.1 root directory for map-symbols & inline enrichment on scan/check-patches/diff-api (falls back to $env:SPT4_DIR)");
+                writer.WriteLine("  -f, --format <fmt>           text | markdown (md) | json | sarif (text | json for inspect, map-symbols & explain)");
+                writer.WriteLine("  -o, --out <file>             Write report to file (inferred format from .md/.json/.sarif; overlap-guarded)");
+                writer.WriteLine("  --sarif <file>               Also emit SARIF 2.1.0 report in the same analysis pass");
+                writer.WriteLine("  --certainty <tiers>          Filter by ConfirmedTrap, ManualCheck, ApiDiffHandoff (repeatable/comma-separated)");
+                writer.WriteLine("  --rule <ids>                 Filter by rule ID(s) (repeatable/comma-separated, case-insensitive)");
+                writer.WriteLine("  --limit <N>                  Cap returned diagnostics/methods (0 = summary-only; preserves full summary & --fail-on)");
+                writer.WriteLine("  --include-field-accessors    Include unpatchable generated field accessors on whole-type inspect queries");
+                writer.WriteLine("  --full                       Show all ApiDiffHandoff rows in text/markdown output");
+                writer.WriteLine("  --fail-on <level>            Exit 1 threshold: error (default) | warn (warning) | none");
+                writer.WriteLine("  -h, --help                   Show overview, 'help [command]', or 'spt-il2cpp-doctor <command> --help'");
+                writer.WriteLine("  -v, --version                Print tool version (alias: 'version')");
                 writer.WriteLine();
                 writer.WriteLine("IDE companion:");
                 writer.WriteLine("  Install NuGet package 'SptIl2CppDoctor.Analyzers' for live Visual Studio/Rider diagnostics and Alt+Enter CodeFixes.");
@@ -1410,6 +1411,12 @@ public static class CliRunner
         if (topic is "inspect" or "map-symbols" or "explain")
         {
             writer.WriteLine("  0  Success");
+            writer.WriteLine("  2  Invalid CLI usage, unsafe output path, or unreadable target/SPT directory");
+        }
+        else if (topic is null)
+        {
+            writer.WriteLine("  0  Clean run (or findings below --fail-on threshold; inspect, map-symbols, and explain exit 0 or 2)");
+            writer.WriteLine("  1  Analysis command (scan, check-project, check-patches, diff-api) breached --fail-on threshold (default: error; use --fail-on warn to also fail on warnings like SPTIL008 and MOVED_ASSEMBLY; note: --certainty ConfirmedTrap excludes all ApiDiffHandoff rules, including Error-level MISSING_TYPE/MISSING_MEMBER)");
             writer.WriteLine("  2  Invalid CLI usage, unsafe output path, or unreadable target/SPT directory");
         }
         else
@@ -1425,20 +1432,20 @@ public static class CliRunner
         writer.WriteLine();
         writer.WriteLine("Options:");
         writer.WriteLine(spt5Required
-            ? "  --spt-dir <dir>          Required target SPT IL2CPP root directory (alias: --spt5-dir; defaults to $env:SPT_DIR / $env:SPT5_DIR)"
-            : "  --spt-dir <dir>          Optional target SPT IL2CPP root directory (alias: --spt5-dir; defaults to $env:SPT_DIR / $env:SPT5_DIR)");
+            ? "  --spt-dir <dir>          Required target SPT IL2CPP root directory (alias: --spt5-dir, mutually exclusive; defaults to $env:SPT_DIR / $env:SPT5_DIR)"
+            : "  --spt-dir <dir>          Optional target SPT IL2CPP root directory (alias: --spt5-dir, mutually exclusive; defaults to $env:SPT_DIR / $env:SPT5_DIR)");
         if (supportsSpt4)
         {
             writer.WriteLine("  --spt4-dir <dir>         Optional SPT 4.1 root directory for inline method_N mapping (defaults to $env:SPT4_DIR when --spt-dir is active)");
         }
-        writer.WriteLine("  -f, --format <fmt>       text (default) | markdown | json | sarif (inferred from -o extension)");
+        writer.WriteLine("  -f, --format <fmt>       text (default) | markdown (md) | json | sarif (inferred from -o extension)");
         writer.WriteLine("  -o, --out <file>         Write report to file (UTF-8 no BOM; guarded against input/SPT-dir overlap)");
         writer.WriteLine("  --sarif <file>           Also write SARIF 2.1.0 sidecar file in the same analysis pass");
         writer.WriteLine("  --certainty <tiers>      Filter by ConfirmedTrap, ManualCheck, ApiDiffHandoff (repeatable/comma-separated)");
         writer.WriteLine("  --rule <ids>             Filter by rule ID(s) (repeatable/comma-separated, case-insensitive)");
         writer.WriteLine("  --limit <N>              Cap returned diagnostics (>= 0; 0 = summary-only, preserving --fail-on truth)");
         writer.WriteLine("  --full                   Disable 20-row ApiDiffHandoff display cap in text/markdown output");
-        writer.WriteLine("  --fail-on <level>        Exit 1 threshold: error (default) | warn | none");
+        writer.WriteLine("  --fail-on <level>        Exit 1 threshold: error (default) | warn (warning) | none");
         writer.WriteLine("  -h, --help               Show command help");
     }
 }
