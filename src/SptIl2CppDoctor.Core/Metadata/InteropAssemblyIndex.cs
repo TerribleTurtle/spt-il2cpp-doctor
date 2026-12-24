@@ -85,11 +85,21 @@ public sealed record IndexedProperty(
     IndexedMethod? Getter,
     IndexedMethod? Setter);
 
+public sealed record IndexedField(
+    string Name,
+    TypeSig Type,
+    bool IsStatic,
+    bool IsLiteral,
+    bool IsInitOnly,
+    bool IsPublic);
+
 public sealed class IndexedType
 {
     private readonly Dictionary<string, List<IndexedMethod>> _methodsByName;
     private readonly Dictionary<string, IndexedProperty> _propertiesByName;
+    private readonly List<IndexedProperty> _allProperties;
     private readonly HashSet<string> _fieldNames;
+    private readonly List<IndexedField> _allFields;
     private readonly List<IndexedMethod> _allMethods;
 
     internal IndexedType(
@@ -105,7 +115,9 @@ public sealed class IndexedType
         List<IndexedMethod> allMethods,
         Dictionary<string, List<IndexedMethod>> methodsByName,
         Dictionary<string, IndexedProperty> propertiesByName,
+        List<IndexedProperty> allProperties,
         HashSet<string> fieldNames,
+        List<IndexedField> allFields,
         bool hasPdmMethods)
     {
         Assembly = assembly;
@@ -120,7 +132,9 @@ public sealed class IndexedType
         _allMethods = allMethods;
         _methodsByName = methodsByName;
         _propertiesByName = propertiesByName;
+        _allProperties = allProperties;
         _fieldNames = fieldNames;
+        _allFields = allFields;
         HasPdmMethods = hasPdmMethods;
     }
 
@@ -137,6 +151,8 @@ public sealed class IndexedType
     public int FieldCount => _fieldNames.Count;
     public int PropertyCount => _propertiesByName.Count;
     public IReadOnlyList<IndexedMethod> AllMethods => _allMethods;
+    public IReadOnlyList<IndexedProperty> AllProperties => _allProperties;
+    public IReadOnlyList<IndexedField> AllFields => _allFields;
 
     public bool IsInterface => (Attributes & TypeAttributes.ClassSemanticsMask) == TypeAttributes.Interface;
     public bool IsAbstract => (Attributes & TypeAttributes.Abstract) != 0;
@@ -680,13 +696,25 @@ public sealed class InteropAssemblyIndex : IDisposable
         var methodsByName = new Dictionary<string, List<IndexedMethod>>(StringComparer.Ordinal);
         var methodByHandle = new Dictionary<MethodDefinitionHandle, IndexedMethod>();
         var propertiesByName = new Dictionary<string, IndexedProperty>(StringComparer.Ordinal);
+        var allProperties = new List<IndexedProperty>();
         var fieldNames = new HashSet<string>(StringComparer.Ordinal);
+        var allFields = new List<IndexedField>();
         var hasPdmMethods = false;
 
         foreach (var fdHandle in td.GetFields())
         {
             var fd = _mr.GetFieldDefinition(fdHandle);
-            fieldNames.Add(_mr.GetString(fd.Name));
+            var fieldName = _mr.GetString(fd.Name);
+            fieldNames.Add(fieldName);
+            var fieldType = fd.DecodeSignature(_sigProvider, typeGenericCtx);
+            var fieldAttrs = fd.Attributes;
+            allFields.Add(new IndexedField(
+                Name: fieldName,
+                Type: fieldType,
+                IsStatic: (fieldAttrs & FieldAttributes.Static) != 0,
+                IsLiteral: (fieldAttrs & FieldAttributes.Literal) != 0,
+                IsInitOnly: (fieldAttrs & FieldAttributes.InitOnly) != 0,
+                IsPublic: (fieldAttrs & FieldAttributes.FieldAccessMask) == FieldAttributes.Public));
         }
 
         _obfuscatedNames.TryGetValue(tdHandle, out var typeObfName);
@@ -705,7 +733,9 @@ public sealed class InteropAssemblyIndex : IDisposable
             allMethods,
             methodsByName,
             propertiesByName,
+            allProperties,
             fieldNames,
+            allFields,
             hasPdmMethods: false);
 
         foreach (var mdHandle in td.GetMethods())
@@ -791,7 +821,9 @@ public sealed class InteropAssemblyIndex : IDisposable
             var accessors = pd.GetAccessors();
             IndexedMethod? getter = !accessors.Getter.IsNil && methodByHandle.TryGetValue(accessors.Getter, out var g) ? g : null;
             IndexedMethod? setter = !accessors.Setter.IsNil && methodByHandle.TryGetValue(accessors.Setter, out var s) ? s : null;
-            propertiesByName[propName] = new IndexedProperty(propName, getter, setter);
+            var indexedProp = new IndexedProperty(propName, getter, setter);
+            propertiesByName[propName] = indexedProp;
+            allProperties.Add(indexedProp);
         }
 
         if (hasPdmMethods)
@@ -809,7 +841,9 @@ public sealed class InteropAssemblyIndex : IDisposable
                 allMethods,
                 methodsByName,
                 propertiesByName,
+                allProperties,
                 fieldNames,
+                allFields,
                 hasPdmMethods: true);
         }
 

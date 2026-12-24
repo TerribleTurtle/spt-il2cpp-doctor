@@ -333,6 +333,7 @@ protected override MethodBase GetTargetMethod() =>
 - **Category:** `Patching` · **Severity:** `Warning` · **Certainty:** `ConfirmedTrap` · **Engine:** `Engine A + B`
 - **Trigger:** `GetTargetMethod()` or `[HarmonyPatch]` targets a generic method (`IsGenericMethod`, including closed `MakeGenericMethod(...)` instantiations) or an instance/static method on a generic IL2CPP type instantiated with reference-type arguments.
 - **Why it breaks in SPT 5.0 IL2CPP:** IL2CPP generic sharing compiles one shared C++ function body (`__Canon`) for all reference-type instantiations (`PoolManager.CreateFromPool<Player>`, `PoolManager.CreateFromPool<LootItem>`, `BaseLocalGame<TPlayerOwner>`). Placing a native detour on one closed instantiation intercepts **every** reference-type call across the game, corrupting state or failing type checks on unrelated `T` instances.
+- **Source suppression (`scan` parity):** When a shared-generic patch is intentionally guarded at runtime (for example by checking native `ObjectClass == Il2CppClassPointerStore<T>.NativeClassPtr`), suppressing `SPTIL009` with `#pragma warning disable SPTIL009` or `[SuppressMessage]` in C# source is honored by both IDE builds and CLI `scan` (text and Markdown reports print an auditable `Suppressed in source` count; raw compiled-DLL-only scans stay strict).
 
 **Before:**
 ```csharp

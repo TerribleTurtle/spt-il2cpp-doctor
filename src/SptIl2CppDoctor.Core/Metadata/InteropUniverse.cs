@@ -351,6 +351,7 @@ public sealed class InteropUniverse : IDisposable
         var dottedSuffix = "." + trimmed;
         var plusSuffix = "+" + trimmed;
         var dotAliasSuffix = "." + dotAliasQuery;
+        var queryHasBacktick = trimmed.Contains('`', StringComparison.Ordinal);
         var directory = GetOrBuildSuggestionTypeDirectory();
 
         var scored = new List<(int Rank, int AssemblyPriority, string FullName)>();
@@ -359,33 +360,56 @@ public sealed class InteropUniverse : IDisposable
             var hasNestedPlus = fullName.Contains('+', StringComparison.Ordinal);
             var dotAliasFullName = hasNestedPlus ? fullName.Replace('+', '.') : fullName;
 
-            int rank;
-            if (string.Equals(fullName, trimmed, StringComparison.OrdinalIgnoreCase) ||
-                string.Equals(dotAliasFullName, dotAliasQuery, StringComparison.OrdinalIgnoreCase))
-            {
-                rank = 0;
-            }
-            else
-            {
-                var lastSep = fullName.LastIndexOfAny(['.', '+']);
-                var leaf = lastSep >= 0 && lastSep + 1 < fullName.Length
-                    ? fullName[(lastSep + 1)..]
-                    : fullName;
+            var rank = ScoreTypeSuggestionCandidate(
+                fullName,
+                dotAliasFullName,
+                hasNestedPlus,
+                trimmed,
+                dotAliasQuery,
+                dottedSuffix,
+                plusSuffix,
+                dotAliasSuffix,
+                rankOffset: 0);
 
-                if (string.Equals(leaf, trimmed, StringComparison.OrdinalIgnoreCase))
+            if (rank < 0 && !queryHasBacktick && fullName.Contains('`', StringComparison.Ordinal))
+            {
+                var arityStrippedFullName = StripGenericArityBackticks(fullName);
+                var arityStrippedDotAlias = hasNestedPlus
+                    ? arityStrippedFullName.Replace('+', '.')
+                    : arityStrippedFullName;
+                rank = ScoreTypeSuggestionCandidate(
+                    arityStrippedFullName,
+                    arityStrippedDotAlias,
+                    hasNestedPlus,
+                    trimmed,
+                    dotAliasQuery,
+                    dottedSuffix,
+                    plusSuffix,
+                    dotAliasSuffix,
+                    rankOffset: 4);
+
+                if (rank < 0)
                 {
-                    rank = hasNestedPlus ? 2 : 1;
+                    var droppedBacktickFullName = fullName.Replace("`", string.Empty, StringComparison.Ordinal);
+                    var droppedBacktickDotAlias = hasNestedPlus
+                        ? droppedBacktickFullName.Replace('+', '.')
+                        : droppedBacktickFullName;
+                    rank = ScoreTypeSuggestionCandidate(
+                        droppedBacktickFullName,
+                        droppedBacktickDotAlias,
+                        hasNestedPlus,
+                        trimmed,
+                        dotAliasQuery,
+                        dottedSuffix,
+                        plusSuffix,
+                        dotAliasSuffix,
+                        rankOffset: 8);
                 }
-                else if (fullName.EndsWith(dottedSuffix, StringComparison.OrdinalIgnoreCase) ||
-                         fullName.EndsWith(plusSuffix, StringComparison.OrdinalIgnoreCase) ||
-                         dotAliasFullName.EndsWith(dotAliasSuffix, StringComparison.OrdinalIgnoreCase))
-                {
-                    rank = 3;
-                }
-                else
-                {
-                    continue;
-                }
+            }
+
+            if (rank < 0)
+            {
+                continue;
             }
 
             var assemblyPriority = string.Equals(shortAssemblyName, "Assembly-CSharp", StringComparison.OrdinalIgnoreCase)
@@ -411,6 +435,69 @@ public sealed class InteropUniverse : IDisposable
             .Distinct(StringComparer.Ordinal)
             .Take(maxResults)
             .ToArray();
+    }
+
+    private static int ScoreTypeSuggestionCandidate(
+        string candidateFullName,
+        string candidateDotAlias,
+        bool hasNestedPlus,
+        string query,
+        string dotAliasQuery,
+        string dottedSuffix,
+        string plusSuffix,
+        string dotAliasSuffix,
+        int rankOffset)
+    {
+        if (string.Equals(candidateFullName, query, StringComparison.OrdinalIgnoreCase) ||
+            string.Equals(candidateDotAlias, dotAliasQuery, StringComparison.OrdinalIgnoreCase))
+        {
+            return rankOffset;
+        }
+
+        var lastSep = candidateFullName.LastIndexOfAny(['.', '+']);
+        var leaf = lastSep >= 0 && lastSep + 1 < candidateFullName.Length
+            ? candidateFullName[(lastSep + 1)..]
+            : candidateFullName;
+
+        if (string.Equals(leaf, query, StringComparison.OrdinalIgnoreCase))
+        {
+            return rankOffset + (hasNestedPlus ? 2 : 1);
+        }
+
+        if (candidateFullName.EndsWith(dottedSuffix, StringComparison.OrdinalIgnoreCase) ||
+            candidateFullName.EndsWith(plusSuffix, StringComparison.OrdinalIgnoreCase) ||
+            candidateDotAlias.EndsWith(dotAliasSuffix, StringComparison.OrdinalIgnoreCase))
+        {
+            return rankOffset + 3;
+        }
+
+        return -1;
+    }
+
+    internal static string StripGenericArityBackticks(string name)
+    {
+        if (!name.Contains('`', StringComparison.Ordinal))
+        {
+            return name;
+        }
+
+        var sb = new System.Text.StringBuilder(name.Length);
+        for (var i = 0; i < name.Length; i++)
+        {
+            if (name[i] == '`')
+            {
+                while (i + 1 < name.Length && char.IsAsciiDigit(name[i + 1]))
+                {
+                    i++;
+                }
+
+                continue;
+            }
+
+            sb.Append(name[i]);
+        }
+
+        return sb.ToString();
     }
 
     public bool IsIl2CppObjectType(IndexedType type)

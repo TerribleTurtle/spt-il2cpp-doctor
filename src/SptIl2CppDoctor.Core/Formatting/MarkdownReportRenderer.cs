@@ -35,6 +35,12 @@ public static class MarkdownReportRenderer
             $"- **Summary:** errors={report.ErrorCount}, warnings={report.WarningCount}, info={report.InfoCount} | " +
             $"ConfirmedTrap={report.ConfirmedTrapCount}, ApiDiffHandoff={report.ApiDiffHandoffCount}, ManualCheck={report.ManualCheckCount}");
 
+        if (report.SuppressedInSourceCount > 0)
+        {
+            writer.WriteLine(
+                $"- **Suppressed in source:** {report.SuppressedInSourceCount} diagnostic(s) waived via `#pragma`/`[SuppressMessage]`.");
+        }
+
         if (report.FilteredOutDiagnostics > 0 && (report.Diagnostics.Count > 0 || report.OmittedDiagnostics > 0))
         {
             writer.WriteLine(

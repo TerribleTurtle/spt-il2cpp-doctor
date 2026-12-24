@@ -2067,7 +2067,38 @@ public sealed class CliOptionsAndSlicingTests
                 Assert.Empty(stderr.ToString());
                 using var doc = JsonDocument.Parse(stdout.ToString());
                 Assert.True(doc.RootElement.GetProperty("found").GetBoolean());
+                Assert.False(doc.RootElement.TryGetProperty("properties", out _));
+                Assert.False(doc.RootElement.TryGetProperty("fields", out _));
             }
+
+            using (var stdout = new StringWriter())
+            using (var stderr = new StringWriter())
+            {
+                var exit = CliRunner.Run(
+                    ["inspect", "EFT.LocalGame", "--spt-dir", spt5Dir, "--members", "--format", "json"],
+                    stdout,
+                    stderr,
+                    getEnvironmentVariable: static _ => null);
+                Assert.Equal(0, exit);
+                Assert.Empty(stderr.ToString());
+                using var doc = JsonDocument.Parse(stdout.ToString());
+                Assert.True(doc.RootElement.GetProperty("found").GetBoolean());
+                Assert.True(doc.RootElement.TryGetProperty("properties", out _));
+                Assert.True(doc.RootElement.TryGetProperty("fields", out _));
+            }
+
+            var parsedMembers = Assert.IsType<InspectCliCommand>(
+                CliOptionsParser.Parse(["inspect", "EFT.LocalGame", "--spt-dir", spt5Dir, "--members"], static _ => null));
+            Assert.True(parsedMembers.IncludeMembers);
+
+            var parsedDefault = Assert.IsType<InspectCliCommand>(
+                CliOptionsParser.Parse(["inspect", "EFT.LocalGame", "--spt-dir", spt5Dir], static _ => null));
+            Assert.False(parsedDefault.IncludeMembers);
+
+            Assert.Throws<CliUsageException>(() =>
+                CliOptionsParser.Parse(["scan", ".", "--members"], static _ => null));
+            Assert.Throws<CliUsageException>(() =>
+                CliOptionsParser.Parse(["inspect", "EFT.LocalGame", "--spt-dir", spt5Dir, "--members=true"], static _ => null));
 
             using (var stdout = new StringWriter())
             using (var stderr = new StringWriter())

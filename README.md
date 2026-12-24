@@ -102,13 +102,14 @@ $env:SPT_DIR = "D:\SPT5.0"                                                      
 spt-il2cpp-doctor scan ./MyMod41.dll --spt4-dir D:\SPT                          # Porting scan with inline method_N hints
 spt-il2cpp-doctor map-symbols EFT.LocalGame.smethod_8 --spt4-dir D:\SPT         # Rank 4.1 -> 5.0 rename matches
 spt-il2cpp-doctor inspect EFT.AbstractGame.get_InRaid                           # Offline method, RVA & 1-hop caller check
-spt-il2cpp-doctor inspect EFT.Player --limit 10                                 # Bounded type check (add --include-field-accessors to show all)
+spt-il2cpp-doctor inspect EFT.Player --limit 10                                 # Bounded type check (add --members for properties/fields or --include-field-accessors)
+spt-il2cpp-doctor inspect 'EFT.HealthSystem.BaseHealthController`1+BodyPartHealHelper' --members  # Single-quote `N in PowerShell, or use <T> syntax
 spt-il2cpp-doctor scan                                                          # Full 39-rule scan on '.'
 spt-il2cpp-doctor scan ./MyMod.sln --certainty ConfirmedTrap --limit 15 -f json # Bounded JSON for coding agents
 spt-il2cpp-doctor scan ./MyMod.sln -o ../report.md --sarif ../report.sarif      # Guarded Markdown + SARIF 2.1.0 outputs
 spt-il2cpp-doctor explain SPTIL018                                              # Rule trigger + Before/After C# fix
 ```
-Exit codes: `0` below `--fail-on` (default `error`), `1` threshold breached on analysis commands, `2` invalid usage or unreadable input (`inspect`, `map-symbols`, and `explain` exit `0` or `2`). Pass `--fail-on warn` in CI to also fail on warnings (`SPTIL008`, `SHARED_NATIVE_BODY`, `MOVED_ASSEMBLY`); note that `--certainty ConfirmedTrap` omits `ApiDiffHandoff` rules (`MISSING_TYPE`, `MISSING_MEMBER`), so keep an unfiltered `--fail-on error` check when gating API diffs. Individual stages are available via `check-project`, `check-patches`, and `diff-api` (`<command> --help`).
+Exit codes: `0` below `--fail-on` (default `error`), `1` threshold breached on analysis commands, `2` invalid usage or unreadable input (`inspect`, `map-symbols`, and `explain` exit `0` or `2`). Pass `--fail-on warn` in CI to also fail on warnings (`SPTIL008`, `SHARED_NATIVE_BODY`, `MOVED_ASSEMBLY`); source-level `#pragma warning disable SPTIL009` / `[SuppressMessage]` waivers on intentionally guarded shared-generic patches are honored by CLI `scan` when scanning `.sln`/`.csproj` source (raw compiled-DLL-only scans stay strict). Note that `--certainty ConfirmedTrap` omits `ApiDiffHandoff` rules (`MISSING_TYPE`, `MISSING_MEMBER`), so keep an unfiltered `--fail-on error` check when gating API diffs. Individual stages are available via `check-project`, `check-patches`, and `diff-api` (`<command> --help`).
 
 For coding agents, use the drop-in workflow in [skills/spt-il2cpp-porting/SKILL.md](https://github.com/TerribleTurtle/spt-il2cpp-doctor/blob/main/skills/spt-il2cpp-porting/SKILL.md). JSON outputs conform to Draft 2020-12 schemas ([doctor-report](https://github.com/TerribleTurtle/spt-il2cpp-doctor/blob/main/schemas/doctor-report.v1.schema.json), [symbol-mapping](https://github.com/TerribleTurtle/spt-il2cpp-doctor/blob/main/schemas/symbol-mapping.v1.schema.json), [inspect](https://github.com/TerribleTurtle/spt-il2cpp-doctor/blob/main/schemas/inspect.v1.schema.json), [explain](https://github.com/TerribleTurtle/spt-il2cpp-doctor/blob/main/schemas/explain.v1.schema.json)).
 
@@ -132,6 +133,7 @@ Static analysis never runs the game loop. After clearing static findings, launch
 3. Unity 6 (`6000.5.7f1`) AssetBundles and shaders (re-export custom `.bundle` files and re-attach stripped `[SerializeField]` scripts in code).
 4. Formerly sealed base classes (`override` methods run only through virtual ancestor or interface dispatch).
 5. Background `Task.Run` / `ThreadPool` threads touching IL2CPP objects (`using (MainThread.AttachToIl2Cpp())` or `MainThread.Post(...)`).
+6. Raid-scoped `Il2CppObjectBase` static caches (`Dictionary`/`List`/`HashSet`) cleared on `GameWorld.OnDispose` so strong native GCHandles do not leak across raids.
 
 ## How this is built
 

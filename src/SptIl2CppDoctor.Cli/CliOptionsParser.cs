@@ -39,7 +39,8 @@ public sealed record InspectCliCommand(
     ReportFormat Format,
     string? OutputPath,
     int? Limit = null,
-    bool IncludeFieldAccessors = false) : ParsedCliCommand;
+    bool IncludeFieldAccessors = false,
+    bool IncludeMembers = false) : ParsedCliCommand;
 
 public sealed record ExplainCliCommand(
     string? RuleId,
@@ -140,6 +141,7 @@ public static class CliOptionsParser
         HashSet<string>? ruleIds = null;
         int? limit = null;
         var includeFieldAccessors = false;
+        var includeMembers = false;
         var afterDoubleDash = false;
 
         var i = 1;
@@ -326,6 +328,23 @@ public static class CliOptionsParser
                         break;
                     }
 
+                    case "--members":
+                    {
+                        if (command != "inspect")
+                        {
+                            throw new CliUsageException($"Option '--members' is not supported for '{command}'.");
+                        }
+
+                        if (inlineValue is not null)
+                        {
+                            throw new CliUsageException("Option '--members' does not take a value.");
+                        }
+
+                        includeMembers = true;
+                        i++;
+                        break;
+                    }
+
                     default:
                         throw new CliUsageException($"Unknown option '{optName}' for '{command}'.");
                 }
@@ -420,7 +439,8 @@ public static class CliOptionsParser
                 resolvedFormat,
                 outputPath,
                 limit,
-                includeFieldAccessors);
+                includeFieldAccessors,
+                includeMembers);
         }
 
         // Analyze commands (scan, check-project, check-patches, diff-api):

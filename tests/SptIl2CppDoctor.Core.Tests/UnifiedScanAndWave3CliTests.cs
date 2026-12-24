@@ -3113,4 +3113,224 @@ public sealed class UnifiedScanAndWave3CliTests
             }
         }
     }
+
+    [Fact]
+    public void UnifiedScan_SourceSuppressionBridge_HonorsPragmaAndSuppressMessageForSharedPatchRules_WhileKeepingDllOnlyStrict()
+    {
+        var tempRoot = Path.Combine(Path.GetTempPath(), $"spt_bl97_suppression_{Guid.NewGuid():N}");
+        try
+        {
+            var spt5Root = Path.Combine(tempRoot, "spt5");
+            var spt5Core = Path.Combine(spt5Root, "BepInEx", "core");
+            var spt5Interop = Path.Combine(spt5Root, "BepInEx", "interop");
+            var spt5Plugins = Path.Combine(spt5Root, "BepInEx", "plugins", "sptushonka");
+            var repoDir = Path.Combine(tempRoot, "mod_repo");
+            var projDir = Path.Combine(repoDir, "WaiverMod");
+            var binDir = Path.Combine(projDir, "bin", "Release", "net10.0");
+            Directory.CreateDirectory(spt5Core);
+            Directory.CreateDirectory(spt5Interop);
+            Directory.CreateDirectory(spt5Plugins);
+            Directory.CreateDirectory(binDir);
+
+            var bepIl2CppBytes = SyntheticAssemblyCompiler.CompileToBytes(
+                "BepInEx.Unity.IL2CPP",
+                """
+                namespace BepInEx.Unity.IL2CPP
+                {
+                    public abstract class BasePlugin
+                    {
+                        public abstract void Load();
+                    }
+                }
+                """);
+            File.WriteAllBytes(Path.Combine(spt5Core, "BepInEx.Unity.IL2CPP.dll"), bepIl2CppBytes);
+
+            var il2cppRuntimeBytes = SyntheticAssemblyCompiler.CompileToBytes(
+                "Il2CppInterop.Runtime",
+                """
+                using System;
+                namespace Il2CppInterop.Runtime.InteropTypes
+                {
+                    public interface IIl2CppObjectBase { }
+                    public class Il2CppObjectBase : IIl2CppObjectBase
+                    {
+                        public Il2CppObjectBase(IntPtr p) { }
+                    }
+                }
+                namespace Il2CppSystem
+                {
+                    using Il2CppInterop.Runtime.InteropTypes;
+                    public class Object : Il2CppObjectBase { public Object(IntPtr p) : base(p) { } }
+                }
+                """);
+            File.WriteAllBytes(Path.Combine(spt5Core, "Il2CppInterop.Runtime.dll"), il2cppRuntimeBytes);
+
+            var harmonyBytes = SyntheticAssemblyCompiler.CompileToBytes(
+                "0Harmony",
+                """
+                using System;
+                using System.Reflection;
+                namespace HarmonyLib
+                {
+                    public static class AccessTools
+                    {
+                        public static MethodInfo? Method(Type type, string name) => type.GetMethod(name);
+                    }
+                }
+                """);
+            File.WriteAllBytes(Path.Combine(spt5Core, "0Harmony.dll"), harmonyBytes);
+
+            var sptRefBytes = SyntheticAssemblyCompiler.CompileToBytes(
+                "SPTushonka.Reflection",
+                """
+                using System;
+                using System.Reflection;
+                namespace SPTushonka.Reflection.Patching
+                {
+                    public abstract class ModulePatch
+                    {
+                        protected abstract MethodBase? GetTargetMethod();
+                    }
+
+                    [AttributeUsage(AttributeTargets.Method)]
+                    public sealed class PatchPrefixAttribute : Attribute { }
+                }
+                """);
+            File.WriteAllBytes(Path.Combine(spt5Plugins, "SPTushonka.Reflection.dll"), sptRefBytes);
+
+            var acsBytes = SyntheticAssemblyCompiler.CompileToBytes(
+                "Assembly-CSharp",
+                """
+                using System;
+                using Il2CppInterop.Runtime.InteropTypes;
+
+                namespace EFT.HealthSystem
+                {
+                    public class ActiveEffect : Il2CppObjectBase
+                    {
+                        public ActiveEffect(IntPtr p) : base(p) { }
+                    }
+
+                    public class BaseHealthController<TEffect> : Il2CppObjectBase
+                    {
+                        public BaseHealthController(IntPtr p) : base(p) { }
+
+                        public class BodyPartHealHelper : Il2CppObjectBase
+                        {
+                            private static readonly IntPtr NativeMethodInfoPtr_Heal = new IntPtr(1);
+                            public BodyPartHealHelper(IntPtr p) : base(p) { }
+                            public void Heal() { _ = NativeMethodInfoPtr_Heal; }
+                        }
+                    }
+                }
+                """,
+                [il2cppRuntimeBytes]);
+            File.WriteAllBytes(Path.Combine(spt5Interop, "Assembly-CSharp.dll"), acsBytes);
+
+            File.WriteAllText(
+                Path.Combine(repoDir, "nuget.config"),
+                """
+                <configuration>
+                  <packageSources>
+                    <add key="NuGet" value="https://api.nuget.org/v3/index.json" />
+                    <add key="SP-Tushonka" value="https://nuget.sp-tushonka.com/v3/index.json" />
+                  </packageSources>
+                  <packageSourceMapping>
+                    <packageSource key="SP-Tushonka">
+                      <package pattern="BepInEx.*" />
+                      <package pattern="Il2CppInterop.*" />
+                      <package pattern="SPTushonka.*" />
+                    </packageSource>
+                    <packageSource key="NuGet">
+                      <package pattern="*" />
+                    </packageSource>
+                  </packageSourceMapping>
+                </configuration>
+                """);
+
+            var csprojPath = Path.Combine(projDir, "WaiverMod.csproj");
+            File.WriteAllText(
+                csprojPath,
+                """
+                <Project Sdk="Microsoft.NET.Sdk">
+                  <PropertyGroup>
+                    <TargetFramework>net10.0</TargetFramework>
+                  </PropertyGroup>
+                  <ItemGroup>
+                    <Reference Include="BepInEx.Unity.IL2CPP" />
+                    <Reference Include="Il2CppInterop.Runtime" />
+                    <Reference Include="0Harmony" />
+                    <Reference Include="SPTushonka.Reflection" />
+                    <Reference Include="Assembly-CSharp" />
+                  </ItemGroup>
+                </Project>
+                """);
+
+            const string modSource = """
+                using System.Diagnostics.CodeAnalysis;
+                using System.Reflection;
+                using EFT.HealthSystem;
+                using HarmonyLib;
+                using SPTushonka.Reflection.Patching;
+
+                namespace WaiverMod;
+
+                public sealed class PragmaGuardedHealPatch : ModulePatch
+                {
+                #pragma warning disable SPTIL009
+                    protected override MethodBase? GetTargetMethod() =>
+                        AccessTools.Method(typeof(BaseHealthController<ActiveEffect>.BodyPartHealHelper), nameof(BaseHealthController<ActiveEffect>.BodyPartHealHelper.Heal));
+                #pragma warning restore SPTIL009
+
+                    [PatchPrefix]
+                    public static void Prefix() { }
+                }
+
+                public sealed class SuppressAttrGuardedHealPatch : ModulePatch
+                {
+                    [SuppressMessage("SptIl2CppDoctor", "SPTIL009", Justification = "Checked native ObjectClass at runtime.")]
+                    protected override MethodBase? GetTargetMethod() =>
+                        AccessTools.Method(typeof(BaseHealthController<ActiveEffect>.BodyPartHealHelper), nameof(BaseHealthController<ActiveEffect>.BodyPartHealHelper.Heal));
+
+                    [PatchPrefix]
+                    public static void Prefix() { }
+                }
+                """;
+
+            File.WriteAllText(Path.Combine(projDir, "HealPatches.cs"), modSource);
+
+            var builtDllPath = SyntheticAssemblyCompiler.WriteAssembly(
+                binDir,
+                "WaiverMod",
+                modSource,
+                [bepIl2CppBytes, il2cppRuntimeBytes, harmonyBytes, sptRefBytes, acsBytes]);
+
+            // 1. Source+DLL unified scan honors #pragma and [SuppressMessage], passes --fail-on warn with exit 0, and reports SuppressedInSourceCount
+            using (var stdout = new StringWriter())
+            using (var stderr = new StringWriter())
+            {
+                var exit = CliRunner.Run(
+                    ["scan", csprojPath, "--spt-dir", spt5Root, "--fail-on", "warn"],
+                    stdout,
+                    stderr,
+                    getEnvironmentVariable: static _ => null);
+                Assert.Equal(0, exit);
+                Assert.Empty(stderr.ToString());
+                var text = stdout.ToString();
+                Assert.DoesNotContain(RuleIds.Sptil009GenericSharedBody, text, StringComparison.Ordinal);
+                Assert.Contains("Suppressed in source: 2", text, StringComparison.Ordinal);
+            }
+
+            // 2. Raw compiled-DLL-only scan (no C# source) still reports SPTIL009 strictly
+            var dllOnlyReport = SptIl2CppDoctor.Core.Analysis.UnifiedEngineScanner.Scan(builtDllPath, spt5Root);
+            Assert.Equal(2, dllOnlyReport.Diagnostics.Count(static d => d.RuleId == RuleIds.Sptil009GenericSharedBody));
+        }
+        finally
+        {
+            if (Directory.Exists(tempRoot))
+            {
+                Directory.Delete(tempRoot, recursive: true);
+            }
+        }
+    }
 }

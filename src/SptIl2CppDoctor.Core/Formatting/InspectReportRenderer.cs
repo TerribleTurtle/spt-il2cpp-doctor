@@ -56,6 +56,49 @@ public static class InspectReportRenderer
                 $"  Members: methods={t.MethodCount.ToString(CultureInfo.InvariantCulture)}, " +
                 $"properties={t.PropertyCount.ToString(CultureInfo.InvariantCulture)}, " +
                 $"fields={t.FieldCount.ToString(CultureInfo.InvariantCulture)}");
+
+            if (report.Properties is { } props)
+            {
+                writer.WriteLine();
+                if (props.Count == 0)
+                {
+                    writer.WriteLine("Properties (0): (none)");
+                }
+                else
+                {
+                    writer.WriteLine($"Properties ({props.Count.ToString(CultureInfo.InvariantCulture)}):");
+                    foreach (var p in props)
+                    {
+                        var staticPrefix = p.IsStatic ? "static " : string.Empty;
+                        var accessors = (p.HasGetter, p.HasSetter) switch
+                        {
+                            (true, true) => "get; set;",
+                            (true, false) => "get;",
+                            (false, true) => "set;",
+                            _ => string.Empty,
+                        };
+                        writer.WriteLine($"  {staticPrefix}{p.Type} {p.Name} {{ {accessors} }} [{p.BackingKind}]");
+                    }
+                }
+            }
+
+            if (report.Fields is { } fields)
+            {
+                writer.WriteLine();
+                if (fields.Count == 0)
+                {
+                    writer.WriteLine("Fields (0): (none)");
+                }
+                else
+                {
+                    writer.WriteLine($"Fields ({fields.Count.ToString(CultureInfo.InvariantCulture)}):");
+                    foreach (var f in fields)
+                    {
+                        var modifiers = FormatFieldModifiers(f);
+                        writer.WriteLine($"  {modifiers}{f.Type} {f.Name}");
+                    }
+                }
+            }
         }
 
         if (!report.Found)
@@ -297,11 +340,83 @@ public static class InspectReportRenderer
             }
             json.WriteEndArray();
 
+            if (report.Properties is { } props)
+            {
+                json.WriteStartArray("properties");
+                foreach (var p in props)
+                {
+                    WritePropertyJson(json, p);
+                }
+                json.WriteEndArray();
+            }
+
+            if (report.Fields is { } fields)
+            {
+                json.WriteStartArray("fields");
+                foreach (var f in fields)
+                {
+                    WriteFieldJson(json, f);
+                }
+                json.WriteEndArray();
+            }
+
             json.WriteString("notes", report.Notes);
             json.WriteEndObject();
         }
 
         return Encoding.UTF8.GetString(buffer.ToArray());
+    }
+
+    private static string FormatFieldModifiers(InspectedFieldInfo field)
+    {
+        var parts = new List<string>(4);
+        if (field.IsPublic)
+        {
+            parts.Add("public");
+        }
+
+        if (field.IsLiteral)
+        {
+            parts.Add("const");
+        }
+        else
+        {
+            if (field.IsStatic)
+            {
+                parts.Add("static");
+            }
+
+            if (field.IsInitOnly)
+            {
+                parts.Add("readonly");
+            }
+        }
+
+        return parts.Count > 0 ? $"{string.Join(' ', parts)} " : string.Empty;
+    }
+
+    private static void WritePropertyJson(Utf8JsonWriter json, InspectedPropertyInfo p)
+    {
+        json.WriteStartObject();
+        json.WriteString("name", p.Name);
+        json.WriteString("type", p.Type);
+        json.WriteBoolean("hasGetter", p.HasGetter);
+        json.WriteBoolean("hasSetter", p.HasSetter);
+        json.WriteBoolean("isStatic", p.IsStatic);
+        json.WriteString("backingKind", p.BackingKind.ToString());
+        json.WriteEndObject();
+    }
+
+    private static void WriteFieldJson(Utf8JsonWriter json, InspectedFieldInfo f)
+    {
+        json.WriteStartObject();
+        json.WriteString("name", f.Name);
+        json.WriteString("type", f.Type);
+        json.WriteBoolean("isStatic", f.IsStatic);
+        json.WriteBoolean("isLiteral", f.IsLiteral);
+        json.WriteBoolean("isInitOnly", f.IsInitOnly);
+        json.WriteBoolean("isPublic", f.IsPublic);
+        json.WriteEndObject();
     }
 
     private static void WriteTypeJson(Utf8JsonWriter json, InspectedTypeInfo t)
