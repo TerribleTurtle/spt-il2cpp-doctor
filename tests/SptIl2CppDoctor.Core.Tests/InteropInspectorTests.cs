@@ -1297,6 +1297,247 @@ public sealed class InteropInspectorTests
     }
 
     [Fact]
+    public void Inspect_GenericArityHints_HandleBareNames_ShortAngleGenerics_AndPowerShellDroppedBackticks()
+    {
+        var tempRoot = Path.Combine(Path.GetTempPath(), $"spt_inspect_generic_hints_{Guid.NewGuid():N}");
+        try
+        {
+            var interopDir = Path.Combine(tempRoot, "BepInEx", "interop");
+            Directory.CreateDirectory(interopDir);
+
+            SyntheticAssemblyCompiler.WriteAssembly(
+                interopDir,
+                "Assembly-CSharp",
+                CommonInteropAttributesAndBaseTypesSource +
+                """
+                namespace EFT.HealthSystem
+                {
+                    public class BaseHealthController<T> : Il2CppInterop.Runtime.InteropTypes.Il2CppObjectBase
+                    {
+                        private static readonly IntPtr NativeMethodInfoPtr_DoWork = new IntPtr(1);
+                        public BaseHealthController(IntPtr p) : base(p) { }
+                        public void DoWork() { _ = NativeMethodInfoPtr_DoWork; }
+
+                        public class BodyPartHealHelper : Il2CppInterop.Runtime.InteropTypes.Il2CppObjectBase
+                        {
+                            private static readonly IntPtr NativeMethodInfoPtr_Heal = new IntPtr(2);
+                            public BodyPartHealHelper(IntPtr p) : base(p) { }
+                            public void Heal() { _ = NativeMethodInfoPtr_Heal; }
+                        }
+                    }
+                }
+                """);
+
+            using var universe = InteropUniverse.Open(tempRoot, loadNativeMaps: false);
+
+            // 1. Bare generic name without arity suffix matches EFT.HealthSystem.BaseHealthController`1 without PowerShell tip
+            var bareGeneric = InteropInspector.Inspect("BaseHealthController", universe);
+            Assert.False(bareGeneric.Found);
+            Assert.NotNull(bareGeneric.Notes);
+            Assert.Contains("EFT.HealthSystem.BaseHealthController`1", bareGeneric.Notes, StringComparison.Ordinal);
+            Assert.DoesNotContain("Tip: in PowerShell", bareGeneric.Notes, StringComparison.Ordinal);
+
+            // 2. Short C# <T> nested generic syntax matches EFT.HealthSystem.BaseHealthController`1+BodyPartHealHelper
+            var shortAngleNested = InteropInspector.Inspect("BaseHealthController<T>+BodyPartHealHelper", universe);
+            Assert.False(shortAngleNested.Found);
+            Assert.NotNull(shortAngleNested.Notes);
+            Assert.Contains("EFT.HealthSystem.BaseHealthController`1+BodyPartHealHelper", shortAngleNested.Notes, StringComparison.Ordinal);
+            Assert.DoesNotContain("Tip: in PowerShell", shortAngleNested.Notes, StringComparison.Ordinal);
+
+            // 3. Short C# <T> nested generic + member query matches verified member
+            var shortAngleMember = InteropInspector.Inspect("BaseHealthController<T>+BodyPartHealHelper.Heal", universe);
+            Assert.False(shortAngleMember.Found);
+            Assert.NotNull(shortAngleMember.Notes);
+            Assert.Contains("EFT.HealthSystem.BaseHealthController`1+BodyPartHealHelper.Heal", shortAngleMember.Notes, StringComparison.Ordinal);
+
+            // 4. PowerShell dropped-backtick queries suggest canonical backtick type AND append single-quote/<T> tip
+            var droppedOuter = InteropInspector.Inspect("BaseHealthController1", universe);
+            Assert.False(droppedOuter.Found);
+            Assert.NotNull(droppedOuter.Notes);
+            Assert.Contains("EFT.HealthSystem.BaseHealthController`1", droppedOuter.Notes, StringComparison.Ordinal);
+            Assert.Contains("Tip: in PowerShell", droppedOuter.Notes, StringComparison.Ordinal);
+            Assert.Contains("single-quote", droppedOuter.Notes, StringComparison.Ordinal);
+            Assert.Contains("<T>", droppedOuter.Notes, StringComparison.Ordinal);
+
+            var droppedNested = InteropInspector.Inspect("BaseHealthController1+BodyPartHealHelper", universe);
+            Assert.False(droppedNested.Found);
+            Assert.NotNull(droppedNested.Notes);
+            Assert.Contains("EFT.HealthSystem.BaseHealthController`1+BodyPartHealHelper", droppedNested.Notes, StringComparison.Ordinal);
+            Assert.Contains("Tip: in PowerShell", droppedNested.Notes, StringComparison.Ordinal);
+
+            var droppedQualifiedNested = InteropInspector.Inspect("EFT.HealthSystem.BaseHealthController1+BodyPartHealHelper", universe);
+            Assert.False(droppedQualifiedNested.Found);
+            Assert.NotNull(droppedQualifiedNested.Notes);
+            Assert.Contains("EFT.HealthSystem.BaseHealthController`1+BodyPartHealHelper", droppedQualifiedNested.Notes, StringComparison.Ordinal);
+            Assert.Contains("Tip: in PowerShell", droppedQualifiedNested.Notes, StringComparison.Ordinal);
+        }
+        finally
+        {
+            if (Directory.Exists(tempRoot))
+            {
+                Directory.Delete(tempRoot, recursive: true);
+            }
+        }
+    }
+
+    [Fact]
+    public void Inspect_MembersOptIn_DecodesPropertiesAndNonPlumbingFields_WhileKeepingDefaultOutputUnchanged()
+    {
+        var tempRoot = Path.Combine(Path.GetTempPath(), $"spt_inspect_members_{Guid.NewGuid():N}");
+        try
+        {
+            var interopDir = Path.Combine(tempRoot, "BepInEx", "interop");
+            Directory.CreateDirectory(interopDir);
+
+            SyntheticAssemblyCompiler.WriteAssembly(
+                interopDir,
+                "Assembly-CSharp",
+                CommonInteropAttributesAndBaseTypesSource +
+                """
+                namespace EFT.HealthSystem
+                {
+                    public class ActiveHealthController : Il2CppInterop.Runtime.InteropTypes.Il2CppObjectBase
+                    {
+                        private static readonly IntPtr NativeFieldInfoPtr__health = new IntPtr(1);
+                        private static readonly int NativeFieldOffset__health = 16;
+                        private static readonly IntPtr NativeMethodInfoPtr_get_IsAlive = new IntPtr(2);
+                        private static readonly IntPtr NativeInterfaceMethodInfoPtr_Tick = new IntPtr(3);
+                        private static readonly IntPtr NativeDirectCallPtr_Tick = new IntPtr(4);
+
+                        public const int MaxBodyParts = 7;
+                        public static readonly string DefaultTag = "active";
+                        public float RawScale;
+                        private int _managedCounter;
+
+                        public ActiveHealthController(IntPtr p) : base(p) { }
+
+                        public float Health
+                        {
+                            get { _ = NativeFieldInfoPtr__health; return 100f; }
+                            set { _ = NativeFieldInfoPtr__health; }
+                        }
+
+                        public bool IsAlive
+                        {
+                            get { _ = NativeMethodInfoPtr_get_IsAlive; return true; }
+                        }
+
+                        public static int InstanceCount
+                        {
+                            get { _ = NativeMethodInfoPtr_get_IsAlive; return 1; }
+                        }
+
+                        public void Tick() { _ = NativeInterfaceMethodInfoPtr_Tick; _ = NativeDirectCallPtr_Tick; _ = NativeFieldOffset__health; _ = _managedCounter; }
+                    }
+                }
+                """);
+
+            using var universe = InteropUniverse.Open(tempRoot, loadNativeMaps: false);
+
+            // 1. Default inspect (includeMembers: false) omits Properties/Fields in model, text, and JSON
+            var defaultReport = InteropInspector.Inspect("EFT.HealthSystem.ActiveHealthController", universe);
+            Assert.True(defaultReport.Found);
+            Assert.Null(defaultReport.Properties);
+            Assert.Null(defaultReport.Fields);
+
+            using (var sw = new StringWriter())
+            {
+                ReportFormatter.Format(defaultReport, ReportFormat.Text, sw);
+                var defaultText = sw.ToString();
+                Assert.DoesNotContain("Properties (", defaultText, StringComparison.Ordinal);
+                Assert.DoesNotContain("Fields (", defaultText, StringComparison.Ordinal);
+            }
+
+            using (var sw = new StringWriter())
+            {
+                ReportFormatter.Format(defaultReport, ReportFormat.Json, sw);
+                using var defaultDoc = System.Text.Json.JsonDocument.Parse(sw.ToString());
+                Assert.False(defaultDoc.RootElement.TryGetProperty("properties", out _));
+                Assert.False(defaultDoc.RootElement.TryGetProperty("fields", out _));
+            }
+
+            // 2. Opt-in inspect --members includes grouped properties & non-plumbing CLR fields, filtering all 4 Native* plumbing prefixes
+            var membersReport = InteropInspector.Inspect(
+                "EFT.HealthSystem.ActiveHealthController",
+                universe,
+                limit: 0,
+                includeMembers: true);
+            Assert.True(membersReport.Found);
+            Assert.NotNull(membersReport.Properties);
+            Assert.NotNull(membersReport.Fields);
+            Assert.Empty(membersReport.Methods);
+
+            Assert.Equal(3, membersReport.Properties.Count);
+            var healthProp = Assert.Single(membersReport.Properties, static p => p.Name == "Health");
+            Assert.Equal("System.Single", healthProp.Type);
+            Assert.True(healthProp.HasGetter);
+            Assert.True(healthProp.HasSetter);
+            Assert.False(healthProp.IsStatic);
+            Assert.Equal(Il2CppBackingKind.FieldAccessor, healthProp.BackingKind);
+
+            var aliveProp = Assert.Single(membersReport.Properties, static p => p.Name == "IsAlive");
+            Assert.Equal("System.Boolean", aliveProp.Type);
+            Assert.True(aliveProp.HasGetter);
+            Assert.False(aliveProp.HasSetter);
+            Assert.Equal(Il2CppBackingKind.NativeMethod, aliveProp.BackingKind);
+
+            var countProp = Assert.Single(membersReport.Properties, static p => p.Name == "InstanceCount");
+            Assert.True(countProp.IsStatic);
+
+            Assert.Equal(4, membersReport.Fields.Count);
+            Assert.DoesNotContain(membersReport.Fields, static f => f.Name.StartsWith("NativeFieldInfoPtr_", StringComparison.Ordinal));
+            Assert.DoesNotContain(membersReport.Fields, static f => f.Name.StartsWith("NativeFieldOffset_", StringComparison.Ordinal));
+            Assert.DoesNotContain(membersReport.Fields, static f => f.Name.StartsWith("NativeMethodInfoPtr_", StringComparison.Ordinal));
+            Assert.DoesNotContain(membersReport.Fields, static f => f.Name.StartsWith("NativeInterfaceMethodInfoPtr_", StringComparison.Ordinal));
+            Assert.DoesNotContain(membersReport.Fields, static f => f.Name.StartsWith("NativeDirectCallPtr_", StringComparison.Ordinal));
+
+            var constField = Assert.Single(membersReport.Fields, static f => f.Name == "MaxBodyParts");
+            Assert.Equal("System.Int32", constField.Type);
+            Assert.True(constField.IsLiteral);
+            Assert.True(constField.IsStatic);
+            Assert.True(constField.IsPublic);
+
+            var readonlyField = Assert.Single(membersReport.Fields, static f => f.Name == "DefaultTag");
+            Assert.True(readonlyField.IsStatic);
+            Assert.True(readonlyField.IsInitOnly);
+            Assert.True(readonlyField.IsPublic);
+
+            var privateField = Assert.Single(membersReport.Fields, static f => f.Name == "_managedCounter");
+            Assert.False(privateField.IsPublic);
+            Assert.False(privateField.IsStatic);
+
+            using (var sw = new StringWriter())
+            {
+                ReportFormatter.Format(membersReport, ReportFormat.Text, sw);
+                var text = sw.ToString();
+                Assert.Contains("Properties (3):", text, StringComparison.Ordinal);
+                Assert.Contains("System.Single Health { get; set; } [FieldAccessor]", text, StringComparison.Ordinal);
+                Assert.Contains("System.Boolean IsAlive { get; } [NativeMethod]", text, StringComparison.Ordinal);
+                Assert.Contains("static System.Int32 InstanceCount { get; } [NativeMethod]", text, StringComparison.Ordinal);
+                Assert.Contains("Fields (4):", text, StringComparison.Ordinal);
+                Assert.Contains("public const System.Int32 MaxBodyParts", text, StringComparison.Ordinal);
+                Assert.Contains("public static readonly System.String DefaultTag", text, StringComparison.Ordinal);
+                Assert.DoesNotContain("NativeFieldInfoPtr_", text, StringComparison.Ordinal);
+            }
+
+            using (var sw = new StringWriter())
+            {
+                ReportFormatter.Format(membersReport, ReportFormat.Json, sw);
+                using var doc = System.Text.Json.JsonDocument.Parse(sw.ToString());
+                Assert.Equal(3, doc.RootElement.GetProperty("properties").GetArrayLength());
+                Assert.Equal(4, doc.RootElement.GetProperty("fields").GetArrayLength());
+            }
+        }
+        finally
+        {
+            if (Directory.Exists(tempRoot))
+            {
+                Directory.Delete(tempRoot, recursive: true);
+            }
+        }
+    }
+
+    [Fact]
     public void InspectReportRenderer_StylesAmbiguousOverloadTagAndCandidateVerdictsWhenAnsiEnabled()
     {
         var report = new InspectReport(

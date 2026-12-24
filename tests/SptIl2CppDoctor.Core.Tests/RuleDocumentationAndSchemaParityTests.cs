@@ -857,12 +857,30 @@ public sealed class RuleDocumentationAndSchemaParityTests
         legacySummary.Remove("omittedFieldAccessors");
         legacySummary.Remove("omittedByLimit");
 
+        var membersTypeReport = new InspectReport(
+            Query: "EFT.AbstractGame",
+            Found: true,
+            TargetKind: InspectTargetKind.Type,
+            Capabilities: new ScanCapabilities(true, false, true, true),
+            Type: inspectedType,
+            Methods: [memberReport.Methods[0]],
+            Properties:
+            [
+                new InspectedPropertyInfo("InRaid", "System.Boolean", true, false, false, Core.Metadata.Il2CppBackingKind.NativeMethod),
+                new InspectedPropertyInfo("Health", "System.Single", true, true, false, Core.Metadata.Il2CppBackingKind.FieldAccessor),
+            ],
+            Fields:
+            [
+                new InspectedFieldInfo("MaxPlayers", "System.Int32", true, true, false, true),
+            ]);
+
         string[] validPayloads =
         [
             RenderInspectJson(memberReport),
             RenderInspectJson(unfilteredTypeReport),
             RenderInspectJson(filteredAndLimitedTypeReport),
             RenderInspectJson(limitZeroTypeReport),
+            RenderInspectJson(membersTypeReport),
             RenderInspectJson(notFoundReport),
             legacyV1Node.ToJsonString(),
         ];
@@ -873,6 +891,7 @@ public sealed class RuleDocumentationAndSchemaParityTests
         }
 
         var baseNode = JsonNode.Parse(validPayloads[0])!.AsObject();
+        var membersNode = JsonNode.Parse(RenderInspectJson(membersTypeReport))!.AsObject();
 
         var wrongVersion = baseNode.DeepClone().AsObject();
         wrongVersion["schemaVersion"] = 2;
@@ -901,6 +920,12 @@ public sealed class RuleDocumentationAndSchemaParityTests
         var extraSummaryProp = baseNode.DeepClone().AsObject();
         extraSummaryProp["summary"]!.AsObject()["unexpectedSummaryProp"] = 1;
 
+        var extraMemberPropField = membersNode.DeepClone().AsObject();
+        extraMemberPropField["properties"]![0]!.AsObject()["unexpectedProp"] = true;
+
+        var missingFieldIsPublic = membersNode.DeepClone().AsObject();
+        missingFieldIsPublic["fields"]![0]!.AsObject().Remove("isPublic");
+
         foreach (var badJson in new[]
                  {
                      wrongVersion.ToJsonString(),
@@ -912,6 +937,8 @@ public sealed class RuleDocumentationAndSchemaParityTests
                      missingAmbiguousFlag.ToJsonString(),
                      negativeOmittedFields.ToJsonString(),
                      extraSummaryProp.ToJsonString(),
+                     extraMemberPropField.ToJsonString(),
+                     missingFieldIsPublic.ToJsonString(),
                  })
         {
             AssertInvalidAgainstDraft202012Schema(schemaDoc.RootElement, schemaPath, badJson);

@@ -44,7 +44,8 @@ public static class InteropInspector
         string spt5Dir,
         IEnumerable<string>? additionalDirectories = null,
         int? limit = null,
-        bool includeFieldAccessors = false)
+        bool includeFieldAccessors = false,
+        bool includeMembers = false)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(typeOrMemberQuery);
         ArgumentException.ThrowIfNullOrWhiteSpace(spt5Dir);
@@ -54,14 +55,15 @@ public static class InteropInspector
         }
 
         using var universe = InteropUniverse.Open(spt5Dir, additionalDirectories, loadNativeMaps: true);
-        return Inspect(typeOrMemberQuery, universe, limit, includeFieldAccessors);
+        return Inspect(typeOrMemberQuery, universe, limit, includeFieldAccessors, includeMembers);
     }
 
     public static InspectReport Inspect(
         string typeOrMemberQuery,
         InteropUniverse universe,
         int? limit = null,
-        bool includeFieldAccessors = false)
+        bool includeFieldAccessors = false,
+        bool includeMembers = false)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(typeOrMemberQuery);
         ArgumentNullException.ThrowIfNull(universe);
@@ -70,11 +72,11 @@ public static class InteropInspector
             throw new ArgumentOutOfRangeException(nameof(limit), limit, "Limit must be >= 0.");
         }
 
-        var rawReport = InspectCore(typeOrMemberQuery, universe);
+        var rawReport = InspectCore(typeOrMemberQuery, universe, includeMembers);
         return rawReport.Slice(includeFieldAccessors: includeFieldAccessors, limit: limit);
     }
 
-    private static InspectReport InspectCore(string typeOrMemberQuery, InteropUniverse universe)
+    private static InspectReport InspectCore(string typeOrMemberQuery, InteropUniverse universe, bool includeMembers)
     {
 
         var trimmedQuery = typeOrMemberQuery.Trim();
@@ -105,6 +107,9 @@ public static class InteropInspector
             }
 
             var typeInfo = BuildInspectedTypeInfo(paramDeclType, paramDefAsm, universe);
+            var (paramProps, paramFields) = includeMembers
+                ? (BuildInspectedProperties(paramDeclType, paramDefAsm), BuildInspectedFields(paramDeclType))
+                : (null, null);
             var candidates = FindMatchingMemberMethods(paramDeclType, paramMemberName, includePropertyFallback: false);
             var filtered = candidates
                 .Where(m => MatchesParameterList(m.Parameters, paramTokens))
@@ -120,7 +125,9 @@ public static class InteropInspector
                     Type: typeInfo,
                     Methods: [],
                     Notes: $"Type '{paramDeclType.FullName}' was found in '{paramDefAsm.ShortAssemblyName}', but no overload of '{paramMemberName}({rawParamSlice})' matched.",
-                    UpstreamBaseline: universe.UpstreamBaseline);
+                    UpstreamBaseline: universe.UpstreamBaseline,
+                    Properties: paramProps,
+                    Fields: paramFields);
             }
 
             var inspectedOverloads = filtered
@@ -134,7 +141,9 @@ public static class InteropInspector
                 Capabilities: universe.Capabilities,
                 Type: typeInfo,
                 Methods: inspectedOverloads,
-                UpstreamBaseline: universe.UpstreamBaseline);
+                UpstreamBaseline: universe.UpstreamBaseline,
+                Properties: paramProps,
+                Fields: paramFields);
         }
 
         // 2. Check if query resolves directly to an entire type
@@ -143,6 +152,9 @@ public static class InteropInspector
             wholeAsm is not null)
         {
             var wholeTypeInfo = BuildInspectedTypeInfo(wholeType, wholeAsm, universe);
+            var (wholeProps, wholeFields) = includeMembers
+                ? (BuildInspectedProperties(wholeType, wholeAsm), BuildInspectedFields(wholeType))
+                : (null, null);
             var methods = wholeType.AllMethods
                 .Select(m => BuildInspectedMethodInfo(m, wholeType, wholeAsm, universe, resolveOneHopCallers: true))
                 .ToArray();
@@ -154,7 +166,9 @@ public static class InteropInspector
                 Capabilities: universe.Capabilities,
                 Type: wholeTypeInfo,
                 Methods: methods,
-                UpstreamBaseline: universe.UpstreamBaseline);
+                UpstreamBaseline: universe.UpstreamBaseline,
+                Properties: wholeProps,
+                Fields: wholeFields);
         }
 
         // 3. Split TypeFullName + MemberName via longest-prefix type resolution
@@ -166,6 +180,9 @@ public static class InteropInspector
         }
 
         var declTypeInfo = BuildInspectedTypeInfo(declType, defAsm, universe);
+        var (declProps, declFields) = includeMembers
+            ? (BuildInspectedProperties(declType, defAsm), BuildInspectedFields(declType))
+            : (null, null);
         var matchedMethods = FindMatchingMemberMethods(declType, memberName, includePropertyFallback: true);
         if (matchedMethods.Count == 0)
         {
@@ -181,7 +198,9 @@ public static class InteropInspector
                 Type: declTypeInfo,
                 Methods: [],
                 Notes: fieldNote,
-                UpstreamBaseline: universe.UpstreamBaseline);
+                UpstreamBaseline: universe.UpstreamBaseline,
+                Properties: declProps,
+                Fields: declFields);
         }
 
         var inspectedMethods = matchedMethods
@@ -195,7 +214,9 @@ public static class InteropInspector
             Capabilities: universe.Capabilities,
             Type: declTypeInfo,
             Methods: inspectedMethods,
-            UpstreamBaseline: universe.UpstreamBaseline);
+            UpstreamBaseline: universe.UpstreamBaseline,
+            Properties: declProps,
+            Fields: declFields);
     }
 
     private static InspectReport BuildNotFoundReport(
@@ -218,9 +239,17 @@ public static class InteropInspector
         else
         {
             var suggestions = BuildNotFoundSuggestions(normalizedSymbol, universe);
-            note = suggestions.Count > 0
-                ? $"Type or member '{originalQuery}' was not found in SPT 5.0 assemblies. Did you mean: {string.Join(", ", suggestions)}?"
-                : $"Type or member '{originalQuery}' was not found in SPT 5.0 assemblies.";
+            if (suggestions.Count > 0)
+            {
+                var powerShellTip = LooksLikeDroppedGenericBacktick(normalizedSymbol, suggestions)
+                    ? " Tip: in PowerShell, single-quote backtick generic names like 'Namespace.Type`1' or use C# syntax like Namespace.Type<T>."
+                    : string.Empty;
+                note = $"Type or member '{originalQuery}' was not found in SPT 5.0 assemblies. Did you mean: {string.Join(", ", suggestions)}?{powerShellTip}";
+            }
+            else
+            {
+                note = $"Type or member '{originalQuery}' was not found in SPT 5.0 assemblies.";
+            }
         }
 
         return new InspectReport(
@@ -234,9 +263,72 @@ public static class InteropInspector
             UpstreamBaseline: universe.UpstreamBaseline);
     }
 
+    private static bool LooksLikeDroppedGenericBacktick(string normalizedSymbol, IReadOnlyList<string> suggestions)
+    {
+        if (string.IsNullOrWhiteSpace(normalizedSymbol) ||
+            normalizedSymbol.Contains('`', StringComparison.Ordinal) ||
+            normalizedSymbol.Contains('<', StringComparison.Ordinal))
+        {
+            return false;
+        }
+
+        var queryNoParams = TrySplitTrailingParameterList(normalizedSymbol, out var stripped, out _)
+            ? stripped
+            : normalizedSymbol;
+        var queryNormalized = queryNoParams.Trim().Replace('/', '+');
+        var queryDotAlias = queryNormalized.Replace('+', '.');
+
+        foreach (var suggestion in suggestions)
+        {
+            if (!suggestion.Contains('`', StringComparison.Ordinal))
+            {
+                continue;
+            }
+
+            var suggestionNoParams = TrySplitTrailingParameterList(suggestion, out var suggStripped, out _)
+                ? suggStripped
+                : suggestion;
+
+            var arityStripped = StripAllArityBackticks(suggestionNoParams);
+            if (MatchesSuggestionShape(arityStripped, queryNormalized, queryDotAlias))
+            {
+                continue;
+            }
+
+            var backtickRemoved = suggestionNoParams.Replace("`", string.Empty, StringComparison.Ordinal);
+            if (MatchesSuggestionShape(backtickRemoved, queryNormalized, queryDotAlias))
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    private static bool MatchesSuggestionShape(string candidate, string queryNormalized, string queryDotAlias)
+    {
+        var candidateDotAlias = candidate.Replace('+', '.');
+        if (string.Equals(candidate, queryNormalized, StringComparison.OrdinalIgnoreCase) ||
+            string.Equals(candidateDotAlias, queryDotAlias, StringComparison.OrdinalIgnoreCase))
+        {
+            return true;
+        }
+
+        var lastSep = candidate.LastIndexOfAny(['.', '+']);
+        var leaf = lastSep >= 0 && lastSep + 1 < candidate.Length
+            ? candidate[(lastSep + 1)..]
+            : candidate;
+
+        return string.Equals(leaf, queryNormalized, StringComparison.OrdinalIgnoreCase) ||
+               candidate.EndsWith("." + queryNormalized, StringComparison.OrdinalIgnoreCase) ||
+               candidate.EndsWith("+" + queryNormalized, StringComparison.OrdinalIgnoreCase) ||
+               candidateDotAlias.EndsWith("." + queryDotAlias, StringComparison.OrdinalIgnoreCase);
+    }
+
     private static IReadOnlyList<string> BuildNotFoundSuggestions(string normalizedSymbol, InteropUniverse universe)
     {
-        var directSuggestions = universe.SuggestSimilarTypeNames(normalizedSymbol, maxResults: 5);
+        var angleNormalizedWhole = TryConvertAngleGenericsToBacktickArity(normalizedSymbol) ?? normalizedSymbol;
+        var directSuggestions = universe.SuggestSimilarTypeNames(angleNormalizedWhole, maxResults: 5);
         if (directSuggestions.Count > 0)
         {
             return directSuggestions;
@@ -253,6 +345,8 @@ public static class InteropInspector
             rawParams = parsedRawParams;
             paramTokens = SplitBracketAwareParameters(parsedRawParams);
         }
+
+        memberSplit = TryConvertAngleGenericsToBacktickArity(memberSplit) ?? memberSplit;
 
         string typePart;
         string memberPart;
@@ -316,6 +410,77 @@ public static class InteropInspector
 
         return verified.Count > 0 ? verified : typeCandidates;
     }
+
+    private static List<InspectedPropertyInfo> BuildInspectedProperties(
+        IndexedType type,
+        InteropAssemblyIndex definingAsm)
+    {
+        if (type.AllProperties.Count == 0)
+        {
+            return [];
+        }
+
+        var results = new List<InspectedPropertyInfo>(type.AllProperties.Count);
+        foreach (var prop in type.AllProperties)
+        {
+            var primaryAccessor = prop.Getter ?? prop.Setter;
+            var propType = prop.Getter is not null
+                ? prop.Getter.ReturnType.ToDisplayString()
+                : prop.Setter is { Parameters.Count: > 0 }
+                    ? prop.Setter.Parameters[^1].Type.ToDisplayString()
+                    : "System.Object";
+            var isStatic = primaryAccessor?.IsStatic ?? false;
+            var backingKind = primaryAccessor is not null
+                ? definingAsm.GetBackingKind(primaryAccessor)
+                : Il2CppBackingKind.Unknown;
+
+            results.Add(new InspectedPropertyInfo(
+                Name: prop.Name,
+                Type: propType,
+                HasGetter: prop.Getter is not null,
+                HasSetter: prop.Setter is not null,
+                IsStatic: isStatic,
+                BackingKind: backingKind));
+        }
+
+        results.Sort(static (a, b) => StringComparer.Ordinal.Compare(a.Name, b.Name));
+        return results;
+    }
+
+    private static List<InspectedFieldInfo> BuildInspectedFields(IndexedType type)
+    {
+        if (type.AllFields.Count == 0)
+        {
+            return [];
+        }
+
+        var results = new List<InspectedFieldInfo>();
+        foreach (var field in type.AllFields)
+        {
+            if (IsIl2CppPlumbingFieldName(field.Name))
+            {
+                continue;
+            }
+
+            results.Add(new InspectedFieldInfo(
+                Name: field.Name,
+                Type: field.Type.ToDisplayString(),
+                IsStatic: field.IsStatic,
+                IsLiteral: field.IsLiteral,
+                IsInitOnly: field.IsInitOnly,
+                IsPublic: field.IsPublic));
+        }
+
+        results.Sort(static (a, b) => StringComparer.Ordinal.Compare(a.Name, b.Name));
+        return results;
+    }
+
+    private static bool IsIl2CppPlumbingFieldName(string fieldName) =>
+        fieldName.StartsWith("NativeFieldInfoPtr_", StringComparison.Ordinal) ||
+        fieldName.StartsWith("NativeFieldOffset_", StringComparison.Ordinal) ||
+        fieldName.StartsWith("NativeMethodInfoPtr_", StringComparison.Ordinal) ||
+        fieldName.StartsWith("NativeInterfaceMethodInfoPtr_", StringComparison.Ordinal) ||
+        fieldName.StartsWith("NativeDirectCallPtr_", StringComparison.Ordinal);
 
     private static InspectedTypeInfo BuildInspectedTypeInfo(
         IndexedType type,

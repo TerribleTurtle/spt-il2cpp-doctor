@@ -111,6 +111,22 @@ public sealed record InspectedCallerResolution(
     IReadOnlyList<InspectedCallerCandidate> Candidates,
     string Notes);
 
+public sealed record InspectedPropertyInfo(
+    string Name,
+    string Type,
+    bool HasGetter,
+    bool HasSetter,
+    bool IsStatic,
+    Il2CppBackingKind BackingKind);
+
+public sealed record InspectedFieldInfo(
+    string Name,
+    string Type,
+    bool IsStatic,
+    bool IsLiteral,
+    bool IsInitOnly,
+    bool IsPublic);
+
 public sealed record InspectedMethodInfo(
     string Name,
     string Signature,
@@ -145,7 +161,9 @@ public sealed class InspectReport
         string Notes = "",
         int SchemaVersion = SchemaConstants.CurrentSchemaVersion,
         string? ToolVersion = null,
-        UpstreamBaselineDrift? UpstreamBaseline = null)
+        UpstreamBaselineDrift? UpstreamBaseline = null,
+        IReadOnlyList<InspectedPropertyInfo>? Properties = null,
+        IReadOnlyList<InspectedFieldInfo>? Fields = null)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(Query);
         ArgumentNullException.ThrowIfNull(Capabilities);
@@ -158,6 +176,8 @@ public sealed class InspectReport
         this.Capabilities = Capabilities;
         this.Type = Type;
         this.Methods = Methods;
+        this.Properties = Properties;
+        this.Fields = Fields;
         this.Notes = Notes;
         this.SchemaVersion = SchemaVersion;
         this.ToolVersion = string.IsNullOrWhiteSpace(ToolVersion) ? DoctorReport.CurrentToolVersion : ToolVersion;
@@ -226,7 +246,9 @@ public sealed class InspectReport
         int unpatchableCount,
         int oneHopCallerCount,
         int ambiguousCallerCount,
-        UpstreamBaselineDrift? upstreamBaseline)
+        UpstreamBaselineDrift? upstreamBaseline,
+        IReadOnlyList<InspectedPropertyInfo>? properties,
+        IReadOnlyList<InspectedFieldInfo>? fields)
     {
         Query = query;
         Found = found;
@@ -234,6 +256,8 @@ public sealed class InspectReport
         Capabilities = capabilities;
         Type = type;
         Methods = methods;
+        Properties = properties;
+        Fields = fields;
         Notes = notes;
         SchemaVersion = schemaVersion;
         ToolVersion = toolVersion;
@@ -259,6 +283,8 @@ public sealed class InspectReport
     public ScanCapabilities Capabilities { get; }
     public InspectedTypeInfo? Type { get; }
     public IReadOnlyList<InspectedMethodInfo> Methods { get; }
+    public IReadOnlyList<InspectedPropertyInfo>? Properties { get; }
+    public IReadOnlyList<InspectedFieldInfo>? Fields { get; }
     public string Notes { get; }
     [JsonIgnore]
     public UpstreamBaselineDrift? UpstreamBaseline { get; }
@@ -317,6 +343,8 @@ public sealed class InspectReport
             unpatchableCount: UnpatchableCount,
             oneHopCallerCount: OneHopCallerCount,
             ambiguousCallerCount: AmbiguousCallerCount,
-            upstreamBaseline: UpstreamBaseline);
+            upstreamBaseline: UpstreamBaseline,
+            properties: Properties,
+            fields: Fields);
     }
 }

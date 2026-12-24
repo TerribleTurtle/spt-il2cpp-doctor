@@ -72,6 +72,20 @@
         "$ref": "#/$defs/inspectedMethod"
       }
     },
+    "properties": {
+      "type": "array",
+      "description": "Optional grouped properties emitted only when --members is passed.",
+      "items": {
+        "$ref": "#/$defs/inspectedProperty"
+      }
+    },
+    "fields": {
+      "type": "array",
+      "description": "Optional non-plumbing CLR fields emitted only when --members is passed.",
+      "items": {
+        "$ref": "#/$defs/inspectedField"
+      }
+    },
     "notes": {
       "type": "string"
     }
@@ -615,6 +629,74 @@
         },
         "verdict": {
           "$ref": "#/$defs/patchabilityVerdict"
+        }
+      }
+    },
+    "inspectedProperty": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "name",
+        "type",
+        "hasGetter",
+        "hasSetter",
+        "isStatic",
+        "backingKind"
+      ],
+      "properties": {
+        "name": {
+          "type": "string",
+          "minLength": 1
+        },
+        "type": {
+          "type": "string",
+          "minLength": 1
+        },
+        "hasGetter": {
+          "type": "boolean"
+        },
+        "hasSetter": {
+          "type": "boolean"
+        },
+        "isStatic": {
+          "type": "boolean"
+        },
+        "backingKind": {
+          "$ref": "#/$defs/il2CppBackingKind"
+        }
+      }
+    },
+    "inspectedField": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "name",
+        "type",
+        "isStatic",
+        "isLiteral",
+        "isInitOnly",
+        "isPublic"
+      ],
+      "properties": {
+        "name": {
+          "type": "string",
+          "minLength": 1
+        },
+        "type": {
+          "type": "string",
+          "minLength": 1
+        },
+        "isStatic": {
+          "type": "boolean"
+        },
+        "isLiteral": {
+          "type": "boolean"
+        },
+        "isInitOnly": {
+          "type": "boolean"
+        },
+        "isPublic": {
+          "type": "boolean"
         }
       }
     },
