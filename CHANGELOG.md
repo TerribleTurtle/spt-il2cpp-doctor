@@ -4,6 +4,11 @@ All notable changes to `spt-il2cpp-doctor` are documented in this file.
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Added
+- Add `SPTIL025` (`ClassInjection`, `Warning`, `ConfirmedTrap`) in `Il2CppGenericCustomEnumAnalyzer` to flag custom managed (non-IL2CPP) enums passed as generic type arguments to generated IL2CPP generic classes, interfaces, or methods (including through open managed generic wrappers). Base-type and interface lists stay active across all coexistence modes with a tailored circular-initialization diagnostic when a type passes its own nested enum, while `new`, static property, and method-call overlaps defer to upstream `SPT0106` in `auto` / `defer` modes and run in `full` mode and offline CLI `scan`.
+
 ## [1.1.0] - 2026-12-23
 
 ### Added
