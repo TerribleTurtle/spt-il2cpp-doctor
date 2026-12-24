@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "capturedAtUtc": "2026-12-23T02:32:28Z",
+  "capturedAtUtc": "2026-12-24T13:41:36Z",
   "description": "Pinned SPT 5.0 upstream versions, repository HEADs, and Il2CppInterop rule-surface hashes for tools/refresh-upstream.ps1.",
   "nuget": {
     "serviceIndexUrl": "https://nuget.sp-tushonka.com/v3/index.json",
@@ -26,7 +26,7 @@
       {
         "id": "Il2CppInterop.Runtime",
         "versionFilterRegex": "^1\\.",
-        "latestVersion": "1.6.27",
+        "latestVersion": "1.6.29",
         "localRelativePath": "BepInEx/core/Il2CppInterop.Runtime.dll",
         "localCompareMode": "nugetAndGitCommit",
         "linkedGitHubRepo": "SP-Tushonka/Il2CppInterop",
@@ -35,7 +35,7 @@
       {
         "id": "BepInEx.Unity.IL2CPP",
         "versionFilterRegex": "^6\\.",
-        "latestVersion": "6.0.0-be.96",
+        "latestVersion": "6.0.0-be.100",
         "localRelativePath": "BepInEx/core/BepInEx.Unity.IL2CPP.dll",
         "localCompareMode": "nugetAndGitCommit",
         "linkedGitHubRepo": "SP-Tushonka/BepInXDX",
@@ -66,9 +66,9 @@
       {
         "repo": "SP-Tushonka/Il2CppInterop",
         "branch": "master",
-        "headSha": "e74f50905611415418dba0a46c8f66a18ed75bf8",
-        "commitDateUtc": "2026-12-22T23:12:42Z",
-        "commitSubject": "Bump the version to 1.6.27",
+        "headSha": "ba40ec70034fc90e99bf74255c24198c1465c905",
+        "commitDateUtc": "2026-12-24T12:08:08Z",
+        "commitSubject": "Fill the slots of missing interface methods",
         "impact": "Doctor rules & local SPT 5.0 install"
       },
       {
@@ -83,9 +83,9 @@
       {
         "repo": "SP-Tushonka/BepInXDX",
         "branch": "master",
-        "headSha": "482e958a736a79d4393c7c943a32c50e5b5761a6",
-        "commitDateUtc": "2026-12-21T20:46:46Z",
-        "commitSubject": "Replace InstantFlushing with DelayedFlushing",
+        "headSha": "0b989fe817f4300b43fd8a46d31912166610a44c",
+        "commitDateUtc": "2026-12-24T13:21:27Z",
+        "commitSubject": "Open the console only to generate interop",
         "impact": "Local SPT 5.0 install & plugin host checks"
       }
     ]
@@ -97,11 +97,11 @@
     "sptAdditionsBlobSha": "6261a6694e217973a9f97309fa4e4a5633f35877",
     "passesDirectoryPrefix": "Il2CppInterop.Generator/Passes/",
     "passesCount": 43,
-    "passesAggregateSha256": "f3171f383cf848d7e97a73dbeca3e6f791ba1efef47f0bcbaf0f62ef87d89280",
+    "passesAggregateSha256": "543146feb6951c6bf819cd05c88a186e2159e3926157e6fdc623e063d373e7d5",
     "passes": {
       "Pass05CreateRenameGroups.cs": "e48edbc3dd39da736ea85b631d2a9befdaa562e3",
       "Pass10CreateTypedefs.cs": "84e8ecfa02c9aa2f65d680c4a9d114c41b6fe85c",
-      "Pass11ComputeTypeSpecifics.cs": "b50cd2e89c2f3311e86eb84c79719be12afb4e89",
+      "Pass11ComputeTypeSpecifics.cs": "c736626a17513246fdc05187287d9e994882f16f",
       "Pass12FillTypedefs.cs": "ca372bdc71385b4a0874765af28a6c6d04993e10",
       "Pass13FillGenericConstraints.cs": "541dc089acbca7aec88c8a580b9f51f392c5c1da",
       "Pass15GenerateMemberContexts.cs": "49fcb6ff7a550004b4b7dc1d28c78a42eda462a5",
@@ -109,14 +109,14 @@
       "Pass18FinalizeMethodContexts.cs": "319ba1d145bc491606362a27fbc551fcffdbb37e",
       "Pass19CopyMethodParameters.cs": "a1b2bc73e58a36f02000c5ce22257044edbda672",
       "Pass20GenerateStaticConstructors.cs": "e517a01d8f8d9ac7bbd0f530ee11ff3be7b4fd85",
-      "Pass21GenerateValueTypeFields.cs": "c17c9ab99111be5536dffbeb385f9bbfad83a98d",
+      "Pass21GenerateValueTypeFields.cs": "943ad57a757127d258635001e910b7f98b0e71f6",
       "Pass22GenerateEnums.cs": "7e5539fe7bc1b67fa107732729c66858408f94bc",
       "Pass23GeneratePointerConstructors.cs": "c1e2a82d7fc3f1e86fbbc91609f290e4132cee94",
       "Pass24GenerateInterfaceProxies.cs": "0636b1e8f163264f96cd6985a961b4b68f2c0f10",
       "Pass25GenerateNonBlittableValueTypeDefaultCtors.cs": "ebf42b77306997aa39a9294f341b6b7dc7e09754",
       "Pass30GenerateGenericMethodStoreConstructors.cs": "f0247d4321fb75ea9596b641ba31cbdac599af40",
       "Pass40GenerateFieldAccessors.cs": "4e4b980a0c6ef63a9654f6c5391610d088bdc67a",
-      "Pass50GenerateMethods.cs": "6e2c93812dd75042f438819bdcd764b6937aec07",
+      "Pass50GenerateMethods.cs": "02434644d0aa2c2638061a7b208e8ca5cbcdfa34",
       "Pass60AddImplicitConversions.cs": "79edf5c3ed044ceb352c95447f659116f4e9ea14",
       "Pass61ImplementAwaiters.cs": "95477baa862e001f2d371bb6c50cfbc8f0522652",
       "Pass70GenerateProperties.cs": "e80e7911b2a785b174885d6c38f6f9cf595ca0dd",
@@ -145,20 +145,20 @@
     },
     "harmonySupportDirectoryPrefix": "Il2CppInterop.HarmonySupport/",
     "harmonySupportCount": 5,
-    "harmonySupportAggregateSha256": "d95ec7de4fb02aa251a2532cc1ece0d36a607d4f85970bd3405282c78a68654f",
+    "harmonySupportAggregateSha256": "96a0b4d05c182be224756f78b1bdfeeb0a5d89648d2c920f07032b938886e76c",
     "harmonySupport": {
       "HarmonyBackendComponent.cs": "8966141374dd437d7fbceb3dc4cf6e384fea6293",
-      "Il2CppDetourMethodPatcher.cs": "35150846e96319a5feb681b357eafd4ca924793a",
+      "Il2CppDetourMethodPatcher.cs": "f3449f3167143acdb180d7fe0b22b0afafffd95b",
       "PatchSignatureCheck.cs": "1b966eca1b45f961f108ce0ca0c1130f59a12de7",
       "SharedBodyCheck.cs": "22f4b45e7dbd7624c0b43cc483ed2136df88dd26",
       "SharedBodyGuard.cs": "d648a3bbc031e5629d70f246bdbaa9b2ab98b5ac"
     },
     "runtimeInjectionDirectoryPrefix": "Il2CppInterop.Runtime/Injection/",
     "runtimeInjectionCount": 22,
-    "runtimeInjectionAggregateSha256": "c88025a1d49eaf857f96a6c4668acd344d5c1606aa19ca4c0678ae2fe3589411",
+    "runtimeInjectionAggregateSha256": "2b0cb0d4937f17b078ae7d271102891b39f2d0feb8aa0602246a3ef9cb6efba3",
     "runtimeInjection": {
       "ClassInjector.Constructors.cs": "882c93fbde868e79355f98d554936da176179d93",
-      "ClassInjector.cs": "3abce671c7a7940d2b1d2af2b01c0bcc885d6928",
+      "ClassInjector.cs": "feebd034a776a1e571089a3b14633f04da893bea",
       "ClassInjector.Debug.cs": "458105b636b0a34211574548ac734d71bf6a1608",
       "CustomAttributeSupport.cs": "b9b21253aa5c5090beb4688725869c24f0221c6f",
       "DetourProvider.cs": "24ce64baaab34f85e697afd474e0c55f05f31751",
