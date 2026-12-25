@@ -4,6 +4,16 @@ All notable changes to `spt-il2cpp-doctor` are documented in this file.
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.2.1] - 2026-12-25
+
+### Changed
+- Narrow `SPTIL025` (`Il2CppGenericCustomEnumAnalyzer`) for `Il2CppInterop.Runtime` `1.6.30+`: exempt custom managed enums explicitly registered via `EnumInjector.RegisterEnumInIl2Cpp<T>()` (and dynamic registration calls) while keeping unregistered custom enums, circular nested-enum base lists, and all `Il2CppInterop.Runtime <= 1.6.29` usages flagged.
+- Narrow `SPTIL013` (`Il2CppTypeBoundaryAnalyzer`) for `Il2CppInterop.Runtime` `1.6.30+`: exempt generated generic IL2CPP classes whose type arguments resolve via `Il2CppWrapperTypes.FindInstantiation` / `FindArgument` (primitives, `string`, generated IL2CPP wrappers, 1D `Il2Cpp*Array`s, and nested resolvable generics) while keeping interface-compatibility checks, non-generated generic type arguments, generic IL2CPP interfaces, arrays (`Il2CppArrayBase<T>`, CLR `T[]`), boxed value types, unimplemented/unbridged interfaces, and `Il2CppInterop.Runtime <= 1.6.29` generic classes flagged.
+- Refresh `tools/upstream-baseline.json` and [README.md](https://github.com/TerribleTurtle/spt-il2cpp-doctor/blob/main/README.md) to `Il2CppInterop.Runtime` `1.6.30` (`c7ec9bc583`) and `BepInEx.Unity.IL2CPP` `6.0.0-be.103` (`e6609f0976`), update `SPTIL013` docs/examples in [docs/RULES.md](https://github.com/TerribleTurtle/spt-il2cpp-doctor/blob/main/docs/RULES.md) and `RuleCatalog.cs`, and bump package and CLI versions to `1.2.1`.
+
+### Verification
+- `377/377` unit tests passing (`dotnet build -c Release -warnaserror`, `dotnet test -c Release --no-build`, `dotnet pack -c Release --no-build`), plus `tools/refresh-upstream.ps1 -CheckOnly` (`17/17` `UP_TO_DATE`).
+
 ## [1.2.0] - 2026-12-24
 
 ### Added

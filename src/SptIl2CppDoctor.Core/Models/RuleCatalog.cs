@@ -176,12 +176,12 @@ public static class RuleCatalog
         Create(
             RuleIds.Sptil013InvalidIl2CppCastOrPattern,
             "TypeBoundary",
-            "C# casts, 'is', 'as', or pattern match fail across IL2CPP generic, array, boxed-value, or unimplemented-interface boundaries.",
+            "C# casts, 'is', 'as', or pattern match fail across IL2CPP array, boxed-value, unimplemented-interface, or unresolved-generic boundaries.",
             DiagnosticSeverity.Error,
             DiagnosticCertainty.ConfirmedTrap,
-            "Use .TryCast<T>() / .Cast<T>() for IL2CPP generic, array, or unimplemented-interface casts, and .Unbox<T>() for boxed value types.",
-            "if (il2cppObj is Il2CppSystem.Collections.Generic.List<Item> list) { }",
-            "if (il2cppObj.TryCast<Il2CppSystem.Collections.Generic.List<Item>>() is { } list) { }"),
+            "Use .TryCast<T>() / .Cast<T>() for IL2CPP arrays, generic interfaces, unimplemented interfaces, and unresolved generic classes (1.6.30+ resolves generated generic classes with generated/primitive/string/1D-Il2Cpp-array arguments; <= 1.6.29 requires .TryCast<T>() for all generics), and .Unbox<T>() for boxed value types.",
+            "if (il2cppObj is Il2CppReferenceArray<Item> items) { }",
+            "if (il2cppObj.TryCast<Il2CppReferenceArray<Item>>() is { } items) { }"),
 
         Create(
             RuleIds.Sptil014AddDisposableDelegateBinding,

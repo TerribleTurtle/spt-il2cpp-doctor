@@ -133,7 +133,7 @@ internal static class DiagnosticDescriptors
         category: "TypeBoundary",
         defaultSeverity: DiagnosticSeverity.Error,
         isEnabledByDefault: true,
-        description: "Il2CppObjectPool only materializes most-derived wrappers for non-generic object-backed classes, C# casts/pattern matching without op_Explicit fail on boxed value types, and PassSptUnsealClasses suppresses CS8121 on unimplemented interfaces; use .TryCast<T>() / .Cast<T>() or .Unbox<T>().",
+        description: "Il2CppObjectPool does not materialize arrays, generic IL2CPP interfaces, or generic classes with non-generated type arguments (nor any inflated generic class on Il2CppInterop.Runtime <= 1.6.29; 1.6.30+ resolves generated generic classes with resolvable type arguments), C# casts/pattern matching without op_Explicit fail on boxed value types, and PassSptUnsealClasses suppresses CS8121 on unimplemented interfaces; use .TryCast<T>() / .Cast<T>() or .Unbox<T>().",
         helpLinkUri: RulesDocBaseUri + "#sptil013");
 
     public static readonly DiagnosticDescriptor Sptil014AddDisposableDelegateBinding = new(
