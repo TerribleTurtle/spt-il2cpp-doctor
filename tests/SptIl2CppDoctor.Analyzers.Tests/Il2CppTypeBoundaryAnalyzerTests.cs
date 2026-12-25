@@ -728,4 +728,275 @@ public sealed class Il2CppTypeBoundaryAnalyzerTests
             Assert.Contains(messages, static m => m.Contains("NoContainerResizeResult", StringComparison.Ordinal));
         }
     }
+
+    private const string GeneratedGenericInterop1630StubSource = """
+        using System;
+        using Il2CppInterop.Common.Attributes;
+        using Il2CppInterop.Runtime.InteropTypes;
+
+        namespace EFT.Generated1630
+        {
+            [OriginalName("Assembly-CSharp.dll", "EFT.Generated1630", "GeneratedCaliberEnum")]
+            public enum GeneratedCaliberEnum
+            {
+                NineMm = 1,
+            }
+
+            [OriginalName("Assembly-CSharp.dll", "EFT.Generated1630", "GeneratedDamageStruct")]
+            public struct GeneratedDamageStruct
+            {
+                public float Amount;
+            }
+
+            public class GeneratedItem : Il2CppSystem.Object
+            {
+                private static readonly IntPtr NativeClassPtr = new IntPtr(1);
+                public GeneratedItem(IntPtr ptr) : base(ptr) => _ = NativeClassPtr;
+            }
+
+            public class GeneratedNullableBox<T> : Il2CppSystem.ValueType
+            {
+                private static readonly IntPtr NativeClassPtr = new IntPtr(1);
+                public GeneratedNullableBox(IntPtr ptr) : base(ptr) => _ = NativeClassPtr;
+            }
+
+            public class GeneratedList<T> : Il2CppSystem.Object
+            {
+                private static readonly IntPtr NativeClassPtr = new IntPtr(1);
+                public GeneratedList(IntPtr ptr) : base(ptr) => _ = NativeClassPtr;
+            }
+
+            public class GeneratedMap<TKey, TValue> : Il2CppSystem.Object
+            {
+                private static readonly IntPtr NativeClassPtr = new IntPtr(1);
+                public GeneratedMap(IntPtr ptr) : base(ptr) => _ = NativeClassPtr;
+            }
+
+            public class GeneratedOuter<T> : Il2CppSystem.Object
+            {
+                private static readonly IntPtr NativeClassPtr = new IntPtr(1);
+                public GeneratedOuter(IntPtr ptr) : base(ptr) => _ = NativeClassPtr;
+
+                public class Nested : Il2CppSystem.Object
+                {
+                    private static readonly IntPtr NativeClassPtr = new IntPtr(2);
+                    public Nested(IntPtr ptr) : base(ptr) => _ = NativeClassPtr;
+                }
+            }
+
+            public interface IGeneratedSequence<T> : IIl2CppObjectBase
+            {
+                [CallerCount(0)]
+                int GetCount();
+            }
+
+            public interface IGeneratedKillable : IIl2CppObjectBase
+            {
+                [CallerCount(0)]
+                bool IsAlive();
+            }
+        }
+        """;
+
+    private static readonly Lazy<PortableExecutableReference> GeneratedGenericInterop1630StubRef =
+        new(() => AnalyzerTestHarness.CompileInteropStubReference("GeneratedGenericInterop1630Stubs", GeneratedGenericInterop1630StubSource));
+
+    [Fact]
+    public async Task Sptil013_OnIl2CppInterop1630OrNewer_ExemptsResolvableGenericClasses_AndFlagsUnresolvableArgsInterfacesArraysAndBoxes()
+    {
+        const string source = """
+            using System;
+            using EFT.Generated1630;
+            using Il2CppInterop.Runtime.InteropTypes;
+            using Il2CppInterop.Runtime.InteropTypes.Arrays;
+            using UnityEngine;
+
+            namespace SampleMod;
+
+            public sealed class ModInjectedComponent : MonoBehaviour
+            {
+                public ModInjectedComponent(IntPtr ptr) : base(ptr) { }
+            }
+
+            public enum ModCustomEnum
+            {
+                First = 1,
+            }
+
+            public struct ModCustomStruct
+            {
+                public int Value;
+            }
+
+            public static class GenericCastsOn1630
+            {
+                public static void CheckValid(Il2CppSystem.Object obj, IIl2CppObjectBase anyIface)
+                {
+                    // All resolvable by Il2CppWrapperTypes.FindInstantiation / FindArgument in 1.6.30+
+                    if (obj is GeneratedList<GeneratedItem> items) { _ = items; }
+                    var ints = obj as GeneratedList<int>;
+                    var map = obj as GeneratedMap<string, GeneratedDamageStruct>;
+                    var enums = (GeneratedList<GeneratedCaliberEnum>)obj;
+                    if (obj is GeneratedList<GeneratedList<GeneratedItem>>) { }
+                    if (obj is GeneratedList<Il2CppReferenceArray<GeneratedItem>>) { }
+                    if (obj is GeneratedList<Il2CppStructArray<int>>) { }
+                    if (obj is GeneratedList<Il2CppStringArray>) { }
+                    if (obj is GeneratedOuter<GeneratedItem>.Nested) { }
+                    if (obj is GeneratedList<GeneratedNullableBox<int>>) { }
+                    if (anyIface is GeneratedList<GeneratedItem>) { }
+                    _ = (ints, map, enums);
+                }
+
+                public static void CheckStillBroken(Il2CppSystem.Object obj, IGeneratedKillable killable)
+                {
+                    // 1-7. Generic classes with non-generated / unresolvable type arguments still fall back to T
+                    if (obj is GeneratedList<ModInjectedComponent>) { }
+                    var customEnums = (GeneratedList<ModCustomEnum>)obj;
+                    var customStructs = obj as GeneratedList<ModCustomStruct>;
+                    if (obj is GeneratedList<Guid>) { }
+                    if (obj is GeneratedList<GeneratedItem[]>) { }
+                    if (obj is GeneratedList<Il2CppArrayBase<int>>) { }
+                    if (obj is GeneratedOuter<ModCustomEnum>.Nested) { }
+
+                    // 8-11. Generic IL2CPP interface, top-level IL2CPP array, boxed primitive, and unimplemented interface -> generic class
+                    if (obj is IGeneratedSequence<GeneratedItem>) { }
+                    if (obj is Il2CppReferenceArray<GeneratedItem>) { }
+                    if (obj is int) { }
+                    if (killable is GeneratedList<GeneratedItem>) { }
+
+                    _ = (customEnums, customStructs);
+                }
+            }
+            """;
+
+        var runtime1630 = AnalyzerTestHarness.CreateVersionedIl2CppInteropRuntimeReference("1.6.30.0");
+        var compilation = AnalyzerTestHarness.CreateModCompilation(
+            source,
+            includeBepInExIl2Cpp: true,
+            extraReferences: [GeneratedGenericInterop1630StubRef.Value],
+            il2CppInteropRuntimeReference: runtime1630);
+
+        Assert.Empty(compilation.GetDiagnostics().Where(static d => d.Severity == DiagnosticSeverity.Error));
+
+        var diagnostics = await AnalyzerTestHarness.RunAnalyzersAsync(
+            compilation,
+            [new Il2CppTypeBoundaryAnalyzer()]);
+
+        var sptil013 = diagnostics.Where(static d => d.Id == "SPTIL013").ToArray();
+        var messages = sptil013.Select(static d => d.GetMessage(CultureInfo.InvariantCulture)).ToArray();
+
+        Assert.Equal(11, sptil013.Length);
+        Assert.Contains(messages, static m => m.Contains("GeneratedList<ModInjectedComponent>", StringComparison.Ordinal));
+        Assert.Contains(messages, static m => m.Contains("GeneratedList<ModCustomEnum>", StringComparison.Ordinal));
+        Assert.Contains(messages, static m => m.Contains("GeneratedList<ModCustomStruct>", StringComparison.Ordinal));
+        Assert.Contains(messages, static m => m.Contains("GeneratedList<Guid>", StringComparison.Ordinal));
+        Assert.Contains(messages, static m => m.Contains("GeneratedList<GeneratedItem[]>", StringComparison.Ordinal));
+        Assert.Contains(messages, static m => m.Contains("GeneratedList<Il2CppArrayBase<int>>", StringComparison.Ordinal));
+        Assert.Contains(messages, static m => m.Contains("'Nested'", StringComparison.Ordinal));
+        Assert.Contains(messages, static m => m.Contains("IGeneratedSequence<GeneratedItem>", StringComparison.Ordinal));
+        Assert.Contains(messages, static m => m.Contains("Il2CppReferenceArray<GeneratedItem>", StringComparison.Ordinal));
+        Assert.Contains(messages, static m => m.Contains("'int' from 'Object'", StringComparison.Ordinal));
+        Assert.Contains(messages, static m => m.Contains("from interface 'IGeneratedKillable' to unsealed IL2CPP wrapper 'GeneratedList<GeneratedItem>'", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task Sptil013_OnIl2CppInterop1629_StillFlagsAllGenericIl2CppClasses()
+    {
+        const string source = """
+            using EFT.Generated1630;
+
+            namespace SampleMod;
+
+            public static class GenericCastsOn1629
+            {
+                public static void Check(Il2CppSystem.Object obj)
+                {
+                    if (obj is GeneratedList<GeneratedItem>) { }
+                    var ints = obj as GeneratedList<int>;
+                    if (obj is GeneratedOuter<GeneratedItem>.Nested) { }
+                    _ = ints;
+                }
+            }
+            """;
+
+        var runtime1629 = AnalyzerTestHarness.CreateVersionedIl2CppInteropRuntimeReference("1.6.29.0");
+        var compilation = AnalyzerTestHarness.CreateModCompilation(
+            source,
+            includeBepInExIl2Cpp: true,
+            extraReferences: [GeneratedGenericInterop1630StubRef.Value],
+            il2CppInteropRuntimeReference: runtime1629);
+
+        Assert.Empty(compilation.GetDiagnostics().Where(static d => d.Severity == DiagnosticSeverity.Error));
+
+        var diagnostics = await AnalyzerTestHarness.RunAnalyzersAsync(
+            compilation,
+            [new Il2CppTypeBoundaryAnalyzer()]);
+
+        var sptil013 = diagnostics.Where(static d => d.Id == "SPTIL013").ToArray();
+        Assert.Equal(3, sptil013.Length);
+        Assert.All(sptil013, static d => Assert.Contains("1.6.29", d.GetMessage(CultureInfo.InvariantCulture), StringComparison.Ordinal));
+    }
+
+    [Theory]
+    [InlineData("auto", true, true)]
+    [InlineData("full", true, false)]
+    [InlineData("defer", false, true)]
+    public async Task Sptil013_OnIl2CppInterop1630_Coexistence_DefersUnresolvableGenericClass_AndKeepsGenericInterface(
+        string mode,
+        bool includeUpstreamGameClassAttribute,
+        bool expectDeferred)
+    {
+        const string source = """
+            using EFT.Generated1630;
+
+            namespace SampleMod;
+
+            public enum ModLocalFlag { On = 1 }
+
+            public static class Coexistence1630Casts
+            {
+                public static void Check(Il2CppSystem.Object obj)
+                {
+                    if (obj is GeneratedList<GeneratedItem>) { }
+                    if (obj is GeneratedList<ModLocalFlag>) { }
+                    if (obj is IGeneratedSequence<GeneratedItem>) { }
+                }
+            }
+            """;
+
+        var sources = includeUpstreamGameClassAttribute
+            ? new[] { source, AnalyzerTestHarness.UpstreamGameClassAttributesStubSource }
+            : new[] { source };
+
+        var runtime1630 = AnalyzerTestHarness.CreateVersionedIl2CppInteropRuntimeReference("1.6.30.0");
+        var compilation = AnalyzerTestHarness.CreateMultiFileModCompilation(
+            sources,
+            includeBepInExIl2Cpp: true,
+            extraReferences: [GeneratedGenericInterop1630StubRef.Value],
+            il2CppInteropRuntimeReference: runtime1630);
+
+        Assert.Empty(compilation.GetDiagnostics().Where(static d => d.Severity == DiagnosticSeverity.Error));
+
+        var diagnostics = await AnalyzerTestHarness.RunAnalyzersAsync(
+            compilation,
+            [new Il2CppTypeBoundaryAnalyzer()],
+            globalOptions: AnalyzerTestHarness.CreateCoexistenceGlobalOptions(mode));
+
+        var sptil013 = diagnostics.Where(static d => d.Id == "SPTIL013").ToArray();
+        var messages = sptil013.Select(static d => d.GetMessage(CultureInfo.InvariantCulture)).ToArray();
+
+        Assert.DoesNotContain(messages, static m => m.Contains("GeneratedList<GeneratedItem>", StringComparison.Ordinal));
+        Assert.Contains(messages, static m => m.Contains("IGeneratedSequence<GeneratedItem>", StringComparison.Ordinal));
+
+        if (expectDeferred)
+        {
+            Assert.Single(sptil013);
+            Assert.DoesNotContain(messages, static m => m.Contains("GeneratedList<ModLocalFlag>", StringComparison.Ordinal));
+        }
+        else
+        {
+            Assert.Equal(2, sptil013.Length);
+            Assert.Contains(messages, static m => m.Contains("GeneratedList<ModLocalFlag>", StringComparison.Ordinal));
+        }
+    }
 }

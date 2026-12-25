@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "capturedAtUtc": "2026-12-25T00:24:02Z",
+  "capturedAtUtc": "2026-12-25T20:24:40Z",
   "description": "Pinned SPT 5.0 upstream versions, repository HEADs, and Il2CppInterop rule-surface hashes for tools/refresh-upstream.ps1.",
   "nuget": {
     "serviceIndexUrl": "https://nuget.sp-tushonka.com/v3/index.json",
@@ -26,7 +26,7 @@
       {
         "id": "Il2CppInterop.Runtime",
         "versionFilterRegex": "^1\\.",
-        "latestVersion": "1.6.29",
+        "latestVersion": "1.6.30",
         "localRelativePath": "BepInEx/core/Il2CppInterop.Runtime.dll",
         "localCompareMode": "nugetAndGitCommit",
         "linkedGitHubRepo": "SP-Tushonka/Il2CppInterop",
@@ -35,7 +35,7 @@
       {
         "id": "BepInEx.Unity.IL2CPP",
         "versionFilterRegex": "^6\\.",
-        "latestVersion": "6.0.0-be.100",
+        "latestVersion": "6.0.0-be.103",
         "localRelativePath": "BepInEx/core/BepInEx.Unity.IL2CPP.dll",
         "localCompareMode": "nugetAndGitCommit",
         "linkedGitHubRepo": "SP-Tushonka/BepInXDX",
@@ -66,9 +66,9 @@
       {
         "repo": "SP-Tushonka/Il2CppInterop",
         "branch": "master",
-        "headSha": "13c429e11ccc06fc829960f38d03808e38831799",
-        "commitDateUtc": "2026-12-24T21:58:44Z",
-        "commitSubject": "Mark injected value type fields as value types",
+        "headSha": "c7ec9bc583df38b71f94573f5f830f56dcead070",
+        "commitDateUtc": "2026-12-25T16:29:39Z",
+        "commitSubject": "Fix freezes while unloading assets",
         "impact": "Doctor rules & local SPT 5.0 install"
       },
       {
@@ -83,9 +83,9 @@
       {
         "repo": "SP-Tushonka/BepInXDX",
         "branch": "master",
-        "headSha": "0b989fe817f4300b43fd8a46d31912166610a44c",
-        "commitDateUtc": "2026-12-24T13:21:27Z",
-        "commitSubject": "Open the console only to generate interop",
+        "headSha": "e6609f09762488a34373b4b8f019a2e78df1e113",
+        "commitDateUtc": "2026-12-25T16:29:40Z",
+        "commitSubject": "Load the game's libraries before copies from mods",
         "impact": "Local SPT 5.0 install & plugin host checks"
       }
     ]
@@ -94,7 +94,7 @@
     "repo": "SP-Tushonka/Il2CppInterop",
     "branch": "master",
     "sptAdditionsPath": "Documentation/SPT-Additions.md",
-    "sptAdditionsBlobSha": "6261a6694e217973a9f97309fa4e4a5633f35877",
+    "sptAdditionsBlobSha": "29ffcd5fa8d922f2e144df734e1c0815e811f865",
     "passesDirectoryPrefix": "Il2CppInterop.Generator/Passes/",
     "passesCount": 43,
     "passesAggregateSha256": "543146feb6951c6bf819cd05c88a186e2159e3926157e6fdc623e063d373e7d5",
@@ -155,10 +155,10 @@
     },
     "runtimeInjectionDirectoryPrefix": "Il2CppInterop.Runtime/Injection/",
     "runtimeInjectionCount": 22,
-    "runtimeInjectionAggregateSha256": "0759d685da75e5d9f7ae38eaa6cad762153804df163e79f4b042bda8fed94a48",
+    "runtimeInjectionAggregateSha256": "cec5ba35a63833f904157e8f2ac638ed566b223886703e353f84b3d2cc0a0462",
     "runtimeInjection": {
       "ClassInjector.Constructors.cs": "882c93fbde868e79355f98d554936da176179d93",
-      "ClassInjector.cs": "4f6218467e89e16a58b892e775a3e8600a790335",
+      "ClassInjector.cs": "faa238db2e24bea52fb0e37543d94ecbf2c33cd5",
       "ClassInjector.Debug.cs": "458105b636b0a34211574548ac734d71bf6a1608",
       "CustomAttributeSupport.cs": "b9b21253aa5c5090beb4688725869c24f0221c6f",
       "DetourProvider.cs": "24ce64baaab34f85e697afd474e0c55f05f31751",
@@ -174,7 +174,7 @@
       "Hooks/MetadataCache_GetTypeInfoFromTypeDefinitionIndex_Hook.cs": "c929a3912be8b58ab32e944ebc3657e68289953b",
       "InjectedScriptNames.cs": "f59003df131a51c14c170143a205255ac60f9885",
       "InjectorHelpers.cs": "4f234c57046680b27b2d41bd08fd40213e8006fc",
-      "ManagedReferenceRoots.cs": "28fd94d0efa3cd7d925bd72061bdd0cb7988ac00",
+      "ManagedReferenceRoots.cs": "a8d658927babd6cf195edb1b3fc4b9dae1fcb663",
       "MirroredAttributes.cs": "d7d78324d38c84f3d5b899e74df92752246f0a44",
       "ReflectedAttributes.cs": "9ddd371601d574c0c24bc12aa845823e1cbad8fc",
       "SealedBases.cs": "e2452e3f521730a93c98062425aa96bf3adafc7b",
