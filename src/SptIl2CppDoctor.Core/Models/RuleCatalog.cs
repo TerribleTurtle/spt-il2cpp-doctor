@@ -296,12 +296,12 @@ public static class RuleCatalog
         Create(
             RuleIds.Sptil025CustomEnumInIl2CppGeneric,
             "ClassInjection",
-            "Custom managed enum passed as a generic type argument to a generated IL2CPP generic.",
+            "Custom managed enum passed as a generic type argument to a generated IL2CPP generic without supported registration.",
             DiagnosticSeverity.Warning,
             DiagnosticCertainty.ConfirmedTrap,
-            "Replace the custom managed enum on the generated IL2CPP generic with a built-in IL2CPP enum (optionally extended via EnumInjector.InjectEnumValues<T>) or inherit a non-generic/dynamic IL2CPP base such as DynamicContextInteractions.",
+            "On Il2CppInterop.Runtime 1.6.30+, call EnumInjector.RegisterEnumInIl2Cpp<T>() before registering or using the generic type (Il2CppInjection.RegisterAll skips enums); on <= 1.6.29, use a built-in IL2CPP enum (optionally extended via EnumInjector.InjectEnumValues<T>) or inherit a non-generic/dynamic IL2CPP base such as EmptyContextInteractions or DynamicContextInteractions.",
             "public sealed class InsuranceInteractions : ContextInteractions<InsuranceInteractions.EInsuranceAction>\n{\n    public enum EInsuranceAction { Insure }\n}",
-            "public sealed class InsuranceInteractions : ContextInteractions<EItemInfoButton>\n{\n    // Or inherit a non-generic/dynamic base such as DynamicContextInteractions\n}"),
+            "// On Il2CppInterop.Runtime 1.6.30+, call EnumInjector.RegisterEnumInIl2Cpp<EInsuranceAction>() before ClassInjector.RegisterTypeInIl2Cpp<InsuranceInteractions>().\n// On <= 1.6.29, use a built-in IL2CPP enum or a non-generic/dynamic base such as EmptyContextInteractions:\npublic sealed class InsuranceInteractions : ContextInteractions<EItemInfoButton>\n{\n}"),
 
         Create(
             RuleIds.SharedNativeBody,

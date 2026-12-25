@@ -177,265 +177,280 @@ internal static class AnalyzerTestHarness
             }
             """));
 
+    private const string Il2CppInteropRuntimeStubSource = """
+        using System;
+        using System.Collections.Generic;
+
+        namespace Il2CppInterop.Common.Attributes
+        {
+            [AttributeUsage(AttributeTargets.Method | AttributeTargets.Constructor, Inherited = false)]
+            public class InlinedIntoAttribute : Attribute
+            {
+                public readonly string[] Callers;
+                public readonly int Count;
+                public readonly int DirectCalls;
+                public readonly string? ForwardsTo;
+
+                public InlinedIntoAttribute(string[] callers, int count, int directCalls, string? forwardsTo)
+                {
+                    Callers = callers;
+                    Count = count;
+                    DirectCalls = directCalls;
+                    ForwardsTo = forwardsTo;
+                }
+            }
+
+            [AttributeUsage(AttributeTargets.Method | AttributeTargets.Constructor, Inherited = false)]
+            public sealed class CallerCountAttribute : Attribute
+            {
+                public CallerCountAttribute(int count) { }
+            }
+
+            [AttributeUsage(AttributeTargets.All, Inherited = false)]
+            public sealed class ObfuscatedNameAttribute : Attribute
+            {
+                public ObfuscatedNameAttribute(string obfuscatedName) { }
+            }
+
+            [AttributeUsage(AttributeTargets.All, Inherited = false)]
+            public sealed class OriginalNameAttribute : Attribute
+            {
+                public OriginalNameAttribute(string assemblyName, string @namespace, string name) { }
+            }
+
+            [AttributeUsage(AttributeTargets.Method | AttributeTargets.Constructor, Inherited = false)]
+            public sealed class CachedScanResultsAttribute : Attribute
+            {
+                public int RefRangeStart { get; set; }
+                public int RefRangeEnd { get; set; }
+                public int XrefRangeStart { get; set; }
+                public int XrefRangeEnd { get; set; }
+            }
+        }
+
+        namespace Il2CppInterop.Runtime.InteropTypes
+        {
+            public interface IIl2CppObjectBase { }
+
+            public class Il2CppObjectBase : IIl2CppObjectBase
+            {
+                public Il2CppObjectBase(IntPtr pointer) { }
+                public T? TryCast<T>() where T : class => default;
+                public T Cast<T>() where T : class => default!;
+                public T Unbox<T>() where T : unmanaged => default;
+            }
+        }
+
+        namespace Il2CppInterop.Runtime.Injection
+        {
+            using Il2CppInterop.Runtime.InteropTypes;
+
+            public static class ClassInjector
+            {
+                public static IntPtr DerivedConstructorPointer<T>() => IntPtr.Zero;
+                public static void DerivedConstructorBody(Il2CppObjectBase objectBase) { }
+                public static void InvokeBaseConstructor(Il2CppObjectBase instance, params object?[] arguments) { }
+                public static void InvokeBaseConstructor<TBase>(Il2CppObjectBase instance, params object?[] arguments) where TBase : Il2CppObjectBase { }
+                public static void RegisterTypeInIl2Cpp<T>() where T : class { }
+                public static void RegisterTypeInIl2Cpp<T>(RegisterTypeOptions options) where T : class { }
+                public static void RegisterTypeInIl2Cpp(Type type, RegisterTypeOptions options) { }
+            }
+
+            public static class EnumInjector
+            {
+                public static void RegisterEnumInIl2Cpp<TEnum>(bool logSuccess = true) where TEnum : Enum => _ = logSuccess;
+                public static void RegisterEnumInIl2Cpp(Type type, bool logSuccess = true) { _ = type; _ = logSuccess; }
+                public static void InjectEnumValues<T>(Dictionary<string, object> values) where T : Enum => _ = values;
+            }
+
+            public sealed class Il2CppInterfaceCollection
+            {
+                public Il2CppInterfaceCollection(IEnumerable<Type> interfaces) { }
+                public static implicit operator Il2CppInterfaceCollection(Type[] interfaces) => new(interfaces);
+            }
+
+            public sealed class RegisterTypeOptions
+            {
+                public Il2CppInterfaceCollection? Interfaces { get; init; }
+            }
+        }
+
+        namespace Il2CppInterop.Runtime.InteropTypes.Arrays
+        {
+            using Il2CppInterop.Runtime.InteropTypes;
+
+            public abstract class Il2CppArrayBase<T> : Il2CppObjectBase
+            {
+                protected Il2CppArrayBase(IntPtr pointer) : base(pointer) { }
+            }
+
+            public sealed class Il2CppStructArray<T> : Il2CppArrayBase<T> where T : unmanaged
+            {
+                public Il2CppStructArray(IntPtr pointer) : base(pointer) { }
+                public static implicit operator T[](Il2CppStructArray<T> arr) => Array.Empty<T>();
+                public static implicit operator Il2CppStructArray<T>(T[] arr) => new Il2CppStructArray<T>(IntPtr.Zero);
+            }
+
+            public sealed class Il2CppReferenceArray<T> : Il2CppArrayBase<T>
+            {
+                public Il2CppReferenceArray(IntPtr pointer) : base(pointer) { }
+                public static implicit operator T[](Il2CppReferenceArray<T> arr) => Array.Empty<T>();
+                public static implicit operator Il2CppReferenceArray<T>(T[] arr) => new Il2CppReferenceArray<T>(IntPtr.Zero);
+            }
+
+            public sealed class Il2CppStringArray : Il2CppArrayBase<string>
+            {
+                public Il2CppStringArray(IntPtr pointer) : base(pointer) { }
+                public static implicit operator string[](Il2CppStringArray arr) => Array.Empty<string>();
+                public static implicit operator Il2CppStringArray(string[] arr) => new Il2CppStringArray(IntPtr.Zero);
+            }
+        }
+
+        namespace Il2CppInterop.Runtime.Attributes
+        {
+            [AttributeUsage(AttributeTargets.Method | AttributeTargets.Constructor | AttributeTargets.Property | AttributeTargets.Event)]
+            public sealed class HideFromIl2CppAttribute : Attribute { }
+        }
+
+        namespace Il2CppInterop.Runtime.InteropTypes.Fields
+        {
+            using Il2CppInterop.Runtime.InteropTypes;
+
+            public class Il2CppStringField
+            {
+                public string? Value { get => Get(); set => Set(value!); }
+                public string? Get() => null;
+                public void Set(string value) { }
+                public static implicit operator string?(Il2CppStringField field) => field.Get();
+            }
+
+            public class Il2CppValueField<T> where T : unmanaged
+            {
+                public T Value { get => Get(); set => Set(value); }
+                public T Get() => default;
+                public void Set(T value) { }
+                public static implicit operator T(Il2CppValueField<T> field) => field.Get();
+            }
+
+            public class Il2CppReferenceField<TRefObj> where TRefObj : class
+            {
+                public TRefObj? Value { get => Get(); set => Set(value!); }
+                public TRefObj? Get() => default;
+                public void Set(TRefObj value) { }
+                public static implicit operator TRefObj?(Il2CppReferenceField<TRefObj> field) => field.Get();
+            }
+        }
+
+        namespace Il2CppInterop.Runtime
+        {
+            public static class Il2CppType
+            {
+                public static Il2CppSystem.Type Of<T>() => new Il2CppSystem.Type(IntPtr.Zero);
+                public static Il2CppSystem.Type From(System.Type type) => new Il2CppSystem.Type(IntPtr.Zero);
+            }
+        }
+
+        namespace Il2CppSystem
+        {
+            using Il2CppInterop.Runtime.InteropTypes;
+
+            public class Object : Il2CppObjectBase
+            {
+                public Object(IntPtr pointer) : base(pointer) { }
+            }
+
+            public class Type : Object
+            {
+                public Type(IntPtr pointer) : base(pointer) { }
+                public object? GetField(string name) => null;
+                public object? GetField(string name, int bindingAttr) => null;
+                public object[] GetFields() => Array.Empty<object>();
+                public object[] GetFields(int bindingAttr) => Array.Empty<object>();
+            }
+
+            public class ValueType : Object
+            {
+                public ValueType(IntPtr pointer) : base(pointer) { }
+            }
+
+            public abstract class Enum : ValueType
+            {
+                protected Enum(IntPtr pointer) : base(pointer) { }
+                public bool HasFlag { get; set; }
+            }
+
+            public sealed class Nullable<T> : ValueType
+            {
+                public Nullable(IntPtr pointer) : base(pointer) { }
+                public Nullable() : base(IntPtr.Zero) { }
+                public Nullable(T value) : base(IntPtr.Zero) { Value = value; HasValue = true; }
+                public bool HasValue { get; set; }
+                public T Value { get; set; } = default!;
+            }
+
+            public class Exception : Object
+            {
+                public Exception(IntPtr pointer) : base(pointer) { }
+            }
+
+            public class Action : Object
+            {
+                public Action(IntPtr pointer) : base(pointer) { }
+                public static implicit operator Action(System.Action managed) => new Action(IntPtr.Zero);
+            }
+
+            public interface IDisposable : IIl2CppObjectBase, System.IDisposable { }
+        }
+
+        namespace Il2CppSystem.Collections
+        {
+            using Il2CppInterop.Runtime.InteropTypes;
+
+            public interface IEnumerator : IIl2CppObjectBase, System.Collections.IEnumerator { }
+            public interface IEnumerable : IIl2CppObjectBase, System.Collections.IEnumerable { }
+        }
+
+        namespace Il2CppSystem.Collections.Generic
+        {
+            using Il2CppInterop.Runtime.InteropTypes;
+
+            public interface IEnumerable<T> : IIl2CppObjectBase, System.Collections.Generic.IEnumerable<T> { }
+
+            public class List<T> : Il2CppSystem.Object, IEnumerable<T>, System.Collections.Generic.IList<T>
+            {
+                public List(IntPtr pointer) : base(pointer) { }
+                public T this[int index] { get => default!; set { } }
+                public int Count => 0;
+                public bool IsReadOnly => false;
+                public void Add(T item) { }
+                public void Clear() { }
+                public bool Contains(T item) => false;
+                public void CopyTo(T[] array, int arrayIndex) { }
+                public System.Collections.Generic.IEnumerator<T> GetEnumerator() => System.Linq.Enumerable.Empty<T>().GetEnumerator();
+                public int IndexOf(T item) => -1;
+                public void Insert(int index, T item) { }
+                public bool Remove(T item) => false;
+                public void RemoveAt(int index) { }
+                System.Collections.IEnumerator System.Collections.IEnumerable.GetEnumerator() => GetEnumerator();
+            }
+
+            public class Dictionary<TKey, TValue> : Il2CppSystem.Object
+            {
+                public Dictionary(IntPtr pointer) : base(pointer) { }
+            }
+        }
+        """;
+
     public static readonly Lazy<MetadataReference> Il2CppInteropRuntimeReference = new(() =>
+        CompileStubReference("Il2CppInterop.Runtime", Il2CppInteropRuntimeStubSource));
+
+    public static PortableExecutableReference CreateVersionedIl2CppInteropRuntimeReference(string assemblyVersion) =>
         CompileStubReference(
             "Il2CppInterop.Runtime",
-            """
-            using System;
-            using System.Collections.Generic;
-
-            namespace Il2CppInterop.Common.Attributes
-            {
-                [AttributeUsage(AttributeTargets.Method | AttributeTargets.Constructor, Inherited = false)]
-                public class InlinedIntoAttribute : Attribute
-                {
-                    public readonly string[] Callers;
-                    public readonly int Count;
-                    public readonly int DirectCalls;
-                    public readonly string? ForwardsTo;
-
-                    public InlinedIntoAttribute(string[] callers, int count, int directCalls, string? forwardsTo)
-                    {
-                        Callers = callers;
-                        Count = count;
-                        DirectCalls = directCalls;
-                        ForwardsTo = forwardsTo;
-                    }
-                }
-
-                [AttributeUsage(AttributeTargets.Method | AttributeTargets.Constructor, Inherited = false)]
-                public sealed class CallerCountAttribute : Attribute
-                {
-                    public CallerCountAttribute(int count) { }
-                }
-
-                [AttributeUsage(AttributeTargets.All, Inherited = false)]
-                public sealed class ObfuscatedNameAttribute : Attribute
-                {
-                    public ObfuscatedNameAttribute(string obfuscatedName) { }
-                }
-
-                [AttributeUsage(AttributeTargets.All, Inherited = false)]
-                public sealed class OriginalNameAttribute : Attribute
-                {
-                    public OriginalNameAttribute(string assemblyName, string @namespace, string name) { }
-                }
-
-                [AttributeUsage(AttributeTargets.Method | AttributeTargets.Constructor, Inherited = false)]
-                public sealed class CachedScanResultsAttribute : Attribute
-                {
-                    public int RefRangeStart { get; set; }
-                    public int RefRangeEnd { get; set; }
-                    public int XrefRangeStart { get; set; }
-                    public int XrefRangeEnd { get; set; }
-                }
-            }
-
-            namespace Il2CppInterop.Runtime.InteropTypes
-            {
-                public interface IIl2CppObjectBase { }
-
-                public class Il2CppObjectBase : IIl2CppObjectBase
-                {
-                    public Il2CppObjectBase(IntPtr pointer) { }
-                    public T? TryCast<T>() where T : class => default;
-                    public T Cast<T>() where T : class => default!;
-                    public T Unbox<T>() where T : unmanaged => default;
-                }
-            }
-
-            namespace Il2CppInterop.Runtime.Injection
-            {
-                using Il2CppInterop.Runtime.InteropTypes;
-
-                public static class ClassInjector
-                {
-                    public static IntPtr DerivedConstructorPointer<T>() => IntPtr.Zero;
-                    public static void DerivedConstructorBody(Il2CppObjectBase objectBase) { }
-                    public static void InvokeBaseConstructor(Il2CppObjectBase instance, params object?[] arguments) { }
-                    public static void InvokeBaseConstructor<TBase>(Il2CppObjectBase instance, params object?[] arguments) where TBase : Il2CppObjectBase { }
-                    public static void RegisterTypeInIl2Cpp<T>() where T : class { }
-                    public static void RegisterTypeInIl2Cpp<T>(RegisterTypeOptions options) where T : class { }
-                    public static void RegisterTypeInIl2Cpp(Type type, RegisterTypeOptions options) { }
-                }
-
-                public sealed class Il2CppInterfaceCollection
-                {
-                    public Il2CppInterfaceCollection(System.Collections.Generic.IEnumerable<Type> interfaces) { }
-                    public static implicit operator Il2CppInterfaceCollection(Type[] interfaces) => new(interfaces);
-                }
-
-                public sealed class RegisterTypeOptions
-                {
-                    public Il2CppInterfaceCollection? Interfaces { get; init; }
-                }
-            }
-
-            namespace Il2CppInterop.Runtime.InteropTypes.Arrays
-            {
-                using Il2CppInterop.Runtime.InteropTypes;
-
-                public abstract class Il2CppArrayBase<T> : Il2CppObjectBase
-                {
-                    protected Il2CppArrayBase(IntPtr pointer) : base(pointer) { }
-                }
-
-                public sealed class Il2CppStructArray<T> : Il2CppArrayBase<T> where T : unmanaged
-                {
-                    public Il2CppStructArray(IntPtr pointer) : base(pointer) { }
-                    public static implicit operator T[](Il2CppStructArray<T> arr) => Array.Empty<T>();
-                    public static implicit operator Il2CppStructArray<T>(T[] arr) => new Il2CppStructArray<T>(IntPtr.Zero);
-                }
-
-                public sealed class Il2CppReferenceArray<T> : Il2CppArrayBase<T>
-                {
-                    public Il2CppReferenceArray(IntPtr pointer) : base(pointer) { }
-                    public static implicit operator T[](Il2CppReferenceArray<T> arr) => Array.Empty<T>();
-                    public static implicit operator Il2CppReferenceArray<T>(T[] arr) => new Il2CppReferenceArray<T>(IntPtr.Zero);
-                }
-
-                public sealed class Il2CppStringArray : Il2CppArrayBase<string>
-                {
-                    public Il2CppStringArray(IntPtr pointer) : base(pointer) { }
-                    public static implicit operator string[](Il2CppStringArray arr) => Array.Empty<string>();
-                    public static implicit operator Il2CppStringArray(string[] arr) => new Il2CppStringArray(IntPtr.Zero);
-                }
-            }
-
-            namespace Il2CppInterop.Runtime.Attributes
-            {
-                [AttributeUsage(AttributeTargets.Method | AttributeTargets.Constructor | AttributeTargets.Property | AttributeTargets.Event)]
-                public sealed class HideFromIl2CppAttribute : Attribute { }
-            }
-
-            namespace Il2CppInterop.Runtime.InteropTypes.Fields
-            {
-                using Il2CppInterop.Runtime.InteropTypes;
-
-                public class Il2CppStringField
-                {
-                    public string? Value { get => Get(); set => Set(value!); }
-                    public string? Get() => null;
-                    public void Set(string value) { }
-                    public static implicit operator string?(Il2CppStringField field) => field.Get();
-                }
-
-                public class Il2CppValueField<T> where T : unmanaged
-                {
-                    public T Value { get => Get(); set => Set(value); }
-                    public T Get() => default;
-                    public void Set(T value) { }
-                    public static implicit operator T(Il2CppValueField<T> field) => field.Get();
-                }
-
-                public class Il2CppReferenceField<TRefObj> where TRefObj : class
-                {
-                    public TRefObj? Value { get => Get(); set => Set(value!); }
-                    public TRefObj? Get() => default;
-                    public void Set(TRefObj value) { }
-                    public static implicit operator TRefObj?(Il2CppReferenceField<TRefObj> field) => field.Get();
-                }
-            }
-
-            namespace Il2CppInterop.Runtime
-            {
-                public static class Il2CppType
-                {
-                    public static Il2CppSystem.Type Of<T>() => new Il2CppSystem.Type(IntPtr.Zero);
-                    public static Il2CppSystem.Type From(System.Type type) => new Il2CppSystem.Type(IntPtr.Zero);
-                }
-            }
-
-            namespace Il2CppSystem
-            {
-                using Il2CppInterop.Runtime.InteropTypes;
-
-                public class Object : Il2CppObjectBase
-                {
-                    public Object(IntPtr pointer) : base(pointer) { }
-                }
-
-                public class Type : Object
-                {
-                    public Type(IntPtr pointer) : base(pointer) { }
-                    public object? GetField(string name) => null;
-                    public object? GetField(string name, int bindingAttr) => null;
-                    public object[] GetFields() => Array.Empty<object>();
-                    public object[] GetFields(int bindingAttr) => Array.Empty<object>();
-                }
-
-                public class ValueType : Object
-                {
-                    public ValueType(IntPtr pointer) : base(pointer) { }
-                }
-
-                public abstract class Enum : ValueType
-                {
-                    protected Enum(IntPtr pointer) : base(pointer) { }
-                    public bool HasFlag { get; set; }
-                }
-
-                public sealed class Nullable<T> : ValueType
-                {
-                    public Nullable(IntPtr pointer) : base(pointer) { }
-                    public Nullable() : base(IntPtr.Zero) { }
-                    public Nullable(T value) : base(IntPtr.Zero) { Value = value; HasValue = true; }
-                    public bool HasValue { get; set; }
-                    public T Value { get; set; } = default!;
-                }
-
-                public class Exception : Object
-                {
-                    public Exception(IntPtr pointer) : base(pointer) { }
-                }
-
-                public class Action : Object
-                {
-                    public Action(IntPtr pointer) : base(pointer) { }
-                    public static implicit operator Action(System.Action managed) => new Action(IntPtr.Zero);
-                }
-
-                public interface IDisposable : IIl2CppObjectBase, System.IDisposable { }
-            }
-
-            namespace Il2CppSystem.Collections
-            {
-                using Il2CppInterop.Runtime.InteropTypes;
-
-                public interface IEnumerator : IIl2CppObjectBase, System.Collections.IEnumerator { }
-                public interface IEnumerable : IIl2CppObjectBase, System.Collections.IEnumerable { }
-            }
-
-            namespace Il2CppSystem.Collections.Generic
-            {
-                using Il2CppInterop.Runtime.InteropTypes;
-
-                public interface IEnumerable<T> : IIl2CppObjectBase, System.Collections.Generic.IEnumerable<T> { }
-
-                public class List<T> : Il2CppSystem.Object, IEnumerable<T>, System.Collections.Generic.IList<T>
-                {
-                    public List(IntPtr pointer) : base(pointer) { }
-                    public T this[int index] { get => default!; set { } }
-                    public int Count => 0;
-                    public bool IsReadOnly => false;
-                    public void Add(T item) { }
-                    public void Clear() { }
-                    public bool Contains(T item) => false;
-                    public void CopyTo(T[] array, int arrayIndex) { }
-                    public System.Collections.Generic.IEnumerator<T> GetEnumerator() => System.Linq.Enumerable.Empty<T>().GetEnumerator();
-                    public int IndexOf(T item) => -1;
-                    public void Insert(int index, T item) { }
-                    public bool Remove(T item) => false;
-                    public void RemoveAt(int index) { }
-                    System.Collections.IEnumerator System.Collections.IEnumerable.GetEnumerator() => GetEnumerator();
-                }
-
-                public class Dictionary<TKey, TValue> : Il2CppSystem.Object
-                {
-                    public Dictionary(IntPtr pointer) : base(pointer) { }
-                }
-            }
-            """));
+            Il2CppInteropRuntimeStubSource.Replace(
+                "namespace Il2CppInterop.Common.Attributes",
+                $"[assembly: System.Reflection.AssemblyVersion(\"{assemblyVersion}\")]\n\nnamespace Il2CppInterop.Common.Attributes",
+                StringComparison.Ordinal));
 
     public static readonly Lazy<MetadataReference> UnityEngineIl2CppReference = new(() =>
         CompileStubReference(
@@ -687,14 +702,16 @@ internal static class AnalyzerTestHarness
         bool includeBepInExIl2Cpp = true,
         bool includeLegacyMonoBepInEx = false,
         bool includeBepInEx6Mono = false,
-        IEnumerable<MetadataReference>? extraReferences = null)
+        IEnumerable<MetadataReference>? extraReferences = null,
+        MetadataReference? il2CppInteropRuntimeReference = null)
     {
         return CreateMultiFileModCompilation(
             [csharpSource],
             includeBepInExIl2Cpp,
             includeLegacyMonoBepInEx,
             includeBepInEx6Mono,
-            extraReferences);
+            extraReferences,
+            il2CppInteropRuntimeReference);
     }
 
     public static CSharpCompilation CreateMultiFileModCompilation(
@@ -702,7 +719,8 @@ internal static class AnalyzerTestHarness
         bool includeBepInExIl2Cpp = true,
         bool includeLegacyMonoBepInEx = false,
         bool includeBepInEx6Mono = false,
-        IEnumerable<MetadataReference>? extraReferences = null)
+        IEnumerable<MetadataReference>? extraReferences = null,
+        MetadataReference? il2CppInteropRuntimeReference = null)
     {
         var parseOptions = new CSharpParseOptions(LanguageVersion.Preview);
         var syntaxTrees = csharpSources
@@ -712,7 +730,7 @@ internal static class AnalyzerTestHarness
         var refs = new List<MetadataReference>(CoreBclReferences.Value)
         {
             BepInExCoreReference.Value,
-            Il2CppInteropRuntimeReference.Value,
+            il2CppInteropRuntimeReference ?? Il2CppInteropRuntimeReference.Value,
             UnityEngineIl2CppReference.Value,
             SptReflectionReference.Value,
             HarmonyReference.Value,

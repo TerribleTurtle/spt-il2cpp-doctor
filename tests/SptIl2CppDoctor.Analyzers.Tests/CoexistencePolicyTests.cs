@@ -936,4 +936,65 @@ public sealed class CoexistencePolicyTests
         Assert.Contains(sptil025, static d => d.GetMessage(CultureInfo.InvariantCulture).Contains("ENestedAction", StringComparison.Ordinal));
         Assert.Contains(sptil025, static d => d.GetMessage(CultureInfo.InvariantCulture).Contains("IGeneratedGenericInterface", StringComparison.Ordinal));
     }
+
+    [Theory]
+    [InlineData("auto", true)]
+    [InlineData("defer", false)]
+    public async Task Sptil025_Runtime1630_Coexistence_StillTracksEnumRegistration_WhenOperationsAreDeferred(
+        string mode,
+        bool includeUpstreamGameClassAttribute)
+    {
+        const string source = """
+            using System;
+            using EFT.UI;
+            using Il2CppInterop.Runtime.Injection;
+
+            namespace SampleMod;
+
+            public enum ERegisteredAction { Allow = 1 }
+            public enum EUnregisteredAction { Deny = 1 }
+
+            public sealed class RegisteredInteractions : ContextInteractions<ERegisteredAction>
+            {
+                public RegisteredInteractions(IntPtr ptr) : base(ptr) { }
+            }
+
+            public sealed class UnregisteredInteractions : ContextInteractions<EUnregisteredAction>
+            {
+                public UnregisteredInteractions(IntPtr ptr) : base(ptr) { }
+            }
+
+            public static class Startup
+            {
+                public static void Load()
+                {
+                    EnumInjector.RegisterEnumInIl2Cpp<ERegisteredAction>();
+                    _ = new Il2CppGenericBox<EUnregisteredAction>();
+                }
+            }
+            """;
+
+        var sources = includeUpstreamGameClassAttribute
+            ? new[] { source, AnalyzerTestHarness.UpstreamGameClassAttributesStubSource }
+            : new[] { source };
+
+        var runtime1630 = AnalyzerTestHarness.CreateVersionedIl2CppInteropRuntimeReference("1.6.30.0");
+        var compilation = AnalyzerTestHarness.CreateMultiFileModCompilation(
+            sources,
+            includeBepInExIl2Cpp: true,
+            extraReferences: [Il2CppGenericCustomEnumAnalyzerTests.Il2CppGenericEnumStubRef.Value],
+            il2CppInteropRuntimeReference: runtime1630);
+
+        Assert.Empty(compilation.GetDiagnostics().Where(static d => d.Severity == DiagnosticSeverity.Error));
+
+        var diagnostics = await AnalyzerTestHarness.RunAnalyzersAsync(
+            compilation,
+            [new Il2CppGenericCustomEnumAnalyzer()],
+            globalOptions: AnalyzerTestHarness.CreateCoexistenceGlobalOptions(mode));
+
+        // Registered base-list enum is exempted even while operation checks are deferred;
+        // unregistered base-list enum is still flagged, and the deferred `new Il2CppGenericBox<EUnregisteredAction>()` is skipped.
+        var diag = Assert.Single(diagnostics, static d => d.Id == "SPTIL025");
+        Assert.Contains("EUnregisteredAction", diag.GetMessage(CultureInfo.InvariantCulture), StringComparison.Ordinal);
+    }
 }
