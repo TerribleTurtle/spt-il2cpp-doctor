@@ -7,6 +7,7 @@ namespace SptIl2CppDoctor.Analyzers;
 internal static class Il2CppSymbols
 {
     public const string BepInExIl2CppAssemblyName = "BepInEx.Unity.IL2CPP";
+    public const string Il2CppInteropRuntimeAssemblyName = "Il2CppInterop.Runtime";
 
     public static bool ReferencesBepInExIl2Cpp(Compilation compilation)
     {
@@ -19,6 +20,40 @@ internal static class Il2CppSymbols
         }
 
         return false;
+    }
+
+    public static Version? GetIl2CppInteropRuntimeVersion(Compilation compilation)
+    {
+        foreach (var identity in compilation.ReferencedAssemblyNames)
+        {
+            if (string.Equals(identity.Name, Il2CppInteropRuntimeAssemblyName, StringComparison.OrdinalIgnoreCase))
+            {
+                return identity.Version;
+            }
+        }
+
+        return null;
+    }
+
+    public static bool IsVersionAtLeast(Version? version, int major, int minor, int build)
+    {
+        if (version is null)
+        {
+            return false;
+        }
+
+        if (version.Major != major)
+        {
+            return version.Major > major;
+        }
+
+        if (version.Minor != minor)
+        {
+            return version.Minor > minor;
+        }
+
+        var normalizedBuild = version.Build < 0 ? 0 : version.Build;
+        return normalizedBuild >= build;
     }
 
     public static bool IsExactType(ITypeSymbol? symbol, string expectedNamespace, string expectedMetadataName)

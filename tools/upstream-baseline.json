@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "capturedAtUtc": "2026-12-24T13:41:36Z",
+  "capturedAtUtc": "2026-12-25T00:24:02Z",
   "description": "Pinned SPT 5.0 upstream versions, repository HEADs, and Il2CppInterop rule-surface hashes for tools/refresh-upstream.ps1.",
   "nuget": {
     "serviceIndexUrl": "https://nuget.sp-tushonka.com/v3/index.json",
@@ -66,9 +66,9 @@
       {
         "repo": "SP-Tushonka/Il2CppInterop",
         "branch": "master",
-        "headSha": "ba40ec70034fc90e99bf74255c24198c1465c905",
-        "commitDateUtc": "2026-12-24T12:08:08Z",
-        "commitSubject": "Fill the slots of missing interface methods",
+        "headSha": "13c429e11ccc06fc829960f38d03808e38831799",
+        "commitDateUtc": "2026-12-24T21:58:44Z",
+        "commitSubject": "Mark injected value type fields as value types",
         "impact": "Doctor rules & local SPT 5.0 install"
       },
       {
@@ -155,15 +155,15 @@
     },
     "runtimeInjectionDirectoryPrefix": "Il2CppInterop.Runtime/Injection/",
     "runtimeInjectionCount": 22,
-    "runtimeInjectionAggregateSha256": "2b0cb0d4937f17b078ae7d271102891b39f2d0feb8aa0602246a3ef9cb6efba3",
+    "runtimeInjectionAggregateSha256": "0759d685da75e5d9f7ae38eaa6cad762153804df163e79f4b042bda8fed94a48",
     "runtimeInjection": {
       "ClassInjector.Constructors.cs": "882c93fbde868e79355f98d554936da176179d93",
-      "ClassInjector.cs": "feebd034a776a1e571089a3b14633f04da893bea",
+      "ClassInjector.cs": "4f6218467e89e16a58b892e775a3e8600a790335",
       "ClassInjector.Debug.cs": "458105b636b0a34211574548ac734d71bf6a1608",
       "CustomAttributeSupport.cs": "b9b21253aa5c5090beb4688725869c24f0221c6f",
       "DetourProvider.cs": "24ce64baaab34f85e697afd474e0c55f05f31751",
       "EngineImports.cs": "d8b203a475ec47c99ad36e4fee8749ec8b15ddb9",
-      "EnumInjector.cs": "2b5ef18ee214d5df34460a5eae5608d1a1323901",
+      "EnumInjector.cs": "fa0fd4bac9a5352b6803785146286b591c6dc494",
       "ExactTypeChecks.cs": "ac664225e4bd977bbb45207ab1bab5ebff2b1eca",
       "Hook.cs": "6689be72c095ba042ba24d10da58b62330e5b49c",
       "Hooks/Class_FromIl2CppType_Hook.cs": "b0649e24baaa0de82b4b5ff83d106768719d63ea",

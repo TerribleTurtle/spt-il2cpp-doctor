@@ -1,4 +1,6 @@
+using System.Collections.Concurrent;
 using System.Collections.Immutable;
+using System.Threading;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
 using Microsoft.CodeAnalysis.CSharp.Syntax;
@@ -33,35 +35,209 @@ public sealed class Il2CppGenericCustomEnumAnalyzer : DiagnosticAnalyzer
 
             var privateMetadataProbe = Il2CppSymbols.CreatePrivateMetadataProbe(compilation);
             var deferOperations = CoexistencePolicy.ShouldDeferOverlappingRules(compilationContext);
+            var runtimeVersion = Il2CppSymbols.GetIl2CppInteropRuntimeVersion(compilation);
+            var supportsRegisteredCustomEnums = Il2CppSymbols.IsVersionAtLeast(runtimeVersion, 1, 6, 30);
 
-            // Base-type and interface lists are never checked by upstream SPT0106; always keep active.
-            compilationContext.RegisterSyntaxNodeAction(
-                syntaxContext => AnalyzeBaseTypeSyntax(syntaxContext, privateMetadataProbe),
-                SyntaxKind.SimpleBaseType,
-                SyntaxKind.PrimaryConstructorBaseType);
-
-            // In auto (with SPTushonka.Analyzers.IL2CPP) / defer mode, defer operation-level overlaps
-            // (new, static property, call) to upstream SPT0106 to avoid duplicate squiggles.
-            if (!deferOperations)
+            if (!supportsRegisteredCustomEnums)
             {
-                compilationContext.RegisterOperationAction(
-                    opContext => AnalyzeObjectCreation(opContext, privateMetadataProbe),
-                    OperationKind.ObjectCreation);
-
-                compilationContext.RegisterOperationAction(
-                    opContext => AnalyzePropertyReference(opContext, privateMetadataProbe),
-                    OperationKind.PropertyReference);
-
-                compilationContext.RegisterOperationAction(
-                    opContext => AnalyzeInvocation(opContext, privateMetadataProbe),
-                    OperationKind.Invocation);
+                // Il2CppInterop.Runtime <= 1.6.29 (or unversioned stub): EnumInjector.RegisterEnumInIl2Cpp
+                // constructs an incomplete native Il2CppClass, so report immediately for fast IDE feedback.
+                RegisterDetectionActions(
+                    compilationContext,
+                    privateMetadataProbe,
+                    deferOperations,
+                    recordFinding: static (report, finding) =>
+                        ReportCustomEnum(report, finding, supportsRegisteredCustomEnums: false));
+                return;
             }
+
+            // Il2CppInterop.Runtime >= 1.6.30 fixes EnumInjector.RegisterEnumInIl2Cpp<T>() for game generics
+            // (InterfaceOffsets, Public|Static enum fields, StackSlotSize, ValueType). Track explicit enum
+            // registrations across the compilation and only flag unregistered custom enums at CompilationEnd.
+            var registeredEnums = new ConcurrentDictionary<ISymbol, byte>(SymbolEqualityComparer.Default);
+            var pendingFindings = new ConcurrentBag<PendingFinding>();
+            var hasDynamicEnumRegistration = 0;
+
+            compilationContext.RegisterOperationAction(
+                opContext => RecordEnumRegistration(
+                    (IInvocationOperation)opContext.Operation,
+                    registeredEnums,
+                    ref hasDynamicEnumRegistration),
+                OperationKind.Invocation);
+
+            RegisterDetectionActions(
+                compilationContext,
+                privateMetadataProbe,
+                deferOperations,
+                recordFinding: (_, finding) => pendingFindings.Add(finding));
+
+            compilationContext.RegisterCompilationEndAction(endContext =>
+            {
+                if (Volatile.Read(ref hasDynamicEnumRegistration) != 0)
+                {
+                    return;
+                }
+
+                foreach (var finding in pendingFindings)
+                {
+                    if (registeredEnums.ContainsKey(finding.CustomEnum))
+                    {
+                        continue;
+                    }
+
+                    ReportCustomEnum(endContext.ReportDiagnostic, finding, supportsRegisteredCustomEnums: true);
+                }
+            });
         });
+    }
+
+    private static void RegisterDetectionActions(
+        CompilationStartAnalysisContext compilationContext,
+        CSharpCompilation privateMetadataProbe,
+        bool deferOperations,
+        Action<Action<Diagnostic>, PendingFinding> recordFinding)
+    {
+        // Base-type and interface lists are never checked by upstream SPT0106; always keep active.
+        compilationContext.RegisterSyntaxNodeAction(
+            syntaxContext => AnalyzeBaseTypeSyntax(syntaxContext, privateMetadataProbe, recordFinding),
+            SyntaxKind.SimpleBaseType,
+            SyntaxKind.PrimaryConstructorBaseType);
+
+        // In auto (with SPTushonka.Analyzers.IL2CPP) / defer mode, defer operation-level overlaps
+        // (new, static property, call) to upstream SPT0106 to avoid duplicate squiggles.
+        if (!deferOperations)
+        {
+            compilationContext.RegisterOperationAction(
+                opContext => AnalyzeObjectCreation(opContext, privateMetadataProbe, recordFinding),
+                OperationKind.ObjectCreation);
+
+            compilationContext.RegisterOperationAction(
+                opContext => AnalyzePropertyReference(opContext, privateMetadataProbe, recordFinding),
+                OperationKind.PropertyReference);
+
+            compilationContext.RegisterOperationAction(
+                opContext => AnalyzeInvocation(opContext, privateMetadataProbe, recordFinding),
+                OperationKind.Invocation);
+        }
+    }
+
+    private static void RecordEnumRegistration(
+        IInvocationOperation invocation,
+        ConcurrentDictionary<ISymbol, byte> registeredEnums,
+        ref int hasDynamicEnumRegistration)
+    {
+        var targetMethod = invocation.TargetMethod;
+        if (!string.Equals(targetMethod.Name, "RegisterEnumInIl2Cpp", StringComparison.Ordinal) ||
+            !Il2CppSymbols.IsExactType(targetMethod.ContainingType, "Il2CppInterop.Runtime.Injection", "EnumInjector"))
+        {
+            return;
+        }
+
+        if (targetMethod.TypeArguments.Length == 1)
+        {
+            var typeArg = targetMethod.TypeArguments[0];
+            if (typeArg is INamedTypeSymbol { TypeKind: TypeKind.Enum } enumSymbol)
+            {
+                RecordEnumTypeSymbol(enumSymbol, registeredEnums, ref hasDynamicEnumRegistration);
+            }
+            else if (typeArg.TypeKind == TypeKind.TypeParameter)
+            {
+                Interlocked.Exchange(ref hasDynamicEnumRegistration, 1);
+            }
+
+            return;
+        }
+
+        if (targetMethod.TypeArguments.Length == 0 && invocation.Arguments.Length > 0)
+        {
+            IArgumentOperation? typeArgOp = null;
+            foreach (var arg in invocation.Arguments)
+            {
+                if (string.Equals(arg.Parameter?.Name, "type", StringComparison.Ordinal))
+                {
+                    typeArgOp = arg;
+                    break;
+                }
+            }
+
+            typeArgOp ??= invocation.Arguments[0];
+            var value = UnwrapImplicitConversions(typeArgOp.Value);
+            if (value is ITypeOfOperation typeOfOp)
+            {
+                if (typeOfOp.TypeOperand is INamedTypeSymbol { TypeKind: TypeKind.Enum } enumSymbol)
+                {
+                    RecordEnumTypeSymbol(enumSymbol, registeredEnums, ref hasDynamicEnumRegistration);
+                }
+                else if (typeOfOp.TypeOperand.TypeKind == TypeKind.TypeParameter)
+                {
+                    Interlocked.Exchange(ref hasDynamicEnumRegistration, 1);
+                }
+            }
+            else
+            {
+                Interlocked.Exchange(ref hasDynamicEnumRegistration, 1);
+            }
+        }
+    }
+
+    private static void RecordEnumTypeSymbol(
+        INamedTypeSymbol enumSymbol,
+        ConcurrentDictionary<ISymbol, byte> registeredEnums,
+        ref int hasDynamicEnumRegistration)
+    {
+        if (ContainsOpenTypeParameter(enumSymbol))
+        {
+            Interlocked.Exchange(ref hasDynamicEnumRegistration, 1);
+            return;
+        }
+
+        registeredEnums.TryAdd(enumSymbol, 0);
+    }
+
+    private static bool ContainsOpenTypeParameter(ITypeSymbol type)
+    {
+        if (type.TypeKind == TypeKind.TypeParameter)
+        {
+            return true;
+        }
+
+        if (type is IArrayTypeSymbol arrayType)
+        {
+            return ContainsOpenTypeParameter(arrayType.ElementType);
+        }
+
+        if (type is INamedTypeSymbol named)
+        {
+            for (var current = named; current is not null; current = current.ContainingType)
+            {
+                foreach (var typeArg in current.TypeArguments)
+                {
+                    if (ContainsOpenTypeParameter(typeArg))
+                    {
+                        return true;
+                    }
+                }
+            }
+        }
+
+        return false;
+    }
+
+    private static IOperation UnwrapImplicitConversions(IOperation operation)
+    {
+        var current = operation;
+        while (current is IConversionOperation { IsImplicit: true } conv)
+        {
+            current = conv.Operand;
+        }
+
+        return current;
     }
 
     private static void AnalyzeBaseTypeSyntax(
         SyntaxNodeAnalysisContext context,
-        CSharpCompilation privateMetadataProbe)
+        CSharpCompilation privateMetadataProbe,
+        Action<Action<Diagnostic>, PendingFinding> recordFinding)
     {
         if (context.Node is not BaseTypeSyntax baseTypeSyntax ||
             baseTypeSyntax.Parent is not BaseListSyntax { Parent: TypeDeclarationSyntax typeDecl })
@@ -81,12 +257,13 @@ public sealed class Il2CppGenericCustomEnumAnalyzer : DiagnosticAnalyzer
             privateMetadataProbe,
             enclosingTypeForCircularCheck: declaringType,
             resolveLocation: () => baseTypeSyntax.Type.GetLocation(),
-            report: context.ReportDiagnostic);
+            onFinding: finding => recordFinding(context.ReportDiagnostic, finding));
     }
 
     private static void AnalyzeObjectCreation(
         OperationAnalysisContext context,
-        CSharpCompilation privateMetadataProbe)
+        CSharpCompilation privateMetadataProbe,
+        Action<Action<Diagnostic>, PendingFinding> recordFinding)
     {
         var creation = (IObjectCreationOperation)context.Operation;
         if (creation.Type is not INamedTypeSymbol createdType)
@@ -100,12 +277,13 @@ public sealed class Il2CppGenericCustomEnumAnalyzer : DiagnosticAnalyzer
             privateMetadataProbe,
             enclosingTypeForCircularCheck: null,
             resolveLocation: () => creation.Syntax.GetLocation(),
-            report: context.ReportDiagnostic);
+            onFinding: finding => recordFinding(context.ReportDiagnostic, finding));
     }
 
     private static void AnalyzePropertyReference(
         OperationAnalysisContext context,
-        CSharpCompilation privateMetadataProbe)
+        CSharpCompilation privateMetadataProbe,
+        Action<Action<Diagnostic>, PendingFinding> recordFinding)
     {
         var propRef = (IPropertyReferenceOperation)context.Operation;
         if (!propRef.Property.IsStatic || propRef.Property.ContainingType is not { } containingType)
@@ -119,12 +297,13 @@ public sealed class Il2CppGenericCustomEnumAnalyzer : DiagnosticAnalyzer
             privateMetadataProbe,
             enclosingTypeForCircularCheck: null,
             resolveLocation: () => propRef.Syntax.GetLocation(),
-            report: context.ReportDiagnostic);
+            onFinding: finding => recordFinding(context.ReportDiagnostic, finding));
     }
 
     private static void AnalyzeInvocation(
         OperationAnalysisContext context,
-        CSharpCompilation privateMetadataProbe)
+        CSharpCompilation privateMetadataProbe,
+        Action<Action<Diagnostic>, PendingFinding> recordFinding)
     {
         var invocation = (IInvocationOperation)context.Operation;
         var targetMethod = invocation.TargetMethod;
@@ -145,7 +324,7 @@ public sealed class Il2CppGenericCustomEnumAnalyzer : DiagnosticAnalyzer
                 privateMetadataProbe,
                 enclosingTypeForCircularCheck: null,
                 resolveLocation: GetLocation,
-                report: context.ReportDiagnostic);
+                onFinding: finding => recordFinding(context.ReportDiagnostic, finding));
         }
 
         if (targetMethod.TypeArguments.Length > 0 &&
@@ -160,12 +339,13 @@ public sealed class Il2CppGenericCustomEnumAnalyzer : DiagnosticAnalyzer
                 {
                     if (reportedDirect.Add(customEnum))
                     {
-                        ReportCustomEnum(
+                        recordFinding(
                             context.ReportDiagnostic,
-                            GetLocation(),
-                            genericSymbolDisplay: targetMethod.ToDisplayString(SymbolDisplayFormat.CSharpErrorMessageFormat),
-                            customEnum,
-                            enclosingCircularType: null);
+                            new PendingFinding(
+                                GetLocation(),
+                                genericSymbolDisplay: targetMethod.ToDisplayString(SymbolDisplayFormat.CSharpErrorMessageFormat),
+                                customEnum,
+                                enclosingCircularType: null));
                     }
                 }
                 else if (typeArg is INamedTypeSymbol nestedNamed)
@@ -176,7 +356,7 @@ public sealed class Il2CppGenericCustomEnumAnalyzer : DiagnosticAnalyzer
                         privateMetadataProbe,
                         enclosingTypeForCircularCheck: null,
                         resolveLocation: GetLocation,
-                        report: context.ReportDiagnostic,
+                        onFinding: finding => recordFinding(context.ReportDiagnostic, finding),
                         visited: visitedNested,
                         reported: reportedNested);
                 }
@@ -190,7 +370,7 @@ public sealed class Il2CppGenericCustomEnumAnalyzer : DiagnosticAnalyzer
         CSharpCompilation privateMetadataProbe,
         INamedTypeSymbol? enclosingTypeForCircularCheck,
         Func<Location> resolveLocation,
-        Action<Diagnostic> report,
+        Action<PendingFinding> onFinding,
         HashSet<INamedTypeSymbol>? visited = null,
         HashSet<(INamedTypeSymbol GenericType, INamedTypeSymbol CustomEnum)>? reported = null)
     {
@@ -239,12 +419,11 @@ public sealed class Il2CppGenericCustomEnumAnalyzer : DiagnosticAnalyzer
                                 : null;
 
                             cachedLocation ??= resolveLocation();
-                            ReportCustomEnum(
-                                report,
+                            onFinding(new PendingFinding(
                                 cachedLocation,
                                 genericSymbolDisplay: current.ToDisplayString(SymbolDisplayFormat.CSharpErrorMessageFormat),
                                 customEnum,
-                                circularEnclosing);
+                                circularEnclosing));
                         }
                     }
                     else if (typeArg is INamedTypeSymbol nestedNamed)
@@ -278,7 +457,7 @@ public sealed class Il2CppGenericCustomEnumAnalyzer : DiagnosticAnalyzer
 
     private static bool IsIl2CppInteropRuntimeType(INamedTypeSymbol type)
     {
-        if (string.Equals(type.ContainingAssembly?.Name, "Il2CppInterop.Runtime", StringComparison.OrdinalIgnoreCase))
+        if (string.Equals(type.ContainingAssembly?.Name, Il2CppSymbols.Il2CppInteropRuntimeAssemblyName, StringComparison.OrdinalIgnoreCase))
         {
             return true;
         }
@@ -327,33 +506,69 @@ public sealed class Il2CppGenericCustomEnumAnalyzer : DiagnosticAnalyzer
 
     private static void ReportCustomEnum(
         Action<Diagnostic> report,
-        Location location,
-        string genericSymbolDisplay,
-        INamedTypeSymbol customEnum,
-        INamedTypeSymbol? enclosingCircularType)
+        PendingFinding finding,
+        bool supportsRegisteredCustomEnums)
     {
-        var enumDisplay = customEnum.ToDisplayString(SymbolDisplayFormat.CSharpErrorMessageFormat);
+        var enumDisplay = finding.CustomEnum.ToDisplayString(SymbolDisplayFormat.CSharpErrorMessageFormat);
         string message;
-        if (enclosingCircularType is not null)
+        if (supportsRegisteredCustomEnums)
         {
-            var enclosingDisplay = enclosingCircularType.ToDisplayString(SymbolDisplayFormat.CSharpErrorMessageFormat);
+            if (finding.EnclosingCircularType is not null)
+            {
+                var enclosingDisplay = finding.EnclosingCircularType.ToDisplayString(SymbolDisplayFormat.CSharpErrorMessageFormat);
+                message =
+                    $"Type '{enclosingDisplay}' passes its own nested managed (non-IL2CPP) enum '{enumDisplay}' to generated IL2CPP generic '{finding.GenericSymbolDisplay}' without a matching EnumInjector.RegisterEnumInIl2Cpp<{enumDisplay}>() call; " +
+                    $"Il2CppInjection.RegisterAll and lazy first-use registration skip enums and trigger circular static constructor initialization in Il2CppClassPointerStore<{enumDisplay}>..cctor() — " +
+                    $"call EnumInjector.RegisterEnumInIl2Cpp<{enumDisplay}>() before registering '{enclosingDisplay}', or use a built-in IL2CPP enum (optionally extended via EnumInjector.InjectEnumValues<T>) or a non-generic/dynamic IL2CPP base instead";
+            }
+            else
+            {
+                message =
+                    $"Managed (non-IL2CPP) enum '{enumDisplay}' is passed as a generic type argument to generated IL2CPP generic '{finding.GenericSymbolDisplay}' without a matching EnumInjector.RegisterEnumInIl2Cpp<{enumDisplay}>() call; " +
+                    "Il2CppInjection.RegisterAll and lazy first-use registration skip enums, causing TypeLoadException at runtime — " +
+                    $"call EnumInjector.RegisterEnumInIl2Cpp<{enumDisplay}>() before registering or using '{finding.GenericSymbolDisplay}', or use a built-in IL2CPP enum (optionally extended via EnumInjector.InjectEnumValues<T>) or a non-generic/dynamic IL2CPP base instead";
+            }
+        }
+        else if (finding.EnclosingCircularType is not null)
+        {
+            var enclosingDisplay = finding.EnclosingCircularType.ToDisplayString(SymbolDisplayFormat.CSharpErrorMessageFormat);
             message =
-                $"Type '{enclosingDisplay}' passes its own nested managed (non-IL2CPP) enum '{enumDisplay}' to generated IL2CPP generic '{genericSymbolDisplay}'; " +
-                $"this causes circular static constructor initialization in Il2CppClassPointerStore<{enumDisplay}>..cctor() (NullReferenceException) and EnumInjector cannot synthesize a complete native generic value-type specialization — " +
-                "use a built-in IL2CPP enum (optionally extended via EnumInjector.InjectEnumValues<T>) or a non-generic/dynamic IL2CPP base instead";
+                $"Type '{enclosingDisplay}' passes its own nested managed (non-IL2CPP) enum '{enumDisplay}' to generated IL2CPP generic '{finding.GenericSymbolDisplay}'; " +
+                $"this triggers circular static constructor initialization in Il2CppClassPointerStore<{enumDisplay}>..cctor() when unregistered, and Il2CppInterop.Runtime <= 1.6.29 constructs an incomplete native Il2CppClass for EnumInjector.RegisterEnumInIl2Cpp<T>() — " +
+                "upgrade to Il2CppInterop.Runtime 1.6.30+ and call EnumInjector.RegisterEnumInIl2Cpp<T>() before class registration, or use a built-in IL2CPP enum (optionally extended via EnumInjector.InjectEnumValues<T>) or a non-generic/dynamic IL2CPP base instead";
         }
         else
         {
             message =
-                $"Managed (non-IL2CPP) enum '{enumDisplay}' cannot be used as a generic type argument on generated IL2CPP generic '{genericSymbolDisplay}'; " +
-                "IL2CPP has no AOT value-type specialization for managed enums (even after EnumInjector.RegisterEnumInIl2Cpp<T>(), which constructs an incomplete native Il2CppClass) — " +
-                "use a built-in IL2CPP enum (optionally extended via EnumInjector.InjectEnumValues<T>) or a non-generic/dynamic IL2CPP base instead";
+                $"Managed (non-IL2CPP) enum '{enumDisplay}' cannot be used as a generic type argument on generated IL2CPP generic '{finding.GenericSymbolDisplay}' on Il2CppInterop.Runtime <= 1.6.29; " +
+                "EnumInjector.RegisterEnumInIl2Cpp<T>() constructs an incomplete native Il2CppClass (missing InterfaceOffsets, StackSlotSize, and Public|Static enum fields) until Il2CppInterop.Runtime 1.6.30+ — " +
+                "upgrade to Il2CppInterop.Runtime 1.6.30+ and call EnumInjector.RegisterEnumInIl2Cpp<T>() before class registration, or use a built-in IL2CPP enum (optionally extended via EnumInjector.InjectEnumValues<T>) or a non-generic/dynamic IL2CPP base instead";
         }
 
         report(Diagnostic.Create(
             DiagnosticDescriptors.Sptil025CustomEnumInIl2CppGeneric,
-            location,
+            finding.Location,
             message));
+    }
+
+    private readonly struct PendingFinding
+    {
+        public PendingFinding(
+            Location location,
+            string genericSymbolDisplay,
+            INamedTypeSymbol customEnum,
+            INamedTypeSymbol? enclosingCircularType)
+        {
+            Location = location;
+            GenericSymbolDisplay = genericSymbolDisplay;
+            CustomEnum = customEnum;
+            EnclosingCircularType = enclosingCircularType;
+        }
+
+        public Location Location { get; }
+        public string GenericSymbolDisplay { get; }
+        public INamedTypeSymbol CustomEnum { get; }
+        public INamedTypeSymbol? EnclosingCircularType { get; }
     }
 
     private sealed class SymbolPairComparer : IEqualityComparer<(INamedTypeSymbol GenericType, INamedTypeSymbol CustomEnum)>

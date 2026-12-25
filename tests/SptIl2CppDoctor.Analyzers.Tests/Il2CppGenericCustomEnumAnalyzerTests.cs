@@ -12,15 +12,6 @@ public sealed class Il2CppGenericCustomEnumAnalyzerTests
         using Il2CppInterop.Common.Attributes;
         using Il2CppInterop.Runtime.InteropTypes;
 
-        namespace Il2CppInterop.Runtime.Injection
-        {
-            public static class EnumInjector
-            {
-                public static void RegisterEnumInIl2Cpp<T>() where T : Enum { }
-                public static void InjectEnumValues<T>(System.Collections.Generic.Dictionary<string, object> values) where T : Enum => _ = values;
-            }
-        }
-
         namespace EFT.InventoryLogic
         {
             [OriginalName("Assembly-CSharp.dll", "EFT.InventoryLogic", "EItemInfoButton")]
@@ -299,5 +290,257 @@ public sealed class Il2CppGenericCustomEnumAnalyzerTests
             globalOptions: AnalyzerTestHarness.CreateCoexistenceGlobalOptions("full"));
 
         Assert.DoesNotContain(nonIl2CppDiags, static d => d.Id == "SPTIL025");
+    }
+
+    [Fact]
+    public async Task Runtime1630_Exempts_RegisteredCustomEnums_IncludingNestedAndCrossFile_AndFlagsUnregistered()
+    {
+        const string registrationFile = """
+            using Il2CppInterop.Runtime.Injection;
+
+            namespace SampleMod;
+
+            public static class PluginInit
+            {
+                public static void Load()
+                {
+                    EnumInjector.RegisterEnumInIl2Cpp<ERegisteredTopLevel>();
+                    EnumInjector.RegisterEnumInIl2Cpp(logSuccess: false, type: typeof(RegisteredNestedInteractions.ENestedRegistered));
+                    EnumInjector.RegisterEnumInIl2Cpp<ERegisteredForOps>(logSuccess: false);
+                    EnumInjector.RegisterEnumInIl2Cpp<GenericOwner<int>.EState>();
+                }
+            }
+            """;
+
+        const string usageFile = """
+            using System;
+            using EFT.UI;
+
+            namespace SampleMod;
+
+            public enum ERegisteredTopLevel { Alpha = 1 }
+            public enum ERegisteredForOps { Beta = 1 }
+            public enum EUnregistered { Gamma = 1 }
+
+            public sealed class RegisteredTopLevelInteractions : ContextInteractions<ERegisteredTopLevel>
+            {
+                public RegisteredTopLevelInteractions(IntPtr ptr) : base(ptr) { }
+            }
+
+            public sealed class RegisteredNestedInteractions : ContextInteractions<RegisteredNestedInteractions.ENestedRegistered>
+            {
+                public RegisteredNestedInteractions(IntPtr ptr) : base(ptr) { }
+                public enum ENestedRegistered { Apply = 1 }
+            }
+
+            public sealed class RegisteredInterfaceImpl : Il2CppSystem.Object, IGeneratedGenericInterface<ERegisteredTopLevel>
+            {
+                public RegisteredInterfaceImpl(IntPtr ptr) : base(ptr) { }
+                public void Handle(ERegisteredTopLevel action) => _ = action;
+            }
+
+            public sealed class UnregisteredInteractions : ContextInteractions<EUnregistered>
+            {
+                public UnregisteredInteractions(IntPtr ptr) : base(ptr) { }
+            }
+
+            public sealed class UnregisteredNestedInteractions : ContextInteractions<UnregisteredNestedInteractions.ENestedUnregistered>
+            {
+                public UnregisteredNestedInteractions(IntPtr ptr) : base(ptr) { }
+                public enum ENestedUnregistered { Open = 1 }
+            }
+
+            public static class GenericOwner<T>
+            {
+                public enum EState { Ready = 1 }
+            }
+
+            public sealed class RegisteredClosedNestedInteractions : ContextInteractions<GenericOwner<int>.EState>
+            {
+                public RegisteredClosedNestedInteractions(IntPtr ptr) : base(ptr) { }
+            }
+
+            public sealed class UnregisteredClosedNestedInteractions : ContextInteractions<GenericOwner<string>.EState>
+            {
+                public UnregisteredClosedNestedInteractions(IntPtr ptr) : base(ptr) { }
+            }
+
+            public static class CallSites
+            {
+                public static void Run()
+                {
+                    _ = new Il2CppGenericBox<ERegisteredForOps>();
+                    _ = Il2CppGenericBox<ERegisteredForOps>.DefaultValue;
+                    Il2CppGenericBox<ERegisteredForOps>.Touch();
+                    GeneratedHelper.Process<ERegisteredForOps>();
+
+                    _ = new Il2CppGenericBox<EUnregistered>();
+                }
+            }
+            """;
+
+        var runtime1630 = AnalyzerTestHarness.CreateVersionedIl2CppInteropRuntimeReference("1.6.30.0");
+        var compilation = AnalyzerTestHarness.CreateMultiFileModCompilation(
+            [registrationFile, usageFile],
+            includeBepInExIl2Cpp: true,
+            extraReferences: [Il2CppGenericEnumStubRef.Value],
+            il2CppInteropRuntimeReference: runtime1630);
+
+        Assert.Empty(compilation.GetDiagnostics().Where(static d => d.Severity == DiagnosticSeverity.Error));
+
+        var diagnostics = await AnalyzerTestHarness.RunAnalyzersAsync(
+            compilation,
+            [new Il2CppGenericCustomEnumAnalyzer()],
+            globalOptions: AnalyzerTestHarness.CreateCoexistenceGlobalOptions("full"));
+
+        var sptil025 = diagnostics.Where(static d => d.Id == "SPTIL025").ToArray();
+        Assert.Equal(4, sptil025.Length);
+        Assert.All(sptil025, static d =>
+        {
+            var msg = d.GetMessage(CultureInfo.InvariantCulture);
+            Assert.Contains("RegisterEnumInIl2Cpp", msg, StringComparison.Ordinal);
+            Assert.DoesNotContain("incomplete native Il2CppClass", msg, StringComparison.Ordinal);
+        });
+        var nestedUnregistered = Assert.Single(sptil025, static d =>
+            d.GetMessage(CultureInfo.InvariantCulture).Contains("ENestedUnregistered", StringComparison.Ordinal));
+        Assert.Contains("circular", nestedUnregistered.GetMessage(CultureInfo.InvariantCulture), StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("UnregisteredNestedInteractions", nestedUnregistered.GetMessage(CultureInfo.InvariantCulture), StringComparison.Ordinal);
+        Assert.Single(sptil025, static d =>
+            d.GetMessage(CultureInfo.InvariantCulture).Contains("GenericOwner<string>.EState", StringComparison.Ordinal));
+        Assert.DoesNotContain(sptil025, static d =>
+            d.GetMessage(CultureInfo.InvariantCulture).Contains("ERegisteredTopLevel", StringComparison.Ordinal) ||
+            d.GetMessage(CultureInfo.InvariantCulture).Contains("ENestedRegistered", StringComparison.Ordinal) ||
+            d.GetMessage(CultureInfo.InvariantCulture).Contains("ERegisteredForOps", StringComparison.Ordinal) ||
+            d.GetMessage(CultureInfo.InvariantCulture).Contains("GenericOwner<int>.EState", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task Runtime1630_Exempts_WhenDynamicOrGenericEnumRegistrationHelperExists()
+    {
+        const string dynamicSource = """
+            using System;
+            using EFT.UI;
+            using Il2CppInterop.Runtime.Injection;
+
+            namespace SampleMod;
+
+            public enum EAutoRegistered { One = 1 }
+
+            public sealed class AutoRegisteredInteractions : ContextInteractions<EAutoRegistered>
+            {
+                public AutoRegisteredInteractions(IntPtr ptr) : base(ptr) { }
+            }
+
+            public static class EnumBootstrap
+            {
+                public static void RegisterAll(Type enumType) => EnumInjector.RegisterEnumInIl2Cpp(enumType);
+            }
+            """;
+
+        const string genericHelperSource = """
+            using System;
+            using EFT.UI;
+            using Il2CppInterop.Runtime.Injection;
+
+            namespace SampleMod;
+
+            public enum EGenericHelperRegistered { One = 1 }
+
+            public sealed class HelperRegisteredInteractions : ContextInteractions<EGenericHelperRegistered>
+            {
+                public HelperRegisteredInteractions(IntPtr ptr) : base(ptr) { }
+            }
+
+            public static class EnumBootstrap
+            {
+                public static void Register<T>() where T : Enum => EnumInjector.RegisterEnumInIl2Cpp<T>();
+            }
+            """;
+
+        const string genericTypeOfHelperSource = """
+            using System;
+            using EFT.UI;
+            using Il2CppInterop.Runtime.Injection;
+
+            namespace SampleMod;
+
+            public enum ETypeOfHelperRegistered { One = 1 }
+
+            public sealed class TypeOfHelperInteractions : ContextInteractions<ETypeOfHelperRegistered>
+            {
+                public TypeOfHelperInteractions(IntPtr ptr) : base(ptr) { }
+            }
+
+            public static class EnumBootstrap
+            {
+                public static void Register<T>() where T : Enum => EnumInjector.RegisterEnumInIl2Cpp(typeof(T));
+            }
+            """;
+
+        var runtime1630 = AnalyzerTestHarness.CreateVersionedIl2CppInteropRuntimeReference("1.6.30.0");
+
+        foreach (var src in new[] { dynamicSource, genericHelperSource, genericTypeOfHelperSource })
+        {
+            var compilation = AnalyzerTestHarness.CreateModCompilation(
+                src,
+                includeBepInExIl2Cpp: true,
+                extraReferences: [Il2CppGenericEnumStubRef.Value],
+                il2CppInteropRuntimeReference: runtime1630);
+
+            Assert.Empty(compilation.GetDiagnostics().Where(static d => d.Severity == DiagnosticSeverity.Error));
+
+            var diagnostics = await AnalyzerTestHarness.RunAnalyzersAsync(
+                compilation,
+                [new Il2CppGenericCustomEnumAnalyzer()],
+                globalOptions: AnalyzerTestHarness.CreateCoexistenceGlobalOptions("full"));
+
+            Assert.DoesNotContain(diagnostics, static d => d.Id == "SPTIL025");
+        }
+    }
+
+    [Fact]
+    public async Task Runtime1629_StillFlags_CustomEnums_EvenWhenRegisteredViaEnumInjector()
+    {
+        const string source = """
+            using System;
+            using EFT.UI;
+            using Il2CppInterop.Runtime.Injection;
+
+            namespace SampleMod;
+
+            public enum ERegisteredOn1629 { Open = 1 }
+
+            public sealed class LegacyRuntimeInteractions : ContextInteractions<ERegisteredOn1629>
+            {
+                public LegacyRuntimeInteractions(IntPtr ptr) : base(ptr) { }
+            }
+
+            public static class PluginInit
+            {
+                public static void Load()
+                {
+                    EnumInjector.RegisterEnumInIl2Cpp<ERegisteredOn1629>();
+                }
+            }
+            """;
+
+        var runtime1629 = AnalyzerTestHarness.CreateVersionedIl2CppInteropRuntimeReference("1.6.29.0");
+        var compilation = AnalyzerTestHarness.CreateModCompilation(
+            source,
+            includeBepInExIl2Cpp: true,
+            extraReferences: [Il2CppGenericEnumStubRef.Value],
+            il2CppInteropRuntimeReference: runtime1629);
+
+        Assert.Empty(compilation.GetDiagnostics().Where(static d => d.Severity == DiagnosticSeverity.Error));
+
+        var diagnostics = await AnalyzerTestHarness.RunAnalyzersAsync(
+            compilation,
+            [new Il2CppGenericCustomEnumAnalyzer()],
+            globalOptions: AnalyzerTestHarness.CreateCoexistenceGlobalOptions("full"));
+
+        var diag = Assert.Single(diagnostics, static d => d.Id == "SPTIL025");
+        var msg = diag.GetMessage(CultureInfo.InvariantCulture);
+        Assert.Contains("1.6.30", msg, StringComparison.Ordinal);
+        Assert.Contains("ERegisteredOn1629", msg, StringComparison.Ordinal);
     }
 }

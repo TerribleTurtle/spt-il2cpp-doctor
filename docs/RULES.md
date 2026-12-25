@@ -43,7 +43,7 @@ CLI exit gating defaults to `--fail-on error`; pass `--fail-on warn` in CI to al
 | [`SPTIL022`](#sptil022) | `Lifecycle` | `Error` | `ConfirmedTrap` | Engine B | Legacy BepInEx 5 `Chainloader` API (`PluginInfos` / `DependencyErrors` / `ManagerObject`) does not exist under BepInEx 6 IL2CPP; use `IL2CPPChainloader.Instance`. |
 | [`SPTIL023`](#sptil023) | `Threading` | `Warning` | `ConfirmedTrap` | Engine A + B | Bare `await` on `Il2CppSystem.Threading.Tasks.Task` / `ConfiguredTaskAwaitable` bypasses `MainThread.Context` and loses managed cancellation; call `.AsManaged()`. |
 | [`SPTIL024`](#sptil024) | `ClassInjection` | `Warning` | `ConfirmedTrap` | Engine A + B | Explicit `RegisterTypeOptions.Interfaces` / `[Il2CppImplements]` list omits transitive base IL2CPP interface(s) such as `IEventSystemHandler`. |
-| [`SPTIL025`](#sptil025) | `ClassInjection` | `Warning` | `ConfirmedTrap` | Engine B | Custom managed enum passed as a generic type argument to a generated IL2CPP generic class, interface, or method. |
+| [`SPTIL025`](#sptil025) | `ClassInjection` | `Warning` | `ConfirmedTrap` | Engine B | Custom managed enum passed as a generic type argument to a generated IL2CPP generic without supported `EnumInjector.RegisterEnumInIl2Cpp` registration (`1.6.30+` exempts registered enums). |
 
 ### Binary Metadata, API Diff, & Project Manifest Rules
 
@@ -790,13 +790,16 @@ ClassInjector.RegisterTypeInIl2Cpp<EmptySlotMenuTrigger>(new RegisterTypeOptions
 ---
 
 ### SPTIL025
-**Custom managed enum cannot be used as a generic type argument on generated IL2CPP generic**
+**Custom managed enum used as a generic type argument on generated IL2CPP generic without supported registration**
 - **Category:** `ClassInjection` · **Severity:** `Warning` · **Certainty:** `ConfirmedTrap` · **Engine:** `Engine B (Roslyn)`
-- **Trigger:** A non-IL2CPP (custom managed) enum is passed as a generic type argument to a generated IL2CPP generic class, interface, or method — in base-type/interface lists (always active, with a tailored diagnostic when a type passes its own nested enum) or in `new`, static property, and method-call operations (`full` mode and offline CLI `scan`). Built-in interop enums (`[OriginalName]`/`[ObfuscatedName]`/interop assemblies, including `EnumInjector.InjectEnumValues<T>`), managed generics, `Il2CppInterop.Runtime` helpers (`Il2CppValueField<T>`, `Il2CppStructArray<T>`, `EnumInjector.RegisterEnumInIl2Cpp<T>`), open type parameters, and non-IL2CPP projects are exempt.
-- **Why it breaks in SPT 5.0 IL2CPP:** Generated IL2CPP generics lack an AOT value-type specialization for custom managed enums. Passing a nested enum in a generic base list (such as `class MyInteractions : ContextInteractions<MyInteractions.EMyAction>`) triggers circular static constructor initialization in `Il2CppClassPointerStore<Outer.E>..cctor()` (`NullReferenceException`). Even for top-level enums registered with `EnumInjector.RegisterEnumInIl2Cpp<T>()`, `EnumInjector` constructs an incomplete native `Il2CppClass` that fails during native generic initialization (`Class::Init`). Use a built-in IL2CPP enum (optionally extended via `EnumInjector.InjectEnumValues<T>`) or inherit a non-generic/dynamic IL2CPP base (such as `DynamicContextInteractions`).
+- **Trigger:** A non-IL2CPP (custom managed) enum is passed as a generic type argument to a generated IL2CPP generic class, interface, or method — in base-type/interface lists (always active) or in `new`, static property, and method-call operations (`full` mode and offline CLI `scan`).
+  - **Version-aware narrowing (`Il2CppInterop.Runtime >= 1.6.30`):** Automatically exempts custom enums registered via `EnumInjector.RegisterEnumInIl2Cpp<T>()` / `EnumInjector.RegisterEnumInIl2Cpp(typeof(T))` anywhere in the compilation (as well as compilations with dynamic/generic `EnumInjector.RegisterEnumInIl2Cpp` registration helpers), while continuing to flag unregistered custom enums.
+  - **On `Il2CppInterop.Runtime <= 1.6.29`:** Flags all custom managed enums in generated IL2CPP generics even when `EnumInjector.RegisterEnumInIl2Cpp<T>()` is called.
+  - Built-in interop enums (`[OriginalName]`/`[ObfuscatedName]`/interop assemblies, including `EnumInjector.InjectEnumValues<T>`), managed generics, `Il2CppInterop.Runtime` helpers (`Il2CppValueField<T>`, `Il2CppStructArray<T>`, `EnumInjector.RegisterEnumInIl2Cpp<T>`), open type parameters, and non-IL2CPP projects are always exempt.
+- **Why it breaks in SPT 5.0 IL2CPP:** `Il2CppInjection.RegisterAll` and lazy `ClassInjector.RegisterOnFirstUse` only register `Il2CppObjectBase` classes and skip enums, so an unregistered custom enum throws `TypeLoadException` (`has no il2cpp class`) at runtime (and a nested enum in a generic base list hits `Il2CppClassPointerStore<Outer.E>..cctor()` before registration). On `Il2CppInterop.Runtime <= 1.6.29`, even calling `EnumInjector.RegisterEnumInIl2Cpp<T>()` still fails in game generics (`OutOfMemoryException` / `MethodAccessException` on `IConvertible.GetTypeCode`, missing `StackSlotSize`, and non-public/non-static enum fields); upstream `SP-Tushonka/Il2CppInterop` PR #23 (`315f580471` + `f147788911` + `13c429e11c`) fixes `EnumInjector` for `1.6.30+`. On `1.6.30+`, call `EnumInjector.RegisterEnumInIl2Cpp<T>()` before `ClassInjector.RegisterTypeInIl2Cpp<...>()`; on `<= 1.6.29`, use a built-in IL2CPP enum (optionally extended via `EnumInjector.InjectEnumValues<T>`) or inherit a non-generic/dynamic IL2CPP base (such as `EmptyContextInteractions` or `DynamicContextInteractions`).
 - **Coexistence (`auto` / `defer`):** Base-type and interface lists stay active in every mode (upstream `SPT0106` does not inspect base lists); `new`, static property, and method-call overlaps defer to `SPT0106` in `auto` (when `SPTushonka.Analyzers.IL2CPP` is detected) and `defer` modes.
 
-**Before (Custom Nested Enum on Generated IL2CPP Generic Base):**
+**Before (Unregistered Custom Enum on Generated IL2CPP Generic Base):**
 ```csharp
 public sealed class InsuranceInteractions : ContextInteractions<InsuranceInteractions.EInsuranceAction>
 {
@@ -806,12 +809,17 @@ public sealed class InsuranceInteractions : ContextInteractions<InsuranceInterac
 }
 ```
 
-**After (Use Built-In IL2CPP Enum or Non-Generic/Dynamic Base):**
+**After (Register via `EnumInjector` on `1.6.30+`, or Use Built-In IL2CPP Enum / Non-Generic Base on `<= 1.6.29`):**
 ```csharp
+// On Il2CppInterop.Runtime 1.6.30+, register the enum BEFORE registering or using the class:
+EnumInjector.RegisterEnumInIl2Cpp<InsuranceInteractions.EInsuranceAction>();
+ClassInjector.RegisterTypeInIl2Cpp<InsuranceInteractions>();
+
+// On Il2CppInterop.Runtime <= 1.6.29 (or without custom enum injection), use a built-in IL2CPP enum
+// or inherit a non-generic/dynamic base such as EmptyContextInteractions / DynamicContextInteractions:
 public sealed class InsuranceInteractions : ContextInteractions<EItemInfoButton>
 {
     public InsuranceInteractions(IntPtr ptr) : base(ptr) { }
-    // Or inherit a non-generic/dynamic IL2CPP base such as DynamicContextInteractions
 }
 ```
 

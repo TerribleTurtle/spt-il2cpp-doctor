@@ -249,13 +249,14 @@ internal static class DiagnosticDescriptors
 
     public static readonly DiagnosticDescriptor Sptil025CustomEnumInIl2CppGeneric = new(
         id: "SPTIL025",
-        title: "Custom managed enum cannot be used as a generic type argument on generated IL2CPP generic",
+        title: "Custom managed enum used as a generic type argument on generated IL2CPP generic without supported registration",
         messageFormat: "{0}",
         category: "ClassInjection",
         defaultSeverity: DiagnosticSeverity.Warning,
         isEnabledByDefault: true,
-        description: "Passing a custom managed (non-IL2CPP) enum as a generic type argument to a generated IL2CPP generic class, interface, or method fails at runtime because IL2CPP lacks an AOT value-type specialization (even with EnumInjector.RegisterEnumInIl2Cpp<T>()) and nested enums in generic base lists trigger circular Il2CppClassPointerStore<Outer.E>..cctor() initialization; use a built-in IL2CPP enum (or EnumInjector.InjectEnumValues<T>) or a non-generic/dynamic base instead.",
-        helpLinkUri: RulesDocBaseUri + "#sptil025");
+        description: "Passing an unregistered custom managed (non-IL2CPP) enum as a generic type argument to a generated IL2CPP generic class, interface, or method fails at runtime (Il2CppInjection.RegisterAll and lazy first-use registration skip enums), and Il2CppInterop.Runtime <= 1.6.29 constructs an incomplete native Il2CppClass even after EnumInjector.RegisterEnumInIl2Cpp<T>(); on 1.6.30+, call EnumInjector.RegisterEnumInIl2Cpp<T>() before class registration, or use a built-in IL2CPP enum (optionally extended via EnumInjector.InjectEnumValues<T>) or a non-generic/dynamic base instead.",
+        helpLinkUri: RulesDocBaseUri + "#sptil025",
+        customTags: WellKnownDiagnosticTags.CompilationEnd);
 
     public static readonly SuppressionDescriptor Sptsup01SuppressBepInEx002OnBasePlugin = new(
         id: "SPTSUP01",
