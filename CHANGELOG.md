@@ -10,8 +10,12 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 - Add Engine A rule `INTEROP_ASSEMBLY_SHADOW` (`Manifest`, `ConfirmedTrap`) across `UnifiedEngineScanner` and `ProjectHealthAnalyzer` to detect managed plugin DLLs, redistributed interop copies, `bin/` managed siblings, strong-named compiled `AssemblyRef` mismatches on IL2CPP assemblies, colliding NuGet `<PackageReference>` entries (`Newtonsoft.Json`, `ZLogger`, `Utf8StringInterpolation`, `WebSocketSharp*`, plus `--spt-dir` / `project.assets.json` interop matches), and `<None>` / `<Content CopyToOutputDirectory>` copies colliding with `BepInEx/interop/*.dll` (respecting `ExcludeAssets`, `ILRepack`/`ILMerge`, and renamed `AssemblyLoadContext` payloads).
 - Add always-active rule `SPTIL026` (`RuntimeFootgun`, `Warning`, `ConfirmedTrap`) in Engine B (`Il2CppOutBufferArrayAnalyzer`) and Engine A compiled-IL parity (`CompiledIlTrapAnalyzer`) to flag managed `T[]` implicitly converted to throwaway `Il2CppStructArray<T>` / `Il2CppReferenceArray<T>` / `Il2CppStringArray` / `Il2CppArrayBase<T>` buffers on `*NonAlloc*` (excluding mutable collection out-buffer signatures) and 16 curated Unity out-buffer APIs.
 
+### Changed
+- Clarify rule documentation and fix hints across `SPTIL002`, `SPTIL003`, `SPTIL008`, `SPTIL009`, `SPTIL010`, `SPTIL021`, `SPTIL022`, `LEGACY_SPT_DATA_PATH`, and `INTEROP_ASSEMBLY_SHADOW` (exact `BepInEx 6` SemVer operators, EFT's native `Newtonsoft.Json` interop wrapper naming, Unity callback/generic sharing guidance, and `PluginInfo.Metadata.Version` `SemanticVersioning.Version` note).
+
 ### Fixed
 - Preserve `BepInEx/interop` entries in `InteropUniverse` via a dedicated interop lookup map (`HasInteropAssembly`, `TryGetInteropAssemblyPath`, `InteropAssemblyShortNames`) so plugin or extra directory DLLs never overwrite interop assemblies.
+- Update clean-scan footer copy in `DiagnosticModels` from 5-item to 6-item runtime checklist to match `README.md` and `skills/spt-il2cpp-porting/SKILL.md`, and scope `INTEROP_ASSEMBLY_SHADOW`'s `System.Text.Json` suggestion strictly to `Newtonsoft.Json`.
 
 ## [1.2.1] - 2026-12-25
 
