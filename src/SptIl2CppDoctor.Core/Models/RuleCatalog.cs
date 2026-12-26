@@ -461,9 +461,9 @@ public static class RuleCatalog
             "Plugin package, build output, or assembly reference collides with an assembly name shipped in BepInEx/interop/.",
             DiagnosticSeverity.Error,
             DiagnosticCertainty.ConfirmedTrap,
-            "Remove colliding managed DLLs from BepInEx/plugins/ and output copies: use System.Text.Json or EFT's native Il2CppNewtonsoft.Json instead of managed Newtonsoft.Json, set <Private>false</Private> on interop references, or internalize with ILRepack / load a renamed payload via AssemblyLoadContext.",
+            "Remove colliding managed DLLs from BepInEx/plugins/ and output copies: use System.Text.Json or EFT's native Newtonsoft.Json interop wrapper instead of managed Newtonsoft.Json, set <Private>false</Private> on interop references, or internalize with ILRepack / load a renamed payload via AssemblyLoadContext.",
             "<PackageReference Include=\"Newtonsoft.Json\" Version=\"13.0.3\" />\n<None Include=\"libs\\Newtonsoft.Json.dll\" CopyToOutputDirectory=\"PreserveNewest\" />",
-            "<!-- Use System.Text.Json or EFT's native Il2CppNewtonsoft.Json (from EscapeFromTushonka.GameLibs) instead of bundling Newtonsoft.Json.dll -->"),
+            "<!-- Use System.Text.Json or EFT's native Newtonsoft.Json interop wrapper (from EscapeFromTushonka.GameLibs) instead of bundling Newtonsoft.Json.dll -->"),
 
         Create(
             RuleIds.UnbuiltProjectAssembly,

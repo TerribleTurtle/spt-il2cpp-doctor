@@ -227,12 +227,16 @@ public static partial class ProjectHealthAnalyzer
                 ? $"copies managed '{collidingAssembly}.dll' to build output (CopyLocalLockFileAssemblies=true)"
                 : $"binds against managed NuGet '{collidingAssembly}'";
 
+            var alternativeHint = collidingAssembly.Equals("Newtonsoft.Json", StringComparison.OrdinalIgnoreCase)
+                ? "use System.Text.Json or EFT's native 'Newtonsoft.Json' interop wrapper from EscapeFromTushonka.GameLibs"
+                : $"use EFT's native '{collidingAssembly}' interop wrapper from EscapeFromTushonka.GameLibs";
+
             diagnostics.Add(new DoctorDiagnostic(
                 RuleId: RuleIds.InteropAssemblyShadow,
                 Severity: severity,
                 Certainty: DiagnosticCertainty.ConfirmedTrap,
                 Message: $"Client project '{project.ProjectName}' PackageReference '{pkg.Id}' {detail}, which collides with 'BepInEx/interop/{collidingAssembly}.dll'. In BepInXDX >= be.103, BepInEx/interop takes precedence and ignores matching plugin DLLs; in <= be.102, shipping it shadows interop and crashes other mods.",
-                RecommendedFix: $"Remove <PackageReference Include=\"{pkg.Id}\"> (use System.Text.Json or EFT's native Il2Cpp{collidingAssembly} wrapper from EscapeFromTushonka.GameLibs), or internalize it with ILRepack / load a renamed payload via AssemblyLoadContext.",
+                RecommendedFix: $"Remove <PackageReference Include=\"{pkg.Id}\"> ({alternativeHint}), or internalize it with ILRepack / load a renamed payload via AssemblyLoadContext.",
                 AssemblyName: project.ProjectName,
                 AssemblyPath: null,
                 SourceType: "PackageReference",

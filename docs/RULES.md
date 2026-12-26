@@ -152,7 +152,7 @@ public class MyPlugin : BasePlugin
 ### SPTIL002
 **Unity `MonoBehaviour` lifecycle methods are never called on `BasePlugin`**
 - **Category:** `Lifecycle` · **Severity:** `Error` · **Certainty:** `ConfirmedTrap` · **Engine:** `Engine B (Roslyn)`
-- **Trigger:** A subclass of `BepInEx.Unity.IL2CPP.BasePlugin` declares a Unity message callback (`Awake`, `Start`, `Update`, `FixedUpdate`, `LateUpdate`, `OnEnable`, `OnDisable`, `OnDestroy`, or `OnGUI`) that is not explicitly invoked by the plugin's own `Load()` body.
+- **Trigger:** A subclass of `BepInEx.Unity.IL2CPP.BasePlugin` declares a 0-argument Unity message callback (`Awake`, `Start`, `Update`, `FixedUpdate`, `LateUpdate`, `OnEnable`, `OnDisable`, `OnDestroy`, or `OnGUI`).
 - **Why it breaks in SPT 5.0 IL2CPP:** Unlike Mono `BaseUnityPlugin` (which inherited `UnityEngine.MonoBehaviour`), `BepInEx.Unity.IL2CPP.BasePlugin` inherits `System.Object`. Unity's player loop never dispatches `Awake`, `Update`, or `OnGUI` to `BasePlugin`, so hotkeys, HUD overlays, and deferred init silently never run.
 
 **Before (silent no-op in SPT 5.0):**
@@ -196,7 +196,7 @@ public sealed class HotkeyBehaviour : MonoBehaviour
 ### SPTIL003
 **`[BepInDependency]` uses bare exact-version string or legacy SPT GUID**
 - **Category:** `Manifest` · **Severity:** `Warning` · **Certainty:** `ConfirmedTrap` · **Engine:** `Engine B (Roslyn)`
-- **Trigger:** `[BepInDependency(guid, version)]` specifies a bare `Major.Minor.Patch` string without a SemVer range operator (`>=`, `^`, `~`, `*`, `[`, `(`) or references a legacy `com.spt.*` / `com.aki.*` GUID (case-insensitive).
+- **Trigger:** `[BepInDependency(guid, version)]` specifies a bare `Major.Minor.Patch` string without a BepInEx 6 npm-style SemVer range operator (`>=`, `>`, `<=`, `<`, `=`, `^`, `~`, `*`/`x`/`X`, `||`, or hyphen range; NuGet interval brackets `[` / `(` are rejected) or references a legacy `com.spt.*` / `com.aki.*` GUID (case-insensitive).
 - **Why it breaks in SPT 5.0 IL2CPP:** BepInEx 5 treated `"5.0.0"` as a minimum version (`>= 5.0.0`), whereas BepInEx 6 `SemanticVersioning.Range` parses a bare `"5.0.0"` as an **exact-only** match, breaking your mod on `5.0.1` or `5.0.0-pre.*`. In addition, all first-party SPT 5.0 client plugins migrated from `com.spt.*` to `com.sptushonka.*`.
 - **IDE CodeFix (`Alt+Enter` / Fix All):** Rewrites legacy `com.spt.*` / `com.aki.*` GUIDs to `com.sptushonka.*` and normalizes bare or 4-part version strings to explicit 3-part SemVer ranges (`>=Major.Minor.Patch`, `BatchFixer`-enabled).
 
@@ -1164,7 +1164,7 @@ var runtimeDir = Path.Combine(Environment.CurrentDirectory, "SPT_Runtime");
 
 **After:**
 ```xml
-<!-- Use System.Text.Json or EFT's native Il2CppNewtonsoft.Json from EscapeFromTushonka.GameLibs,
+<!-- Use System.Text.Json or EFT's native Newtonsoft.Json interop wrapper from EscapeFromTushonka.GameLibs,
      or internalize the managed library with ILRepack / load a renamed payload in a custom AssemblyLoadContext. -->
 ```
 
