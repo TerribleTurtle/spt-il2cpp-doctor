@@ -1985,13 +1985,21 @@ public static class IlTargetResolver
                 var typePart = colonStr.Value[..colonIdx];
                 var memberPart = colonStr.Value[(colonIdx + 1)..];
                 IReadOnlyList<TypeSig>? pTypes = null;
-                if (args.Length >= 2 && args[1] is TypeArrayVal pArr && TryUnwrapCompleteTypeArray(pArr, out var u1))
+                if (args.Length >= 2 && args[1] is TypeArrayVal pArr)
                 {
+                    if (!TryUnwrapCompleteTypeArray(pArr, out var u1))
+                    {
+                        return new DynamicVal($"Dynamic Type[] parameters in AccessTools.{methodName}().");
+                    }
                     pTypes = u1;
                 }
                 IReadOnlyList<TypeSig>? gTypes = null;
-                if (args.Length >= 3 && args[2] is TypeArrayVal gArr && TryUnwrapCompleteTypeArray(gArr, out var u2))
+                if (args.Length >= 3 && args[2] is TypeArrayVal gArr)
                 {
+                    if (!TryUnwrapCompleteTypeArray(gArr, out var u2))
+                    {
+                        return new DynamicVal($"Dynamic generic Type[] arguments in AccessTools.{methodName}().");
+                    }
                     gTypes = u2;
                 }
                 BindingFlags? flags = methodName == "DeclaredMethod" ? AllDeclaredMethodsFlags : null;

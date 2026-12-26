@@ -260,6 +260,14 @@ internal static class InvokeBaseConstructorAnalyzer
                     }
                 }
             }
+            else if (syntax is MethodDeclarationSyntax methodSyntax)
+            {
+                if (SyntaxNodeContainsInvokeBaseConstructor(methodSyntax.Body) ||
+                    SyntaxNodeContainsInvokeBaseConstructor(methodSyntax.ExpressionBody))
+                {
+                    return true;
+                }
+            }
             else if (syntax is ClassDeclarationSyntax { BaseList: { } baseList })
             {
                 foreach (var baseEntry in baseList.Types)

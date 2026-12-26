@@ -125,7 +125,9 @@ public sealed class IntPtrConstructorCodeFixProvider : CodeFixProvider
         }
 
         // 3. No primary constructor and no existing single-(IntPtr) constructor: insert a new public T(IntPtr ptr) : base(ptr) { }.
-        if (!CanChainToBaseIntPtrConstructor(namedType, semanticModel.Compilation))
+        if (!CanChainToBaseIntPtrConstructor(namedType, semanticModel.Compilation) ||
+            (classDecl.OpenBraceToken.IsMissing &&
+             (classDecl.SemicolonToken.IsKind(SyntaxKind.None) || classDecl.SemicolonToken.IsMissing)))
         {
             return;
         }
@@ -228,7 +230,23 @@ public sealed class IntPtrConstructorCodeFixProvider : CodeFixProvider
             }
         }
 
-        return !baseType.IsAbstract && Il2CppSymbols.IsManagedIl2CppSubclass(baseType, compilation);
+        if (!sameAssembly ||
+            baseType.IsAbstract ||
+            baseType.IsGenericType ||
+            !Il2CppSymbols.IsManagedIl2CppSubclass(baseType, compilation))
+        {
+            return false;
+        }
+
+        foreach (var syntaxRef in baseType.OriginalDefinition.DeclaringSyntaxReferences)
+        {
+            if (syntaxRef.GetSyntax() is ClassDeclarationSyntax { ParameterList: not null })
+            {
+                return false;
+            }
+        }
+
+        return true;
     }
 
     internal sealed class ExistingIntPtrConstructorInfo

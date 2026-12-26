@@ -462,6 +462,15 @@ public sealed class Il2CppReflectionTypeArrayAnalyzer : DiagnosticAnalyzer
             if (string.Equals(inv.TargetMethod.Name, "MakeGenericType", StringComparison.Ordinal))
             {
                 var genericDef = Il2CppFieldReflectionAnalyzer.TryResolveStaticType(inv.Instance, inv, compilation, depth: 0);
+                if (genericDef is INamedTypeSymbol namedGeneric && namedGeneric.Arity > 0)
+                {
+                    var argEntries = TryResolveMakeGenericTypeArguments(inv, compilation);
+                    if (argEntries is not null && argEntries.Length == namedGeneric.Arity)
+                    {
+                        return new ResolvedTypeEntry(namedGeneric.OriginalDefinition.Construct(argEntries), isByRef: false);
+                    }
+                }
+
                 if (genericDef is not null)
                 {
                     return new ResolvedTypeEntry(genericDef, isByRef: false);
@@ -579,7 +588,7 @@ public sealed class Il2CppReflectionTypeArrayAnalyzer : DiagnosticAnalyzer
 
         while (cur is not null && cur.TypeKind != TypeKind.Error && depth++ < MaxBaseWalkDepth)
         {
-            if (TypeHasMatchingNonSyntheticMember(cur, query, entries))
+            if (TypeHasMatchingNonSyntheticMember(cur, query, entries, isCrossCompilation: false))
             {
                 return true;
             }
@@ -588,7 +597,7 @@ public sealed class Il2CppReflectionTypeArrayAnalyzer : DiagnosticAnalyzer
             {
                 var privateType = Il2CppSymbols.ResolveTypeWithPrivateMembers(compilation, lazyPrivateProbe.Value, cur);
                 if (!SymbolEqualityComparer.Default.Equals(privateType, cur.OriginalDefinition) &&
-                    TypeHasMatchingNonSyntheticMember(privateType, query, entries))
+                    TypeHasMatchingNonSyntheticMember(privateType, query, entries, isCrossCompilation: true))
                 {
                     return true;
                 }
@@ -605,10 +614,41 @@ public sealed class Il2CppReflectionTypeArrayAnalyzer : DiagnosticAnalyzer
         return false;
     }
 
+    private static ITypeSymbol[]? TryResolveMakeGenericTypeArguments(
+        IInvocationOperation makeGenericInvocation,
+        Compilation compilation)
+    {
+        if (makeGenericInvocation.Arguments.Length != 1)
+        {
+            return null;
+        }
+
+        var argValue = Il2CppFieldReflectionAnalyzer.UnwrapTrivialConversions(makeGenericInvocation.Arguments[0].Value);
+        if (argValue is IArrayCreationOperation { Initializer: { } initializer })
+        {
+            var resolved = new ITypeSymbol[initializer.ElementValues.Length];
+            for (var i = 0; i < initializer.ElementValues.Length; i++)
+            {
+                var entry = ResolveTypeArrayElement(initializer.ElementValues[i], makeGenericInvocation, compilation);
+                if (entry.Type is null || entry.IsByRef)
+                {
+                    return null;
+                }
+
+                resolved[i] = entry.Type;
+            }
+
+            return resolved;
+        }
+
+        return null;
+    }
+
     private static bool TypeHasMatchingNonSyntheticMember(
         INamedTypeSymbol type,
         ReflectionSignatureQuery query,
-        List<ResolvedTypeEntry> entries)
+        List<ResolvedTypeEntry> entries,
+        bool isCrossCompilation)
     {
         if (query.IsProperty)
         {
@@ -620,13 +660,14 @@ public sealed class Il2CppReflectionTypeArrayAnalyzer : DiagnosticAnalyzer
                 }
 
                 if (!string.IsNullOrEmpty(query.MemberName) &&
-                    !string.Equals(prop.Name, query.MemberName, StringComparison.Ordinal))
+                    !string.Equals(prop.Name, query.MemberName, StringComparison.Ordinal) &&
+                    !string.Equals(prop.MetadataName, query.MemberName, StringComparison.Ordinal))
                 {
                     continue;
                 }
 
                 if (!HasNegativeOverloadResolutionPriority(prop) &&
-                    ParametersMatchEntries(prop.Parameters, entries))
+                    ParametersMatchEntries(prop.Parameters, entries, isCrossCompilation))
                 {
                     return true;
                 }
@@ -651,7 +692,7 @@ public sealed class Il2CppReflectionTypeArrayAnalyzer : DiagnosticAnalyzer
                 continue;
             }
 
-            if (ParametersMatchEntries(method.Parameters, entries))
+            if (ParametersMatchEntries(method.Parameters, entries, isCrossCompilation))
             {
                 return true;
             }
@@ -662,7 +703,8 @@ public sealed class Il2CppReflectionTypeArrayAnalyzer : DiagnosticAnalyzer
 
     private static bool ParametersMatchEntries(
         ImmutableArray<IParameterSymbol> parameters,
-        List<ResolvedTypeEntry> entries)
+        List<ResolvedTypeEntry> entries,
+        bool isCrossCompilation)
     {
         if (parameters.Length != entries.Count)
         {
@@ -684,7 +726,96 @@ public sealed class Il2CppReflectionTypeArrayAnalyzer : DiagnosticAnalyzer
                 return false;
             }
 
-            if (!SymbolEqualityComparer.Default.Equals(param.Type, entry.Type))
+            var typesMatch = isCrossCompilation
+                ? AreEquivalentTypesAcrossCompilations(param.Type, entry.Type, depth: 0)
+                : SymbolEqualityComparer.Default.Equals(param.Type, entry.Type);
+            if (!typesMatch)
+            {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
+    private static bool AreEquivalentTypesAcrossCompilations(ITypeSymbol first, ITypeSymbol second, int depth)
+    {
+        if (depth > MaxTypeWalkDepth)
+        {
+            return false;
+        }
+
+        if (SymbolEqualityComparer.Default.Equals(first, second))
+        {
+            return true;
+        }
+
+        if (first is IArrayTypeSymbol firstArr && second is IArrayTypeSymbol secondArr)
+        {
+            return firstArr.Rank == secondArr.Rank &&
+                   AreEquivalentTypesAcrossCompilations(firstArr.ElementType, secondArr.ElementType, depth + 1);
+        }
+
+        if (first is IPointerTypeSymbol firstPtr && second is IPointerTypeSymbol secondPtr)
+        {
+            return AreEquivalentTypesAcrossCompilations(firstPtr.PointedAtType, secondPtr.PointedAtType, depth + 1);
+        }
+
+        if (first is ITypeParameterSymbol firstTp && second is ITypeParameterSymbol secondTp)
+        {
+            return firstTp.TypeParameterKind == secondTp.TypeParameterKind &&
+                   firstTp.Ordinal == secondTp.Ordinal;
+        }
+
+        if (first is not INamedTypeSymbol firstNamed || second is not INamedTypeSymbol secondNamed)
+        {
+            return false;
+        }
+
+        if (firstNamed.SpecialType != SpecialType.None || secondNamed.SpecialType != SpecialType.None)
+        {
+            return firstNamed.SpecialType == secondNamed.SpecialType;
+        }
+
+        if (firstNamed.Arity != secondNamed.Arity ||
+            !string.Equals(firstNamed.MetadataName, secondNamed.MetadataName, StringComparison.Ordinal))
+        {
+            return false;
+        }
+
+        if (firstNamed.ContainingType is not null || secondNamed.ContainingType is not null)
+        {
+            if (firstNamed.ContainingType is null || secondNamed.ContainingType is null ||
+                !AreEquivalentTypesAcrossCompilations(firstNamed.ContainingType, secondNamed.ContainingType, depth + 1))
+            {
+                return false;
+            }
+        }
+        else if (!string.Equals(
+                     firstNamed.ContainingNamespace?.ToDisplayString() ?? string.Empty,
+                     secondNamed.ContainingNamespace?.ToDisplayString() ?? string.Empty,
+                     StringComparison.Ordinal))
+        {
+            return false;
+        }
+
+        var firstAsm = firstNamed.OriginalDefinition.ContainingAssembly?.Name;
+        var secondAsm = secondNamed.OriginalDefinition.ContainingAssembly?.Name;
+        if (!string.IsNullOrEmpty(firstAsm) &&
+            !string.IsNullOrEmpty(secondAsm) &&
+            !string.Equals(firstAsm, secondAsm, StringComparison.OrdinalIgnoreCase))
+        {
+            return false;
+        }
+
+        if (firstNamed.TypeArguments.Length != secondNamed.TypeArguments.Length)
+        {
+            return false;
+        }
+
+        for (var i = 0; i < firstNamed.TypeArguments.Length; i++)
+        {
+            if (!AreEquivalentTypesAcrossCompilations(firstNamed.TypeArguments[i], secondNamed.TypeArguments[i], depth + 1))
             {
                 return false;
             }

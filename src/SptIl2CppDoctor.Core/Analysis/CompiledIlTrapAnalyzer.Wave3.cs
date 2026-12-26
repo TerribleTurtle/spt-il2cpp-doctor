@@ -445,11 +445,40 @@ public static partial class CompiledIlTrapAnalyzer
         }
 
         var stack = new List<ReflStackValue?>();
+        var branchStacks = new Dictionary<int, List<ReflStackValue?>>();
         var locals = new Dictionary<int, ReflStackValue?>();
+        var prevUnconditional = false;
         HashSet<string>? emittedKeys = null;
 
         foreach (var inst in instructions)
         {
+            if (branchStacks.TryGetValue(inst.Offset, out var incomingStack))
+            {
+                if (prevUnconditional)
+                {
+                    stack = [.. incomingStack];
+                }
+                else if (stack.Count == incomingStack.Count)
+                {
+                    for (var i = 0; i < stack.Count; i++)
+                    {
+                        if (!Equals(stack[i], incomingStack[i]))
+                        {
+                            stack[i] = null;
+                        }
+                    }
+                }
+                else
+                {
+                    stack = [.. incomingStack];
+                }
+            }
+            else if (prevUnconditional)
+            {
+                stack.Clear();
+            }
+
+            prevUnconditional = false;
             var op = inst.OpCode;
 
             if (op == OpCodes.Dup)
@@ -600,7 +629,23 @@ public static partial class CompiledIlTrapAnalyzer
 
                         if (string.Equals(targetMethodName, "MakeGenericType", StringComparison.Ordinal))
                         {
-                            stack.Add(recvType);
+                            if (paramCount == 1 &&
+                                poppedArgs[firstParamIdx] is ReflTypeArrayValue genArgsArr &&
+                                genArgsArr.Elements.Count > 0 &&
+                                genArgsArr.Elements.All(static e => e.TypeSig is not null && !e.IsByRef))
+                            {
+                                var concreteArgs = genArgsArr.Elements.Select(static e => e.TypeSig!).ToArray();
+                                stack.Add(new ReflTypeValue(new TypeSig(
+                                    TypeSigKind.GenericInstantiation,
+                                    recvType.TypeSig.AssemblyName,
+                                    recvType.TypeSig.FullName,
+                                    ElementType: recvType.TypeSig,
+                                    GenericArguments: concreteArgs)));
+                            }
+                            else
+                            {
+                                stack.Add(recvType);
+                            }
                             continue;
                         }
                     }
@@ -653,6 +698,46 @@ public static partial class CompiledIlTrapAnalyzer
             for (var i = 0; i < pushCount; i++)
             {
                 stack.Add(null);
+            }
+
+            if (op.OperandType is OperandType.ShortInlineBrTarget or OperandType.InlineBrTarget)
+            {
+                RecordReflBranchStack(branchStacks, inst.OperandInt32, stack);
+            }
+            else if (op.OperandType == OperandType.InlineSwitch && inst.SwitchTargets is not null)
+            {
+                foreach (var target in inst.SwitchTargets)
+                {
+                    RecordReflBranchStack(branchStacks, target, stack);
+                }
+            }
+
+            if (op.FlowControl is FlowControl.Branch or FlowControl.Return or FlowControl.Throw)
+            {
+                prevUnconditional = true;
+            }
+        }
+    }
+
+    private static void RecordReflBranchStack(
+        Dictionary<int, List<ReflStackValue?>> branchStacks,
+        int targetOffset,
+        List<ReflStackValue?> stack)
+    {
+        if (!branchStacks.TryGetValue(targetOffset, out var existing))
+        {
+            branchStacks[targetOffset] = [.. stack];
+            return;
+        }
+
+        if (existing.Count == stack.Count)
+        {
+            for (var i = 0; i < existing.Count; i++)
+            {
+                if (!Equals(existing[i], stack[i]))
+                {
+                    existing[i] = null;
+                }
             }
         }
     }
@@ -798,7 +883,7 @@ public static partial class CompiledIlTrapAnalyzer
                 continue;
             }
 
-            if (TryFindInvalidClrTypeSig(elemSig, depth: 0, out var badDisplay, out var suggested) &&
+            if (TryFindInvalidClrTypeSig(elemSig, universe, depth: 0, out var badDisplay, out var suggested) &&
                 !offendingPairs.Any(p => string.Equals(p.BadDisplay, badDisplay, StringComparison.Ordinal)))
             {
                 offendingPairs.Add((badDisplay, suggested));
@@ -847,6 +932,7 @@ public static partial class CompiledIlTrapAnalyzer
 
     private static bool TryFindInvalidClrTypeSig(
         TypeSig sig,
+        InteropUniverse? universe,
         int depth,
         out string badDisplay,
         out string suggested)
@@ -862,9 +948,13 @@ public static partial class CompiledIlTrapAnalyzer
         {
             badDisplay = sig.ToDisplayString();
             var elemName = sig.ElementType.FullName;
+            var isUnmanagedStructOrEnum =
+                IsPrimitiveScalarFullName(elemName) ||
+                sig.ElementType.IsValueTypeHint ||
+                (universe is not null && universe.IsClrValueType(sig.ElementType));
             suggested = string.Equals(elemName, "System.String", StringComparison.Ordinal)
                 ? "Il2CppStringArray"
-                : IsPrimitiveScalarFullName(elemName)
+                : isUnmanagedStructOrEnum
                     ? $"Il2CppStructArray<{sig.ElementType.ToDisplayString()}>"
                     : $"Il2CppReferenceArray<{sig.ElementType.ToDisplayString()}>";
             return true;
@@ -872,7 +962,7 @@ public static partial class CompiledIlTrapAnalyzer
 
         if (sig.Kind is TypeSigKind.ByRef or TypeSigKind.UnmanagedPointer && sig.ElementType is not null)
         {
-            return TryFindInvalidClrTypeSig(sig.ElementType, depth + 1, out badDisplay, out suggested);
+            return TryFindInvalidClrTypeSig(sig.ElementType, universe, depth + 1, out badDisplay, out suggested);
         }
 
         var baseFullName = GetUninstantiatedFullName(sig);
@@ -892,7 +982,7 @@ public static partial class CompiledIlTrapAnalyzer
         {
             foreach (var arg in genericArgs)
             {
-                if (TryFindInvalidClrTypeSig(arg, depth + 1, out badDisplay, out suggested))
+                if (TryFindInvalidClrTypeSig(arg, universe, depth + 1, out badDisplay, out suggested))
                 {
                     return true;
                 }
@@ -1550,8 +1640,14 @@ public static partial class CompiledIlTrapAnalyzer
     private static bool IsIl2CppInterfaceSig(
         TypeSig sig,
         Dictionary<string, LocalTypeInfo> localTypeMap,
-        InteropUniverse? universe)
+        InteropUniverse? universe,
+        int depth = 0)
     {
+        if (depth > 16)
+        {
+            return false;
+        }
+
         var fullName = GetUninstantiatedFullName(sig);
         if (string.IsNullOrEmpty(fullName))
         {
@@ -1566,7 +1662,7 @@ public static partial class CompiledIlTrapAnalyzer
         if (localTypeMap.TryGetValue(fullName, out var localInfo))
         {
             return localInfo.IsInterface &&
-                   ImplementsIl2CppObjectBaseInterfaceLocal(localInfo, localTypeMap, universe, depth: 0);
+                   ImplementsIl2CppObjectBaseInterfaceLocal(localInfo, localTypeMap, universe, depth + 1);
         }
 
         if (universe is not null && universe.ResolveType(sig.AssemblyName, fullName, out _) is { } resolved)
@@ -1653,7 +1749,7 @@ public static partial class CompiledIlTrapAnalyzer
 
         foreach (var iface in info.Interfaces)
         {
-            if (IsIl2CppInterfaceSig(iface, localTypeMap, universe))
+            if (IsIl2CppInterfaceSig(iface, localTypeMap, universe, depth + 1))
             {
                 return true;
             }

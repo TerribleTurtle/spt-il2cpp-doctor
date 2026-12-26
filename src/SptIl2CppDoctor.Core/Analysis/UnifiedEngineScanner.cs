@@ -437,8 +437,11 @@ public static partial class UnifiedEngineScanner
     public static string[] EnumerateDeployedDirectoryDlls(string rootDir)
     {
         var results = new List<string>();
+        var visitedDirs = new HashSet<string>(ProjectHealthAnalyzer.FileSystemPathComparer);
         var stack = new Stack<string>();
-        stack.Push(Path.GetFullPath(rootDir));
+        var fullRoot = Path.GetFullPath(rootDir);
+        visitedDirs.Add(ProjectHealthAnalyzer.TryCanonicalizeDirectoryForCycleGuard(fullRoot));
+        stack.Push(fullRoot);
 
         while (stack.Count > 0)
         {
@@ -472,6 +475,11 @@ public static partial class UnifiedEngineScanner
             {
                 var name = Path.GetFileName(sub);
                 if (name.Equals(".git", StringComparison.OrdinalIgnoreCase))
+                {
+                    continue;
+                }
+
+                if (!visitedDirs.Add(ProjectHealthAnalyzer.TryCanonicalizeDirectoryForCycleGuard(sub)))
                 {
                     continue;
                 }
@@ -887,12 +895,18 @@ public static partial class UnifiedEngineScanner
                 if (isTfmElement)
                 {
                     var expanded = ProjectHealthAnalyzer.ExpandSimpleProperties(el.Value, msbuildProps);
-                    foreach (var piece in expanded.Split(';', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+                    var resolvedPieces = expanded
+                        .Split(';', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+                        .Where(static piece => !piece.Contains("$(", StringComparison.Ordinal))
+                        .ToArray();
+                    if (resolvedPieces.Length > 0 && !ProjectHealthAnalyzer.HasMsBuildCondition(el))
                     {
-                        if (!piece.Contains("$(", StringComparison.Ordinal))
-                        {
-                            tfms.Add(piece);
-                        }
+                        tfms.Clear();
+                    }
+
+                    foreach (var piece in resolvedPieces)
+                    {
+                        tfms.Add(piece);
                     }
                 }
                 else if (local.Equals("EnableDefaultCompileItems", StringComparison.OrdinalIgnoreCase))
@@ -2060,7 +2074,8 @@ public static partial class UnifiedEngineScanner
             .Replace("$(ProjectDir)", projectDir + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase)
             .Replace("$(SolutionDir)", workspaceBoundaryDir + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase);
 
-        if (expanded.Contains("$(", StringComparison.Ordinal))
+        if (expanded.Contains("$(", StringComparison.Ordinal) ||
+            ProjectHealthAnalyzer.IsUnsafeUncOrDevicePath(expanded))
         {
             return null;
         }
@@ -2068,7 +2083,14 @@ public static partial class UnifiedEngineScanner
         var normalized = expanded
             .Replace('\\', Path.DirectorySeparatorChar)
             .Replace('/', Path.DirectorySeparatorChar);
-        return Path.GetFullPath(Path.Combine(currentXmlDir, normalized));
+        try
+        {
+            return Path.GetFullPath(Path.Combine(currentXmlDir, normalized));
+        }
+        catch (Exception ex) when (ex is ArgumentException or NotSupportedException or PathTooLongException)
+        {
+            return null;
+        }
     }
 
     private static (string? SourceType, string? SourceMember) ResolveSourceSymbolContext(
@@ -2194,21 +2216,63 @@ public static partial class UnifiedEngineScanner
                 return;
             }
 
-            foreach (var dll in Directory.EnumerateFiles(searchRoot, fileName, RecursiveCaseInsensitiveOptions))
+            var visitedDirs = new HashSet<string>(ProjectHealthAnalyzer.FileSystemPathComparer);
+            var stack = new Stack<string>();
+            var fullSearchRoot = Path.GetFullPath(searchRoot);
+            visitedDirs.Add(ProjectHealthAnalyzer.TryCanonicalizeDirectoryForCycleGuard(fullSearchRoot));
+            stack.Push(fullSearchRoot);
+
+            while (stack.Count > 0)
             {
-                if (IsReferenceAssemblySubdirectory(dll) || !HasEcma335Metadata(dll))
+                var dir = stack.Pop();
+                IEnumerable<string> matchingDlls;
+                try
+                {
+                    matchingDlls = Directory.EnumerateFiles(dir, fileName, new EnumerationOptions
+                    {
+                        RecurseSubdirectories = false,
+                        MatchCasing = MatchCasing.CaseInsensitive,
+                    });
+                }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
                 {
                     continue;
                 }
 
-                var fullDll = Path.GetFullPath(dll);
-                var tfmMatchRank = EvaluateCompiledDllTargetFrameworkMatch(fullDll, searchRoot, projectTfms);
-                if (tfmMatchRank < 0)
+                foreach (var dll in matchingDlls)
+                {
+                    if (IsReferenceAssemblySubdirectory(dll) || !HasEcma335Metadata(dll))
+                    {
+                        continue;
+                    }
+
+                    var fullDll = Path.GetFullPath(dll);
+                    var tfmMatchRank = EvaluateCompiledDllTargetFrameworkMatch(fullDll, searchRoot, projectTfms);
+                    if (tfmMatchRank < 0)
+                    {
+                        continue;
+                    }
+
+                    candidates.Add((fullDll, tfmMatchRank));
+                }
+
+                IEnumerable<string> subDirs;
+                try
+                {
+                    subDirs = Directory.EnumerateDirectories(dir, "*", SearchOption.TopDirectoryOnly);
+                }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
                 {
                     continue;
                 }
 
-                candidates.Add((fullDll, tfmMatchRank));
+                foreach (var sub in subDirs)
+                {
+                    if (visitedDirs.Add(ProjectHealthAnalyzer.TryCanonicalizeDirectoryForCycleGuard(sub)))
+                    {
+                        stack.Push(sub);
+                    }
+                }
             }
         }
 

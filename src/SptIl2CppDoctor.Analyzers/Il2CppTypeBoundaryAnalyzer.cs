@@ -656,9 +656,9 @@ public sealed class Il2CppTypeBoundaryAnalyzer : DiagnosticAnalyzer
 
         private readonly Compilation _compilation;
         private readonly Lazy<CSharpCompilation> _lazyPrivateProbe;
-        private readonly ConcurrentDictionary<IAssemblySymbol, Dictionary<INamedTypeSymbol, AncestorSubtypeBucket>> _assemblyIndexes =
+        private readonly ConcurrentDictionary<IAssemblySymbol, Lazy<Dictionary<INamedTypeSymbol, AncestorSubtypeBucket>>> _assemblyIndexes =
             new(SymbolEqualityComparer.Default);
-        private readonly ConcurrentDictionary<IAssemblySymbol, IReadOnlyList<INamedTypeSymbol>> _managedIl2CppClassesByAssembly =
+        private readonly ConcurrentDictionary<IAssemblySymbol, Lazy<List<INamedTypeSymbol>>> _managedIl2CppClassesByAssembly =
             new(SymbolEqualityComparer.Default);
 
         public SubtypeInterfaceIndex(Compilation compilation, Lazy<CSharpCompilation> lazyPrivateProbe)
@@ -710,7 +710,9 @@ public sealed class Il2CppTypeBoundaryAnalyzer : DiagnosticAnalyzer
             var targetAsm = targetInterface.OriginalDefinition.ContainingAssembly;
             foreach (var candidateAsm in EnumerateAssembliesSeeingInterface(targetAsm, secondInterfaceAssembly: null))
             {
-                var managedClasses = _managedIl2CppClassesByAssembly.GetOrAdd(candidateAsm, CollectManagedIl2CppClasses);
+                var managedClasses = _managedIl2CppClassesByAssembly.GetOrAdd(
+                    candidateAsm,
+                    asm => new Lazy<List<INamedTypeSymbol>>(() => CollectManagedIl2CppClasses(asm), LazyThreadSafetyMode.ExecutionAndPublication)).Value;
                 foreach (var managedClass in managedClasses)
                 {
                     if (CanSubtypeImplementInterface(managedClass, targetInterface))
@@ -729,7 +731,9 @@ public sealed class Il2CppTypeBoundaryAnalyzer : DiagnosticAnalyzer
             var secondAsm = secondInterface.OriginalDefinition.ContainingAssembly;
             foreach (var candidateAsm in EnumerateAssembliesSeeingInterface(firstAsm, secondAsm))
             {
-                var managedClasses = _managedIl2CppClassesByAssembly.GetOrAdd(candidateAsm, CollectManagedIl2CppClasses);
+                var managedClasses = _managedIl2CppClassesByAssembly.GetOrAdd(
+                    candidateAsm,
+                    asm => new Lazy<List<INamedTypeSymbol>>(() => CollectManagedIl2CppClasses(asm), LazyThreadSafetyMode.ExecutionAndPublication)).Value;
                 foreach (var managedClass in managedClasses)
                 {
                     if (CanSubtypeImplementInterface(managedClass, firstInterface) &&
@@ -799,7 +803,9 @@ public sealed class Il2CppTypeBoundaryAnalyzer : DiagnosticAnalyzer
                 return false;
             }
 
-            var map = _assemblyIndexes.GetOrAdd(assembly, BuildAssemblyIndex);
+            var map = _assemblyIndexes.GetOrAdd(
+                assembly,
+                asm => new Lazy<Dictionary<INamedTypeSymbol, AncestorSubtypeBucket>>(() => BuildAssemblyIndex(asm), LazyThreadSafetyMode.ExecutionAndPublication)).Value;
             if (!map.TryGetValue(baseOriginal, out var bucket) ||
                 !bucket.InterfaceOriginals.Contains(targetInterface.OriginalDefinition))
             {
@@ -910,7 +916,7 @@ public sealed class Il2CppTypeBoundaryAnalyzer : DiagnosticAnalyzer
             }
         }
 
-        private IReadOnlyList<INamedTypeSymbol> CollectManagedIl2CppClasses(IAssemblySymbol assembly)
+        private List<INamedTypeSymbol> CollectManagedIl2CppClasses(IAssemblySymbol assembly)
         {
             var list = new List<INamedTypeSymbol>();
             CollectFromNamespace(assembly.GlobalNamespace, list);

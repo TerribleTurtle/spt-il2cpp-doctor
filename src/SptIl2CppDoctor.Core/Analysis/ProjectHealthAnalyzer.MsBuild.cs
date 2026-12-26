@@ -137,17 +137,27 @@ public static partial class ProjectHealthAnalyzer
 
                 var expanded = ExpandSimpleProperties(el.Value, preliminaryProps);
                 var pieces = expanded.Split(';', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
-                var net10Piece = pieces.FirstOrDefault(static p => !p.Contains("$(", StringComparison.Ordinal) && IsNet10TargetFramework(p));
+                var resolvedPieces = pieces.Where(static p => !p.Contains("$(", StringComparison.Ordinal)).ToArray();
+                var net10Piece = resolvedPieces.FirstOrDefault(IsNet10TargetFramework);
+                var isUnconditional = !HasMsBuildCondition(el);
                 if (net10Piece is not null)
                 {
-                    if (firstNet10Tfm is null)
+                    if (firstNet10Tfm is null || isUnconditional)
                     {
                         firstNet10Tfm = net10Piece;
                         firstNet10Element = el;
                     }
                 }
-                else if (pieces.Length > 0)
+                else if (resolvedPieces.Length > 0)
                 {
+                    if (isUnconditional)
+                    {
+                        // A later unconditional <TargetFramework>/<TargetFrameworks> (e.g. in .csproj)
+                        // overrides an earlier Directory.Build.props net10.0 default.
+                        firstNet10Tfm = null;
+                        firstNet10Element = null;
+                    }
+
                     for (var cur = el; cur is not null; cur = cur.Parent)
                     {
                         var cond = GetAttributeOrdinalIgnoreCase(cur, "Condition");
@@ -422,8 +432,24 @@ public static partial class ProjectHealthAnalyzer
         }
 
         var methodName = inner[(dotIdx + 1)..openParen].Trim();
-        var argRaw = inner[(openParen + 1)..^1].Trim();
-        var arg = UnquoteMsBuildToken(argRaw);
+        var argsRaw = inner[(openParen + 1)..^1].Trim();
+        var args = SplitMsBuildCallArguments(argsRaw);
+        if (args.Count is < 1 or > 2)
+        {
+            return false;
+        }
+
+        var comparison = StringComparison.OrdinalIgnoreCase;
+        if (args.Count == 2)
+        {
+            var cmpToken = UnquoteMsBuildToken(args[1].Trim());
+            if (!TryParseMsBuildStringComparison(cmpToken, out comparison))
+            {
+                return false;
+            }
+        }
+
+        var arg = UnquoteMsBuildStringLiteral(args[0].Trim());
         if (arg.Contains("$(", StringComparison.Ordinal))
         {
             return false;
@@ -431,22 +457,86 @@ public static partial class ProjectHealthAnalyzer
 
         if (methodName.Equals("StartsWith", StringComparison.OrdinalIgnoreCase))
         {
-            result = propVal.StartsWith(arg, StringComparison.OrdinalIgnoreCase);
+            result = propVal.StartsWith(arg, comparison);
             return true;
         }
 
         if (methodName.Equals("EndsWith", StringComparison.OrdinalIgnoreCase))
         {
-            result = propVal.EndsWith(arg, StringComparison.OrdinalIgnoreCase);
+            result = propVal.EndsWith(arg, comparison);
             return true;
         }
 
         if (methodName.Equals("Contains", StringComparison.OrdinalIgnoreCase))
         {
-            result = propVal.Contains(arg, StringComparison.OrdinalIgnoreCase);
+            result = propVal.Contains(arg, comparison);
             return true;
         }
 
+        return false;
+    }
+
+    private static List<string> SplitMsBuildCallArguments(string raw)
+    {
+        var args = new List<string>();
+        if (string.IsNullOrWhiteSpace(raw))
+        {
+            return args;
+        }
+
+        var quoteChar = '\0';
+        var start = 0;
+        for (var i = 0; i < raw.Length; i++)
+        {
+            var c = raw[i];
+            if (quoteChar != '\0')
+            {
+                if (c == quoteChar)
+                {
+                    quoteChar = '\0';
+                }
+            }
+            else if (c is '\'' or '"')
+            {
+                quoteChar = c;
+            }
+            else if (c == ',')
+            {
+                args.Add(raw[start..i]);
+                start = i + 1;
+            }
+        }
+
+        args.Add(raw[start..]);
+        return args;
+    }
+
+    private static string UnquoteMsBuildStringLiteral(string token)
+    {
+        if (token.Length >= 2 &&
+            ((token[0] == '\'' && token[^1] == '\'') ||
+             (token[0] == '"' && token[^1] == '"')))
+        {
+            return token[1..^1];
+        }
+
+        return token;
+    }
+
+    private static bool TryParseMsBuildStringComparison(string token, out StringComparison comparison)
+    {
+        var trimmed = token.Trim();
+        var lastDot = trimmed.LastIndexOf('.');
+        var name = lastDot >= 0 ? trimmed[(lastDot + 1)..] : trimmed;
+        if (name.Length > 0 &&
+            char.IsLetter(name[0]) &&
+            Enum.TryParse<StringComparison>(name, ignoreCase: true, out comparison) &&
+            Enum.IsDefined(comparison))
+        {
+            return true;
+        }
+
+        comparison = StringComparison.OrdinalIgnoreCase;
         return false;
     }
 
@@ -957,7 +1047,8 @@ public static partial class ProjectHealthAnalyzer
     private static Dictionary<string, string> LoadCentralPackageVersions(
         string projectDirectory,
         string workspaceBoundaryDir,
-        Dictionary<string, string> msbuildProps)
+        Dictionary<string, string> msbuildProps,
+        Dictionary<string, string> conditionEvalProps)
     {
         var versions = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         foreach (var dir in EnumerateAncestorsUpToBoundary(projectDirectory, workspaceBoundaryDir))
@@ -1008,6 +1099,12 @@ public static partial class ProjectHealthAnalyzer
                     }
                 }
 
+                var evalPropsForConditions = new Dictionary<string, string>(mergedProps, StringComparer.OrdinalIgnoreCase);
+                foreach (var (k, v) in conditionEvalProps)
+                {
+                    evalPropsForConditions[k] = v;
+                }
+
                 foreach (var (_, doc) in xmlChain)
                 {
                     foreach (var el in doc.Descendants())
@@ -1018,7 +1115,7 @@ public static partial class ProjectHealthAnalyzer
                             continue;
                         }
 
-                        if (EvaluateElementConditionChain(el, mergedProps) == MsBuildConditionResult.False)
+                        if (EvaluateElementConditionChain(el, evalPropsForConditions) == MsBuildConditionResult.False)
                         {
                             continue;
                         }
@@ -1140,7 +1237,7 @@ public static partial class ProjectHealthAnalyzer
             return null;
         }
 
-        if (expanded.Contains("$(", StringComparison.Ordinal))
+        if (expanded.Contains("$(", StringComparison.Ordinal) || IsUnsafeUncOrDevicePath(expanded))
         {
             return null;
         }
@@ -1148,7 +1245,52 @@ public static partial class ProjectHealthAnalyzer
         var normalized = expanded
             .Replace('\\', Path.DirectorySeparatorChar)
             .Replace('/', Path.DirectorySeparatorChar);
-        return Path.GetFullPath(Path.Combine(currentXmlDir, normalized));
+        try
+        {
+            return Path.GetFullPath(Path.Combine(currentXmlDir, normalized));
+        }
+        catch (Exception ex) when (ex is ArgumentException or NotSupportedException or PathTooLongException)
+        {
+            return null;
+        }
+    }
+
+    internal static bool IsUnsafeUncOrDevicePath(string? rawPath)
+    {
+        if (string.IsNullOrWhiteSpace(rawPath))
+        {
+            return false;
+        }
+
+        var trimmed = rawPath.Trim();
+        return trimmed.StartsWith(@"\\", StringComparison.Ordinal) ||
+               trimmed.StartsWith("//", StringComparison.Ordinal) ||
+               trimmed.StartsWith(@"\??\", StringComparison.Ordinal);
+    }
+
+    internal static StringComparer FileSystemPathComparer =>
+        OperatingSystem.IsWindows() || OperatingSystem.IsMacOS()
+            ? StringComparer.OrdinalIgnoreCase
+            : StringComparer.Ordinal;
+
+    internal static string TryCanonicalizeDirectoryForCycleGuard(string dirPath)
+    {
+        var full = Path.TrimEndingDirectorySeparator(Path.GetFullPath(dirPath));
+        try
+        {
+            var info = new DirectoryInfo(full);
+            var target = info.ResolveLinkTarget(returnFinalTarget: true);
+            if (target is not null)
+            {
+                return Path.TrimEndingDirectorySeparator(Path.GetFullPath(target.FullName));
+            }
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or System.Security.SecurityException)
+        {
+            // Fall back to lexical full path when link target cannot be resolved.
+        }
+
+        return full;
     }
 
     private static string? FindNearestAncestorFile(string startDir, string boundaryDir, string fileName)
@@ -1332,7 +1474,8 @@ public static partial class ProjectHealthAnalyzer
 
             if (string.IsNullOrWhiteSpace(expanded) ||
                 expanded.Contains("$(", StringComparison.Ordinal) ||
-                expanded.Contains("@(", StringComparison.Ordinal))
+                expanded.Contains("@(", StringComparison.Ordinal) ||
+                IsUnsafeUncOrDevicePath(expanded))
             {
                 continue;
             }
@@ -1344,7 +1487,16 @@ public static partial class ProjectHealthAnalyzer
             var firstWildIdx = normalized.IndexOfAny(['*', '?']);
             if (firstWildIdx < 0)
             {
-                var candidate = Path.GetFullPath(Path.Combine(xmlDir, normalized));
+                string candidate;
+                try
+                {
+                    candidate = Path.GetFullPath(Path.Combine(xmlDir, normalized));
+                }
+                catch (Exception ex) when (ex is ArgumentException or NotSupportedException or PathTooLongException)
+                {
+                    continue;
+                }
+
                 if (candidate.EndsWith(".cs", StringComparison.OrdinalIgnoreCase) && File.Exists(candidate))
                 {
                     yield return candidate;
@@ -1354,16 +1506,25 @@ public static partial class ProjectHealthAnalyzer
 
             var lastSepBeforeWild = normalized.LastIndexOf(Path.DirectorySeparatorChar, firstWildIdx);
             string baseDir;
-            if (lastSepBeforeWild < 0)
+            try
             {
-                baseDir = Path.GetFullPath(xmlDir);
+                if (lastSepBeforeWild < 0)
+                {
+                    baseDir = Path.GetFullPath(xmlDir);
+                }
+                else
+                {
+                    var prefixSlice = lastSepBeforeWild == 0
+                        ? normalized[..1]
+                        : lastSepBeforeWild == 2 && normalized[1] == ':'
+                            ? normalized[..3]
+                            : normalized[..lastSepBeforeWild];
+                    baseDir = Path.GetFullPath(Path.Combine(xmlDir, prefixSlice));
+                }
             }
-            else
+            catch (Exception ex) when (ex is ArgumentException or NotSupportedException or PathTooLongException)
             {
-                var prefixSlice = lastSepBeforeWild == 2 && normalized[1] == ':'
-                    ? normalized[..3]
-                    : normalized[..lastSepBeforeWild];
-                baseDir = Path.GetFullPath(Path.Combine(xmlDir, prefixSlice));
+                continue;
             }
 
             if (!Directory.Exists(baseDir))
@@ -1381,7 +1542,17 @@ public static partial class ProjectHealthAnalyzer
 
             if (patSegs.Length == 1 && patSegs[0] != "**")
             {
-                foreach (var f in Directory.EnumerateFiles(baseDir, patSegs[0], TopDirectoryCaseInsensitive))
+                IEnumerable<string> matchedFiles;
+                try
+                {
+                    matchedFiles = Directory.EnumerateFiles(baseDir, patSegs[0], TopDirectoryCaseInsensitive);
+                }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException)
+                {
+                    continue;
+                }
+
+                foreach (var f in matchedFiles)
                 {
                     if (f.EndsWith(".cs", StringComparison.OrdinalIgnoreCase))
                     {
@@ -1445,18 +1616,41 @@ public static partial class ProjectHealthAnalyzer
         string searchPattern,
         bool excludeNestedProjectDirectories = false)
     {
+        var visitedDirs = new HashSet<string>(FileSystemPathComparer);
         var stack = new Stack<string>();
-        stack.Push(Path.GetFullPath(rootDir));
+        var fullRoot = Path.GetFullPath(rootDir);
+        visitedDirs.Add(TryCanonicalizeDirectoryForCycleGuard(fullRoot));
+        stack.Push(fullRoot);
 
         while (stack.Count > 0)
         {
             var dir = stack.Pop();
-            foreach (var file in Directory.EnumerateFiles(dir, searchPattern, TopDirectoryCaseInsensitive))
+            IEnumerable<string> files;
+            try
+            {
+                files = Directory.EnumerateFiles(dir, searchPattern, TopDirectoryCaseInsensitive);
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                continue;
+            }
+
+            foreach (var file in files)
             {
                 yield return file;
             }
 
-            foreach (var sub in Directory.EnumerateDirectories(dir, "*", SearchOption.TopDirectoryOnly))
+            IEnumerable<string> subDirs;
+            try
+            {
+                subDirs = Directory.EnumerateDirectories(dir, "*", SearchOption.TopDirectoryOnly);
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                continue;
+            }
+
+            foreach (var sub in subDirs)
             {
                 var name = Path.GetFileName(sub);
                 if (name.Equals("bin", StringComparison.OrdinalIgnoreCase) ||
@@ -1467,10 +1661,25 @@ public static partial class ProjectHealthAnalyzer
                     continue;
                 }
 
-                if (excludeNestedProjectDirectories &&
-                    Directory.EnumerateFiles(sub, "*.csproj", TopDirectoryCaseInsensitive).Any())
+                var canonicalSub = TryCanonicalizeDirectoryForCycleGuard(sub);
+                if (!visitedDirs.Add(canonicalSub))
                 {
                     continue;
+                }
+
+                if (excludeNestedProjectDirectories)
+                {
+                    try
+                    {
+                        if (Directory.EnumerateFiles(sub, "*.csproj", TopDirectoryCaseInsensitive).Any())
+                        {
+                            continue;
+                        }
+                    }
+                    catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+                    {
+                        continue;
+                    }
                 }
 
                 stack.Push(sub);

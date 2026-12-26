@@ -841,6 +841,13 @@ public sealed class LocalCorpusAnalyzerTests
         new ManagedJsonOnIl2CppAnalyzer(),
         new Il2CppThreadScopeAnalyzer(),
         new Il2CppFieldReflectionAnalyzer(),
+        new Il2CppTaskAwaitAnalyzer(),
+        new Il2CppInterfaceRegistrationAnalyzer(),
+        new Il2CppGenericCustomEnumAnalyzer(),
+        new Il2CppOutBufferArrayAnalyzer(),
+        new Il2CppConditionalWeakTableAnalyzer(),
+        new Il2CppReflectionTypeArrayAnalyzer(),
+        new Il2CppInterfaceEqualityAnalyzer(),
         new BepInExPluginBaseSuppressor(),
         new Il2CppUnusedMemberSuppressor(),
         new AnalyzerTestHarness.UpstreamBepInEx002StubAnalyzer(),
@@ -916,9 +923,13 @@ public sealed class LocalCorpusAnalyzerTests
         return refs;
     }
 
+    private static bool IsLocalCorpusOptedIn() =>
+        string.Equals(Environment.GetEnvironmentVariable("SPT_DOCTOR_RUN_LOCAL_CORPUS"), "1", StringComparison.Ordinal) &&
+        !string.Equals(Environment.GetEnvironmentVariable("SPT_DOCTOR_SKIP_LOCAL_CORPUS"), "1", StringComparison.Ordinal);
+
     private static string? ResolveOptionalSpt5Dir()
     {
-        if (string.Equals(Environment.GetEnvironmentVariable("SPT_DOCTOR_SKIP_LOCAL_CORPUS"), "1", StringComparison.Ordinal))
+        if (!IsLocalCorpusOptedIn())
         {
             return null;
         }
@@ -941,6 +952,11 @@ public sealed class LocalCorpusAnalyzerTests
 
     private static string? ResolveOptionalGameLibsRefDir()
     {
+        if (!IsLocalCorpusOptedIn())
+        {
+            return null;
+        }
+
         var envDir = Environment.GetEnvironmentVariable("GAMELIBS_REF_DIR");
         if (!string.IsNullOrWhiteSpace(envDir) &&
             File.Exists(Path.Combine(envDir, "Assembly-CSharp.dll")))
@@ -956,13 +972,40 @@ public sealed class LocalCorpusAnalyzerTests
         }
 
         return Directory.EnumerateDirectories(packageRoot)
-            .OrderByDescending(static d => d, StringComparer.OrdinalIgnoreCase)
+            .OrderByDescending(static d => ParseNuGetVersionSortKey(Path.GetFileName(d)))
+            .ThenByDescending(static d => d, StringComparer.OrdinalIgnoreCase)
             .Select(static d => Path.Combine(d, "ref", "net10.0"))
             .FirstOrDefault(static refDir => File.Exists(Path.Combine(refDir, "Assembly-CSharp.dll")));
     }
 
+    private static (int Major, int Minor, int Patch, int Rev, int IsStable, int PreBuild, int PreRev) ParseNuGetVersionSortKey(string folderName)
+    {
+        var dashIdx = folderName.IndexOf('-');
+        var corePart = dashIdx >= 0 ? folderName[..dashIdx] : folderName;
+        var prePart = dashIdx >= 0 ? folderName[(dashIdx + 1)..] : string.Empty;
+        var coreSegs = corePart.Split('.');
+        var preSegs = prePart.Split('.');
+
+        static int ParseSeg(string[] segs, int idx) =>
+            idx < segs.Length && int.TryParse(segs[idx], NumberStyles.Integer, CultureInfo.InvariantCulture, out var v) ? v : 0;
+
+        return (
+            ParseSeg(coreSegs, 0),
+            ParseSeg(coreSegs, 1),
+            ParseSeg(coreSegs, 2),
+            ParseSeg(coreSegs, 3),
+            dashIdx < 0 ? 1 : 0,
+            ParseSeg(preSegs, 0),
+            ParseSeg(preSegs, 1));
+    }
+
     private static string? ResolveOptionalFikaSourceDir()
     {
+        if (!IsLocalCorpusOptedIn())
+        {
+            return null;
+        }
+
         var envDir = Environment.GetEnvironmentVariable("FIKA_SOURCE_DIR");
         if (!string.IsNullOrWhiteSpace(envDir) && Directory.Exists(envDir))
         {
@@ -975,6 +1018,11 @@ public sealed class LocalCorpusAnalyzerTests
 
     private static string? ResolveOptionalCorpusDir()
     {
+        if (!IsLocalCorpusOptedIn())
+        {
+            return null;
+        }
+
         var envDir = Environment.GetEnvironmentVariable("SPT_CORPUS_DIR");
         if (!string.IsNullOrWhiteSpace(envDir) && Directory.Exists(envDir))
         {

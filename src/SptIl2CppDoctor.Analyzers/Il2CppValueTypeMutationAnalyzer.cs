@@ -564,33 +564,37 @@ public sealed class Il2CppValueTypeMutationAnalyzer : DiagnosticAnalyzer
         FlowState? postLoop = null;
         if (pass1ReachesBackEdge)
         {
-            // Second pass over loop body to catch back-edge uncloned aliases mutated on iteration >= 2
+            // Second pass over loop body to catch back-edge uncloned aliases mutated on iteration >= 2,
+            // skipped when the back-edge state is empty or unchanged from loop entry (prevents O(2^d) nested-loop walks).
             var secondPassState = entryState.Clone();
             secondPassState.MergeFrom(state);
-            if (whileLoop.ConditionIsTop)
+            if (!secondPassState.IsEmpty && !secondPassState.HasSameTrackedState(entryState))
             {
-                WalkOperation(whileLoop.Condition, context, secondPassState, reportedSymbols, branchStates);
-            }
-
-            WalkOperation(whileLoop.Body, context, secondPassState, reportedSymbols, branchStates);
-            branchStates.TryTake(whileLoop.ExitLabel, out pass2Exit);
-            branchStates.TryTake(whileLoop.ContinueLabel, out var pass2Continue);
-
-            if (pass2Continue is not null)
-            {
-                if (bodyFallsThrough)
+                if (whileLoop.ConditionIsTop)
                 {
-                    secondPassState.MergeFrom(pass2Continue);
+                    WalkOperation(whileLoop.Condition, context, secondPassState, reportedSymbols, branchStates);
                 }
-                else
-                {
-                    secondPassState.ReplaceWith(pass2Continue);
-                }
-            }
 
-            if (!whileLoop.ConditionIsTop && (bodyFallsThrough || pass2Continue is not null))
-            {
-                WalkOperation(whileLoop.Condition, context, secondPassState, reportedSymbols, branchStates);
+                WalkOperation(whileLoop.Body, context, secondPassState, reportedSymbols, branchStates);
+                branchStates.TryTake(whileLoop.ExitLabel, out pass2Exit);
+                branchStates.TryTake(whileLoop.ContinueLabel, out var pass2Continue);
+
+                if (pass2Continue is not null)
+                {
+                    if (bodyFallsThrough)
+                    {
+                        secondPassState.MergeFrom(pass2Continue);
+                    }
+                    else
+                    {
+                        secondPassState.ReplaceWith(pass2Continue);
+                    }
+                }
+
+                if (!whileLoop.ConditionIsTop && (bodyFallsThrough || pass2Continue is not null))
+                {
+                    WalkOperation(whileLoop.Condition, context, secondPassState, reportedSymbols, branchStates);
+                }
             }
 
             postLoop = secondPassState;
@@ -681,28 +685,31 @@ public sealed class Il2CppValueTypeMutationAnalyzer : DiagnosticAnalyzer
         {
             var secondPassState = entryState.Clone();
             secondPassState.MergeFrom(state);
-            WalkOperation(forLoop.Condition, context, secondPassState, reportedSymbols, branchStates);
-            WalkOperation(forLoop.Body, context, secondPassState, reportedSymbols, branchStates);
-            branchStates.TryTake(forLoop.ExitLabel, out pass2Exit);
-            branchStates.TryTake(forLoop.ContinueLabel, out var pass2Continue);
-
-            if (pass2Continue is not null)
+            if (!secondPassState.IsEmpty && !secondPassState.HasSameTrackedState(entryState))
             {
-                if (bodyFallsThrough)
-                {
-                    secondPassState.MergeFrom(pass2Continue);
-                }
-                else
-                {
-                    secondPassState.ReplaceWith(pass2Continue);
-                }
-            }
+                WalkOperation(forLoop.Condition, context, secondPassState, reportedSymbols, branchStates);
+                WalkOperation(forLoop.Body, context, secondPassState, reportedSymbols, branchStates);
+                branchStates.TryTake(forLoop.ExitLabel, out pass2Exit);
+                branchStates.TryTake(forLoop.ContinueLabel, out var pass2Continue);
 
-            if (bodyFallsThrough || pass2Continue is not null)
-            {
-                foreach (var atEndOp in forLoop.AtLoopBottom)
+                if (pass2Continue is not null)
                 {
-                    WalkOperation(atEndOp, context, secondPassState, reportedSymbols, branchStates);
+                    if (bodyFallsThrough)
+                    {
+                        secondPassState.MergeFrom(pass2Continue);
+                    }
+                    else
+                    {
+                        secondPassState.ReplaceWith(pass2Continue);
+                    }
+                }
+
+                if (bodyFallsThrough || pass2Continue is not null)
+                {
+                    foreach (var atEndOp in forLoop.AtLoopBottom)
+                    {
+                        WalkOperation(atEndOp, context, secondPassState, reportedSymbols, branchStates);
+                    }
                 }
             }
 
@@ -763,20 +770,23 @@ public sealed class Il2CppValueTypeMutationAnalyzer : DiagnosticAnalyzer
         {
             var secondPassState = entryState.Clone();
             secondPassState.MergeFrom(state);
-            BindForEachLoopControlVariable(forEachLoop, context.Compilation, secondPassState);
-            WalkOperation(forEachLoop.Body, context, secondPassState, reportedSymbols, branchStates);
-            branchStates.TryTake(forEachLoop.ExitLabel, out pass2Exit);
-            branchStates.TryTake(forEachLoop.ContinueLabel, out var pass2Continue);
-
-            if (pass2Continue is not null)
+            if (!secondPassState.IsEmpty && !secondPassState.HasSameTrackedState(entryState))
             {
-                if (bodyFallsThrough)
+                BindForEachLoopControlVariable(forEachLoop, context.Compilation, secondPassState);
+                WalkOperation(forEachLoop.Body, context, secondPassState, reportedSymbols, branchStates);
+                branchStates.TryTake(forEachLoop.ExitLabel, out pass2Exit);
+                branchStates.TryTake(forEachLoop.ContinueLabel, out var pass2Continue);
+
+                if (pass2Continue is not null)
                 {
-                    secondPassState.MergeFrom(pass2Continue);
-                }
-                else
-                {
-                    secondPassState.ReplaceWith(pass2Continue);
+                    if (bodyFallsThrough)
+                    {
+                        secondPassState.MergeFrom(pass2Continue);
+                    }
+                    else
+                    {
+                        secondPassState.ReplaceWith(pass2Continue);
+                    }
                 }
             }
 
@@ -2624,9 +2634,66 @@ public sealed class Il2CppValueTypeMutationAnalyzer : DiagnosticAnalyzer
             return false;
         }
 
+        public bool IsEmpty =>
+            _aliases.Count == 0 &&
+            _ownedFresh.Count == 0 &&
+            _lazyBuffers.Count == 0 &&
+            _pendingWriteBacks.Count == 0;
+
+        public bool HasSameTrackedState(FlowState other)
+        {
+            if (_aliases.Count != other._aliases.Count ||
+                _ownedFresh.Count != other._ownedFresh.Count ||
+                _lazyBuffers.Count != other._lazyBuffers.Count ||
+                _pendingWriteBacks.Count != other._pendingWriteBacks.Count)
+            {
+                return false;
+            }
+
+            foreach (var kvp in _aliases)
+            {
+                if (!other._aliases.TryGetValue(kvp.Key, out var otherInfo) ||
+                    !Equals(kvp.Value, otherInfo))
+                {
+                    return false;
+                }
+            }
+
+            foreach (var sym in _ownedFresh)
+            {
+                if (!other._ownedFresh.Contains(sym))
+                {
+                    return false;
+                }
+            }
+
+            foreach (var sym in _lazyBuffers)
+            {
+                if (!other._lazyBuffers.Contains(sym))
+                {
+                    return false;
+                }
+            }
+
+            foreach (var kvp in _pendingWriteBacks)
+            {
+                if (!other._pendingWriteBacks.TryGetValue(kvp.Key, out var otherWb) ||
+                    !Equals(kvp.Value, otherWb))
+                {
+                    return false;
+                }
+            }
+
+            return true;
+        }
+
         public FlowState Clone()
         {
             var copy = new FlowState();
+            if (IsEmpty)
+            {
+                return copy;
+            }
             foreach (var kvp in _aliases)
             {
                 copy._aliases[kvp.Key] = kvp.Value;

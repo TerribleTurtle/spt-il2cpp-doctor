@@ -1800,7 +1800,7 @@ public static class InteropInspector
         return sb.ToString();
     }
 
-    private static bool IsMethodInlined(
+    internal static bool IsMethodInlined(
         IndexedMethod method,
         InteropUniverse universe,
         bool isPdataInlinedLeaf)
@@ -1887,13 +1887,15 @@ public static class InteropInspector
 
         var sharerEntries = universe.MethodAddressDb.GetSharers(rva, maxResults: MaxEvaluatedSharers + 1);
         var otherLayouts = new List<(ReturnBufferClassification ReturnBuf, NativeSlotInfo[]? Slots)>();
-        var hadUnresolvedSharer = sharedCount > MaxEvaluatedSharers;
+        var hadUnresolvedSharer = sharedCount > MaxEvaluatedSharers + 1;
+        var sawSelf = false;
 
         foreach (var entry in sharerEntries)
         {
             if (entry.MetadataToken == method.MetadataToken &&
                 string.Equals(entry.ShortAssemblyName, definingAsm.ShortAssemblyName, StringComparison.OrdinalIgnoreCase))
             {
+                sawSelf = true;
                 continue;
             }
 
@@ -1910,6 +1912,11 @@ public static class InteropInspector
                 ? null
                 : BuildNativeSlotLayout(universe, otherMethod.DeclaringType, otherMethod);
             otherLayouts.Add((otherRetBuf, otherSlots));
+        }
+
+        if (!sawSelf && sharedCount > MaxEvaluatedSharers)
+        {
+            hadUnresolvedSharer = true;
         }
 
         // Fixed-point slot elimination mirroring Il2CppInterop SharedBodyGuard.Create

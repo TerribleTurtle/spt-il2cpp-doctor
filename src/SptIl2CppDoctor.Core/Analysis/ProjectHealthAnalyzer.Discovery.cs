@@ -174,13 +174,22 @@ public static partial class ProjectHealthAnalyzer
 
                 var relPath = GetAttributeOrdinalIgnoreCase(el, "Path");
                 if (string.IsNullOrWhiteSpace(relPath) ||
-                    !relPath.EndsWith(".csproj", StringComparison.OrdinalIgnoreCase))
+                    !relPath.EndsWith(".csproj", StringComparison.OrdinalIgnoreCase) ||
+                    IsUnsafeUncOrDevicePath(relPath))
                 {
                     continue;
                 }
 
                 var normalizedRel = relPath.Replace('\\', Path.DirectorySeparatorChar).Replace('/', Path.DirectorySeparatorChar);
-                var absProj = Path.GetFullPath(Path.Combine(slnDir, normalizedRel));
+                string absProj;
+                try
+                {
+                    absProj = Path.GetFullPath(Path.Combine(slnDir, normalizedRel));
+                }
+                catch (Exception ex) when (ex is ArgumentException or NotSupportedException or PathTooLongException)
+                {
+                    continue;
+                }
                 if (File.Exists(absProj) && seen.Add(absProj))
                 {
                     var proj = BuildDiscoveredProject(absProj, workspaceBoundaryDir, discoveryRootDir: slnDir);
@@ -201,10 +210,24 @@ public static partial class ProjectHealthAnalyzer
             var text = File.ReadAllText(solutionPath);
             foreach (Match m in SlnProjectLineRegex().Matches(text))
             {
-                var relPath = m.Groups[1].Value
+                var rawRelPath = m.Groups[1].Value;
+                if (IsUnsafeUncOrDevicePath(rawRelPath))
+                {
+                    continue;
+                }
+
+                var relPath = rawRelPath
                     .Replace('\\', Path.DirectorySeparatorChar)
                     .Replace('/', Path.DirectorySeparatorChar);
-                var absProj = Path.GetFullPath(Path.Combine(slnDir, relPath));
+                string absProj;
+                try
+                {
+                    absProj = Path.GetFullPath(Path.Combine(slnDir, relPath));
+                }
+                catch (Exception ex) when (ex is ArgumentException or NotSupportedException or PathTooLongException)
+                {
+                    continue;
+                }
                 if (File.Exists(absProj) && seen.Add(absProj))
                 {
                     var proj = BuildDiscoveredProject(absProj, workspaceBoundaryDir, discoveryRootDir: slnDir);
@@ -273,7 +296,7 @@ public static partial class ProjectHealthAnalyzer
             var msbuildProps = branchCtx.Properties;
             var conditionEvalProps = branchCtx.ConditionEvalProperties;
             var customItems = CollectSimpleMsBuildItems(xmlChain, msbuildProps, conditionEvalProps);
-            var centralPackageVersions = LoadCentralPackageVersions(projDir, workspaceBoundaryDir, msbuildProps);
+            var centralPackageVersions = LoadCentralPackageVersions(projDir, workspaceBoundaryDir, msbuildProps, conditionEvalProps);
 
             var isWebSdk = false;
             var isDesktopOrToolSdk = false;
@@ -399,12 +422,18 @@ public static partial class ProjectHealthAnalyzer
                     else if (isTfmElement)
                     {
                         var expandedTfm = ExpandSimpleProperties(el.Value, msbuildProps);
-                        foreach (var piece in expandedTfm.Split(';', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+                        var resolvedPieces = expandedTfm
+                            .Split(';', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+                            .Where(static piece => !piece.Contains("$(", StringComparison.Ordinal))
+                            .ToArray();
+                        if (resolvedPieces.Length > 0 && !HasMsBuildCondition(el))
                         {
-                            if (!piece.Contains("$(", StringComparison.Ordinal))
-                            {
-                                tfms.Add(piece);
-                            }
+                            tfms.Clear();
+                        }
+
+                        foreach (var piece in resolvedPieces)
+                        {
+                            tfms.Add(piece);
                         }
                     }
                     else if (local.Equals("PackageReference", StringComparison.OrdinalIgnoreCase))
@@ -684,7 +713,9 @@ public static partial class ProjectHealthAnalyzer
             .Replace("$(ProjectDir)", projectDir + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase)
             .Replace("$(SolutionDir)", workspaceBoundaryDir + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase);
 
-        if (expanded.Contains("$(", StringComparison.Ordinal) || expanded.Contains("@(", StringComparison.Ordinal))
+        if (expanded.Contains("$(", StringComparison.Ordinal) ||
+            expanded.Contains("@(", StringComparison.Ordinal) ||
+            IsUnsafeUncOrDevicePath(expanded))
         {
             return null;
         }

@@ -127,10 +127,11 @@ public sealed class InteropUniverse : IDisposable
                 parent1 is not null &&
                 Path.GetFileName(parent1).Equals("BepInEx", StringComparison.OrdinalIgnoreCase);
 
-            upstreamBaseline = UpstreamBaselineChecker.CheckDirectory(trimmedSptDir)
-                               ?? (isDirectBepInExInteropDir && parent2 is not null
-                                   ? UpstreamBaselineChecker.CheckDirectory(parent2)
-                                   : null);
+            upstreamBaseline = UpstreamBaselineChecker.CheckDirectory(trimmedSptDir);
+            if (!upstreamBaseline.HasDrift && isDirectBepInExInteropDir && parent2 is not null)
+            {
+                upstreamBaseline = UpstreamBaselineChecker.CheckDirectory(parent2);
+            }
 
             var bepInExDir = Path.Combine(trimmedSptDir, "BepInEx");
             var pluginsDir = Path.Combine(bepInExDir, "plugins");
@@ -588,8 +589,7 @@ public sealed class InteropUniverse : IDisposable
             return true;
         }
 
-        if (typeFullName.StartsWith("Il2CppInterop.Runtime.InteropTypes.Arrays.", StringComparison.Ordinal) ||
-            typeFullName.StartsWith("Il2CppSystem.", StringComparison.Ordinal))
+        if (typeFullName.StartsWith("Il2CppInterop.Runtime.InteropTypes.Arrays.", StringComparison.Ordinal))
         {
             return true;
         }
@@ -600,7 +600,19 @@ public sealed class InteropUniverse : IDisposable
             return cached;
         }
 
-        var result = ComputeIsIl2CppObjectType(assemblyHint, typeFullName, depth: 0);
+        var resolved = ResolveType(assemblyHint, typeFullName, out _);
+        bool result;
+        if (resolved is not null)
+        {
+            result = resolved.BaseType?.FullName is "System.ValueType" or "System.Enum"
+                ? false
+                : ComputeIsIl2CppObjectType(assemblyHint, typeFullName, depth: 0);
+        }
+        else
+        {
+            result = typeFullName.StartsWith("Il2CppSystem.", StringComparison.Ordinal);
+        }
+
         _il2CppTypeMemo[key] = result;
         return result;
     }
@@ -636,20 +648,19 @@ public sealed class InteropUniverse : IDisposable
             return true;
         }
 
-        // Note: Il2CppSystem.ValueType subclasses are non-blittable heap-box reference wrappers in C#, NOT CLR structs!
-        if (sig.FullName.StartsWith("Il2CppSystem.", StringComparison.Ordinal))
-        {
-            return false;
-        }
-
         var key = (sig.AssemblyName ?? string.Empty, sig.FullName);
         if (_valueTypeMemo.TryGetValue(key, out var cached))
         {
             return cached;
         }
 
+        // Resolve first so Il2CppSystem.* blittable structs (Guid, DateTime) and enums (StringComparison)
+        // whose BaseType is System.ValueType / System.Enum are recognized as CLR value types, while
+        // non-blittable Il2CppSystem.ValueType heap-box wrappers (and unresolved Il2CppSystem.* refs) return false.
         var resolved = ResolveType(sig.AssemblyName, sig.FullName, out _);
-        var isVal = resolved?.BaseType?.FullName is "System.ValueType" or "System.Enum";
+        var isVal = resolved is not null
+            ? resolved.BaseType?.FullName is "System.ValueType" or "System.Enum"
+            : false;
         _valueTypeMemo[key] = isVal;
         return isVal;
     }

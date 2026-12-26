@@ -967,12 +967,42 @@ public sealed class SubtleFootgunAnalyzersTests
             [new Il2CppValueTypeMutationAnalyzer()]);
 
         Assert.All(diagnostics, static d => Assert.Equal("SPTIL015", d.Id));
+        var reportedMethods = diagnostics
+            .Select(static d => d.Location.SourceTree?.GetRoot().FindToken(d.Location.SourceSpan.Start).Parent?.AncestorsAndSelf()
+                .OfType<Microsoft.CodeAnalysis.CSharp.Syntax.MethodDeclarationSyntax>()
+                .FirstOrDefault()?.Identifier.ValueText)
+            .Where(static name => !string.IsNullOrEmpty(name))
+            .ToHashSet(StringComparer.Ordinal);
+
+        string[] expectedUnsafeMethods =
+        [
+            "InterveningReadBeforeWriteBack",
+            "EarlyReturnBeforeWriteBack",
+            "EarlyThrowBeforeWriteBack",
+            "OuterLoopBreakBeforeWriteBack",
+            "MutatedIndexBetweenReadAndWriteBack",
+            "ReceiverEscapesToMethodBeforeWriteBack",
+            "PostWriteBackMutationStillWarns",
+            "ByValueParameterWriteBackStillWarns",
+            "RefParameterWriteBackStillWarns",
+            "PreAliasedFieldBeforeWriteBackStillWarns",
+            "PreAliasedPropertyBeforeWriteBackStillWarns",
+            "SequentialWriteBackReadingFirstResidualLocalStillWarns",
+            "CrossBlockResidualAliasReadAfterSecondWriteBackStillWarns",
+            "LoopCarriedOuterResidualAliasReadOnNextIterationStillWarns",
+            "ForInitializerResidualAliasCarriesAcrossIterationsStillWarns",
+            "ChainedFieldReceiverEscapeBeforeWriteBackStillWarns",
+        ];
+
+        foreach (var methodName in expectedUnsafeMethods)
+        {
+            Assert.Contains(methodName, reportedMethods);
+        }
+
         Assert.Contains(diagnostics, static d => d.GetMessage(CultureInfo.InvariantCulture).Contains("'crossBlockSecond'", StringComparison.Ordinal));
         Assert.Contains(diagnostics, static d => d.GetMessage(CultureInfo.InvariantCulture).Contains("'loopCarriedCur'", StringComparison.Ordinal));
         Assert.Contains(diagnostics, static d => d.GetMessage(CultureInfo.InvariantCulture).Contains("'forInitCur'", StringComparison.Ordinal));
         Assert.Contains(diagnostics, static d => d.GetMessage(CultureInfo.InvariantCulture).Contains("'chainedFieldCopy'", StringComparison.Ordinal));
-        Assert.True(diagnostics.Length >= 16, $"Expected >= 16 diagnostics, got {diagnostics.Length}.");
-        Assert.All(diagnostics, static d => Assert.Equal("SPTIL015", d.Id));
     }
 
     [Fact]

@@ -92,9 +92,13 @@ public sealed class Il2CppInterfaceEqualityAnalyzer : DiagnosticAnalyzer
         var leftUnwrapped = UnwrapImplicitReferenceConversions(leftArg);
         var rightUnwrapped = UnwrapImplicitReferenceConversions(rightArg);
 
-        // Allow standard IEquatable<T>.Equals / object.Equals fast-path: if (ReferenceEquals(this, other)) return true;
+        // Allow standard IEquatable<T>.Equals / object.Equals fast-path (including explicit interface implementations):
+        // if (ReferenceEquals(this, other)) return true;
         if ((leftUnwrapped is IInstanceReferenceOperation || rightUnwrapped is IInstanceReferenceOperation) &&
-            context.ContainingSymbol is IMethodSymbol { Name: "Equals" })
+            context.ContainingSymbol is IMethodSymbol containingMethod &&
+            (string.Equals(containingMethod.Name, "Equals", StringComparison.Ordinal) ||
+             containingMethod.ExplicitInterfaceImplementations.Any(static e =>
+                 string.Equals(e.Name, "Equals", StringComparison.Ordinal))))
         {
             return;
         }

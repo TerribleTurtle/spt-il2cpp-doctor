@@ -28,7 +28,8 @@ public sealed class NuGetPackagingTests
         var repoRoot = LocateRepositoryRoot();
         var buildPropsDoc = XDocument.Load(Path.Combine(repoRoot, "Directory.Build.props"));
         var expectedVersion = buildPropsDoc.Descendants().FirstOrDefault(static e => e.Name.LocalName == "Version")?.Value;
-        Assert.Equal("1.2.1", expectedVersion);
+        Assert.False(string.IsNullOrWhiteSpace(expectedVersion));
+        Assert.True(Version.TryParse(expectedVersion!.Split('-')[0], out _), $"Expected valid SemVer version in Directory.Build.props, got '{expectedVersion}'.");
         var runtimeToolVersion = DoctorReport.CurrentToolVersion;
         Assert.Equal(expectedVersion, runtimeToolVersion);
 
@@ -84,16 +85,34 @@ public sealed class NuGetPackagingTests
         try
         {
             var slnPath = Path.Combine(repoRoot, "spt-il2cpp-doctor.sln");
+            var codeFixesDll = Path.Combine(
+                repoRoot,
+                "src",
+                "SptIl2CppDoctor.CodeFixes",
+                "bin",
+                configuration,
+                "netstandard2.0",
+                "SptIl2CppDoctor.CodeFixes.dll");
             var startInfo = new ProcessStartInfo
             {
                 FileName = "dotnet",
-                ArgumentList = { "pack", slnPath, "-c", configuration, "--no-build", "--disable-build-servers", "-o", packOutDir },
                 WorkingDirectory = repoRoot,
                 RedirectStandardOutput = true,
                 RedirectStandardError = true,
                 UseShellExecute = false,
                 CreateNoWindow = true,
             };
+            startInfo.ArgumentList.Add("pack");
+            startInfo.ArgumentList.Add(slnPath);
+            startInfo.ArgumentList.Add("-c");
+            startInfo.ArgumentList.Add(configuration);
+            if (File.Exists(codeFixesDll))
+            {
+                startInfo.ArgumentList.Add("--no-build");
+            }
+            startInfo.ArgumentList.Add("--disable-build-servers");
+            startInfo.ArgumentList.Add("-o");
+            startInfo.ArgumentList.Add(packOutDir);
             startInfo.Environment["MSBUILDDISABLENODEREUSE"] = "1";
             startInfo.Environment["DOTNET_CLI_DO_NOT_USE_MSBUILD_SERVER"] = "1";
 

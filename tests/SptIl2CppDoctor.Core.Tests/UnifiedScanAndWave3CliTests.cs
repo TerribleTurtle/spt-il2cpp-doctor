@@ -204,7 +204,8 @@ public sealed class UnifiedScanAndWave3CliTests
                 var code = CliRunner.Run(
                     ["map-symbols", "EFT.LocalGame.smethod_8", "--spt4-dir", spt4Dir, "--spt5-dir", spt5Root, "--format", "text"],
                     outSymText,
-                    errSymText);
+                    errSymText,
+                    getEnvironmentVariable: static _ => null);
                 Assert.Equal(0, code);
                 Assert.Equal(string.Empty, errSymText.ToString());
                 Assert.Contains("ModifyBossWaveSettings", outSymText.ToString(), StringComparison.Ordinal);
@@ -217,7 +218,8 @@ public sealed class UnifiedScanAndWave3CliTests
                 var code = CliRunner.Run(
                     ["map-symbols", "EFT.LocalGame.smethod_8", "--spt4-dir", spt4Dir, "--spt5-dir", spt5Root, "--format", "json"],
                     outSymJson,
-                    errSymJson);
+                    errSymJson,
+                    getEnvironmentVariable: static _ => null);
                 Assert.Equal(0, code);
                 using var doc = JsonDocument.Parse(outSymJson.ToString());
                 Assert.Equal("map-symbols", doc.RootElement.GetProperty("command").GetString());
@@ -232,7 +234,8 @@ public sealed class UnifiedScanAndWave3CliTests
                 var code = CliRunner.Run(
                     ["map-symbols", "EFT.LocalGame.smethod_8", "--spt4-dir", spt4Dir, "--spt5-dir", spt5Root, "--format", "sarif"],
                     outSymSarif,
-                    errSymSarif);
+                    errSymSarif,
+                    getEnvironmentVariable: static _ => null);
                 Assert.Equal(2, code);
                 Assert.Equal(string.Empty, outSymSarif.ToString());
                 Assert.NotEmpty(errSymSarif.ToString());
@@ -245,7 +248,8 @@ public sealed class UnifiedScanAndWave3CliTests
                 var code = CliRunner.Run(
                     ["check-project", csprojPath, "--spt4-dir", spt4Dir, "--spt5-dir", spt5Root],
                     outProjBadOpt,
-                    errProjBadOpt);
+                    errProjBadOpt,
+                    getEnvironmentVariable: static _ => null);
                 Assert.Equal(2, code);
                 Assert.Equal(string.Empty, outProjBadOpt.ToString());
                 Assert.Contains("--spt4-dir", errProjBadOpt.ToString(), StringComparison.Ordinal);
@@ -259,7 +263,8 @@ public sealed class UnifiedScanAndWave3CliTests
                 var code = CliRunner.Run(
                     ["scan", csprojPath, "--spt5-dir", spt5Root, "--format", fmt, "--fail-on", "error"],
                     outScan,
-                    errScan);
+                    errScan,
+                    getEnvironmentVariable: static _ => null);
 
                 // MISSING_MEMBER is Error -> exit code 1 under --fail-on error
                 Assert.Equal(1, code);
@@ -527,7 +532,8 @@ public sealed class UnifiedScanAndWave3CliTests
             var exitCode = CliRunner.Run(
                 ["scan", csprojPath, "--spt5-dir", spt5Root, "--format", "sarif", "--fail-on", "error"],
                 stdout,
-                stderr);
+                stderr,
+                getEnvironmentVariable: static _ => null);
 
             Assert.Equal(1, exitCode);
             Assert.Equal(string.Empty, stderr.ToString());

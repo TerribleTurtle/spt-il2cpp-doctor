@@ -241,10 +241,17 @@ public static partial class ProjectHealthAnalyzer
 
             var excludeTokens = ParseAssetTokenSet(pkg.ExcludeAssets);
             var includeTokens = ParseAssetTokenSet(pkg.IncludeAssets);
-            var isExcluded =
-                excludeTokens.Contains("all") ||
-                (excludeTokens.Contains("compile") && excludeTokens.Contains("runtime")) ||
-                (includeTokens.Count == 1 && includeTokens.Contains("none"));
+            var hasIncludeAllowlist = includeTokens.Count > 0;
+            var includesAll = !hasIncludeAllowlist || includeTokens.Contains("all");
+            var compileAllowed =
+                (includesAll || includeTokens.Contains("compile")) &&
+                !excludeTokens.Contains("all") &&
+                !excludeTokens.Contains("compile");
+            var runtimeAllowed =
+                (includesAll || includeTokens.Contains("runtime")) &&
+                !excludeTokens.Contains("all") &&
+                !excludeTokens.Contains("runtime");
+            var isExcluded = !compileAllowed && !runtimeAllowed;
             if (isExcluded)
             {
                 excludedDirectPkgIds.Add(pkg.Id);
@@ -252,7 +259,7 @@ public static partial class ProjectHealthAnalyzer
             }
 
             activeDirectPkgIds.Add(pkg.Id);
-            if (!excludeTokens.Contains("runtime"))
+            if (runtimeAllowed)
             {
                 runtimeIncludedDirectPkgIds.Add(pkg.Id);
             }
@@ -287,7 +294,7 @@ public static partial class ProjectHealthAnalyzer
 
             reportedCollidingAssemblies.Add(collidingAssembly);
 
-            var isCopiedToOutput = copyLocalLockFileAssemblies && !excludeTokens.Contains("runtime");
+            var isCopiedToOutput = copyLocalLockFileAssemblies && runtimeAllowed;
             var severity = isCopiedToOutput ? DiagnosticSeverity.Error : DiagnosticSeverity.Warning;
             var viaSuffix = transitiveProviderPkg is not null ? $" (transitively via '{transitiveProviderPkg}')" : string.Empty;
             var detail = isCopiedToOutput
@@ -432,7 +439,9 @@ public static partial class ProjectHealthAnalyzer
         var expandedInclude = ExpandSimpleProperties(item.RawInclude, msbuildProps);
         foreach (var piece in expandedInclude.Split(';', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
         {
-            if (piece.Contains("$(", StringComparison.Ordinal) || piece.Contains("@(", StringComparison.Ordinal))
+            if (piece.Contains("$(", StringComparison.Ordinal) ||
+                piece.Contains("@(", StringComparison.Ordinal) ||
+                IsUnsafeUncOrDevicePath(piece))
             {
                 continue;
             }
@@ -442,16 +451,45 @@ public static partial class ProjectHealthAnalyzer
                 var normalized = piece.Replace('\\', Path.DirectorySeparatorChar).Replace('/', Path.DirectorySeparatorChar);
                 var firstWild = normalized.IndexOfAny(['*', '?']);
                 var lastSep = normalized.LastIndexOf(Path.DirectorySeparatorChar, firstWild);
-                var baseDir = lastSep < 0
-                    ? item.XmlDirectory
-                    : Path.GetFullPath(Path.Combine(item.XmlDirectory, normalized[..lastSep]));
+                string baseDir;
+                try
+                {
+                    if (lastSep < 0)
+                    {
+                        baseDir = item.XmlDirectory;
+                    }
+                    else
+                    {
+                        var prefix = lastSep == 0
+                            ? normalized[..1]
+                            : lastSep == 2 && normalized[1] == ':'
+                                ? normalized[..3]
+                                : normalized[..lastSep];
+                        baseDir = Path.GetFullPath(Path.Combine(item.XmlDirectory, prefix));
+                    }
+                }
+                catch (Exception ex) when (ex is ArgumentException or NotSupportedException or PathTooLongException)
+                {
+                    continue;
+                }
+
                 var pattern = lastSep < 0 ? normalized : normalized[(lastSep + 1)..];
 
                 if (Directory.Exists(baseDir) &&
                     !pattern.Contains(Path.DirectorySeparatorChar) &&
                     pattern.EndsWith(".dll", StringComparison.OrdinalIgnoreCase))
                 {
-                    foreach (var file in Directory.EnumerateFiles(baseDir, pattern, TopDirectoryCaseInsensitive))
+                    IEnumerable<string> matchedFiles;
+                    try
+                    {
+                        matchedFiles = Directory.EnumerateFiles(baseDir, pattern, TopDirectoryCaseInsensitive);
+                    }
+                    catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException)
+                    {
+                        continue;
+                    }
+
+                    foreach (var file in matchedFiles)
                     {
                         var fileName = Path.GetFileName(file);
                         var stem = Path.GetFileNameWithoutExtension(fileName);

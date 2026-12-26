@@ -98,7 +98,7 @@ public static partial class ProjectHealthAnalyzer
         var msbuildProps = branchCtx.Properties;
         var conditionEvalProps = branchCtx.ConditionEvalProperties;
         var customItems = CollectSimpleMsBuildItems(xmlChain, msbuildProps, conditionEvalProps);
-        var centralPackageVersions = LoadCentralPackageVersions(project.ProjectDirectory, workspaceBoundaryDir, msbuildProps);
+        var centralPackageVersions = LoadCentralPackageVersions(project.ProjectDirectory, workspaceBoundaryDir, msbuildProps, conditionEvalProps);
 
         var tfms = new List<(string Tfm, string ElementName, string FilePath, int? Line, int? Column)>();
         var packageRefs = new List<(string Id, string? Version, string FilePath, int? Line, int? Column)>();
@@ -142,12 +142,18 @@ public static partial class ProjectHealthAnalyzer
                 if (isTfmElement)
                 {
                     var expandedTfm = ExpandSimpleProperties(el.Value, msbuildProps);
-                    foreach (var piece in expandedTfm.Split(';', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+                    var resolvedPieces = expandedTfm
+                        .Split(';', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+                        .Where(static piece => !piece.Contains("$(", StringComparison.Ordinal))
+                        .ToArray();
+                    if (resolvedPieces.Length > 0 && !HasMsBuildCondition(el))
                     {
-                        if (!piece.Contains("$(", StringComparison.Ordinal))
-                        {
-                            tfms.Add((piece, local, xmlPath, elLine, elCol));
-                        }
+                        tfms.Clear();
+                    }
+
+                    foreach (var piece in resolvedPieces)
+                    {
+                        tfms.Add((piece, local, xmlPath, elLine, elCol));
                     }
                 }
                 else if (local.Equals("EnableDefaultCompileItems", StringComparison.OrdinalIgnoreCase))
@@ -813,10 +819,21 @@ public static partial class ProjectHealthAnalyzer
     {
         if (!string.IsNullOrWhiteSpace(spt5Dir) && Directory.Exists(spt5Dir))
         {
+            var trimmed = Path.TrimEndingDirectorySeparator(Path.GetFullPath(spt5Dir));
+            var parent1 = Path.GetDirectoryName(trimmed);
+            var parent2 = parent1 is not null ? Path.GetDirectoryName(parent1) : null;
+            var effectiveSptRoot =
+                Path.GetFileName(trimmed).Equals("interop", StringComparison.OrdinalIgnoreCase) &&
+                parent1 is not null &&
+                Path.GetFileName(parent1).Equals("BepInEx", StringComparison.OrdinalIgnoreCase) &&
+                parent2 is not null
+                    ? parent2
+                    : trimmed;
+
             string[] candidates =
             [
-                Path.Combine(spt5Dir, "BepInEx", "patchers", "sptushonka-prepatch.dll"),
-                Path.Combine(spt5Dir, "BepInEx", "plugins", "sptushonka", "SPTushonka.Common.dll"),
+                Path.Combine(effectiveSptRoot, "BepInEx", "patchers", "sptushonka-prepatch.dll"),
+                Path.Combine(effectiveSptRoot, "BepInEx", "plugins", "sptushonka", "SPTushonka.Common.dll"),
             ];
 
             foreach (var cand in candidates)

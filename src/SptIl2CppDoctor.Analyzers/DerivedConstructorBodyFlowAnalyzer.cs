@@ -247,16 +247,22 @@ internal static class DerivedConstructorBodyFlowAnalyzer
 
     private readonly struct StatementFlowResult
     {
-        public StatementFlowResult(BodyFlowNode fallthrough, BodyFlowNode? earlyReturn, bool alwaysExits)
+        public StatementFlowResult(
+            BodyFlowNode fallthrough,
+            BodyFlowNode? earlyReturn,
+            bool alwaysExits,
+            BodyFlowNode? breakFlow = null)
         {
             Fallthrough = fallthrough;
             EarlyReturn = earlyReturn;
             AlwaysExits = alwaysExits;
+            BreakFlow = breakFlow;
         }
 
         public BodyFlowNode Fallthrough { get; }
         public BodyFlowNode? EarlyReturn { get; }
         public bool AlwaysExits { get; }
+        public BodyFlowNode? BreakFlow { get; }
 
         public static readonly StatementFlowResult Empty = new(BodyFlowNode.AlwaysFalse, earlyReturn: null, alwaysExits: false);
         public static readonly StatementFlowResult AlwaysSatisfiedFallthrough = new(BodyFlowNode.AlwaysTrue, earlyReturn: null, alwaysExits: false);
@@ -290,14 +296,21 @@ internal static class DerivedConstructorBodyFlowAnalyzer
     private static BodyFlowNode BuildBodyFlow(IOperation? operation)
     {
         var result = AnalyzeStatementFlow(operation);
+        BodyFlowNode flow;
         if (result.AlwaysExits)
         {
-            return result.EarlyReturn ?? BodyFlowNode.AlwaysFalse;
+            flow = result.EarlyReturn ?? BodyFlowNode.AlwaysFalse;
+        }
+        else
+        {
+            flow = result.EarlyReturn is not null
+                ? CombineAll(result.Fallthrough, result.EarlyReturn)
+                : result.Fallthrough;
         }
 
-        return result.EarlyReturn is not null
-            ? CombineAll(result.Fallthrough, result.EarlyReturn)
-            : result.Fallthrough;
+        return result.BreakFlow is not null
+            ? CombineAll(flow, result.BreakFlow)
+            : flow;
     }
 
     private static StatementFlowResult AnalyzeStatementFlow(IOperation? operation)
@@ -338,6 +351,13 @@ internal static class DerivedConstructorBodyFlowAnalyzer
                     earlyReturn: BuildBodyFlow(returnOp.ReturnedValue),
                     alwaysExits: true);
 
+            case IBranchOperation { BranchKind: BranchKind.Break or BranchKind.Continue or BranchKind.GoTo }:
+                return new StatementFlowResult(
+                    BodyFlowNode.AlwaysFalse,
+                    earlyReturn: null,
+                    alwaysExits: true,
+                    breakFlow: BodyFlowNode.AlwaysFalse);
+
             case IInvocationOperation invocation:
                 if (IsDerivedConstructorBodyOnThis(invocation))
                 {
@@ -372,44 +392,47 @@ internal static class DerivedConstructorBodyFlowAnalyzer
                 if (conditional.WhenFalse is null)
                 {
                     // Single-branch if: fallthrough can skip WhenTrue (so fallthrough flow is AlwaysFalse),
-                    // but any early `return` inside WhenTrue MUST still be tracked!
+                    // but any early `return` or `break` inside WhenTrue MUST still be tracked!
                     return new StatementFlowResult(
                         BodyFlowNode.AlwaysFalse,
                         earlyReturn: trueResult.EarlyReturn,
-                        alwaysExits: false);
+                        alwaysExits: false,
+                        breakFlow: trueResult.BreakFlow);
                 }
 
                 var falseResult = AnalyzeStatementFlow(conditional.WhenFalse);
                 var mergedEarlyReturn = MergeOptionalAll(trueResult.EarlyReturn, falseResult.EarlyReturn);
+                var mergedBreakFlow = MergeOptionalAll(trueResult.BreakFlow, falseResult.BreakFlow);
 
                 if (trueResult.AlwaysExits && falseResult.AlwaysExits)
                 {
-                    return new StatementFlowResult(BodyFlowNode.AlwaysFalse, mergedEarlyReturn, alwaysExits: true);
+                    return new StatementFlowResult(BodyFlowNode.AlwaysFalse, mergedEarlyReturn, alwaysExits: true, breakFlow: mergedBreakFlow);
                 }
 
                 if (trueResult.AlwaysExits)
                 {
-                    return new StatementFlowResult(falseResult.Fallthrough, mergedEarlyReturn, alwaysExits: false);
+                    return new StatementFlowResult(falseResult.Fallthrough, mergedEarlyReturn, alwaysExits: false, breakFlow: mergedBreakFlow);
                 }
 
                 if (falseResult.AlwaysExits)
                 {
-                    return new StatementFlowResult(trueResult.Fallthrough, mergedEarlyReturn, alwaysExits: false);
+                    return new StatementFlowResult(trueResult.Fallthrough, mergedEarlyReturn, alwaysExits: false, breakFlow: mergedBreakFlow);
                 }
 
                 return new StatementFlowResult(
                     CombineAll(trueResult.Fallthrough, falseResult.Fallthrough),
                     mergedEarlyReturn,
-                    alwaysExits: false);
+                    alwaysExits: false,
+                    breakFlow: mergedBreakFlow);
             }
 
             case ISwitchOperation switchOp:
             {
                 var hasDefault = false;
-                var anyCaseFallsThrough = false;
+                var anyCaseExitsToAfterSwitch = false;
                 BodyFlowNode? mergedEarlyReturn = null;
                 var requiredArms = ImmutableArray.CreateBuilder<BodyFlowNode>(switchOp.Cases.Length);
-                var allFallthroughArmsSatisfied = true;
+                var allAfterSwitchArmsSatisfied = true;
 
                 foreach (var switchCase in switchOp.Cases)
                 {
@@ -424,28 +447,31 @@ internal static class DerivedConstructorBodyFlowAnalyzer
                     var caseResult = AnalyzeStatementSequence(switchCase.Body);
                     mergedEarlyReturn = MergeOptionalAll(mergedEarlyReturn, caseResult.EarlyReturn);
 
-                    if (caseResult.AlwaysExits)
+                    var caseAfterSwitch = MergeOptionalAll(
+                        caseResult.AlwaysExits ? null : caseResult.Fallthrough,
+                        caseResult.BreakFlow);
+                    if (caseAfterSwitch is null)
                     {
                         continue;
                     }
 
-                    anyCaseFallsThrough = true;
-                    if (ReferenceEquals(caseResult.Fallthrough, BodyFlowNode.AlwaysFalse))
+                    anyCaseExitsToAfterSwitch = true;
+                    if (ReferenceEquals(caseAfterSwitch, BodyFlowNode.AlwaysFalse))
                     {
-                        allFallthroughArmsSatisfied = false;
+                        allAfterSwitchArmsSatisfied = false;
                     }
                     else
                     {
-                        requiredArms.Add(caseResult.Fallthrough);
+                        requiredArms.Add(caseAfterSwitch);
                     }
                 }
 
-                if (hasDefault && !anyCaseFallsThrough)
+                if (hasDefault && !anyCaseExitsToAfterSwitch)
                 {
                     return new StatementFlowResult(BodyFlowNode.AlwaysFalse, mergedEarlyReturn, alwaysExits: true);
                 }
 
-                var switchFallthrough = hasDefault && allFallthroughArmsSatisfied && requiredArms.Count > 0
+                var switchFallthrough = hasDefault && allAfterSwitchArmsSatisfied && requiredArms.Count > 0
                     ? SimplifyAll(requiredArms)
                     : BodyFlowNode.AlwaysFalse;
 
@@ -457,13 +483,25 @@ internal static class DerivedConstructorBodyFlowAnalyzer
                 var bodyResult = AnalyzeStatementFlow(tryOp.Body);
                 var finallyResult = AnalyzeStatementFlow(tryOp.Finally);
 
-                // A finally block runs on BOTH normal completion and early returns from the try body.
-                var combinedFallthrough = CombineAny(bodyResult.Fallthrough, finallyResult.Fallthrough);
+                // A finally block runs on normal completion, caught fallthrough, and early returns/breaks.
+                var preFinallyFallthroughArms = ImmutableArray.CreateBuilder<BodyFlowNode>();
+                if (!bodyResult.AlwaysExits)
+                {
+                    preFinallyFallthroughArms.Add(bodyResult.Fallthrough);
+                }
+
                 BodyFlowNode? combinedEarlyReturn = finallyResult.EarlyReturn;
                 if (bodyResult.EarlyReturn is not null)
                 {
                     var bodyReturnAfterFinally = CombineAny(bodyResult.EarlyReturn, finallyResult.Fallthrough);
                     combinedEarlyReturn = MergeOptionalAll(combinedEarlyReturn, bodyReturnAfterFinally);
+                }
+
+                BodyFlowNode? combinedBreakFlow = finallyResult.BreakFlow;
+                if (bodyResult.BreakFlow is not null)
+                {
+                    var bodyBreakAfterFinally = CombineAny(bodyResult.BreakFlow, finallyResult.Fallthrough);
+                    combinedBreakFlow = MergeOptionalAll(combinedBreakFlow, bodyBreakAfterFinally);
                 }
 
                 var allCatchesAlwaysExit = true;
@@ -473,6 +511,7 @@ internal static class DerivedConstructorBodyFlowAnalyzer
                     if (!catchResult.AlwaysExits)
                     {
                         allCatchesAlwaysExit = false;
+                        preFinallyFallthroughArms.Add(catchResult.Fallthrough);
                     }
 
                     if (catchResult.EarlyReturn is not null)
@@ -480,10 +519,20 @@ internal static class DerivedConstructorBodyFlowAnalyzer
                         var catchReturnAfterFinally = CombineAny(catchResult.EarlyReturn, finallyResult.Fallthrough);
                         combinedEarlyReturn = MergeOptionalAll(combinedEarlyReturn, catchReturnAfterFinally);
                     }
+
+                    if (catchResult.BreakFlow is not null)
+                    {
+                        var catchBreakAfterFinally = CombineAny(catchResult.BreakFlow, finallyResult.Fallthrough);
+                        combinedBreakFlow = MergeOptionalAll(combinedBreakFlow, catchBreakAfterFinally);
+                    }
                 }
 
+                var preFinallyFallthrough = preFinallyFallthroughArms.Count > 0
+                    ? SimplifyAll(preFinallyFallthroughArms)
+                    : BodyFlowNode.AlwaysFalse;
+                var combinedFallthrough = CombineAny(preFinallyFallthrough, finallyResult.Fallthrough);
                 var alwaysExits = finallyResult.AlwaysExits || (bodyResult.AlwaysExits && allCatchesAlwaysExit);
-                return new StatementFlowResult(combinedFallthrough, combinedEarlyReturn, alwaysExits);
+                return new StatementFlowResult(combinedFallthrough, combinedEarlyReturn, alwaysExits, combinedBreakFlow);
             }
 
             case IUsingOperation usingOp:
@@ -496,7 +545,16 @@ internal static class DerivedConstructorBodyFlowAnalyzer
                 return AnalyzeStatementFlow(labeledOp.Operation);
 
             case IWhileLoopOperation { ConditionIsTop: false } doWhileLoop:
-                return AnalyzeStatementFlow(doWhileLoop.Body);
+            {
+                var bodyResult = AnalyzeStatementFlow(doWhileLoop.Body);
+                var loopFallthrough = MergeOptionalAll(
+                    bodyResult.AlwaysExits ? null : bodyResult.Fallthrough,
+                    bodyResult.BreakFlow);
+                return new StatementFlowResult(
+                    loopFallthrough ?? BodyFlowNode.AlwaysFalse,
+                    bodyResult.EarlyReturn,
+                    alwaysExits: bodyResult.AlwaysExits && bodyResult.BreakFlow is null);
+            }
 
             case ILoopOperation loopOp:
             {
@@ -515,6 +573,7 @@ internal static class DerivedConstructorBodyFlowAnalyzer
     {
         var fallthrough = BodyFlowNode.AlwaysFalse;
         BodyFlowNode? earlyReturn = null;
+        BodyFlowNode? breakFlow = null;
 
         foreach (var stmt in statements)
         {
@@ -525,26 +584,32 @@ internal static class DerivedConstructorBodyFlowAnalyzer
                 earlyReturn = MergeOptionalAll(earlyReturn, returnPathFlow);
             }
 
+            if (stmtResult.BreakFlow is not null)
+            {
+                var breakPathFlow = CombineAny(fallthrough, stmtResult.BreakFlow);
+                breakFlow = MergeOptionalAll(breakFlow, breakPathFlow);
+            }
+
             if (stmtResult.AlwaysExits)
             {
-                return new StatementFlowResult(BodyFlowNode.AlwaysFalse, earlyReturn, alwaysExits: true);
+                return new StatementFlowResult(BodyFlowNode.AlwaysFalse, earlyReturn, alwaysExits: true, breakFlow);
             }
 
             fallthrough = CombineAny(fallthrough, stmtResult.Fallthrough);
-            if (ReferenceEquals(fallthrough, BodyFlowNode.AlwaysTrue) && earlyReturn is null)
-            {
-                return StatementFlowResult.AlwaysSatisfiedFallthrough;
-            }
         }
 
-        return new StatementFlowResult(fallthrough, earlyReturn, alwaysExits: false);
+        return new StatementFlowResult(fallthrough, earlyReturn, alwaysExits: false, breakFlow);
     }
 
     private static StatementFlowResult PrependGuaranteedFlow(BodyFlowNode prefixFlow, StatementFlowResult suffix)
     {
         if (ReferenceEquals(prefixFlow, BodyFlowNode.AlwaysTrue))
         {
-            return StatementFlowResult.AlwaysSatisfiedFallthrough;
+            return new StatementFlowResult(
+                suffix.AlwaysExits ? BodyFlowNode.AlwaysFalse : BodyFlowNode.AlwaysTrue,
+                suffix.EarlyReturn is not null ? BodyFlowNode.AlwaysTrue : null,
+                suffix.AlwaysExits,
+                suffix.BreakFlow is not null ? BodyFlowNode.AlwaysTrue : null);
         }
 
         if (ReferenceEquals(prefixFlow, BodyFlowNode.AlwaysFalse))
@@ -555,7 +620,8 @@ internal static class DerivedConstructorBodyFlowAnalyzer
         return new StatementFlowResult(
             CombineAny(prefixFlow, suffix.Fallthrough),
             suffix.EarlyReturn is not null ? CombineAny(prefixFlow, suffix.EarlyReturn) : null,
-            suffix.AlwaysExits);
+            suffix.AlwaysExits,
+            suffix.BreakFlow is not null ? CombineAny(prefixFlow, suffix.BreakFlow) : null);
     }
 
     private static BodyFlowNode? MergeOptionalAll(BodyFlowNode? first, BodyFlowNode? second)
