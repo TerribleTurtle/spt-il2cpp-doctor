@@ -4,6 +4,15 @@ All notable changes to `spt-il2cpp-doctor` are documented in this file.
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Added
+- Add Engine A rule `INTEROP_ASSEMBLY_SHADOW` (`Manifest`, `ConfirmedTrap`) across `UnifiedEngineScanner` and `ProjectHealthAnalyzer` to detect managed plugin DLLs, redistributed interop copies, `bin/` managed siblings, strong-named compiled `AssemblyRef` mismatches on IL2CPP assemblies, colliding NuGet `<PackageReference>` entries (`Newtonsoft.Json`, `ZLogger`, `Utf8StringInterpolation`, `WebSocketSharp*`, plus `--spt-dir` / `project.assets.json` interop matches), and `<None>` / `<Content CopyToOutputDirectory>` copies colliding with `BepInEx/interop/*.dll` (respecting `ExcludeAssets`, `ILRepack`/`ILMerge`, and renamed `AssemblyLoadContext` payloads).
+- Add always-active rule `SPTIL026` (`RuntimeFootgun`, `Warning`, `ConfirmedTrap`) in Engine B (`Il2CppOutBufferArrayAnalyzer`) and Engine A compiled-IL parity (`CompiledIlTrapAnalyzer`) to flag managed `T[]` implicitly converted to throwaway `Il2CppStructArray<T>` / `Il2CppReferenceArray<T>` / `Il2CppStringArray` / `Il2CppArrayBase<T>` buffers on `*NonAlloc*` (excluding mutable collection out-buffer signatures) and 16 curated Unity out-buffer APIs.
+
+### Fixed
+- Preserve `BepInEx/interop` entries in `InteropUniverse` via a dedicated interop lookup map (`HasInteropAssembly`, `TryGetInteropAssemblyPath`, `InteropAssemblyShortNames`) so plugin or extra directory DLLs never overwrite interop assemblies.
+
 ## [1.2.1] - 2026-12-25
 
 ### Changed

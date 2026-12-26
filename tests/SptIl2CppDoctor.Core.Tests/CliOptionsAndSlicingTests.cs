@@ -1008,7 +1008,7 @@ public sealed class CliOptionsAndSlicingTests
     }
 
     [Fact]
-    public void ExplainCommand_ListsAll40Rules_ExplainsSingleRuleCaseInsensitively_AndRejectsUnknownRuleId()
+    public void ExplainCommand_ListsAll42Rules_ExplainsSingleRuleCaseInsensitively_AndRejectsUnknownRuleId()
     {
         // 1. explain (all rules) in JSON and Text
         using (var outAllJson = new StringWriter())
@@ -1043,6 +1043,8 @@ public sealed class CliOptionsAndSlicingTests
             Assert.Contains("SPTIL019", outAllText.ToString(), StringComparison.Ordinal);
             Assert.Contains("SPTIL020", outAllText.ToString(), StringComparison.Ordinal);
             Assert.Contains("SPTIL021", outAllText.ToString(), StringComparison.Ordinal);
+            Assert.Contains("SPTIL026", outAllText.ToString(), StringComparison.Ordinal);
+            Assert.Contains("INTEROP_ASSEMBLY_SHADOW", outAllText.ToString(), StringComparison.Ordinal);
             Assert.Contains("SPTIL022", outAllText.ToString(), StringComparison.Ordinal);
             Assert.Contains("SPTIL023", outAllText.ToString(), StringComparison.Ordinal);
             Assert.Contains("SPTIL024", outAllText.ToString(), StringComparison.Ordinal);

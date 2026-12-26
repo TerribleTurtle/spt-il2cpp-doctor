@@ -3,7 +3,7 @@ name: spt-il2cpp-porting
 description: Use when porting SPT 4.1 client mods to SPT 5.0 or writing and auditing SPT 5.0 .NET 10 IL2CPP client mods with spt-il2cpp-doctor.
 ---
 
-<!-- last_verified: 2026-12-25 -->
+<!-- last_verified: 2026-12-26 -->
 
 # SPT 4.1 -> 5.0 Porting & SPT 5.0 Client Mod Loop
 
@@ -40,7 +40,7 @@ spt-il2cpp-doctor scan ./MyMod.sln --format json --fail-on warn
 
 ## 4. Complete the 6-Item Runtime Checklist in BepInXDX
 Static analysis never runs the game loop. Verify in SPT 5.0 under `BepInXDX` (or flag explicitly for manual in-game testing):
-1. `BepInEx/LogOutput.log` shows clean plugin load, `Il2CppInjection.RegisterAll(...)`, and zero `[Warning:Il2CppInterop]` detour notices.
+1. `BepInEx/LogOutput.log` shows clean plugin load, `Il2CppInjection.RegisterAll(...)`, zero `BepInXDX` `Ignored ...` assembly-shadow notices, and zero `[Warning:Il2CppInterop]` detour notices.
 2. Any `UNRESOLVED_DYNAMIC_TARGET` (`ManualCheck`) patches bind and fire in raid.
 3. Background `Task.Run` / `ThreadPool` workers use `using (MainThread.AttachToIl2Cpp())` or `MainThread.Post(...)`.
 4. Unity 6 (`6000.5.7f1`) AssetBundles load shaders cleanly and re-attach custom prefab scripts in code.
