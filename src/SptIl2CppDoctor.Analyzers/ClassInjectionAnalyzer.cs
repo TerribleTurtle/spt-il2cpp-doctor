@@ -17,7 +17,8 @@ public sealed class ClassInjectionAnalyzer : DiagnosticAnalyzer
             DiagnosticDescriptors.Sptil011MissingInvokeBaseConstructor,
             DiagnosticDescriptors.Sptil012UnsupportedIl2CppExportSignature,
             DiagnosticDescriptors.Sptil017NonPointerBaseConstructor,
-            DiagnosticDescriptors.Sptil020MissingDerivedConstructorBody);
+            DiagnosticDescriptors.Sptil020MissingDerivedConstructorBody,
+            DiagnosticDescriptors.Sptil030GenericManagedIl2CppSubclass);
 
     public override void Initialize(AnalysisContext context)
     {
@@ -92,9 +93,22 @@ public sealed class ClassInjectionAnalyzer : DiagnosticAnalyzer
         ClassInjectionCompilationState compilationState)
     {
         if (context.Symbol is not INamedTypeSymbol namedType ||
-            namedType.IsGenericType ||
             !Il2CppSymbols.IsManagedIl2CppSubclass(namedType, context.Compilation))
         {
+            return;
+        }
+
+        if (namedType.IsGenericType)
+        {
+            if (!namedType.IsAbstract)
+            {
+                context.ReportDiagnostic(
+                    Diagnostic.Create(
+                        DiagnosticDescriptors.Sptil030GenericManagedIl2CppSubclass,
+                        Il2CppSymbols.GetPrimaryLocation(namedType),
+                        namedType.ToDisplayString(SymbolDisplayFormat.MinimallyQualifiedFormat)));
+            }
+
             return;
         }
 

@@ -282,6 +282,8 @@ internal static class AnalyzerTestHarness
             public abstract class Il2CppArrayBase<T> : Il2CppObjectBase
             {
                 protected Il2CppArrayBase(IntPtr pointer) : base(pointer) { }
+                public virtual T this[int index] { get => default!; set { } }
+                public int Length => 0;
             }
 
             public sealed class Il2CppStructArray<T> : Il2CppArrayBase<T> where T : unmanaged

@@ -30,6 +30,10 @@ public static class RuleIds
     public const string Sptil024IncompleteIl2CppInterfaceRegistration = "SPTIL024";
     public const string Sptil025CustomEnumInIl2CppGeneric = "SPTIL025";
     public const string Sptil026ManagedArrayOutBuffer = "SPTIL026";
+    public const string Sptil027ConditionalWeakTableOnIl2Cpp = "SPTIL027";
+    public const string Sptil028ClrTypeInIl2CppReflectionSignature = "SPTIL028";
+    public const string Sptil029InterfaceReferenceEquality = "SPTIL029";
+    public const string Sptil030GenericManagedIl2CppSubclass = "SPTIL030";
 
     public const string SharedNativeBody = "SHARED_NATIVE_BODY";
     public const string MissingTarget = "MISSING_TARGET";
@@ -198,12 +202,12 @@ public static class RuleCatalog
         Create(
             RuleIds.Sptil015UnclonedValueTypeMutation,
             "RuntimeFootgun",
-            "Copied non-blittable IL2CPP struct wrapper is mutated without calling .Clone().",
+            "Non-blittable IL2CPP struct wrapper is mutated without calling .Clone() or directly on a temporary fresh-box receiver.",
             DiagnosticSeverity.Warning,
             DiagnosticCertainty.ConfirmedTrap,
-            "Call .Clone() before mutating a copied non-blittable Il2CppSystem.ValueType wrapper to allocate an independent native box.",
-            "var nextId = baseMongoId;\nnextId._counter++;",
-            "var nextId = baseMongoId.Clone();\nnextId._counter++;"),
+            "Call .Clone() before mutating a copied non-blittable Il2CppSystem.ValueType wrapper; for direct writes on IL2CPP indexers/properties/methods (e.g. states[i].Field = x), copy into a local, mutate the local, and assign it back.",
+            "var nextId = baseMongoId;\nnextId._counter++;\n// Or direct write on fresh-box IL2CPP indexer:\nstates[i].IsActive = true;",
+            "var nextId = baseMongoId.Clone();\nnextId._counter++;\n// Or copy-mutate-writeback:\nvar state = states[i];\nstate.IsActive = true;\nstates[i] = state;"),
 
         Create(
             RuleIds.Sptil016NativeJsonPlainField,
@@ -314,6 +318,46 @@ public static class RuleCatalog
             "Allocate and pass an Il2CppStructArray<T>, Il2CppReferenceArray<T>, or Il2CppStringArray directly instead of a managed T[] (or copy results out of the IL2CPP array after the call).",
             "var corners = new Vector3[4];\nrectTransform.GetWorldCorners(corners);",
             "var corners = new Il2CppStructArray<Vector3>(4);\nrectTransform.GetWorldCorners(corners);"),
+
+        Create(
+            RuleIds.Sptil027ConditionalWeakTableOnIl2Cpp,
+            "RuntimeFootgun",
+            "ConditionalWeakTable<TKey, TValue> keyed on an Il2CppObjectBase or IIl2CppObjectBase wrapper silently loses entries on wrapper GC.",
+            DiagnosticSeverity.Warning,
+            DiagnosticCertainty.ConfirmedTrap,
+            "Key a Dictionary<IntPtr, TValue> / ConcurrentDictionary<IntPtr, TValue> by native .Pointer (or a stable native ID like GetInstanceID() / Item.Id) cleared on teardown, or attach an injected MonoBehaviour component.",
+            "private static readonly ConditionalWeakTable<Item, ExtraState> States = new();",
+            "private static readonly Dictionary<IntPtr, ExtraState> States = new();\n// Key by item.Pointer and clear on GameWorld.OnDispose / OnDestroy"),
+
+        Create(
+            RuleIds.Sptil028ClrTypeInIl2CppReflectionSignature,
+            "Reflection",
+            "CLR System.* or T[] type in reflection Type[] signature misses the IL2CPP method overload or hits a synthetic wrapper.",
+            DiagnosticSeverity.Warning,
+            DiagnosticCertainty.ConfirmedTrap,
+            "Replace managed System.* types and T[] arrays in Type[] passed to Type.GetMethod/GetConstructor/GetProperty or AccessTools.Method/Constructor with their Il2CppSystem.* and Il2CppStructArray<T>/Il2CppReferenceArray<T>/Il2CppStringArray equivalents.",
+            "var method = AccessTools.Method(typeof(InventoryController), \"Apply\", new[] { typeof(System.Collections.Generic.List<Item>), typeof(string[]) });",
+            "var method = AccessTools.Method(typeof(InventoryController), \"Apply\", new[] { typeof(Il2CppSystem.Collections.Generic.List<Item>), typeof(Il2CppStringArray) });"),
+
+        Create(
+            RuleIds.Sptil029InterfaceReferenceEquality,
+            "RuntimeFootgun",
+            "CLR reference equality (==, !=, or ReferenceEquals) on IIl2CppObjectBase interface operands compares transient managed proxies instead of native pointers.",
+            DiagnosticSeverity.Warning,
+            DiagnosticCertainty.ConfirmedTrap,
+            "Compare native pointers (a?.Pointer == b?.Pointer) or cast to Il2CppObjectBase before using == / != on IIl2CppObjectBase interface operands.",
+            "if (currentOwner == targetOwner)\n{\n    Apply();\n}",
+            "if (currentOwner?.Pointer == targetOwner?.Pointer)\n{\n    Apply();\n}"),
+
+        Create(
+            RuleIds.Sptil030GenericManagedIl2CppSubclass,
+            "ClassInjection",
+            "Non-abstract generic managed subclass of Il2CppObjectBase cannot be registered by ClassInjector.",
+            DiagnosticSeverity.Error,
+            DiagnosticCertainty.ConfirmedTrap,
+            "Move shared generic logic onto an abstract base class with non-generic concrete subclasses, or remove the generic type parameters (including enclosing generic outer types).",
+            "public sealed class PooledBehaviour<T> : MonoBehaviour\n{\n    public PooledBehaviour(IntPtr ptr) : base(ptr) { }\n}",
+            "public abstract class PooledBehaviourBase<T> : MonoBehaviour\n{\n    protected PooledBehaviourBase(IntPtr ptr) : base(ptr) { }\n}\npublic sealed class IntPooledBehaviour : PooledBehaviourBase<int>\n{\n    public IntPooledBehaviour(IntPtr ptr) : base(ptr) { }\n}"),
 
         Create(
             RuleIds.SharedNativeBody,

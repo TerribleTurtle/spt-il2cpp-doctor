@@ -1008,7 +1008,7 @@ public sealed class CliOptionsAndSlicingTests
     }
 
     [Fact]
-    public void ExplainCommand_ListsAll42Rules_ExplainsSingleRuleCaseInsensitively_AndRejectsUnknownRuleId()
+    public void ExplainCommand_ListsAll46Rules_ExplainsSingleRuleCaseInsensitively_AndRejectsUnknownRuleId()
     {
         // 1. explain (all rules) in JSON and Text
         using (var outAllJson = new StringWriter())
@@ -1021,9 +1021,9 @@ public sealed class CliOptionsAndSlicingTests
             using var doc = JsonDocument.Parse(outAllJson.ToString());
             Assert.Equal(SchemaConstants.CurrentSchemaVersion, doc.RootElement.GetProperty("schemaVersion").GetInt32());
             Assert.Equal("explain", doc.RootElement.GetProperty("command").GetString());
-            Assert.Equal(42, doc.RootElement.GetProperty("totalRules").GetInt32());
+            Assert.Equal(46, doc.RootElement.GetProperty("totalRules").GetInt32());
             var rules = doc.RootElement.GetProperty("rules").EnumerateArray().ToArray();
-            Assert.Equal(42, rules.Length);
+            Assert.Equal(46, rules.Length);
             Assert.All(rules, static r =>
             {
                 Assert.False(string.IsNullOrWhiteSpace(r.GetProperty("id").GetString()));
@@ -1044,6 +1044,10 @@ public sealed class CliOptionsAndSlicingTests
             Assert.Contains("SPTIL020", outAllText.ToString(), StringComparison.Ordinal);
             Assert.Contains("SPTIL021", outAllText.ToString(), StringComparison.Ordinal);
             Assert.Contains("SPTIL026", outAllText.ToString(), StringComparison.Ordinal);
+            Assert.Contains("SPTIL027", outAllText.ToString(), StringComparison.Ordinal);
+            Assert.Contains("SPTIL028", outAllText.ToString(), StringComparison.Ordinal);
+            Assert.Contains("SPTIL029", outAllText.ToString(), StringComparison.Ordinal);
+            Assert.Contains("SPTIL030", outAllText.ToString(), StringComparison.Ordinal);
             Assert.Contains("INTEROP_ASSEMBLY_SHADOW", outAllText.ToString(), StringComparison.Ordinal);
             Assert.Contains("SPTIL022", outAllText.ToString(), StringComparison.Ordinal);
             Assert.Contains("SPTIL023", outAllText.ToString(), StringComparison.Ordinal);

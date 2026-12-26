@@ -1,6 +1,6 @@
 # Diagnostic Rule Reference (`spt-il2cpp-doctor`)
 
-Reference for all **42 diagnostic rules** (`SPTIL001`–`SPTIL026` plus 16 compiled-DLL, API-diff, and manifest rules), **9 IDE CodeFixes**, and **2 IDE suppressors** (`SPTSUP01`–`SPTSUP02`) used for porting SPT 4.1 client mods to SPT 5.0 (`BepInXDX`, Unity 6 IL2CPP) and auditing SPT 5.0 client mods.
+Reference for all **46 diagnostic rules** (`SPTIL001`–`SPTIL030` plus 16 compiled-DLL, API-diff, and manifest rules), **9 IDE CodeFixes**, and **2 IDE suppressors** (`SPTSUP01`–`SPTSUP02`) used for porting SPT 4.1 client mods to SPT 5.0 (`BepInXDX`, Unity 6 IL2CPP) and auditing SPT 5.0 client mods.
 
 Every diagnostic carries a **Severity** (`Error`, `Warning`, `Info`) and a **Certainty Tier**:
 - **`ConfirmedTrap`**: Deterministic compile-time, load-time, or silent in-raid IL2CPP bug. Fix these first.
@@ -15,7 +15,7 @@ CLI exit gating defaults to `--fail-on error`; pass `--fail-on warn` in CI to al
 
 ## Quick Index
 
-### IL2CPP Semantic & Patch Rules (`SPTIL001`–`SPTIL026`)
+### IL2CPP Semantic & Patch Rules (`SPTIL001`–`SPTIL030`)
 
 | Rule ID | Category | Severity | Certainty | Engine | Summary |
 | :--- | :--- | :--- | :--- | :--- | :--- |
@@ -33,7 +33,7 @@ CLI exit gating defaults to `--fail-on error`; pass `--fail-on warn` in CI to al
 | [`SPTIL012`](#sptil012) | `ClassInjection` | `Error` | `ConfirmedTrap` | Engine B | Injected `Il2CppObjectBase` instance member uses an unsupported IL2CPP-export signature without `[HideFromIl2Cpp]`. |
 | [`SPTIL013`](#sptil013) | `TypeBoundary` | `Error` | `ConfirmedTrap` | Engine B | C# casts, `is`, `as`, or pattern match fail across IL2CPP array, boxed-value, unimplemented-interface, or unresolved-generic boundaries (`1.6.30+` resolves generated generic classes with resolvable type arguments). |
 | [`SPTIL014`](#sptil014) | `RuntimeFootgun` | `Warning` | `ConfirmedTrap` | Engine B | Generic `AddDisposable<T>(T)` binds a managed delegate instead of `AddDisposable(Il2CppSystem.Action)`. |
-| [`SPTIL015`](#sptil015) | `RuntimeFootgun` | `Warning` | `ConfirmedTrap` | Engine B | Copied non-blittable IL2CPP struct wrapper is mutated without calling `.Clone()`. |
+| [`SPTIL015`](#sptil015) | `RuntimeFootgun` | `Warning` | `ConfirmedTrap` | Engine B | Non-blittable IL2CPP struct wrapper is mutated without calling `.Clone()` or directly on a temporary fresh-box receiver. |
 | [`SPTIL016`](#sptil016) | `Serialization` | `Warning` | `ConfirmedTrap` | Engine B | Managed subclass of EFT native-Newtonsoft model declares plain C# field or auto-property instead of `Il2Cpp*Field`. |
 | [`SPTIL017`](#sptil017) | `ClassInjection` | `Error` | `ConfirmedTrap` | Engine B | Non-abstract managed `Il2CppObjectBase` constructor chains directly to a non-`IntPtr` base constructor instead of `DerivedConstructorPointer<T>()`. |
 | [`SPTIL018`](#sptil018) | `Serialization` | `Error` | `ConfirmedTrap` | Engine B | Managed JSON serializer (`System.Text.Json` / managed `Newtonsoft.Json`) targets `Il2CppObjectBase` wrappers directly without custom options or converters. |
@@ -45,6 +45,10 @@ CLI exit gating defaults to `--fail-on error`; pass `--fail-on warn` in CI to al
 | [`SPTIL024`](#sptil024) | `ClassInjection` | `Warning` | `ConfirmedTrap` | Engine A + B | Explicit `RegisterTypeOptions.Interfaces` / `[Il2CppImplements]` list omits transitive base IL2CPP interface(s) such as `IEventSystemHandler`. |
 | [`SPTIL025`](#sptil025) | `ClassInjection` | `Warning` | `ConfirmedTrap` | Engine B | Custom managed enum passed as a generic type argument to a generated IL2CPP generic without supported `EnumInjector.RegisterEnumInIl2Cpp` registration (`1.6.30+` exempts registered enums). |
 | [`SPTIL026`](#sptil026) | `RuntimeFootgun` | `Warning` | `ConfirmedTrap` | Engine A + B | Managed `T[]` implicitly converts to a throwaway IL2CPP array on a mutating out-buffer API, leaving the managed array silently zero-filled. |
+| [`SPTIL027`](#sptil027) | `RuntimeFootgun` | `Warning` | `ConfirmedTrap` | Engine A + B | `ConditionalWeakTable<TKey, TValue>` keyed on an `Il2CppObjectBase` or `IIl2CppObjectBase` wrapper silently loses entries on wrapper GC. |
+| [`SPTIL028`](#sptil028) | `Reflection` | `Warning` | `ConfirmedTrap` | Engine A + B | CLR `System.*` or `T[]` type in reflection `Type[]` signature misses the IL2CPP method overload or hits a synthetic wrapper. |
+| [`SPTIL029`](#sptil029) | `RuntimeFootgun` | `Warning` | `ConfirmedTrap` | Engine A + B | CLR reference equality (`==`, `!=`, or `ReferenceEquals`) on `IIl2CppObjectBase` interface operands compares transient managed proxies instead of native pointers. |
+| [`SPTIL030`](#sptil030) | `ClassInjection` | `Error` | `ConfirmedTrap` | Engine A + B | Non-abstract generic managed subclass of `Il2CppObjectBase` cannot be registered by `ClassInjector`. |
 
 ### Binary Metadata, API Diff, & Project Manifest Rules
 
@@ -81,7 +85,7 @@ CLI exit gating defaults to `--fail-on error`; pass `--fail-on warn` in CI to al
 When `SptIl2CppDoctor.Analyzers` runs inside an IDE or `dotnet build` alongside official `SPTushonka.Analyzers.IL2CPP` (pulled transitively by `EscapeFromTushonka.GameLibs`), the MSBuild property `<SptIl2CppDoctorCoexistenceMode>` controls overlap handling:
 
 - **`auto` (default):** Defers overlapping rules automatically when `SPTushonka.GameClasses.GameClassAttribute` is present in the compilation (emitted unconditionally by `SPTushonka.Analyzers.IL2CPP`). Empty or unknown values resolve to `auto`.
-- **`full`:** Runs all 26 Roslyn rules at full fidelity even when `SPTushonka.Analyzers.IL2CPP` is installed (also used automatically by `spt-il2cpp-doctor scan` so offline CLI reports never self-defer).
+- **`full`:** Runs all 30 Roslyn rules at full fidelity even when `SPTushonka.Analyzers.IL2CPP` is installed (also used automatically by `spt-il2cpp-doctor scan` so offline CLI reports never self-defer).
 - **`defer`:** Forces deferred/narrowed coexistence mode even without `SPTushonka.Analyzers.IL2CPP` detected.
 
 | Rule ID | Doctor Severity | `auto` (detected) / `defer` | Upstream ID(s) | Upstream Severity | Retained Gap-Filling Coverage |
@@ -105,13 +109,13 @@ When `SptIl2CppDoctor.Analyzers` runs inside an IDE or `dotnet build` alongside 
 | `SPTIL021` | `Warning` | Narrowed | `SPT0008` | `Warning` (CodeFix) | Keeps `"Type:field"` colon syntax, dynamic field names, non-`typeof(...)` lookups, `DeclaredField(Type, int)`, bulk `GetDeclaredFields`/`GetFieldNames`/`GetFields`, `TypeInfo.*`, `IReflect.*`, `RuntimeReflectionExtensions` |
 | `SPTIL025` | `Warning` | Narrowed | `SPT0106` | `Warning` | Keeps base-type and interface lists on generated IL2CPP generics (always active, including nested circular enums); defers `new`, static property, and method-call overlaps to `SPT0106` |
 
-- **Always active:** `SPTIL002`, `SPTIL003` (+ CodeFix), `SPTIL012` (+ CodeFix), `SPTIL015`, `SPTIL022` (+ CodeFix), `SPTIL023` (+ CodeFix), `SPTIL024` (+ CodeFix), `SPTIL026`, `SPTSUP01`–`SPTSUP02`, and all 42 CLI `scan` rules. CodeFixes for deferred rules emit zero competing lightbulbs because no `SPTIL*` diagnostic is raised where upstream rules fire.
+- **Always active:** `SPTIL002`, `SPTIL003` (+ CodeFix), `SPTIL012` (+ CodeFix), `SPTIL015`, `SPTIL022` (+ CodeFix), `SPTIL023` (+ CodeFix), `SPTIL024` (+ CodeFix), `SPTIL026`, `SPTIL027`, `SPTIL028`, `SPTIL029`, `SPTIL030`, `SPTSUP01`–`SPTSUP02`, and all 46 CLI `scan` rules. CodeFixes for deferred rules emit zero competing lightbulbs because no `SPTIL*` diagnostic is raised where upstream rules fire.
 
 > **Severity & `.editorconfig` note:** Several upstream `SPT*` diagnostics default to lower severity than their `SPTIL*` counterparts (`SPT0304`/`SPT0005`/`SPT0007`/`SPT0008`/`SPT0010`/`SPT0101`/`SPT0102`/`SPT0301`/`SPT0305` are `Warning` vs `Error`; `SPT0004`/`SPT0306`/`SPT0105` are `Hint` / `Info` vs `Warning` / `Error`; `SPT0106` and `SPT0305` also lack `SPTIL014`/`SPTIL020`'s CodeFixes), and `auto` mode still defers if you disable upstream `SPT*` rules in `.editorconfig`. To keep strict build-breaking errors or override disabled upstream rules, set `<SptIl2CppDoctorCoexistenceMode>full</SptIl2CppDoctorCoexistenceMode>` (or elevate upstream IDs with `<WarningsAsErrors>`).
 
 ---
 
-## IL2CPP Semantic & Patch Rules (`SPTIL001`–`SPTIL026`)
+## IL2CPP Semantic & Patch Rules (`SPTIL001`–`SPTIL030`)
 
 ### SPTIL001
 **Mono `BaseUnityPlugin` cannot load under BepInEx 6 IL2CPP**
@@ -494,25 +498,35 @@ UI.AddDisposable((Il2CppSystem.Action)(() => Unsubscribe()));
 ---
 
 ### SPTIL015
-**Copied non-blittable IL2CPP struct wrapper is mutated without calling `.Clone()`**
+**Non-blittable IL2CPP struct wrapper is mutated without calling `.Clone()` or directly on a temporary fresh-box receiver**
 - **Category:** `RuntimeFootgun` · **Severity:** `Warning` · **Certainty:** `ConfirmedTrap` · **Engine:** `Engine B (Roslyn)`
-- **Trigger:** A non-blittable IL2CPP struct wrapper (`Il2CppSystem.ValueType` subclass, such as `EFT.MongoID` or a struct containing `string` / reference fields) is copied by reference (`var copy = src;`) and mutated in place without calling `.Clone()`.
-  - **Excluded safe patterns (`BL-20`):**
+- **Trigger:**
+  1. A non-blittable IL2CPP struct wrapper (`Il2CppSystem.ValueType` subclass, such as `EFT.MongoID` or a struct containing `string` / reference fields) is copied by reference (`var copy = src;`) and mutated in place without calling `.Clone()`.
+  2. A member of a non-blittable `Il2CppSystem.ValueType` wrapper is written directly on a fresh-boxing IL2CPP indexer, property, or method receiver (such as `states[i].IsActive = true`, `ctrl.ActiveState.Mode += 1`, or `ctrl.GetState().IsActive = false`) without copying to a local variable and writing it back.
+  - **Excluded safe patterns (`BL-20` / `BL-122`):**
     1. `Il2CppSystem.Nullable<T>`, `Il2CppSystem.Enum`, and shared native buffer handles (`Unity.Collections.NativeArray<T>`, `Unity.Collections.NativeSlice<T>`, `Il2CppSystem.ArraySegment<T>`, `Il2CppSystem.Span<T>`, `Il2CppSystem.ReadOnlySpan<T>`, `Il2CppSystem.Memory<T>`, `Il2CppSystem.ReadOnlyMemory<T>`) that view shared unmanaged/array buffers by design.
-    2. Fresh boxes returned directly by native IL2CPP wrapper properties or `Il2CppReferenceArray<T>` indexers (`il2cpp_value_box`).
+    2. Fresh boxes copied into a local variable from native IL2CPP wrapper properties or `Il2CppReferenceArray<T>` indexers (`var state = states[i]; state.IsActive = true; states[i] = state;`), plain managed CLR arrays (`T[]`) or managed `List<T>` / helper properties, and mutations on reference-type fields accessed through a struct (`states[i].Owner.Health = 100f`).
     3. Strict same-block straight-line `CS1612` copy-mutate-writeback on properties, indexers, array slots, or fields (`var x = holder.Prop; x._counter = 1; holder.Prop = x;` or `var x = list[i]; x._counter++; list[i] = x;`) when there is **no** pre-existing live alias observing the slot, **no** early exit (`return`, `throw`, outer `break`/`continue`), **no** intervening read of the source slot, **no** receiver escape or index mutation before write-back, and **no** mutation of `x` after write-back.
-- **Why it breaks in SPT 5.0 IL2CPP:** C# cannot represent structs containing managed/IL2CPP reference pointers as unmanaged blittable value types, so `Il2CppInterop` emits them as C# **classes** inheriting `Il2CppSystem.ValueType` backed by a boxed native heap allocation (check `isNonBlittableValueTypeBox` via `spt-il2cpp-doctor inspect <Type> --spt-dir <dir>`). Plain variable assignment (`var nextId = baseId;`) copies the wrapper reference rather than the struct bytes, silently mutating `baseId` whenever `nextId` is modified.
+- **Why it breaks in SPT 5.0 IL2CPP:** C# cannot represent structs containing managed/IL2CPP reference pointers as unmanaged blittable value types, so `Il2CppInterop` emits them as C# **classes** inheriting `Il2CppSystem.ValueType` backed by a boxed native heap allocation (check `isNonBlittableValueTypeBox` via `spt-il2cpp-doctor inspect <Type> --spt-dir <dir>`). Plain variable assignment (`var nextId = baseId;`) copies the wrapper reference rather than the struct bytes (silently mutating `baseId`), while IL2CPP indexers (`Il2CppReferenceArray<T>.this[int]`), properties, and methods allocate a fresh temporary box via `il2cpp_value_box` — because C# sees a class rather than a struct, `CS1612` never fires and direct writes like `states[i].IsActive = true` silently modify and discard the throwaway box.
 
 **Before:**
 ```csharp
 var nextId = baseMongoId;
 nextId._counter++; // Corrupts baseMongoId in place!
+
+// Or direct write on a fresh-box IL2CPP indexer (silently discarded!):
+states[i].IsActive = true;
 ```
 
 **After:**
 ```csharp
 var nextId = baseMongoId.Clone();
 nextId._counter++;
+
+// Copy to a local, mutate, and write back:
+var state = states[i];
+state.IsActive = true;
+states[i] = state;
 ```
 
 ---
@@ -849,6 +863,110 @@ rectTransform.GetWorldCorners(corners);
 
 ---
 
+### SPTIL027
+**`ConditionalWeakTable<TKey, TValue>` keyed on `Il2CppObjectBase` / `IIl2CppObjectBase` wrapper loses entries on wrapper GC**
+- **Category:** `RuntimeFootgun` · **Severity:** `Warning` · **Certainty:** `ConfirmedTrap` · **Engine:** `Engine A (Compiled IL) + Engine B (Roslyn)`
+- **Trigger:** A field, property, method signature, local variable, or `new` expression uses `System.Runtime.CompilerServices.ConditionalWeakTable<TKey, TValue>` whose key type `TKey` is `Il2CppObjectBase`, a subclass of `Il2CppObjectBase`, `IIl2CppObjectBase`, an interface implementing `IIl2CppObjectBase`, or a generic type parameter constrained to one.
+  - Plain managed keys (`ConditionalWeakTable<ManagedKey, Player>` where IL2CPP types appear only in `TValue`), `object`/`string` keys, and unconstrained generic `TKey` parameters are never flagged.
+  - Always active in `auto` and `defer` coexistence modes (`0/37` overlap with `SPTushonka.Analyzers.IL2CPP`); self-gates off on non-IL2CPP compilations.
+- **Why it breaks in SPT 5.0 IL2CPP:** `Il2CppObjectPool` caches native-to-managed wrappers through `WeakReference` and allocates fresh proxy wrappers on demand. `ConditionalWeakTable` tracks **CoreCLR managed wrapper identity** rather than native IL2CPP object lifetime: even while the native EFT/Unity object stays alive in raid, CoreCLR can collect the transient wrapper and silently drop the table entry, causing subsequent lookups on a newly materialized wrapper for the same native pointer to miss.
+
+**Before:**
+```csharp
+private static readonly ConditionalWeakTable<Item, ExtraState> States = new();
+```
+
+**After:**
+```csharp
+private static readonly Dictionary<IntPtr, ExtraState> States = new();
+// Key by item.Pointer (or a stable native ID like GetInstanceID() / Item.Id) and clear on GameWorld.OnDispose / OnDestroy.
+```
+
+---
+
+### SPTIL028
+**CLR `System.*` or `T[]` type in reflection `Type[]` signature misses IL2CPP method overload**
+- **Category:** `Reflection` · **Severity:** `Warning` · **Certainty:** `ConfirmedTrap` · **Engine:** `Engine A (Compiled IL) + Engine B (Roslyn)`
+- **Trigger:** A call to `Type.GetMethod`, `Type.GetConstructor`, `Type.GetProperty` (`Type` / `TypeInfo` / `IReflect`), or `HarmonyLib.AccessTools.Method` / `DeclaredMethod` / `Constructor` / `DeclaredConstructor` targeting a generated IL2CPP wrapper class or `IIl2CppObjectBase` interface passes a `Type[]` signature array containing a managed CLR `System.*` non-scalar type (such as `System.Collections.Generic.List<T>`, `System.Action`, `System.Object`, `System.Collections.IEnumerator`, `System.Nullable<T>`, `System.Guid`, `System.DateTime`) or a managed CLR array (`T[]`, including `MakeArrayType()` / `MakeByRefType()`).
+  - Allowed IL2CPP-marshaled CLR scalar/string/pointer types (`bool`, numeric primitives, `char`, `string`, `IntPtr`, `UIntPtr`, `void`), EFT/Unity enums, `Il2CppSystem.*` / `Il2Cpp*Array` types, managed subclasses of `Il2CppObjectBase` (which can declare `[HideFromIl2Cpp]` CLR methods), and real non-synthetic methods matching the exact signature (such as `object.Equals(object)`) are never flagged.
+  - Always active in `auto` and `defer` coexistence modes (`0/37` overlap with `SPTushonka.Analyzers.IL2CPP`); self-gates off on non-IL2CPP compilations.
+- **Why it breaks in SPT 5.0 IL2CPP:** Generated IL2CPP wrapper methods expose native parameters as `Il2CppSystem.*` types and `Il2CppStructArray<T>` / `Il2CppReferenceArray<T>` / `Il2CppStringArray` rather than managed `System.*` collections/delegates or `T[]`. Passing managed CLR types in `Type[]` silently returns `null` at runtime or binds an unpatchable synthetic `[OverloadResolutionPriority(-1)]` overload.
+
+**Before:**
+```csharp
+var method = AccessTools.Method(
+    typeof(InventoryController),
+    "Apply",
+    new[] { typeof(System.Collections.Generic.List<Item>), typeof(string[]) });
+```
+
+**After:**
+```csharp
+var method = AccessTools.Method(
+    typeof(InventoryController),
+    "Apply",
+    new[] { typeof(Il2CppSystem.Collections.Generic.List<Item>), typeof(Il2CppStringArray) });
+```
+
+---
+
+### SPTIL029
+**CLR reference equality on `IIl2CppObjectBase` interface compares transient managed proxies instead of native pointers**
+- **Category:** `RuntimeFootgun` · **Severity:** `Warning` · **Certainty:** `ConfirmedTrap` · **Engine:** `Engine A (Compiled IL) + Engine B (Roslyn)`
+- **Trigger:** An equality (`==` / `!=` with `OperatorMethod == null`) or `object.ReferenceEquals(a, b)` comparison has at least one operand typed as an `IIl2CppObjectBase` interface (or a type parameter constrained only to `IIl2CppObjectBase` interfaces) and neither operand is `null` or `default`.
+  - Null/default checks (`a == null`, `a != null`, `a is null`, `ReferenceEquals(a, null)`), native pointer comparisons (`a?.Pointer == b?.Pointer`), concrete `Il2CppObjectBase` / `UnityEngine.Object` `==`/`!=` (which bind `Il2CppObjectBase.operator ==`) and concrete `ReferenceEquals` (`Sprite`, `GameWorld`), standard `ReferenceEquals(this, other)` fast-paths inside `Equals`, and plain managed interfaces are never flagged.
+  - Always active in `auto` and `defer` coexistence modes (`0/37` overlap with `SPTushonka.Analyzers.IL2CPP`); self-gates off on non-IL2CPP compilations.
+- **Why it breaks in SPT 5.0 IL2CPP:** C# interfaces cannot inherit static `Il2CppObjectBase.operator ==` / `!=`, so `a == b` and `a != b` on `IIl2CppObjectBase` interface variables (even against a concrete `Il2CppObjectBase` class) compile to IL `ceq` CLR object-reference equality. Because `Il2CppInterop` can wrap the same native EFT object in separate managed interface proxies, `a == b` silently evaluates to `false` even when `a.Pointer == b.Pointer`.
+
+**Before:**
+```csharp
+if (currentOwner == targetOwner)
+{
+    Apply();
+}
+```
+
+**After:**
+```csharp
+if (currentOwner?.Pointer == targetOwner?.Pointer)
+{
+    Apply();
+}
+```
+
+---
+
+### SPTIL030
+**Non-abstract generic managed subclass of `Il2CppObjectBase` cannot be registered by `ClassInjector`**
+- **Category:** `ClassInjection` · **Severity:** `Error` · **Certainty:** `ConfirmedTrap` · **Engine:** `Engine A (Compiled IL) + Engine B (Roslyn)`
+- **Trigger:** A non-abstract managed class inheriting `Il2CppObjectBase` (such as `MonoBehaviour`, `ScriptableObject`, or an EFT class) has generic type parameters (`Type.IsGenericType == true`), including non-abstract subclasses nested inside a generic outer type (`Outer<T>.NestedBehaviour`).
+  - `abstract` generic base classes (inherited by concrete non-generic subclasses), plain managed generic classes, and generated IL2CPP generic wrappers are never flagged.
+  - Always active in `auto` and `defer` coexistence modes (`0/37` overlap with `SPTushonka.Analyzers.IL2CPP`); self-gates off on non-IL2CPP compilations.
+- **Why it breaks in SPT 5.0 IL2CPP:** `ClassInjector.RegisterTypeInIl2Cpp` explicitly rejects any type with `Type.IsGenericType == true` (both open generic definitions and closed generic instantiations) because IL2CPP cannot synthesize dynamic generic class layouts or vtables at runtime.
+
+**Before:**
+```csharp
+public sealed class PooledBehaviour<T> : MonoBehaviour
+{
+    public PooledBehaviour(IntPtr ptr) : base(ptr) { }
+}
+```
+
+**After:**
+```csharp
+public abstract class PooledBehaviourBase<T> : MonoBehaviour
+{
+    protected PooledBehaviourBase(IntPtr ptr) : base(ptr) { }
+}
+
+public sealed class IntPooledBehaviour : PooledBehaviourBase<int>
+{
+    public IntPooledBehaviour(IntPtr ptr) : base(ptr) { }
+}
+```
+
+---
+
 ## Binary Metadata, API Diff, & Project Manifest Rules
 
 ### SHARED_NATIVE_BODY
@@ -918,7 +1036,7 @@ protected override MethodBase GetTargetMethod() =>
 **Optional SPT 5.0 binary artifacts were omitted; binary-only checks were skipped**
 - **Category:** `Environment` · **Severity:** `Info` · **Certainty:** `ManualCheck` · **Engine:** `Engine A`
 - **Trigger:** `check-patches` or `scan` ran without `--spt-dir` (or against `EscapeFromTushonka.GameLibs` NuGet reference stubs that omit `MethodAddressToToken.db` and `GameAssembly.dll`).
-- **Why it matters in SPT 5.0 IL2CPP:** Offline CI runs still enforce manifest, Roslyn semantic (`SPTIL001`–`SPTIL026`), and self-contained IL rules, while `SHARED_NATIVE_BODY` (`MethodAddressToToken.db`), `.pdata` leaf-size inlining, and interop signature checks require a full SPT 5.0 install directory.
+- **Why it matters in SPT 5.0 IL2CPP:** Offline CI runs still enforce manifest, Roslyn semantic (`SPTIL001`–`SPTIL030`), and self-contained IL rules, while `SHARED_NATIVE_BODY` (`MethodAddressToToken.db`), `.pdata` leaf-size inlining, and interop signature checks require a full SPT 5.0 install directory.
 
 **Before:**
 ```powershell
@@ -1173,7 +1291,7 @@ var runtimeDir = Path.Combine(Environment.CurrentDirectory, "SPT_Runtime");
 ### UNBUILT_PROJECT_ASSEMBLY
 **No compiled output assembly was found on disk for project; binary checks were skipped**
 - **Category:** `Environment` · **Severity:** `Info` · **Certainty:** `ManualCheck` · **Engine:** `Engine A (scan)`
-- **Trigger:** `spt-il2cpp-doctor scan` discovered a client `.csproj`, ran XML manifest checks (`check-project`) and in-memory Roslyn semantic checks (`SPTIL001`–`SPTIL026`), and found no target-framework-matching `<AssemblyName>.dll` under `bin/` or `Build/` (stale `netstandard2.1` / `.NETFramework` binaries are skipped for `net10.0` projects; if you use a custom `<BaseOutputPath>` / `<OutputPath>`, pass the compiled `.dll` directly).
+- **Trigger:** `spt-il2cpp-doctor scan` discovered a client `.csproj`, ran XML manifest checks (`check-project`) and in-memory Roslyn semantic checks (`SPTIL001`–`SPTIL030`), and found no target-framework-matching `<AssemblyName>.dll` under `bin/` or `Build/` (stale `netstandard2.1` / `.NETFramework` binaries are skipped for `net10.0` projects; if you use a custom `<BaseOutputPath>` / `<OutputPath>`, pass the compiled `.dll` directly).
 - **Why it matters in SPT 5.0 IL2CPP:** In-memory Roslyn analysis catches C# source traps even before your first build, while compiled-binary checks (`SHARED_NATIVE_BODY` in `MethodAddressToToken.db`, `.pdata` leaf inlining, `IlTargetResolver` IL body evaluation, and `diff-api`) inspect the compiled `.dll`. Build the project once and re-run `scan` before shipping.
 
 **Before:**

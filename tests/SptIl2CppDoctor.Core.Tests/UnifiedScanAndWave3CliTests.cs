@@ -5020,4 +5020,267 @@ public sealed class UnifiedScanAndWave3CliTests
             }
         }
     }
+
+    [Fact]
+    public void CompiledIlTrapAnalyzer_Wave3Parity_DetectsSptil027ThroughSptil030OnStandaloneDll_AndSkipsDuplicatesWhenRoslynRuns()
+    {
+        var tempRoot = Path.Combine(Path.GetTempPath(), $"spt_wave3_rules_parity_{Guid.NewGuid():N}");
+        try
+        {
+            var spt5Root = Path.Combine(tempRoot, "spt5");
+            var spt5Core = Path.Combine(spt5Root, "BepInEx", "core");
+            var spt5Interop = Path.Combine(spt5Root, "BepInEx", "interop");
+            var projDir = Path.Combine(tempRoot, "Wave3RulesMod");
+            var binDir = Path.Combine(projDir, "bin", "Release", "net10.0");
+            Directory.CreateDirectory(spt5Core);
+            Directory.CreateDirectory(spt5Interop);
+            Directory.CreateDirectory(binDir);
+
+            var bepIl2CppBytes = SyntheticAssemblyCompiler.CompileToBytes(
+                "BepInEx.Unity.IL2CPP",
+                """
+                namespace BepInEx.Unity.IL2CPP
+                {
+                    public abstract class BasePlugin { public abstract void Load(); }
+                }
+                """);
+            File.WriteAllBytes(Path.Combine(spt5Core, "BepInEx.Unity.IL2CPP.dll"), bepIl2CppBytes);
+
+            var il2cppRtBytes = SyntheticAssemblyCompiler.CompileToBytes(
+                "Il2CppInterop.Runtime",
+                """
+                using System;
+                namespace Il2CppInterop.Runtime.InteropTypes
+                {
+                    public interface IIl2CppObjectBase
+                    {
+                        IntPtr Pointer { get; }
+                    }
+                    public class Il2CppObjectBase : IIl2CppObjectBase
+                    {
+                        public Il2CppObjectBase(IntPtr p) { }
+                        public IntPtr Pointer => IntPtr.Zero;
+                    }
+                }
+                """);
+            File.WriteAllBytes(Path.Combine(spt5Core, "Il2CppInterop.Runtime.dll"), il2cppRtBytes);
+
+            var il2cppMscorlibBytes = SyntheticAssemblyCompiler.CompileToBytes(
+                "Il2Cppmscorlib",
+                """
+                using System;
+                using Il2CppInterop.Runtime.InteropTypes;
+                namespace Il2CppSystem
+                {
+                    public class Object : Il2CppObjectBase
+                    {
+                        public Object(IntPtr p) : base(p) { }
+                    }
+                }
+                namespace Il2CppSystem.Collections.Generic
+                {
+                    public class List<T> : Il2CppSystem.Object
+                    {
+                        public List(IntPtr p) : base(p) { }
+                    }
+                }
+                """,
+                [il2cppRtBytes]);
+            File.WriteAllBytes(Path.Combine(spt5Interop, "Il2Cppmscorlib.dll"), il2cppMscorlibBytes);
+
+            var unityBytes = SyntheticAssemblyCompiler.CompileToBytes(
+                "UnityEngine.CoreModule",
+                """
+                using System;
+                using Il2CppInterop.Runtime.InteropTypes;
+                namespace UnityEngine
+                {
+                    public class Object : Il2CppObjectBase
+                    {
+                        public Object(IntPtr p) : base(p) { }
+                    }
+                    public class Component : Object
+                    {
+                        public Component(IntPtr p) : base(p) { }
+                    }
+                    public class Behaviour : Component
+                    {
+                        public Behaviour(IntPtr p) : base(p) { }
+                    }
+                    public class MonoBehaviour : Behaviour
+                    {
+                        public MonoBehaviour(IntPtr p) : base(p) { }
+                    }
+                }
+                """,
+                [il2cppRtBytes]);
+            File.WriteAllBytes(Path.Combine(spt5Interop, "UnityEngine.CoreModule.dll"), unityBytes);
+
+            var harmonyBytes = SyntheticAssemblyCompiler.CompileToBytes(
+                "0Harmony",
+                """
+                using System;
+                using System.Reflection;
+                namespace HarmonyLib
+                {
+                    public static class AccessTools
+                    {
+                        public static MethodInfo? Method(Type type, string name, Type[]? parameters = null, Type[]? generics = null) => null;
+                    }
+                }
+                """);
+            File.WriteAllBytes(Path.Combine(spt5Core, "0Harmony.dll"), harmonyBytes);
+
+            var acsBytes = SyntheticAssemblyCompiler.CompileToBytes(
+                "Assembly-CSharp",
+                """
+                using System;
+                using Il2CppInterop.Runtime.InteropTypes;
+                namespace EFT
+                {
+                    public interface IItemOwner : IIl2CppObjectBase { }
+
+                    public class Item : Il2CppSystem.Object
+                    {
+                        private static readonly IntPtr NativeMethodInfoPtr_Stub = new IntPtr(1);
+                        public Item(IntPtr p) : base(p) => _ = NativeMethodInfoPtr_Stub;
+                    }
+
+                    public class InventoryController : Il2CppSystem.Object
+                    {
+                        private static readonly IntPtr NativeMethodInfoPtr_Apply = new IntPtr(1);
+                        public InventoryController(IntPtr p) : base(p) => _ = NativeMethodInfoPtr_Apply;
+                        public void Apply(Il2CppSystem.Collections.Generic.List<Item> items) { }
+                    }
+                }
+                """,
+                [il2cppRtBytes, il2cppMscorlibBytes]);
+            File.WriteAllBytes(Path.Combine(spt5Interop, "Assembly-CSharp.dll"), acsBytes);
+
+            const string modSource = """
+                using System;
+                using System.Collections.Generic;
+                using System.Runtime.CompilerServices;
+                using EFT;
+                using HarmonyLib;
+                using UnityEngine;
+
+                namespace Wave3RulesMod;
+
+                public sealed class ExtraState { }
+
+                // SPTIL030: non-abstract generic managed Il2CppObjectBase subclass
+                public sealed class BadGenericBehaviour<T> : MonoBehaviour
+                {
+                    public BadGenericBehaviour(IntPtr ptr) : base(ptr) { }
+                }
+
+                // Safe abstract generic base + concrete child (0 SPTIL030)
+                public abstract class SafeGenericBase<T> : MonoBehaviour
+                {
+                    protected SafeGenericBase(IntPtr ptr) : base(ptr) { }
+                }
+
+                public sealed class SafeConcreteChild : SafeGenericBase<int>
+                {
+                    public SafeConcreteChild(IntPtr ptr) : base(ptr) { }
+                }
+
+                public static class Wave3Traps
+                {
+                    // SPTIL027: ConditionalWeakTable keyed on Il2CppObjectBase
+                    private static readonly ConditionalWeakTable<Item, ExtraState> ItemStates = new();
+
+                    // Safe CWT keyed on managed type
+                    private static readonly ConditionalWeakTable<ExtraState, Item> SafeStates = new();
+
+                    // SPTIL028: CLR List<Item> in AccessTools.Method Type[] on IL2CPP target
+                    public static object? BadLookup() =>
+                        AccessTools.Method(typeof(InventoryController), "Apply", new[] { typeof(List<Item>) });
+
+                    // Safe lookup using Il2CppSystem.Collections.Generic.List<Item> and object.Equals(object)
+                    public static object? SafeLookup() =>
+                        AccessTools.Method(typeof(InventoryController), "Apply", new[] { typeof(Il2CppSystem.Collections.Generic.List<Item>) })
+                        ?? typeof(InventoryController).GetMethod("Equals", new[] { typeof(object) })
+                        ?? typeof(MonoBehaviour).GetMethod("Equals", new[] { typeof(object) });
+
+                    // SPTIL029: == and ReferenceEquals on IIl2CppObjectBase interface operands
+                    public static bool BadInterfaceEq(IItemOwner a, IItemOwner b) =>
+                        a == b;
+
+                    public static bool BadInterfaceRefEq(IItemOwner a, IItemOwner b) =>
+                        object.ReferenceEquals(a, b);
+
+                    // Safe null check & native Pointer comparison
+                    public static bool SafeInterfaceEq(IItemOwner? a, IItemOwner? b) =>
+                        a != null && a.Pointer == b?.Pointer;
+                }
+
+                public sealed class SafeEquatableImpl : Il2CppSystem.Object, IEquatable<IItemOwner>
+                {
+                    public SafeEquatableImpl(IntPtr ptr) : base(ptr) { }
+                    public bool Equals(IItemOwner? other) => ReferenceEquals(this, other);
+                }
+                """;
+
+            var modDllPath = Path.Combine(binDir, "Wave3RulesMod.dll");
+            var modBytes = SyntheticAssemblyCompiler.CompileToBytes(
+                "Wave3RulesMod",
+                modSource,
+                [bepIl2CppBytes, il2cppRtBytes, il2cppMscorlibBytes, unityBytes, harmonyBytes, acsBytes]);
+            File.WriteAllBytes(modDllPath, modBytes);
+
+            // 1. Standalone .dll scan (Engine A CompiledIlTrapAnalyzer) catches SPTIL027, SPTIL028, SPTIL029, SPTIL030 with 0 FPs
+            var dllReport = SptIl2CppDoctor.Core.Analysis.UnifiedEngineScanner.Scan(modDllPath, spt5Dir: spt5Root);
+            Assert.Single(dllReport.Diagnostics, static d => d.RuleId == RuleIds.Sptil027ConditionalWeakTableOnIl2Cpp);
+            Assert.Single(dllReport.Diagnostics, static d => d.RuleId == RuleIds.Sptil028ClrTypeInIl2CppReflectionSignature);
+            var dllEqHits = dllReport.Diagnostics.Where(static d => d.RuleId == RuleIds.Sptil029InterfaceReferenceEquality).ToArray();
+            Assert.Equal(2, dllEqHits.Length);
+            Assert.DoesNotContain(dllEqHits, static d => d.SourceMember == "SafeInterfaceEq");
+            Assert.Single(dllReport.Diagnostics, static d => d.RuleId == RuleIds.Sptil030GenericManagedIl2CppSubclass);
+
+            // 1b. Offline standalone .dll scan (spt5Dir: null) must NOT false-positive SPTIL028 on MonoBehaviour.Equals(object)
+            var offlineDllReport = SptIl2CppDoctor.Core.Analysis.UnifiedEngineScanner.Scan(modDllPath, spt5Dir: null);
+            Assert.DoesNotContain(
+                offlineDllReport.Diagnostics,
+                static d => d.RuleId == RuleIds.Sptil028ClrTypeInIl2CppReflectionSignature && d.SourceMember == "SafeLookup");
+            Assert.Single(offlineDllReport.Diagnostics, static d => d.RuleId == RuleIds.Sptil030GenericManagedIl2CppSubclass);
+
+            // 2. .csproj scan with --spt5-dir runs Engine B Roslyn and skips Engine A duplicates
+            var csprojPath = Path.Combine(projDir, "Wave3RulesMod.csproj");
+            File.WriteAllText(
+                csprojPath,
+                """
+                <Project Sdk="Microsoft.NET.Sdk">
+                  <PropertyGroup>
+                    <TargetFramework>net10.0</TargetFramework>
+                  </PropertyGroup>
+                  <ItemGroup>
+                    <PackageReference Include="BepInEx.Unity.IL2CPP" Version="6.0.0-be.103" />
+                  </ItemGroup>
+                </Project>
+                """);
+            File.WriteAllText(Path.Combine(projDir, "Wave3.cs"), modSource);
+
+            var csprojReport = SptIl2CppDoctor.Core.Analysis.UnifiedEngineScanner.Scan(csprojPath, spt5Dir: spt5Root);
+            Assert.Single(csprojReport.Diagnostics, static d => d.RuleId == RuleIds.Sptil027ConditionalWeakTableOnIl2Cpp);
+            Assert.Single(csprojReport.Diagnostics, static d => d.RuleId == RuleIds.Sptil028ClrTypeInIl2CppReflectionSignature);
+            Assert.Equal(2, csprojReport.Diagnostics.Count(static d => d.RuleId == RuleIds.Sptil029InterfaceReferenceEquality));
+            Assert.Single(csprojReport.Diagnostics, static d => d.RuleId == RuleIds.Sptil030GenericManagedIl2CppSubclass);
+            Assert.All(
+                csprojReport.Diagnostics.Where(static d => d.RuleId is "SPTIL027" or "SPTIL028" or "SPTIL029" or "SPTIL030"),
+                static d =>
+                {
+                    Assert.NotNull(d.FilePath);
+                    Assert.True(d.Line > 0);
+                });
+        }
+        finally
+        {
+            if (Directory.Exists(tempRoot))
+            {
+                Directory.Delete(tempRoot, recursive: true);
+            }
+        }
+    }
 }

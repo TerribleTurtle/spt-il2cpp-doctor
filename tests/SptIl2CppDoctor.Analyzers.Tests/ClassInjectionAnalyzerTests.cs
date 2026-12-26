@@ -2418,4 +2418,104 @@ public sealed class ClassInjectionAnalyzerTests
         Assert.Contains(sptil020, static m => m.Contains("EarlySwitchReturnBypass(int)", StringComparison.Ordinal));
         Assert.DoesNotContain(sptil020, static m => m.Contains("SafeEarlyExits", StringComparison.Ordinal));
     }
+
+    [Fact]
+    public async Task Sptil030_BL125_NonAbstractGenericManagedIl2CppSubclasses_ReportErrorAndSkipAbstractAndNonGeneric()
+    {
+        const string source = """
+            using System;
+            using UnityEngine;
+
+            namespace SampleMod;
+
+            // 1. Non-abstract open generic MonoBehaviour subclass -> SPTIL030
+            public sealed class GenericManagedBehaviour<T> : MonoBehaviour
+            {
+                public GenericManagedBehaviour(IntPtr ptr) : base(ptr) { }
+            }
+
+            // 2. Non-abstract nested Il2CppObjectBase subclass inside generic outer class -> SPTIL030 (IsGenericType == true)
+            public sealed class OuterGenericHost<T>
+            {
+                public sealed class NestedBehaviour : MonoBehaviour
+                {
+                    public NestedBehaviour(IntPtr ptr) : base(ptr) { }
+                }
+
+                // Safe: abstract nested generic base
+                public abstract class AbstractNestedBase : MonoBehaviour
+                {
+                    protected AbstractNestedBase(IntPtr ptr) : base(ptr) { }
+                }
+            }
+
+            // Safe: abstract generic base inherited by concrete non-generic subclass
+            public abstract class AbstractGenericBase<T> : MonoBehaviour
+            {
+                protected AbstractGenericBase(IntPtr ptr) : base(ptr) { }
+            }
+
+            public sealed class ConcreteIntBehaviour : AbstractGenericBase<int>
+            {
+                public ConcreteIntBehaviour(IntPtr ptr) : base(ptr) { }
+            }
+
+            // Safe: plain managed generic class (does not inherit Il2CppObjectBase)
+            public sealed class PlainGenericHelper<T>
+            {
+                public T? Value { get; set; }
+            }
+            """;
+
+        var compilation = AnalyzerTestHarness.CreateModCompilation(
+            source,
+            includeBepInExIl2Cpp: true,
+            extraReferences: [SyntheticIl2CppBasesReference.Value]);
+
+        var diags = await AnalyzerTestHarness.RunAnalyzersAsync(
+            compilation,
+            [new ClassInjectionAnalyzer()]);
+
+        var sptil030 = diags.Where(static d => d.Id == "SPTIL030").ToArray();
+        Assert.Equal(2, sptil030.Length);
+        Assert.All(sptil030, static d => Assert.Equal(DiagnosticSeverity.Error, d.Severity));
+        Assert.Contains(sptil030, static d => d.GetMessage(CultureInfo.InvariantCulture).Contains("GenericManagedBehaviour<T>", StringComparison.Ordinal));
+        Assert.Contains(sptil030, static d => d.GetMessage(CultureInfo.InvariantCulture).Contains("NestedBehaviour", StringComparison.Ordinal));
+    }
+
+    [Theory]
+    [InlineData("auto", false)]
+    [InlineData("auto", true)]
+    [InlineData("full", true)]
+    [InlineData("defer", true)]
+    public async Task Sptil030_StaysActive_AcrossAllCoexistenceModes(string mode, bool includeUpstreamGameClass)
+    {
+        const string source = """
+            using System;
+            using UnityEngine;
+
+            namespace SampleMod;
+
+            public sealed class GenericManagedBehaviour<T> : MonoBehaviour
+            {
+                public GenericManagedBehaviour(IntPtr ptr) : base(ptr) { }
+            }
+            """;
+
+        var sources = includeUpstreamGameClass
+            ? new[] { source, AnalyzerTestHarness.UpstreamGameClassAttributesStubSource }
+            : new[] { source };
+
+        var compilation = AnalyzerTestHarness.CreateMultiFileModCompilation(
+            sources,
+            includeBepInExIl2Cpp: true,
+            extraReferences: [SyntheticIl2CppBasesReference.Value]);
+
+        var diags = await AnalyzerTestHarness.RunAnalyzersAsync(
+            compilation,
+            [new ClassInjectionAnalyzer()],
+            globalOptions: AnalyzerTestHarness.CreateCoexistenceGlobalOptions(mode));
+
+        Assert.Single(diags, static d => d.Id == "SPTIL030");
+    }
 }

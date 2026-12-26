@@ -600,7 +600,7 @@ public sealed class Il2CppFieldReflectionAnalyzer : DiagnosticAnalyzer
                !string.IsNullOrWhiteSpace(value);
     }
 
-    private static bool TryResolveTypeColonField(
+    internal static bool TryResolveTypeColonField(
         IOperation? argOp,
         IOperation contextOperation,
         Compilation compilation,
@@ -640,7 +640,7 @@ public sealed class Il2CppFieldReflectionAnalyzer : DiagnosticAnalyzer
         return true;
     }
 
-    private static ITypeSymbol? TryResolveStaticType(
+    internal static ITypeSymbol? TryResolveStaticType(
         IOperation? operation,
         IOperation contextOperation,
         Compilation compilation,
@@ -742,7 +742,7 @@ public sealed class Il2CppFieldReflectionAnalyzer : DiagnosticAnalyzer
         }
     }
 
-    private static string? TryResolveConstantString(IOperation? operation, IOperation contextOperation, int depth)
+    internal static string? TryResolveConstantString(IOperation? operation, IOperation contextOperation, int depth)
     {
         if (operation is null || depth > MaxLocalResolutionDepth)
         {
@@ -790,7 +790,7 @@ public sealed class Il2CppFieldReflectionAnalyzer : DiagnosticAnalyzer
         return null;
     }
 
-    private static IOperation? TryResolveSingleBlockLocalValue(ILocalSymbol targetLocal, IOperation useOperation)
+    internal static IOperation? TryResolveSingleBlockLocalValue(ILocalSymbol targetLocal, IOperation useOperation)
     {
         IBlockOperation? enclosingBlock = null;
         IOperation? useStatement = null;
@@ -1143,10 +1143,10 @@ public sealed class Il2CppFieldReflectionAnalyzer : DiagnosticAnalyzer
         return hasStatic && hasNonPublic && !hasInstance && !hasPublic;
     }
 
-    private static bool IsSystemType(ITypeSymbol? symbol) =>
+    internal static bool IsSystemType(ITypeSymbol? symbol) =>
         Il2CppSymbols.IsExactType(symbol, "System", "Type");
 
-    private static IOperation UnwrapTrivialConversions(IOperation operation)
+    internal static IOperation UnwrapTrivialConversions(IOperation operation)
     {
         var current = operation;
         while (true)
@@ -1167,7 +1167,7 @@ public sealed class Il2CppFieldReflectionAnalyzer : DiagnosticAnalyzer
         }
     }
 
-    private static IOperation?[] OrderArgumentsByParameterOrdinal(IInvocationOperation invocation)
+    internal static IOperation?[] OrderArgumentsByParameterOrdinal(IInvocationOperation invocation)
     {
         var ordered = new IOperation?[invocation.TargetMethod.Parameters.Length];
         foreach (var arg in invocation.Arguments)

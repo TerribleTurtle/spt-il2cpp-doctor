@@ -40,7 +40,7 @@ public sealed class Il2CppValueTypeMutationAnalyzer : DiagnosticAnalyzer
         }
 
         var state = new FlowState();
-        var reportedSymbols = new HashSet<ISymbol>(SymbolEqualityComparer.Default);
+        var reportedSymbols = new ReportTracker();
         var branchStates = new BranchStateTracker();
 
         foreach (var block in context.OperationBlocks)
@@ -53,7 +53,7 @@ public sealed class Il2CppValueTypeMutationAnalyzer : DiagnosticAnalyzer
         IOperation? operation,
         OperationBlockAnalysisContext context,
         FlowState state,
-        HashSet<ISymbol> reportedSymbols,
+        ReportTracker reportedSymbols,
         BranchStateTracker branchStates)
     {
         if (operation is null)
@@ -94,6 +94,10 @@ public sealed class Il2CppValueTypeMutationAnalyzer : DiagnosticAnalyzer
                 if (TryGetMutatedWrapperRoot(incOrDec.Target, out var incRoot, out var incMember))
                 {
                     CheckAndReportMutation(context, state, reportedSymbols, incRoot, incMember, incOrDec.Syntax.GetLocation());
+                }
+                else
+                {
+                    CheckAndReportFreshBoxDirectMutation(context, reportedSymbols, incOrDec.Target, incOrDec.Syntax.GetLocation());
                 }
                 return;
 
@@ -155,7 +159,7 @@ public sealed class Il2CppValueTypeMutationAnalyzer : DiagnosticAnalyzer
         IVariableDeclaratorOperation declarator,
         OperationBlockAnalysisContext context,
         FlowState state,
-        HashSet<ISymbol> reportedSymbols,
+        ReportTracker reportedSymbols,
         BranchStateTracker branchStates)
     {
         var initializerValue = declarator.Initializer?.Value;
@@ -205,7 +209,7 @@ public sealed class Il2CppValueTypeMutationAnalyzer : DiagnosticAnalyzer
         Location location,
         OperationBlockAnalysisContext context,
         FlowState state,
-        HashSet<ISymbol> reportedSymbols,
+        ReportTracker reportedSymbols,
         BranchStateTracker branchStates)
     {
         if (!isCompound &&
@@ -270,13 +274,17 @@ public sealed class Il2CppValueTypeMutationAnalyzer : DiagnosticAnalyzer
         {
             CheckAndReportMutation(context, state, reportedSymbols, mutatedRoot, memberName, location);
         }
+        else
+        {
+            CheckAndReportFreshBoxDirectMutation(context, reportedSymbols, target, location);
+        }
     }
 
     private static void HandleCoalesceAssignment(
         ICoalesceAssignmentOperation coalesceAssign,
         OperationBlockAnalysisContext context,
         FlowState state,
-        HashSet<ISymbol> reportedSymbols,
+        ReportTracker reportedSymbols,
         BranchStateTracker branchStates)
     {
         WalkOperation(coalesceAssign.Value, context, state, reportedSymbols, branchStates);
@@ -301,13 +309,17 @@ public sealed class Il2CppValueTypeMutationAnalyzer : DiagnosticAnalyzer
         {
             CheckAndReportMutation(context, state, reportedSymbols, mutatedRoot, memberName, coalesceAssign.Syntax.GetLocation());
         }
+        else
+        {
+            CheckAndReportFreshBoxDirectMutation(context, reportedSymbols, coalesceAssign.Target, coalesceAssign.Syntax.GetLocation());
+        }
     }
 
     private static void HandleInvocation(
         IInvocationOperation invocation,
         OperationBlockAnalysisContext context,
         FlowState state,
-        HashSet<ISymbol> reportedSymbols,
+        ReportTracker reportedSymbols,
         BranchStateTracker branchStates)
     {
         WalkOperation(invocation.Instance, context, state, reportedSymbols, branchStates);
@@ -325,19 +337,31 @@ public sealed class Il2CppValueTypeMutationAnalyzer : DiagnosticAnalyzer
 
             WalkOperation(argument.Value, context, state, reportedSymbols, branchStates);
 
-            if (refKind is RefKind.Ref or RefKind.Out &&
-                TryGetMutatedWrapperRoot(argument.Value, out var refMutatedRoot, out var refMemberName))
+            if (refKind is RefKind.Ref or RefKind.Out)
             {
-                CheckAndReportMutation(context, state, reportedSymbols, refMutatedRoot, refMemberName, argument.Syntax.GetLocation());
+                if (TryGetMutatedWrapperRoot(argument.Value, out var refMutatedRoot, out var refMemberName))
+                {
+                    CheckAndReportMutation(context, state, reportedSymbols, refMutatedRoot, refMemberName, argument.Syntax.GetLocation());
+                }
+                else
+                {
+                    CheckAndReportFreshBoxDirectMutation(context, reportedSymbols, argument.Value, argument.Syntax.GetLocation());
+                }
             }
         }
 
         if (invocation.TargetMethod.MethodKind == MethodKind.PropertySet &&
-            invocation.Instance is not null &&
-            TryGetWrapperRootSymbol(invocation.Instance, out var setterRoot))
+            invocation.Instance is not null)
         {
             var propName = invocation.TargetMethod.AssociatedSymbol?.Name ?? invocation.TargetMethod.Name;
-            CheckAndReportMutation(context, state, reportedSymbols, setterRoot, propName, invocation.Syntax.GetLocation());
+            if (TryGetWrapperRootSymbol(invocation.Instance, out var setterRoot))
+            {
+                CheckAndReportMutation(context, state, reportedSymbols, setterRoot, propName, invocation.Syntax.GetLocation());
+            }
+            else
+            {
+                CheckAndReportFreshBoxDirectReceiver(context, reportedSymbols, invocation.Instance, propName, invocation.Syntax.GetLocation());
+            }
         }
     }
 
@@ -345,7 +369,7 @@ public sealed class Il2CppValueTypeMutationAnalyzer : DiagnosticAnalyzer
         IConditionalOperation conditional,
         OperationBlockAnalysisContext context,
         FlowState state,
-        HashSet<ISymbol> reportedSymbols,
+        ReportTracker reportedSymbols,
         BranchStateTracker branchStates)
     {
         WalkOperation(conditional.Condition, context, state, reportedSymbols, branchStates);
@@ -386,7 +410,7 @@ public sealed class Il2CppValueTypeMutationAnalyzer : DiagnosticAnalyzer
         ISwitchOperation switchOp,
         OperationBlockAnalysisContext context,
         FlowState state,
-        HashSet<ISymbol> reportedSymbols,
+        ReportTracker reportedSymbols,
         BranchStateTracker branchStates)
     {
         WalkOperation(switchOp.Value, context, state, reportedSymbols, branchStates);
@@ -458,7 +482,7 @@ public sealed class Il2CppValueTypeMutationAnalyzer : DiagnosticAnalyzer
         ISwitchExpressionOperation switchExpr,
         OperationBlockAnalysisContext context,
         FlowState state,
-        HashSet<ISymbol> reportedSymbols,
+        ReportTracker reportedSymbols,
         BranchStateTracker branchStates)
     {
         WalkOperation(switchExpr.Value, context, state, reportedSymbols, branchStates);
@@ -500,7 +524,7 @@ public sealed class Il2CppValueTypeMutationAnalyzer : DiagnosticAnalyzer
         IWhileLoopOperation whileLoop,
         OperationBlockAnalysisContext context,
         FlowState state,
-        HashSet<ISymbol> reportedSymbols,
+        ReportTracker reportedSymbols,
         BranchStateTracker branchStates)
     {
         var entryState = state.Clone();
@@ -614,7 +638,7 @@ public sealed class Il2CppValueTypeMutationAnalyzer : DiagnosticAnalyzer
         IForLoopOperation forLoop,
         OperationBlockAnalysisContext context,
         FlowState state,
-        HashSet<ISymbol> reportedSymbols,
+        ReportTracker reportedSymbols,
         BranchStateTracker branchStates)
     {
         foreach (var beforeOp in forLoop.Before)
@@ -707,7 +731,7 @@ public sealed class Il2CppValueTypeMutationAnalyzer : DiagnosticAnalyzer
         IForEachLoopOperation forEachLoop,
         OperationBlockAnalysisContext context,
         FlowState state,
-        HashSet<ISymbol> reportedSymbols,
+        ReportTracker reportedSymbols,
         BranchStateTracker branchStates)
     {
         WalkOperation(forEachLoop.Collection, context, state, reportedSymbols, branchStates);
@@ -800,7 +824,7 @@ public sealed class Il2CppValueTypeMutationAnalyzer : DiagnosticAnalyzer
         ITryOperation tryOp,
         OperationBlockAnalysisContext context,
         FlowState state,
-        HashSet<ISymbol> reportedSymbols,
+        ReportTracker reportedSymbols,
         BranchStateTracker branchStates)
     {
         var entryState = state.Clone();
@@ -830,14 +854,14 @@ public sealed class Il2CppValueTypeMutationAnalyzer : DiagnosticAnalyzer
     private static void CheckAndReportMutation(
         OperationBlockAnalysisContext context,
         FlowState state,
-        HashSet<ISymbol> reportedSymbols,
+        ReportTracker reportedSymbols,
         ISymbol mutatedRoot,
         string memberName,
         Location location)
     {
         if (state.TryGetAlias(mutatedRoot, out var directAlias))
         {
-            if (!reportedSymbols.Add(mutatedRoot))
+            if (!reportedSymbols.TryAddSymbol(mutatedRoot))
             {
                 return;
             }
@@ -856,7 +880,7 @@ public sealed class Il2CppValueTypeMutationAnalyzer : DiagnosticAnalyzer
 
         if (state.TryFindPeerReferencing(mutatedRoot, out var peerCopySymbol, out var peerAlias))
         {
-            if (!reportedSymbols.Add(peerCopySymbol))
+            if (!reportedSymbols.TryAddSymbol(peerCopySymbol))
             {
                 return;
             }
@@ -957,6 +981,11 @@ public sealed class Il2CppValueTypeMutationAnalyzer : DiagnosticAnalyzer
 
     private static bool IsFreshBoxingIl2CppPropertyOrIndexer(IPropertySymbol property, Compilation compilation)
     {
+        if (property.ReturnsByRef || property.ReturnsByRefReadonly)
+        {
+            return false;
+        }
+
         var containingType = property.ContainingType;
         if (containingType is null || containingType.TypeKind == TypeKind.Error)
         {
@@ -969,6 +998,172 @@ public sealed class Il2CppValueTypeMutationAnalyzer : DiagnosticAnalyzer
         }
 
         return Il2CppSymbols.IsIl2CppReferenceOrInterface(containingType);
+    }
+
+    private static bool IsFreshBoxingIl2CppMethod(IMethodSymbol method, Compilation compilation)
+    {
+        if (method.ReturnsByRef || method.ReturnsByRefReadonly)
+        {
+            return false;
+        }
+
+        var containingType = method.ContainingType;
+        if (containingType is null || containingType.TypeKind == TypeKind.Error)
+        {
+            return false;
+        }
+
+        // Cast<T>() / TryCast<T>() wrap an existing native pointer in-place rather than allocating a throwaway fresh box.
+        if ((string.Equals(method.Name, "Cast", StringComparison.Ordinal) ||
+             string.Equals(method.Name, "TryCast", StringComparison.Ordinal)) &&
+            (Il2CppSymbols.IsExactType(containingType.OriginalDefinition, "Il2CppInterop.Runtime.InteropTypes", "Il2CppObjectBase") ||
+             Il2CppSymbols.IsExactType(containingType.OriginalDefinition, "Il2CppInterop.Runtime.InteropTypes", "IIl2CppObjectBase")))
+        {
+            return false;
+        }
+
+        if (Il2CppSymbols.IsManagedIl2CppSubclass(containingType, compilation))
+        {
+            return false;
+        }
+
+        return Il2CppSymbols.IsIl2CppReferenceOrInterface(containingType);
+    }
+
+    private static void CheckAndReportFreshBoxDirectMutation(
+        OperationBlockAnalysisContext context,
+        ReportTracker reportedSymbols,
+        IOperation target,
+        Location location)
+    {
+        string memberName;
+        IOperation? instance;
+
+        switch (target)
+        {
+            case IPropertyReferenceOperation propRef when propRef.Instance is not null:
+                memberName = propRef.Property.Name;
+                instance = propRef.Instance;
+                break;
+
+            case IFieldReferenceOperation fieldRef when fieldRef.Instance is not null:
+                memberName = fieldRef.Field.Name;
+                instance = fieldRef.Instance;
+                break;
+
+            default:
+                return;
+        }
+
+        // Unwrap nested C# value-type struct chains while stopping at reference types
+        while (instance is not null && instance.Type is { IsValueType: true })
+        {
+            instance = instance switch
+            {
+                IFieldReferenceOperation innerField => innerField.Instance,
+                IPropertyReferenceOperation innerProp => innerProp.Instance,
+                _ => null,
+            };
+        }
+
+        if (instance is null)
+        {
+            return;
+        }
+
+        CheckAndReportFreshBoxDirectReceiver(context, reportedSymbols, instance, memberName, location);
+    }
+
+    private static void CheckAndReportFreshBoxDirectReceiver(
+        OperationBlockAnalysisContext context,
+        ReportTracker reportedSymbols,
+        IOperation instanceOp,
+        string memberName,
+        Location location)
+    {
+        var unwrapped = UnwrapFreshBoxReceiver(instanceOp);
+        if (unwrapped is null || !Il2CppSymbols.IsNonBlittableIl2CppStructWrapper(unwrapped.Type))
+        {
+            return;
+        }
+
+        var isMethodReceiver = false;
+        var isFreshBox = false;
+        if (unwrapped is IPropertyReferenceOperation propRef &&
+            IsFreshBoxingIl2CppPropertyOrIndexer(propRef.Property, context.Compilation))
+        {
+            isFreshBox = true;
+        }
+        else if (unwrapped is IInvocationOperation inv &&
+                 IsFreshBoxingIl2CppMethod(inv.TargetMethod, context.Compilation))
+        {
+            isFreshBox = true;
+            isMethodReceiver = true;
+        }
+
+        if (!isFreshBox || !reportedSymbols.TryAddFreshBoxLocation(location))
+        {
+            return;
+        }
+
+        var typeDisplay = unwrapped.Type!.ToDisplayString(SymbolDisplayFormat.MinimallyQualifiedFormat);
+        var receiverSyntax = unwrapped.Syntax.ToString();
+        var message = isMethodReceiver
+            ? $"Mutating '{memberName}' directly on '{receiverSyntax}' ('{typeDisplay}') writes to a temporary native box returned by the IL2CPP call and silently discards the change; store the value in a local variable, mutate it, and pass or assign it back explicitly"
+            : $"Mutating '{memberName}' directly on '{receiverSyntax}' ('{typeDisplay}') writes to a temporary native box copy and silently discards the change; copy it into a local variable, mutate the local, and assign it back (e.g., 'var tmp = {receiverSyntax}; tmp.{memberName} = ...; {receiverSyntax} = tmp;')";
+
+        context.ReportDiagnostic(
+            Diagnostic.Create(
+                DiagnosticDescriptors.Sptil015UnclonedValueTypeMutation,
+                location,
+                message));
+    }
+
+    private static IOperation? UnwrapFreshBoxReceiver(IOperation operation)
+    {
+        var current = operation;
+        while (current is not null)
+        {
+            if (current is IParenthesizedOperation paren)
+            {
+                current = paren.Operand;
+                continue;
+            }
+
+            if (current is IConversionOperation conv &&
+                !conv.Conversion.IsUserDefined &&
+                (conv.Operand.Type is null || Il2CppSymbols.IsNonBlittableIl2CppStructWrapper(conv.Operand.Type)))
+            {
+                current = conv.Operand;
+                continue;
+            }
+
+            if (current is IConditionalAccessInstanceOperation)
+            {
+                IOperation? owner = null;
+                for (var parent = current.Parent; parent is not null; parent = parent.Parent)
+                {
+                    if (parent is IConditionalAccessOperation condAccess)
+                    {
+                        owner = condAccess.Operation;
+                        break;
+                    }
+                }
+
+                current = owner;
+                continue;
+            }
+
+            if (current is IConditionalAccessOperation nestedCondAccess)
+            {
+                current = nestedCondAccess.WhenNotNull;
+                continue;
+            }
+
+            break;
+        }
+
+        return current;
     }
 
     private static bool IsManagedCollectionExpression(ITypeSymbol? collectionType, Compilation compilation)
@@ -2538,6 +2733,15 @@ public sealed class Il2CppValueTypeMutationAnalyzer : DiagnosticAnalyzer
             taken = null!;
             return false;
         }
+    }
+
+    private sealed class ReportTracker
+    {
+        private readonly HashSet<ISymbol> _reportedSymbols = new(SymbolEqualityComparer.Default);
+        private readonly HashSet<Location> _reportedFreshBoxLocations = new();
+
+        public bool TryAddSymbol(ISymbol symbol) => _reportedSymbols.Add(symbol);
+        public bool TryAddFreshBoxLocation(Location location) => _reportedFreshBoxLocations.Add(location);
     }
 
     private readonly struct PendingWriteBackEntry

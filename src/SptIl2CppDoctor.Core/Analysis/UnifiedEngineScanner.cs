@@ -233,8 +233,9 @@ public static partial class UnifiedEngineScanner
                     }
                 }
 
-                // Engine B: In-memory Roslyn semantic analysis (SPTIL001-SPTIL026) for SPT 5.0 net10.0 client projects
-                var roslynAnalyzedDlls = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                // Engine B: In-memory Roslyn semantic analysis (SPTIL001-SPTIL030) for SPT 5.0 net10.0 client projects
+                var roslynAnalyzedIl2CppDlls = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                var roslynAnalyzedTaskDlls = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
                 var suppressedInSourceCount = 0;
                 foreach (var proj in projects)
                 {
@@ -250,25 +251,48 @@ public static partial class UnifiedEngineScanner
                         builtDllByCsproj,
                         engineAPatchFindings,
                         combinedDiagnostics,
-                        out var roslynRan,
+                        out var roslynRanIl2Cpp,
+                        out var roslynRanTask,
                         out var projectSuppressedCount);
                     suppressedInSourceCount += projectSuppressedCount;
-                    if (roslynRan && builtDllByCsproj.TryGetValue(proj.CsprojPath, out var analyzedDll))
+                    if (builtDllByCsproj.TryGetValue(proj.CsprojPath, out var analyzedDll))
                     {
-                        roslynAnalyzedDlls.Add(analyzedDll);
+                        if (roslynRanIl2Cpp)
+                        {
+                            roslynAnalyzedIl2CppDlls.Add(analyzedDll);
+                        }
+
+                        if (roslynRanTask)
+                        {
+                            roslynAnalyzedTaskDlls.Add(analyzedDll);
+                        }
                     }
 
                     AppendUniqueDiagnostics(combinedDiagnostics, roslynDiagnostics);
                 }
 
-                // Engine A compiled-IL trap parity (SPTIL023, SPTIL024, SPTIL026): run only on built DLLs where Roslyn Engine B did not run
-                var unanalyzedBuiltDlls = builtDlls
-                    .Where(dll => !roslynAnalyzedDlls.Contains(dll))
+                // Engine A compiled-IL trap parity (SPTIL023, SPTIL024, SPTIL026-SPTIL030): run only on built DLLs where Roslyn Engine B did not cover that rule
+                var dllsNeedingCompiledTraps = builtDlls
+                    .Where(dll => !roslynAnalyzedIl2CppDlls.Contains(dll) || !roslynAnalyzedTaskDlls.Contains(dll))
                     .ToArray();
-                if (unanalyzedBuiltDlls.Length > 0)
+                if (dllsNeedingCompiledTraps.Length > 0)
                 {
-                    var compiledTrapDiagnostics = CompiledIlTrapAnalyzer.Analyze(unanalyzedBuiltDlls, sharedUniverse);
-                    AppendUniqueDiagnostics(combinedDiagnostics, compiledTrapDiagnostics);
+                    var compiledTrapDiagnostics = CompiledIlTrapAnalyzer.Analyze(dllsNeedingCompiledTraps, sharedUniverse);
+                    var filteredCompiledTraps = compiledTrapDiagnostics
+                        .Where(d =>
+                        {
+                            if (string.IsNullOrWhiteSpace(d.AssemblyPath))
+                            {
+                                return true;
+                            }
+
+                            var fullDll = Path.GetFullPath(d.AssemblyPath);
+                            return string.Equals(d.RuleId, RuleIds.Sptil023BareAwaitOnIl2CppTask, StringComparison.Ordinal)
+                                ? !roslynAnalyzedTaskDlls.Contains(fullDll)
+                                : !roslynAnalyzedIl2CppDlls.Contains(fullDll);
+                        })
+                        .ToList();
+                    AppendUniqueDiagnostics(combinedDiagnostics, filteredCompiledTraps);
                 }
 
                 return new DoctorReport(
@@ -808,10 +832,12 @@ public static partial class UnifiedEngineScanner
         IReadOnlyDictionary<string, string> builtDllByCsproj,
         HashSet<(string AssemblyName, string RuleId, string SourceType, string SourceMember)> engineAPatchFindings,
         List<DoctorDiagnostic> existingDiagnostics,
-        out bool roslynRan,
+        out bool roslynRanIl2Cpp,
+        out bool roslynRanTask,
         out int suppressedInSourceCount)
     {
-        roslynRan = false;
+        roslynRanIl2Cpp = false;
+        roslynRanTask = false;
         suppressedInSourceCount = 0;
         List<(string Path, XDocument Doc)> xmlChain;
         try
@@ -1101,9 +1127,13 @@ public static partial class UnifiedEngineScanner
                 analyzerException);
         }
 
-        roslynRan =
-            compilation.ReferencedAssemblyNames.Any(static id =>
-                string.Equals(id.Name, "BepInEx.Unity.IL2CPP", StringComparison.OrdinalIgnoreCase)) &&
+        var hasBepInExIl2Cpp = compilation.ReferencedAssemblyNames.Any(static id =>
+            string.Equals(id.Name, "BepInEx.Unity.IL2CPP", StringComparison.OrdinalIgnoreCase));
+        roslynRanIl2Cpp =
+            hasBepInExIl2Cpp &&
+            compilation.GetTypeByMetadataName("Il2CppInterop.Runtime.InteropTypes.Il2CppObjectBase") is not null;
+        roslynRanTask =
+            hasBepInExIl2Cpp &&
             compilation.GetTypeByMetadataName("Il2CppSystem.Threading.Tasks.Task") is not null;
 
         if (rawDiagnostics.IsEmpty)
@@ -1361,6 +1391,9 @@ public static partial class UnifiedEngineScanner
         new Il2CppInterfaceRegistrationAnalyzer(),
         new Il2CppGenericCustomEnumAnalyzer(),
         new Il2CppOutBufferArrayAnalyzer(),
+        new Il2CppConditionalWeakTableAnalyzer(),
+        new Il2CppReflectionTypeArrayAnalyzer(),
+        new Il2CppInterfaceEqualityAnalyzer(),
     ];
 
     private static readonly string[] DefaultSdkImplicitGlobalUsings =

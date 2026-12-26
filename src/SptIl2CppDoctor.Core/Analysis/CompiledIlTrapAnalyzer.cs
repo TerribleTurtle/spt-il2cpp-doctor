@@ -7,7 +7,7 @@ using SptIl2CppDoctor.Core.Models;
 
 namespace SptIl2CppDoctor.Core.Analysis;
 
-public static class CompiledIlTrapAnalyzer
+public static partial class CompiledIlTrapAnalyzer
 {
     private const string Il2CppTaskFullName = "Il2CppSystem.Threading.Tasks.Task";
     private const string Il2CppGenericTaskFullName = "Il2CppSystem.Threading.Tasks.Task`1";
@@ -94,6 +94,8 @@ public static class CompiledIlTrapAnalyzer
             }
 
             var sigProvider = new EcmaTypeSigProvider(mr, assemblyName);
+            var assemblyReferencesIl2Cpp = AssemblyReferencesIl2CppRuntime(mr);
+            var localTypeMap = BuildLocalTypeInfoMap(mr, sigProvider, assemblyName);
 
             foreach (var typeHandle in mr.TypeDefinitions)
             {
@@ -105,6 +107,7 @@ public static class CompiledIlTrapAnalyzer
                 }
 
                 var typeParamNames = ReadGenericParameterNames(mr, typeDef.GetGenericParameters());
+                var typeGenericContext = new GenericSigContext(typeParamNames, []);
 
                 if (universe is not null)
                 {
@@ -118,6 +121,34 @@ public static class CompiledIlTrapAnalyzer
                         universe,
                         diagnostics);
                 }
+
+                // SPTIL030: Non-abstract generic managed subclass of Il2CppObjectBase
+                if (assemblyReferencesIl2Cpp)
+                {
+                    AnalyzeGenericManagedIl2CppSubclass(
+                        assemblyName,
+                        fullPath,
+                        typeDef,
+                        rawTypeName,
+                        localTypeMap,
+                        universe,
+                        diagnostics);
+                }
+
+                // SPTIL027 (fields/auto-props): ConditionalWeakTable<TKey, TValue> keyed on Il2CppObjectBase / IIl2CppObjectBase
+                var reportedCwtKeysOnType = assemblyReferencesIl2Cpp
+                    ? AnalyzeConditionalWeakTableFields(
+                        mr,
+                        sigProvider,
+                        assemblyName,
+                        fullPath,
+                        typeDef,
+                        rawTypeName,
+                        typeGenericContext,
+                        localTypeMap,
+                        universe,
+                        diagnostics)
+                    : null;
 
                 foreach (var methodHandle in typeDef.GetMethods())
                 {
@@ -174,6 +205,53 @@ public static class CompiledIlTrapAnalyzer
                             sourceMember,
                             genericContext,
                             instructions,
+                            universe,
+                            diagnostics);
+                    }
+
+                    // 1c. SPTIL027 (newobj), SPTIL028 (Type[] reflection), SPTIL029 (IIl2CppObjectBase == / != / ReferenceEquals)
+                    if (assemblyReferencesIl2Cpp)
+                    {
+                        AnalyzeConditionalWeakTableNewobjs(
+                            mr,
+                            sigProvider,
+                            assemblyName,
+                            fullPath,
+                            sourceType,
+                            sourceMember,
+                            genericContext,
+                            instructions,
+                            localTypeMap,
+                            universe,
+                            reportedCwtKeysOnType,
+                            diagnostics);
+
+                        AnalyzeReflectionTypeArrayCalls(
+                            mr,
+                            sigProvider,
+                            assemblyName,
+                            fullPath,
+                            sourceType,
+                            sourceMember,
+                            genericContext,
+                            instructions,
+                            localTypeMap,
+                            universe,
+                            diagnostics);
+
+                        AnalyzeInterfaceReferenceEqualityCalls(
+                            mr,
+                            sigProvider,
+                            assemblyName,
+                            fullPath,
+                            rawTypeName,
+                            methodDef,
+                            body,
+                            sourceType,
+                            sourceMember,
+                            genericContext,
+                            instructions,
+                            localTypeMap,
                             universe,
                             diagnostics);
                     }

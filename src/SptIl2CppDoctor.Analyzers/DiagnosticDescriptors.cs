@@ -149,12 +149,12 @@ internal static class DiagnosticDescriptors
 
     public static readonly DiagnosticDescriptor Sptil015UnclonedValueTypeMutation = new(
         id: "SPTIL015",
-        title: "Copied non-blittable IL2CPP struct wrapper is mutated without calling .Clone()",
+        title: "Non-blittable IL2CPP struct wrapper is mutated without .Clone() or directly on a temporary fresh box",
         messageFormat: "{0}",
         category: "RuntimeFootgun",
         defaultSeverity: DiagnosticSeverity.Warning,
         isEnabledByDefault: true,
-        description: "Non-blittable IL2CPP structs are emitted as C# classes (Il2CppSystem.ValueType subclasses) wrapping a native heap box, so reference assignment shares the box; call .Clone() before mutating a copied wrapper.",
+        description: "Non-blittable IL2CPP structs are emitted as C# classes (Il2CppSystem.ValueType subclasses) wrapping a native heap box: reference assignment shares the box (call .Clone() before mutating a copied wrapper), while IL2CPP indexers, properties, and methods return a fresh temporary box so direct member writes like states[i].Field = x are silently discarded (copy to a local, mutate, and write back).",
         helpLinkUri: RulesDocBaseUri + "#sptil015");
 
     public static readonly DiagnosticDescriptor Sptil016NativeJsonPlainField = new(
@@ -268,6 +268,46 @@ internal static class DiagnosticDescriptors
         isEnabledByDefault: true,
         description: "Passing a managed T[] to a mutating IL2CPP out-buffer method (such as *NonAlloc*, AudioClip.GetData, RectTransform.GetWorldCorners, or GeometryUtility.CalculateFrustumPlanes) invokes op_Implicit(T[]) to allocate a temporary native Il2CppStructArray<T>/Il2CppReferenceArray<T>/Il2CppStringArray with zero copy-back, leaving the managed T[] silently zero-filled; allocate and pass an Il2CppStructArray<T>/Il2CppReferenceArray<T>/Il2CppStringArray directly instead.",
         helpLinkUri: RulesDocBaseUri + "#sptil026");
+
+    public static readonly DiagnosticDescriptor Sptil027ConditionalWeakTableOnIl2Cpp = new(
+        id: "SPTIL027",
+        title: "ConditionalWeakTable<TKey, TValue> keyed on Il2CppObjectBase / IIl2CppObjectBase wrapper loses entries on wrapper GC",
+        messageFormat: "{0}",
+        category: "RuntimeFootgun",
+        defaultSeverity: DiagnosticSeverity.Warning,
+        isEnabledByDefault: true,
+        description: "Il2CppObjectPool caches native-to-managed wrappers using WeakReference and materializes fresh proxies on demand, so ConditionalWeakTable keyed on Il2CppObjectBase or IIl2CppObjectBase tracks managed wrapper identity rather than native object lifetime and silently drops state when CoreCLR collects the wrapper; key a Dictionary/ConcurrentDictionary by native IntPtr (.Pointer) or a stable native ID (and clear on teardown), or attach an injected MonoBehaviour component.",
+        helpLinkUri: RulesDocBaseUri + "#sptil027");
+
+    public static readonly DiagnosticDescriptor Sptil028ClrTypeInIl2CppReflectionSignature = new(
+        id: "SPTIL028",
+        title: "CLR System.* or T[] type in reflection Type[] signature misses IL2CPP method overload",
+        messageFormat: "{0}",
+        category: "Reflection",
+        defaultSeverity: DiagnosticSeverity.Warning,
+        isEnabledByDefault: true,
+        description: "Generated IL2CPP wrapper methods use Il2CppSystem.* types and Il2CppStructArray<T>/Il2CppReferenceArray<T>/Il2CppStringArray instead of managed System.* collections, delegates, objects, nullables, or T[] arrays; passing managed CLR types in Type[] to Type.GetMethod/GetConstructor/GetProperty or AccessTools.Method/Constructor silently returns null or matches an unpatchable [OverloadResolutionPriority(-1)] synthetic overload.",
+        helpLinkUri: RulesDocBaseUri + "#sptil028");
+
+    public static readonly DiagnosticDescriptor Sptil029InterfaceReferenceEquality = new(
+        id: "SPTIL029",
+        title: "CLR reference equality on IIl2CppObjectBase interface compares transient managed proxies instead of native pointers",
+        messageFormat: "{0}",
+        category: "RuntimeFootgun",
+        defaultSeverity: DiagnosticSeverity.Warning,
+        isEnabledByDefault: true,
+        description: "C# interfaces cannot inherit Il2CppObjectBase.operator ==/!=, so ==, != (with OperatorMethod == null), and object.ReferenceEquals on IIl2CppObjectBase interface operands compare managed proxy object identity rather than native IL2CPP pointers and silently return false for two wrappers of the same native object; compare native pointers (a?.Pointer == b?.Pointer) or cast to Il2CppObjectBase.",
+        helpLinkUri: RulesDocBaseUri + "#sptil029");
+
+    public static readonly DiagnosticDescriptor Sptil030GenericManagedIl2CppSubclass = new(
+        id: "SPTIL030",
+        title: "Non-abstract generic managed subclass of Il2CppObjectBase cannot be registered by ClassInjector",
+        messageFormat: "Non-abstract generic managed Il2CppObjectBase subclass '{0}' cannot be registered in IL2CPP because ClassInjector rejects generic types (Type.IsGenericType); make the generic base abstract with non-generic concrete subclasses or remove type parameters",
+        category: "ClassInjection",
+        defaultSeverity: DiagnosticSeverity.Error,
+        isEnabledByDefault: true,
+        description: "ClassInjector.RegisterTypeInIl2Cpp rejects any type where Type.IsGenericType is true (including open generic classes and non-abstract classes nested inside generic outer types); declare generic sharing on an abstract base class with concrete non-generic subclasses or remove generic parameters.",
+        helpLinkUri: RulesDocBaseUri + "#sptil030");
 
     public static readonly SuppressionDescriptor Sptsup01SuppressBepInEx002OnBasePlugin = new(
         id: "SPTSUP01",
