@@ -448,10 +448,10 @@ public static class RuleCatalog
         Create(
             RuleIds.LegacySptDataPath,
             "Manifest",
-            "Legacy SPT_Data or Aki_Data path literal moved to SPT_Runtime in SPT 5.0.",
+            "Legacy SPT_Data or Aki_Data path literal moved under SPT_Runtime in SPT 5.0.",
             DiagnosticSeverity.Warning,
             DiagnosticCertainty.ConfirmedTrap,
-            "Replace legacy SPT_Data or Aki_Data runtime directory literals with SPT_Runtime.",
+            "Update root-level SPT_Data or Aki_Data literals to live under SPT_Runtime (e.g. Path.Combine(root, \"SPT_Runtime\", \"SPT_Data\", ...)), or use RequestHandler HTTP endpoints.",
             "var dataDir = Path.Combine(rootDir, \"SPT_Data\");",
             "var dataDir = Path.Combine(rootDir, \"SPT_Runtime\");"),
 
