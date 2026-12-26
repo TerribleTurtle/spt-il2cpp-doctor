@@ -100,16 +100,35 @@ public sealed class ClassInjectionAnalyzer : DiagnosticAnalyzer
 
         if (namedType.IsGenericType)
         {
-            if (!namedType.IsAbstract)
+            // Upstream SPT0401 already flags generic [GameClass] types; avoid duplicate squiggle in auto/defer.
+            if (!(Il2CppSymbols.HasGameClassAttribute(namedType) && compilationState.DeferOverlapping))
             {
+                var display = namedType.ToDisplayString(SymbolDisplayFormat.MinimallyQualifiedFormat);
+                var message = namedType.IsAbstract
+                    ? $"Abstract generic managed Il2CppObjectBase base '{display}' cannot be registered in IL2CPP because ClassInjector recursively registers managed base types and rejects generic types (Type.IsGenericType); extract shared generic logic into a separate non-IL2CPP helper class (composition) or remove generic type parameters"
+                    : $"Generic managed Il2CppObjectBase subclass '{display}' cannot be registered in IL2CPP because ClassInjector rejects generic types (Type.IsGenericType); extract shared generic logic into a separate non-IL2CPP helper class (composition) or remove generic type parameters";
                 context.ReportDiagnostic(
                     Diagnostic.Create(
                         DiagnosticDescriptors.Sptil030GenericManagedIl2CppSubclass,
                         Il2CppSymbols.GetPrimaryLocation(namedType),
-                        namedType.ToDisplayString(SymbolDisplayFormat.MinimallyQualifiedFormat)));
+                        message));
             }
 
             return;
+        }
+
+        if (!namedType.IsAbstract &&
+            TryFindGenericManagedIl2CppBase(namedType, context.Compilation, compilationState.LazyPrivateProbe, out var genericBase))
+        {
+            var display = namedType.ToDisplayString(SymbolDisplayFormat.MinimallyQualifiedFormat);
+            var baseDisplay = genericBase.ToDisplayString(SymbolDisplayFormat.MinimallyQualifiedFormat);
+            var message =
+                $"Concrete managed Il2CppObjectBase subclass '{display}' inherits closed managed generic base '{baseDisplay}', which throws ArgumentException during ClassInjector registration because ClassInjector recursively registers managed base types and rejects generic types (Type.IsGenericType); extract shared generic logic into a separate non-IL2CPP helper class (composition) instead of inheriting a generic managed base";
+            context.ReportDiagnostic(
+                Diagnostic.Create(
+                    DiagnosticDescriptors.Sptil030GenericManagedIl2CppSubclass,
+                    Il2CppSymbols.GetPrimaryLocation(namedType),
+                    message));
         }
 
         ClassInjectionExportSignatureAnalyzer.AnalyzeExportedInstanceMethods(context, namedType);
@@ -133,9 +152,8 @@ public sealed class ClassInjectionAnalyzer : DiagnosticAnalyzer
 
         if (namedType.IsGenericType)
         {
-            // Concrete subclasses can inherit from an abstract generic base (recommended by SPTIL030).
-            // Record the abstract generic base's constructor/helper body flows without emitting
-            // SPTIL010/011/017/020 directly on the abstract generic definition itself.
+            // Record constructor/helper body flows on abstract generic bases so subclasses do not get spurious SPTIL020
+            // diagnostics alongside SPTIL030 while refactoring to composition.
             if (namedType.IsAbstract && !Il2CppSymbols.HasGameClassAttribute(namedType))
             {
                 var abstractState = new TypeAnalysisState(namedType);
@@ -156,8 +174,7 @@ public sealed class ClassInjectionAnalyzer : DiagnosticAnalyzer
                             originalMethod,
                             opBlockContext.OperationBlocks,
                             abstractState,
-                            compilationState,
-                            trackBodyFlows: true);
+                            compilationState);
                     });
             }
 
@@ -171,8 +188,6 @@ public sealed class ClassInjectionAnalyzer : DiagnosticAnalyzer
         }
 
         var state = compilationState.TypeStates.GetOrAdd(namedType.OriginalDefinition, _ => new TypeAnalysisState(namedType));
-        var trackBodyFlows = !compilationState.DeferOverlapping ||
-                             ClassInjectionConstructorHelpers.HasMultipleNonIntPtrConstructors(namedType);
 
         symbolStartContext.RegisterOperationBlockAction(
             opBlockContext =>
@@ -192,8 +207,7 @@ public sealed class ClassInjectionAnalyzer : DiagnosticAnalyzer
                     originalMethod,
                     opBlockContext.OperationBlocks,
                     state,
-                    compilationState,
-                    trackBodyFlows);
+                    compilationState);
             });
 
         symbolStartContext.RegisterSymbolEndAction(
@@ -229,8 +243,13 @@ public sealed class ClassInjectionAnalyzer : DiagnosticAnalyzer
 
         if (!namedType.IsAbstract)
         {
-            if (!compilationState.DeferOverlapping &&
-                !ClassInjectionBaseConstructorAnalyzer.HasValidPublicIntPtrConstructor(namedType, state.MethodOperations))
+            // In auto/defer, upstream SPT0301 checks signature existence only and SPT0305 skips UnityEngine.Object,
+            // leaving an unchained public T(IntPtr) ctor on UnityEngine.Object silent unless SPTIL010 stays active.
+            var hasValidPublicIntPtrCtor = ClassInjectionBaseConstructorAnalyzer.HasValidPublicIntPtrConstructor(namedType, state.MethodOperations);
+            if (!hasValidPublicIntPtrCtor &&
+                (!compilationState.DeferOverlapping ||
+                 (Il2CppSymbols.InheritsFrom(namedType, "UnityEngine", "Object") &&
+                  ClassInjectionBaseConstructorAnalyzer.HasExplicitPublicIntPtrConstructor(namedType))))
             {
                 reportDiagnostic(
                     Diagnostic.Create(
@@ -258,8 +277,69 @@ public sealed class ClassInjectionAnalyzer : DiagnosticAnalyzer
             reportDiagnostic,
             compilation,
             namedType,
-            state.LocalSptil020Candidates,
+            state,
             compilationState);
+    }
+
+    private static bool TryFindGenericManagedIl2CppBase(
+        INamedTypeSymbol namedType,
+        Compilation compilation,
+        Lazy<CSharpCompilation> lazyPrivateProbe,
+        out INamedTypeSymbol genericBase)
+    {
+        for (var current = namedType.BaseType; current is not null; current = current.BaseType)
+        {
+            if (current.TypeKind == TypeKind.Error)
+            {
+                break;
+            }
+
+            var original = current.OriginalDefinition;
+            if (Il2CppSymbols.IsExactType(original, "Il2CppInterop.Runtime.InteropTypes", "Il2CppObjectBase") ||
+                Il2CppSymbols.IsIl2CppGeneratedWrapper(current, compilation, lazyPrivateProbe.Value))
+            {
+                break;
+            }
+
+            if (!SymbolEqualityComparer.Default.Equals(original.ContainingAssembly, compilation.Assembly) &&
+                IsKnownNativeOrSyntheticIl2CppBaseNamespace(original.ContainingNamespace))
+            {
+                break;
+            }
+
+            if (current.IsGenericType)
+            {
+                genericBase = current;
+                return true;
+            }
+        }
+
+        genericBase = null!;
+        return false;
+    }
+
+    private static bool IsKnownNativeOrSyntheticIl2CppBaseNamespace(INamespaceSymbol? ns)
+    {
+        if (ns is null || ns.IsGlobalNamespace)
+        {
+            return false;
+        }
+
+        var full = ns.ToDisplayString();
+        return full.Equals("Il2CppSystem", StringComparison.Ordinal) ||
+               full.StartsWith("Il2CppSystem.", StringComparison.Ordinal) ||
+               full.Equals("Il2CppInterop", StringComparison.Ordinal) ||
+               full.StartsWith("Il2CppInterop.", StringComparison.Ordinal) ||
+               full.Equals("UnityEngine", StringComparison.Ordinal) ||
+               full.StartsWith("UnityEngine.", StringComparison.Ordinal) ||
+               full.Equals("TMPro", StringComparison.Ordinal) ||
+               full.StartsWith("TMPro.", StringComparison.Ordinal) ||
+               full.Equals("EFT", StringComparison.Ordinal) ||
+               full.StartsWith("EFT.", StringComparison.Ordinal) ||
+               full.Equals("Comfort", StringComparison.Ordinal) ||
+               full.StartsWith("Comfort.", StringComparison.Ordinal) ||
+               full.Equals("Diz", StringComparison.Ordinal) ||
+               full.StartsWith("Diz.", StringComparison.Ordinal);
     }
 }
 
@@ -286,6 +366,7 @@ internal sealed class ClassInjectionCompilationState
 internal sealed class TypeAnalysisState
 {
     private int _processed;
+    private int _hasDerivedConstructorBodyCallToken;
 
     public TypeAnalysisState(INamedTypeSymbol namedType)
     {
@@ -296,6 +377,9 @@ internal sealed class TypeAnalysisState
     public ConcurrentDictionary<IMethodSymbol, ImmutableArray<IOperation>> MethodOperations { get; } =
         new(SymbolEqualityComparer.Default);
     public ConcurrentBag<IMethodSymbol> LocalSptil020Candidates { get; } = new();
+    public bool HasDerivedConstructorBodyCallToken => Volatile.Read(ref _hasDerivedConstructorBodyCallToken) != 0;
+
+    public void MarkHasDerivedConstructorBodyCallToken() => Volatile.Write(ref _hasDerivedConstructorBodyCallToken, 1);
 
     public bool TryClaimForAnalysis() => Interlocked.Exchange(ref _processed, 1) == 0;
 

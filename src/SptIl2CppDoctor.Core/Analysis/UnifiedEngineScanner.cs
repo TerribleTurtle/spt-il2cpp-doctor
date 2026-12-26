@@ -208,6 +208,9 @@ public static partial class UnifiedEngineScanner
                     AppendUniqueDiagnostics(
                         combinedDiagnostics,
                         ScanCompiledAssemblyRefInteropShadows(builtDlls, sharedUniverse));
+                    AppendUniqueDiagnostics(
+                        combinedDiagnostics,
+                        ProjectHealthAnalyzer.ScanCompiledAssembliesForPrePatchVersionGate(builtDlls, spt5Dir));
 
                     foreach (var d in patchReport.Diagnostics)
                     {
@@ -413,6 +416,9 @@ public static partial class UnifiedEngineScanner
         AppendUniqueDiagnostics(
             diagnostics,
             ScanCompiledAssemblyRefInteropShadows(dllPaths, sharedUniverse));
+        AppendUniqueDiagnostics(
+            diagnostics,
+            ProjectHealthAnalyzer.ScanCompiledAssembliesForPrePatchVersionGate(dllPaths, spt5Dir));
 
         if (!string.IsNullOrWhiteSpace(spt5Dir))
         {

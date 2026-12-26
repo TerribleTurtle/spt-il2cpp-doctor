@@ -234,7 +234,8 @@ public sealed class Il2CppTypeBoundaryAnalyzer : DiagnosticAnalyzer
         //      still fail at runtime (upstream SPT0101 checks TypeKind.Class only, so keep generic interfaces
         //      active in deferred mode).
         if (targetType is INamedTypeSymbol { IsGenericType: true } genericTarget &&
-            Il2CppSymbols.IsIl2CppReferenceOrInterface(genericTarget))
+            Il2CppSymbols.IsIl2CppReferenceOrInterface(genericTarget) &&
+            !Il2CppSymbols.IsManagedIl2CppSubclass(genericTarget, context.Compilation))
         {
             if (supportsGenericInstantiationWrappers &&
                 genericTarget.TypeKind == TypeKind.Class &&

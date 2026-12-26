@@ -561,7 +561,7 @@ public sealed class CodeFixProviderTests
 
                 public MultiUnsupportedOverlay(IntPtr ptr) : base(ptr) { }
 
-                public T ResolveGeneric<T>(T item) => item;
+                public void ResolveGeneric<T>(Il2CppSystem.Collections.Generic.List<T> items) => _ = items;
 
                 public ref int GetSlotRef() => ref _slot;
 

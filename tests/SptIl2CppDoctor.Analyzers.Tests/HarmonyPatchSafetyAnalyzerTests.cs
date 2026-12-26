@@ -650,10 +650,10 @@ public sealed class HarmonyPatchSafetyAnalyzerTests
             }
 
             [HarmonyPatch(typeof(GameWorld), MethodType.Constructor, new[] { typeof(int) })]
-            public static class ValidConstructorResultHarmonyPatch
+            public static class ValidConstructorInstanceHarmonyPatch
             {
                 [HarmonyPostfix]
-                public static void Postfix(GameWorld __result, int seed) { }
+                public static void Postfix(GameWorld __instance, int seed) { }
             }
 
             [HarmonyPatch(typeof(GameWorld), nameof(GameWorld.TryValidateRef), new[] { typeof(PlayerOwner), typeof(int) }, new[] { ArgumentType.Ref, ArgumentType.Normal })]

@@ -100,7 +100,7 @@ internal static class DiagnosticDescriptors
     public static readonly DiagnosticDescriptor Sptil010MissingIntPtrConstructor = new(
         id: "SPTIL010",
         title: "Non-abstract managed Il2CppObjectBase subclass lacks public (IntPtr) constructor chaining to base(ptr)",
-        messageFormat: "Managed Il2CppObjectBase subclass '{0}' must declare 'public {0}(IntPtr ptr) : base(ptr)' so IL2CPP trampolines and Il2CppObjectPool can wrap native instances; ensure it is registered via ClassInjector.RegisterTypeInIl2Cpp<T>(), AddComponent<T>(), or Il2CppInjection.RegisterAll",
+        messageFormat: "Managed Il2CppObjectBase subclass '{0}' must declare 'public {0}(IntPtr ptr) : base(ptr)' so IL2CPP trampolines and Il2CppObjectPool can wrap native instances; register explicitly if needed (Il2CppInterop 1.6.30+ also supports lazy first-use registration)",
         category: "ClassInjection",
         defaultSeverity: DiagnosticSeverity.Error,
         isEnabledByDefault: true,
@@ -124,7 +124,7 @@ internal static class DiagnosticDescriptors
         category: "ClassInjection",
         defaultSeverity: DiagnosticSeverity.Error,
         isEnabledByDefault: true,
-        description: "ClassInjector cannot generate native trampolines for generic methods, by-ref return methods/properties, closed generic managed Il2CppObjectBase parameters, or IL2CPP slot/explicit-interface/Unity callback members taking non-IL2CPP types (Task, Span<T>, managed delegates/collections/arrays, or non-IL2CPP structs); rewrite with IL2CPP interop types or mark managed-only members with [HideFromIl2Cpp].",
+        description: "ClassInjector cannot generate native trampolines for virtual/interface/Unity-slot generic methods, generic methods with constructed-T IL2CPP parameters/returns, by-ref return methods/properties, closed generic managed Il2CppObjectBase parameters, or IL2CPP slot/explicit-interface/Unity callback members taking non-IL2CPP types (Task, Span<T>, managed delegates/collections/arrays, or non-IL2CPP structs); rewrite with IL2CPP interop types or mark managed-only members with [HideFromIl2Cpp].",
         helpLinkUri: RulesDocBaseUri + "#sptil012");
 
     public static readonly DiagnosticDescriptor Sptil013InvalidIl2CppCastOrPattern = new(
@@ -301,12 +301,12 @@ internal static class DiagnosticDescriptors
 
     public static readonly DiagnosticDescriptor Sptil030GenericManagedIl2CppSubclass = new(
         id: "SPTIL030",
-        title: "Non-abstract generic managed subclass of Il2CppObjectBase cannot be registered by ClassInjector",
-        messageFormat: "Non-abstract generic managed Il2CppObjectBase subclass '{0}' cannot be registered in IL2CPP because ClassInjector rejects generic types (Type.IsGenericType); make the generic base abstract with non-generic concrete subclasses or remove type parameters",
+        title: "Generic managed subclass of Il2CppObjectBase (or concrete subclass of one) cannot be registered by ClassInjector",
+        messageFormat: "{0}",
         category: "ClassInjection",
         defaultSeverity: DiagnosticSeverity.Error,
         isEnabledByDefault: true,
-        description: "ClassInjector.RegisterTypeInIl2Cpp rejects any type where Type.IsGenericType is true (including open generic classes and non-abstract classes nested inside generic outer types); declare generic sharing on an abstract base class with concrete non-generic subclasses or remove generic parameters.",
+        description: "ClassInjector.RegisterTypeInIl2Cpp rejects any managed type where Type.IsGenericType is true — including abstract generic bases and concrete subclasses inheriting a closed managed generic base — because it recursively registers managed base types; extract shared generic logic into a separate non-IL2CPP helper class (composition) or remove generic type parameters.",
         helpLinkUri: RulesDocBaseUri + "#sptil030");
 
     public static readonly SuppressionDescriptor Sptsup01SuppressBepInEx002OnBasePlugin = new(

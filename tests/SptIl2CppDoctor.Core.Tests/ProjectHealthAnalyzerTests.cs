@@ -979,12 +979,17 @@ public sealed class ProjectHealthAnalyzerTests
                 """
                 public static class FallbackLoader
                 {
+                    // Fallback array probing SPT_Runtime/SPT_Data first exempts the legacy SPT_Data fallback element;
+                    // Aki_Data and standalone root SPT_Data still trigger LEGACY_SPT_DATA_PATH.
                     public static string[] CandidateQuestPaths(string gameRoot) =>
                     [
                         Path.Combine(gameRoot, "SPT_Runtime", "SPT_Data", "database", "templates", "quests.json"),
                         Path.Combine(gameRoot, "SPT_Data", "database", "templates", "quests.json"),
                         "SPT_Runtime/Aki_Data/Tables",
                     ];
+
+                    public static string StandaloneLegacyPath(string gameRoot) =>
+                        Path.Combine(gameRoot, "SPT_Data", "Server", "database");
                 }
                 """);
 
@@ -2232,10 +2237,12 @@ public sealed class ProjectHealthAnalyzerTests
                     public const string ThirdParty2 = "com.spt.tasklistlocations";
                     public const string ThirdParty3 = "com.spt.core.helper";
                     public const string ThirdParty4 = "com.aki.gamesense";
+                    public const string NonPlugin1 = "com.spt.common";
+                    public const string NonPlugin2 = "com.spt.reflection";
                     public const string Official1 = "com.spt.core";
-                    public const string Official2 = "com.spt.common";
+                    public const string Official2 = "com.spt.custom";
                     public const string Official3 = "com.aki.prepatch";
-                    public const string Official4 = "com.spt.reflection";
+                    public const string Official4 = "com.spt.singleplayer";
                 }
                 """);
 
@@ -2246,7 +2253,7 @@ public sealed class ProjectHealthAnalyzerTests
                 .Select(static d => d.TargetMember ?? string.Empty)
                 .OrderBy(static g => g, StringComparer.Ordinal)
                 .ToArray();
-            Assert.Equal(["com.aki.prepatch", "com.spt.common", "com.spt.core", "com.spt.reflection"], guidTargets);
+            Assert.Equal(["com.aki.prepatch", "com.spt.core", "com.spt.custom", "com.spt.singleplayer"], guidTargets);
 
             var tfmDiag = Assert.Single(report.Diagnostics, static d => d.RuleId == RuleIds.TargetFrameworkMismatch);
             Assert.Equal("TargetFrameworks", tfmDiag.SourceMember);

@@ -438,8 +438,8 @@ public sealed class ClassInjectionAnalyzerTests
 
                 public BadExportedOverlay(IntPtr ptr) : base(ptr) { }
 
-                // 1. Generic instance method whose non-generic types pass IsTypeSupported -> exported with MethodPointer == 0
-                public T ResolveGeneric<T>(T item, int count) => item;
+                // 1. Generic instance method with constructed-T IL2CPP parameter passing IsTypeSupported -> crashes ConvertMethodInfo
+                public void ResolveGeneric<T>(Il2CppSystem.Collections.Generic.List<T> items, int count) => _ = (items, count);
 
                 // 2. ByRef return passing IsTypeSupported -> crashes ConvertMethodInfo via MakeGenericType(Int32&)
                 public ref int GetSlotRef() => ref _slot;
@@ -552,6 +552,10 @@ public sealed class ClassInjectionAnalyzerTests
 
                 [HideFromIl2Cpp]
                 private void OnAudioFilterRead(Span<float> buffer, Action done, List<int> tags) { }
+
+                // Non-virtual bare-T generic helpers are handled cleanly by ClassInjector (IL2CPP_TYPE_MVAR) without crashing
+                public T BareGenericHelper<T>(T item, int count) => item;
+                public void UnregisterPacket<T>() { }
 
                 // Static methods are never exported by ClassInjector
                 public static T StaticGenericHelper<T>(Span<byte> bytes, List<T> items) => items[0];
@@ -2434,7 +2438,7 @@ public sealed class ClassInjectionAnalyzerTests
                 public GenericManagedBehaviour(IntPtr ptr) : base(ptr) { }
             }
 
-            // 2. Non-abstract nested Il2CppObjectBase subclass inside generic outer class -> SPTIL030 (IsGenericType == true)
+            // 2. Non-abstract & abstract nested Il2CppObjectBase subclasses inside generic outer class -> SPTIL030 (IsGenericType == true)
             public sealed class OuterGenericHost<T>
             {
                 public sealed class NestedBehaviour : MonoBehaviour
@@ -2442,14 +2446,14 @@ public sealed class ClassInjectionAnalyzerTests
                     public NestedBehaviour(IntPtr ptr) : base(ptr) { }
                 }
 
-                // Safe: abstract nested generic base
+                // Also fails ClassInjector when inherited by a concrete subclass
                 public abstract class AbstractNestedBase : MonoBehaviour
                 {
                     protected AbstractNestedBase(IntPtr ptr) : base(ptr) { }
                 }
             }
 
-            // Safe: abstract generic base inherited by concrete non-generic subclass
+            // 3. Abstract generic base AND concrete subclass inheriting closed managed generic base -> BOTH SPTIL030
             public abstract class AbstractGenericBase<T> : MonoBehaviour
             {
                 protected AbstractGenericBase(IntPtr ptr) : base(ptr) { }
@@ -2460,10 +2464,16 @@ public sealed class ClassInjectionAnalyzerTests
                 public ConcreteIntBehaviour(IntPtr ptr) : base(ptr) { }
             }
 
-            // Safe: plain managed generic class (does not inherit Il2CppObjectBase)
+            // Safe: plain managed generic helper + composition into non-generic MonoBehaviour
             public sealed class PlainGenericHelper<T>
             {
                 public T? Value { get; set; }
+            }
+
+            public sealed class ComposedIntBehaviour : MonoBehaviour
+            {
+                private readonly PlainGenericHelper<int> _helper = new();
+                public ComposedIntBehaviour(IntPtr ptr) : base(ptr) { }
             }
             """;
 
@@ -2477,10 +2487,14 @@ public sealed class ClassInjectionAnalyzerTests
             [new ClassInjectionAnalyzer()]);
 
         var sptil030 = diags.Where(static d => d.Id == "SPTIL030").ToArray();
-        Assert.Equal(2, sptil030.Length);
+        Assert.Equal(5, sptil030.Length);
         Assert.All(sptil030, static d => Assert.Equal(DiagnosticSeverity.Error, d.Severity));
         Assert.Contains(sptil030, static d => d.GetMessage(CultureInfo.InvariantCulture).Contains("GenericManagedBehaviour<T>", StringComparison.Ordinal));
         Assert.Contains(sptil030, static d => d.GetMessage(CultureInfo.InvariantCulture).Contains("NestedBehaviour", StringComparison.Ordinal));
+        Assert.Contains(sptil030, static d => d.GetMessage(CultureInfo.InvariantCulture).Contains("AbstractNestedBase", StringComparison.Ordinal));
+        Assert.Contains(sptil030, static d => d.GetMessage(CultureInfo.InvariantCulture).Contains("AbstractGenericBase<T>", StringComparison.Ordinal));
+        Assert.Contains(sptil030, static d => d.GetMessage(CultureInfo.InvariantCulture).Contains("ConcreteIntBehaviour", StringComparison.Ordinal));
+        Assert.DoesNotContain(sptil030, static d => d.GetMessage(CultureInfo.InvariantCulture).Contains("ComposedIntBehaviour", StringComparison.Ordinal));
     }
 
     [Theory]

@@ -23,6 +23,10 @@ public sealed record InlinedIntoInfo(
     int DirectCalls,
     string? ForwardsTo);
 
+public sealed record SharedBodyInfo(
+    IReadOnlyList<string> Methods,
+    int Count);
+
 public sealed record MethodParamInfo(string Name, TypeSig Type);
 
 public sealed class IndexedMethod
@@ -38,6 +42,8 @@ public sealed class IndexedMethod
         TypeSig returnType,
         IReadOnlyList<MethodParamInfo> parameters,
         InlinedIntoInfo? inlinedInto,
+        SharedBodyInfo? sharedBody,
+        bool hasFieldAccessorAttribute,
         bool hasNegativeOverloadPriority,
         int? callerCount,
         int rva)
@@ -52,6 +58,8 @@ public sealed class IndexedMethod
         ReturnType = returnType;
         Parameters = parameters;
         InlinedInto = inlinedInto;
+        SharedBody = sharedBody;
+        HasFieldAccessorAttribute = hasFieldAccessorAttribute;
         HasNegativeOverloadPriority = hasNegativeOverloadPriority;
         CallerCount = callerCount;
         RelativeVirtualAddress = rva;
@@ -67,9 +75,13 @@ public sealed class IndexedMethod
     public TypeSig ReturnType { get; }
     public IReadOnlyList<MethodParamInfo> Parameters { get; }
     public InlinedIntoInfo? InlinedInto { get; }
+    public SharedBodyInfo? SharedBody { get; }
+    public bool HasFieldAccessorAttribute { get; private set; }
     public bool HasNegativeOverloadPriority { get; }
     public int? CallerCount { get; }
     public int RelativeVirtualAddress { get; }
+
+    internal void MarkFieldAccessorAttribute() => HasFieldAccessorAttribute = true;
 
     public bool IsStatic => (Attributes & MethodAttributes.Static) != 0;
     public bool IsVirtual => (Attributes & MethodAttributes.Virtual) != 0;
@@ -239,6 +251,8 @@ public sealed class InteropAssemblyIndex : IDisposable
         CallerCount = 3,
         ObfuscatedName = 4,
         ReferenceAssembly = 5,
+        FieldAccessor = 6,
+        SharedBody = 7,
     }
 
     private readonly PEReader _peReader;
@@ -248,6 +262,9 @@ public sealed class InteropAssemblyIndex : IDisposable
     private readonly Dictionary<string, TypeDefinitionHandle> _typesByDotAlias;
     private readonly Dictionary<TypeDefinitionHandle, List<TypeDefinitionHandle>> _nestedTypesByParent;
     private readonly Dictionary<int, InlinedIntoInfo> _inlinedByMethodRow;
+    private readonly Dictionary<int, SharedBodyInfo> _sharedBodyByMethodRow;
+    private readonly HashSet<int> _fieldAccessorMethodRows;
+    private readonly HashSet<PropertyDefinitionHandle> _fieldAccessorPropertyHandles;
     private readonly HashSet<int> _negativePriorityMethodRows;
     private readonly int[] _callerCountByMethodRow;
     private readonly Dictionary<EntityHandle, string> _obfuscatedNames;
@@ -266,6 +283,9 @@ public sealed class InteropAssemblyIndex : IDisposable
         Dictionary<string, TypeDefinitionHandle> typesByDotAlias,
         Dictionary<TypeDefinitionHandle, List<TypeDefinitionHandle>> nestedTypesByParent,
         Dictionary<int, InlinedIntoInfo> inlinedByMethodRow,
+        Dictionary<int, SharedBodyInfo> sharedBodyByMethodRow,
+        HashSet<int> fieldAccessorMethodRows,
+        HashSet<PropertyDefinitionHandle> fieldAccessorPropertyHandles,
         HashSet<int> negativePriorityMethodRows,
         int[] callerCountByMethodRow,
         int callerCountAttrTotal,
@@ -282,6 +302,9 @@ public sealed class InteropAssemblyIndex : IDisposable
         _typesByDotAlias = typesByDotAlias;
         _nestedTypesByParent = nestedTypesByParent;
         _inlinedByMethodRow = inlinedByMethodRow;
+        _sharedBodyByMethodRow = sharedBodyByMethodRow;
+        _fieldAccessorMethodRows = fieldAccessorMethodRows;
+        _fieldAccessorPropertyHandles = fieldAccessorPropertyHandles;
         _negativePriorityMethodRows = negativePriorityMethodRows;
         _callerCountByMethodRow = callerCountByMethodRow;
         CallerCountAttributeCount = callerCountAttrTotal;
@@ -414,6 +437,9 @@ public sealed class InteropAssemblyIndex : IDisposable
 
             // 3. Single sequential scan over CustomAttributes filtering strictly by constructor handle
             var inlinedByMethodRow = new Dictionary<int, InlinedIntoInfo>();
+            var sharedBodyByMethodRow = new Dictionary<int, SharedBodyInfo>();
+            var fieldAccessorMethodRows = new HashSet<int>();
+            var fieldAccessorPropertyHandles = new HashSet<PropertyDefinitionHandle>();
             var negativePriorityRows = new HashSet<int>();
             var callerCountByRow = new int[mr.MethodDefinitions.Count + 1];
             Array.Fill(callerCountByRow, -1);
@@ -473,6 +499,25 @@ public sealed class InteropAssemblyIndex : IDisposable
                                 obfuscatedNames[ca.Parent] = obfName;
                             }
                             break;
+
+                        case KnownAttributeKind.FieldAccessor:
+                            if (ca.Parent.Kind == HandleKind.MethodDefinition)
+                            {
+                                fieldAccessorMethodRows.Add(MetadataTokens.GetRowNumber(ca.Parent));
+                            }
+                            else if (ca.Parent.Kind == HandleKind.PropertyDefinition)
+                            {
+                                fieldAccessorPropertyHandles.Add((PropertyDefinitionHandle)ca.Parent);
+                            }
+                            break;
+
+                        case KnownAttributeKind.SharedBody:
+                            if (ca.Parent.Kind == HandleKind.MethodDefinition &&
+                                TryDecodeSharedBodyAttribute(mr, ca.Value, out var sharedBodyInfo))
+                            {
+                                sharedBodyByMethodRow[MetadataTokens.GetRowNumber(ca.Parent)] = sharedBodyInfo;
+                            }
+                            break;
                     }
                 }
             }
@@ -488,6 +533,9 @@ public sealed class InteropAssemblyIndex : IDisposable
                 typesByDotAlias,
                 nestedTypesByParent,
                 inlinedByMethodRow,
+                sharedBodyByMethodRow,
+                fieldAccessorMethodRows,
+                fieldAccessorPropertyHandles,
                 negativePriorityRows,
                 callerCountByRow,
                 callerCountTotal,
@@ -785,6 +833,8 @@ public sealed class InteropAssemblyIndex : IDisposable
             }
 
             _inlinedByMethodRow.TryGetValue(row, out var inlinedInfo);
+            _sharedBodyByMethodRow.TryGetValue(row, out var sharedBodyInfo);
+            var hasFieldAccessorAttr = _fieldAccessorMethodRows.Contains(row);
             var negPriority = _negativePriorityMethodRows.Contains(row);
             int? callerCount = row < _callerCountByMethodRow.Length && _callerCountByMethodRow[row] >= 0
                 ? _callerCountByMethodRow[row]
@@ -802,6 +852,8 @@ public sealed class InteropAssemblyIndex : IDisposable
                 sig.ReturnType,
                 parameters,
                 inlinedInfo,
+                sharedBodyInfo,
+                hasFieldAccessorAttr,
                 negPriority,
                 callerCount,
                 md.RelativeVirtualAddress);
@@ -823,6 +875,11 @@ public sealed class InteropAssemblyIndex : IDisposable
             var accessors = pd.GetAccessors();
             IndexedMethod? getter = !accessors.Getter.IsNil && methodByHandle.TryGetValue(accessors.Getter, out var g) ? g : null;
             IndexedMethod? setter = !accessors.Setter.IsNil && methodByHandle.TryGetValue(accessors.Setter, out var s) ? s : null;
+            if (_fieldAccessorPropertyHandles.Contains(pdHandle))
+            {
+                getter?.MarkFieldAccessorAttribute();
+                setter?.MarkFieldAccessorAttribute();
+            }
             var indexedProp = new IndexedProperty(propName, getter, setter);
             propertiesByName[propName] = indexedProp;
             allProperties.Add(indexedProp);
@@ -838,6 +895,19 @@ public sealed class InteropAssemblyIndex : IDisposable
 
     private Il2CppBackingKind ClassifyMethodIlBacking(IndexedMethod method)
     {
+        // Pass20GenerateStaticConstructors emits Ldsfld NativeMethodInfoPtr_* inside wrapper .cctor() to cache
+        // direct-call pointers; .cctor() itself is managed wrapper initialization, never a patchable native body.
+        if (string.Equals(method.Name, ".cctor", StringComparison.Ordinal))
+        {
+            return Il2CppBackingKind.ManagedOrUnstripped;
+        }
+
+        // Hollowed GameLibs reference assemblies strip IL bodies (RVA == 0) while keeping [FieldAccessorAttribute].
+        if (method.HasFieldAccessorAttribute)
+        {
+            return Il2CppBackingKind.FieldAccessor;
+        }
+
         if (method.RelativeVirtualAddress <= 0)
         {
             return Il2CppBackingKind.ManagedOrUnstripped;
@@ -955,6 +1025,8 @@ public sealed class InteropAssemblyIndex : IDisposable
             "CallerCountAttribute" => KnownAttributeKind.CallerCount,
             "ObfuscatedNameAttribute" => KnownAttributeKind.ObfuscatedName,
             "ReferenceAssemblyAttribute" => KnownAttributeKind.ReferenceAssembly,
+            "FieldAccessorAttribute" => KnownAttributeKind.FieldAccessor,
+            "SharedBodyAttribute" => KnownAttributeKind.SharedBody,
             _ => KnownAttributeKind.None,
         };
 
@@ -1089,6 +1161,55 @@ public sealed class InteropAssemblyIndex : IDisposable
                 ? reader.ReadSerializedString()
                 : null;
             info = new InlinedIntoInfo(callers, count, directCalls, forwardsTo);
+            return true;
+        }
+        catch (BadImageFormatException)
+        {
+            return false;
+        }
+    }
+
+    private static bool TryDecodeSharedBodyAttribute(
+        MetadataReader mr,
+        BlobHandle blobHandle,
+        out SharedBodyInfo info)
+    {
+        info = null!;
+        if (blobHandle.IsNil)
+        {
+            return false;
+        }
+
+        var reader = mr.GetBlobReader(blobHandle);
+        if (reader.RemainingBytes < 10 || reader.ReadUInt16() != 0x0001)
+        {
+            return false;
+        }
+
+        try
+        {
+            var numElem = reader.ReadUInt32();
+            string[] methods;
+            if (numElem == 0xFFFFFFFFu)
+            {
+                methods = [];
+            }
+            else
+            {
+                if (numElem > 4096)
+                {
+                    return false;
+                }
+
+                methods = new string[numElem];
+                for (var i = 0; i < numElem; i++)
+                {
+                    methods[i] = reader.ReadSerializedString() ?? string.Empty;
+                }
+            }
+
+            var count = reader.ReadInt32();
+            info = new SharedBodyInfo(methods, count);
             return true;
         }
         catch (BadImageFormatException)

@@ -33,8 +33,14 @@ public static class SymbolReportRenderer
         }
 
         writer.WriteLine();
-        foreach (var entry in report.Entries)
+        for (var entryIndex = 0; entryIndex < report.Entries.Count; entryIndex++)
         {
+            if (entryIndex > 0)
+            {
+                writer.WriteLine();
+            }
+
+            var entry = report.Entries[entryIndex];
             var confTag = Style($"[{entry.Confidence}]", GetConfidenceAnsiColor(entry.Confidence), ansi);
             var anchorSpan = $"[{entry.LeftNeighborAnchor ?? "^"} .. {entry.RightNeighborAnchor ?? "$"}] (sharedAnchors={entry.SharedAnchorCount})";
             if (entry.BestMatch is { } best)

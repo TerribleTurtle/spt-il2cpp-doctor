@@ -9,16 +9,21 @@ public static class BinaryApiDiffer
     private static readonly Dictionary<string, string> LegacyAssembliesAndFixes = new(StringComparer.OrdinalIgnoreCase)
     {
         ["BepInEx"] = "Migrate from Mono BepInEx 5 to BepInEx.Unity.IL2CPP (6.0.0-be.*) on net10.0.",
+        ["BepInEx.BaseLib"] = "Replace legacy BepInEx 5 / Mono 'BepInEx.BaseLib' with 'BepInEx.Unity.IL2CPP' (6.0.0-be.*) from nuget.sp-tushonka.com.",
+        ["BepInEx.Unity.Mono"] = "Replace Mono 'BepInEx.Unity.Mono' with 'BepInEx.Unity.IL2CPP' (6.0.0-be.*) on net10.0.",
+        ["BepInEx.Core"] = "Upgrade legacy 'BepInEx.Core' (< 6.0) to BepInEx 6 IL2CPP ('BepInEx.Unity.IL2CPP' 6.0.0-be.*).",
         ["spt-common"] = "Replace legacy SPT 4.1 'spt-common' reference with 'SPTushonka.Modules' from nuget.sp-tushonka.com.",
         ["spt-core"] = "Replace legacy SPT 4.1 'spt-core' reference with 'SPTushonka.Modules' from nuget.sp-tushonka.com.",
         ["spt-custom"] = "Replace legacy SPT 4.1 'spt-custom' reference with 'SPTushonka.Modules' from nuget.sp-tushonka.com.",
         ["spt-debugging"] = "Replace legacy SPT 4.1 'spt-debugging' reference with 'SPTushonka.Modules' from nuget.sp-tushonka.com.",
+        ["spt-prepatch"] = "Replace legacy SPT 4.1 'spt-prepatch' reference with 'SPTushonka.Modules' from nuget.sp-tushonka.com.",
         ["spt-reflection"] = "Replace legacy SPT 4.1 'spt-reflection' reference with 'SPTushonka.Modules' from nuget.sp-tushonka.com.",
         ["spt-singleplayer"] = "Replace legacy SPT 4.1 'spt-singleplayer' reference with 'SPTushonka.Modules' from nuget.sp-tushonka.com.",
         ["SPT.Common"] = "Replace legacy 'SPT.Common' with 'SPTushonka.Common' (via SPTushonka.Modules).",
         ["SPT.Core"] = "Replace legacy 'SPT.Core' with 'SPTushonka.Core' (via SPTushonka.Modules).",
         ["SPT.Custom"] = "Replace legacy 'SPT.Custom' with 'SPTushonka.Custom' (via SPTushonka.Modules).",
         ["SPT.Debugging"] = "Replace legacy 'SPT.Debugging' with 'SPTushonka.Debugging' (via SPTushonka.Modules).",
+        ["SPT.PrePatch"] = "Replace legacy 'SPT.PrePatch' with 'SPTushonka.Modules' from nuget.sp-tushonka.com.",
         ["SPT.Reflection"] = "Replace legacy 'SPT.Reflection' with 'SPTushonka.Reflection' (via SPTushonka.Modules).",
         ["SPT.SinglePlayer"] = "Replace legacy 'SPT.SinglePlayer' with 'SPTushonka.SinglePlayer' (via SPTushonka.Modules).",
         ["SPTarkov.Reflection"] = "Remove server-only 'SPTarkov.Reflection' (SPTushonka.Reflection on nuget.org is a server package!); reference client 'SPTushonka.Modules' from nuget.sp-tushonka.com.",
@@ -118,12 +123,16 @@ public static class BinaryApiDiffer
             string? legacyFix = null;
             if (LegacyAssembliesAndFixes.TryGetValue(shortName, out var exactFix))
             {
-                if (!string.Equals(shortName, "BepInEx", StringComparison.OrdinalIgnoreCase) || asmRef.Version.Major < 6)
+                var requiresPreV6Version =
+                    string.Equals(shortName, "BepInEx", StringComparison.OrdinalIgnoreCase) ||
+                    string.Equals(shortName, "BepInEx.Core", StringComparison.OrdinalIgnoreCase);
+                if (!requiresPreV6Version || asmRef.Version.Major < 6)
                 {
                     legacyFix = exactFix;
                 }
             }
             else if (shortName.StartsWith("Aki.", StringComparison.OrdinalIgnoreCase) ||
+                     shortName.StartsWith("SPT.", StringComparison.OrdinalIgnoreCase) ||
                      shortName.StartsWith("spt-", StringComparison.OrdinalIgnoreCase))
             {
                 legacyFix = "Migrate legacy SPT 3.x/4.x client reference to 'SPTushonka.Modules' (net10.0).";

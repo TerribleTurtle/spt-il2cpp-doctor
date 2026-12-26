@@ -240,16 +240,18 @@ public static class PatchSafetyAnalyzer
                         or Il2CppBackingKind.NativeInterfaceMethod
                         or Il2CppBackingKind.FieldAccessor;
 
-                // MethodAddressToToken.db lookup & SHARED_NATIVE_BODY
+                // MethodAddressToToken.db lookup & SHARED_NATIVE_BODY (with [SharedBodyAttribute] fallback when .db is absent)
                 long targetRva = 0;
+                var reportedSharedBody = false;
                 if (universe.MethodAddressDb is { } db &&
                     db.TryGetRva(definingAsm.ShortAssemblyName, targetMethod.MetadataToken, out targetRva) &&
                     targetRva > 0)
                 {
                     dbMatchedPatches++;
                     var sharedCount = db.GetSharedCount(targetRva);
-                    if (isIl2CppTarget && sharedCount > 1)
+                    if (isIl2CppTarget && !unit.IsReverseOnlyPatch && sharedCount > 1)
                     {
+                        reportedSharedBody = true;
                         var sharerNames = db.GetSharers(targetRva, maxResults: 5)
                             .Select(universe.FormatSharerDescription);
                         diagnostics.Add(new DoctorDiagnostic(
@@ -257,7 +259,7 @@ public static class PatchSafetyAnalyzer
                             Severity: DiagnosticSeverity.Warning,
                             Certainty: DiagnosticCertainty.ConfirmedTrap,
                             Message: $"Target '{targetType.FullName}.{targetMethod.Name}' shares native RVA 0x{targetRva:X} with {sharedCount - 1} other method(s) ({string.Join(", ", sharerNames)}); a native detour intercepts all of them with mismatched arguments.",
-                            RecommendedFix: "Patch a caller or callee that owns an unshared native body (Il2CppInterop 1.6.16+ SharedBodyGuard filters distinct checkable class slots on Win64, not primitives, byref args, value-type 'this', Il2CppSystem.Object, generics, interfaces, or >8B struct return buffers).",
+                            RecommendedFix: "Patch a caller or callee that owns an unshared native body (Il2CppInterop 1.6.16+ SharedBodyGuard checks distinct class slots on Win64, not primitives, byref args, value-type 'this', Il2CppSystem.Object, generics, interfaces, or non-{1,2,4,8}B (>8B) struct return buffers).",
                             AssemblyName: modAsm.ShortAssemblyName,
                             AssemblyPath: modAsm.FilePath,
                             SourceType: unit.PatchType.FullName,
@@ -268,12 +270,36 @@ public static class PatchSafetyAnalyzer
                     }
                 }
 
+                if (!reportedSharedBody &&
+                    isIl2CppTarget &&
+                    !unit.IsReverseOnlyPatch &&
+                    targetMethod.SharedBody is { Count: > 1 } sharedBodyAttr)
+                {
+                    var sharerList = sharedBodyAttr.Methods.Count > 0
+                        ? string.Join(", ", sharedBodyAttr.Methods.Take(5))
+                        : $"{sharedBodyAttr.Count - 1} other method(s)";
+                    diagnostics.Add(new DoctorDiagnostic(
+                        RuleId: RuleIds.SharedNativeBody,
+                        Severity: DiagnosticSeverity.Warning,
+                        Certainty: DiagnosticCertainty.ConfirmedTrap,
+                        Message: $"Target '{targetType.FullName}.{targetMethod.Name}' carries [SharedBody] sharing a native body with {sharedBodyAttr.Count - 1} other method(s) ({sharerList}); a native detour intercepts all of them with mismatched arguments.",
+                        RecommendedFix: "Patch a caller or callee that owns an unshared native body (Il2CppInterop 1.6.16+ SharedBodyGuard checks distinct class slots on Win64, not primitives, byref args, value-type 'this', Il2CppSystem.Object, generics, interfaces, or non-{1,2,4,8}B (>8B) struct return buffers).",
+                        AssemblyName: modAsm.ShortAssemblyName,
+                        AssemblyPath: modAsm.FilePath,
+                        SourceType: unit.PatchType.FullName,
+                        SourceMember: unit.TargetProviderMemberName,
+                        TargetAssembly: definingAsm.ShortAssemblyName,
+                        TargetType: targetType.FullName,
+                        TargetMember: targetMethod.Name));
+                }
+
                 if (!isIl2CppTarget)
                 {
                     continue;
                 }
 
                 // Handler checks against resolved IL2CPP target: Harmony transpiler (SPTIL004), ___field (SPTIL005), PatchSignatureCheck (SPTIL006)
+                var targetIsClrValueType = universe.IsClrValueType(new TypeSig(TypeSigKind.Named, definingAsm.ShortAssemblyName, targetType.FullName));
                 foreach (var handler in unit.Handlers)
                 {
                     if (!handler.HasRemovedSptAttribute && handler.HasUnsupportedHarmonyIlAttribute)
@@ -293,11 +319,23 @@ public static class PatchSafetyAnalyzer
                             TargetMember: targetMethod.Name));
                     }
 
-                    foreach (var p in handler.Method.Parameters)
+                    for (var paramIdx = 0; paramIdx < handler.Method.Parameters.Count; paramIdx++)
                     {
-                        if (p.Name.Length > 3 && p.Name.StartsWith("___", StringComparison.Ordinal))
+                        var p = handler.Method.Parameters[paramIdx];
+                        if (p.Name.Length > 3 &&
+                            p.Name.StartsWith("___", StringComparison.Ordinal) &&
+                            !char.IsDigit(p.Name[3]))
                         {
                             var fieldName = p.Name[3..];
+                            // Pass40GenerateFieldAccessors skips blittable struct instance fields (real CLR fields remain bindable).
+                            if (targetIsClrValueType &&
+                                targetType.HasField(fieldName) &&
+                                !targetType.HasField("NativeFieldInfoPtr_" + fieldName) &&
+                                !targetType.HasField("NativeFieldOffset_" + fieldName))
+                            {
+                                continue;
+                            }
+
                             diagnostics.Add(new DoctorDiagnostic(
                                 RuleId: RuleIds.Sptil005TripleUnderscoreField,
                                 Severity: DiagnosticSeverity.Error,
@@ -319,7 +357,12 @@ public static class PatchSafetyAnalyzer
                             continue;
                         }
 
-                        if (!TryResolveExpectedPatchParameterType(query, targetType, targetMethod, effectiveTypeArgs, p.Name, out var expectedSig, out var voidResultError))
+                        var mapping = handler.HarmonyArgumentMappings is not null &&
+                                      handler.HarmonyArgumentMappings.TryGetValue(paramIdx, out var mapped)
+                            ? mapped
+                            : null;
+
+                        if (!TryResolveExpectedPatchParameterType(query, targetType, targetMethod, effectiveTypeArgs, p.Name, mapping, out var expectedSig, out var voidResultError))
                         {
                             if (voidResultError)
                             {
@@ -359,7 +402,7 @@ public static class PatchSafetyAnalyzer
                     }
                 }
 
-                // SPTIL007: strictly [OverloadResolutionPriority(-1)] synthetic overloads and NativeFieldInfoPtr_*/NativeFieldOffset_* field accessors
+                // SPTIL007: strictly [OverloadResolutionPriority(-1)] synthetic overloads and [FieldAccessor] / NativeFieldInfoPtr_*/NativeFieldOffset_* field accessors
                 if (targetMethod.HasNegativeOverloadPriority)
                 {
                     diagnostics.Add(new DoctorDiagnostic(
@@ -382,7 +425,7 @@ public static class PatchSafetyAnalyzer
                         RuleId: RuleIds.Sptil007SyntheticOrFieldAccessorTarget,
                         Severity: DiagnosticSeverity.Error,
                         Certainty: DiagnosticCertainty.ConfirmedTrap,
-                        Message: $"Target '{targetType.FullName}.{targetMethod.Name}' is a generated IL2CPP field accessor (NativeFieldInfoPtr_*/NativeFieldOffset_*) with no native method body and cannot be patched.",
+                        Message: $"Target '{targetType.FullName}.{targetMethod.Name}' is a generated IL2CPP field accessor ([FieldAccessor] / NativeFieldInfoPtr_*/NativeFieldOffset_*) with no native method body and cannot be patched.",
                         RecommendedFix: "Patch the method that reads or mutates this field instead of the generated field property accessor.",
                         AssemblyName: modAsm.ShortAssemblyName,
                         AssemblyPath: modAsm.FilePath,
@@ -393,11 +436,14 @@ public static class PatchSafetyAnalyzer
                         TargetMember: targetMethod.Name));
                 }
 
-                // SPTIL008: [InlinedInto] + PdataIndex unmarked leaf-function fallback
-                CheckInlinedTarget(modAsm, unit, universe, definingAsm, targetType, targetMethod, targetRva, diagnostics);
+                if (!unit.IsReverseOnlyPatch)
+                {
+                    // SPTIL008: [InlinedInto] + PdataIndex unmarked leaf-function fallback
+                    CheckInlinedTarget(modAsm, unit, universe, definingAsm, targetType, targetMethod, targetRva, diagnostics);
 
-                // SPTIL009: generic method or reference-type generic class body sharing
-                CheckGenericSharedBody(modAsm, unit, universe, definingAsm, query, targetType, targetMethod, effectiveTypeArgs, diagnostics);
+                    // SPTIL009: generic method or reference-type generic class body sharing
+                    CheckGenericSharedBody(modAsm, unit, universe, definingAsm, query, targetType, targetMethod, effectiveTypeArgs, diagnostics);
+                }
             }
         }
 
@@ -699,13 +745,24 @@ public static class PatchSafetyAnalyzer
             return;
         }
 
+        var declaringIsClrValueType = universe.IsClrValueType(new TypeSig(TypeSigKind.Named, declAsm.ShortAssemblyName, declaringType.FullName));
         foreach (var handler in unit.Handlers)
         {
             foreach (var p in handler.Method.Parameters)
             {
-                if (p.Name.Length > 3 && p.Name.StartsWith("___", StringComparison.Ordinal))
+                if (p.Name.Length > 3 &&
+                    p.Name.StartsWith("___", StringComparison.Ordinal) &&
+                    !char.IsDigit(p.Name[3]))
                 {
                     var fieldName = p.Name[3..];
+                    if (declaringIsClrValueType &&
+                        declaringType.HasField(fieldName) &&
+                        !declaringType.HasField("NativeFieldInfoPtr_" + fieldName) &&
+                        !declaringType.HasField("NativeFieldOffset_" + fieldName))
+                    {
+                        continue;
+                    }
+
                     diagnostics.Add(new DoctorDiagnostic(
                         RuleId: RuleIds.Sptil005TripleUnderscoreField,
                         Severity: DiagnosticSeverity.Error,
@@ -756,7 +813,9 @@ public static class PatchSafetyAnalyzer
 
             foreach (var p in handler.Method.Parameters)
             {
-                if (p.Name.Length > 3 && p.Name.StartsWith("___", StringComparison.Ordinal))
+                if (p.Name.Length > 3 &&
+                    p.Name.StartsWith("___", StringComparison.Ordinal) &&
+                    !char.IsDigit(p.Name[3]))
                 {
                     var fieldName = p.Name[3..];
                     diagnostics.Add(new DoctorDiagnostic(
@@ -777,24 +836,47 @@ public static class PatchSafetyAnalyzer
         }
     }
 
+    private sealed record HarmonyArgumentTarget(int? Index, string? OriginalName);
+
     private static bool TryResolveExpectedPatchParameterType(
         PatchTargetQuery query,
         IndexedType targetType,
         IndexedMethod targetMethod,
         IReadOnlyList<TypeSig>? effectiveTypeArgs,
         string patchParamName,
+        HarmonyArgumentTarget? harmonyArgMapping,
         out TypeSig expected,
         out bool voidResultError)
     {
         expected = null!;
         voidResultError = false;
+
+        var typeArgs = effectiveTypeArgs ?? query.TargetType.GenericArguments;
+        var methodArgs = query.GenericMethodArguments;
+
+        if (harmonyArgMapping is not null)
+        {
+            if (harmonyArgMapping.Index is { } mappedIdx)
+            {
+                if (mappedIdx >= 0 && mappedIdx < targetMethod.Parameters.Count)
+                {
+                    expected = targetMethod.Parameters[mappedIdx].Type.Substitute(typeArgs, methodArgs);
+                    return true;
+                }
+
+                return false;
+            }
+
+            if (!string.IsNullOrEmpty(harmonyArgMapping.OriginalName))
+            {
+                patchParamName = harmonyArgMapping.OriginalName;
+            }
+        }
+
         if (string.IsNullOrEmpty(patchParamName))
         {
             return false;
         }
-
-        var typeArgs = effectiveTypeArgs ?? query.TargetType.GenericArguments;
-        var methodArgs = query.GenericMethodArguments;
 
         if (patchParamName == "__instance")
         {
@@ -811,10 +893,11 @@ public static class PatchSafetyAnalyzer
 
         if (patchParamName == "__result")
         {
+            // Constructors have void return type in CLR and Harmony PatchSignatureCheck (use __instance, not __result).
             if (targetMethod.IsConstructor)
             {
-                expected = query.TargetType;
-                return true;
+                voidResultError = true;
+                return false;
             }
 
             var ret = targetMethod.ReturnType.Substitute(typeArgs, methodArgs);
@@ -1221,15 +1304,18 @@ public static class PatchSafetyAnalyzer
     private sealed record PatchHandlerInfo(
         IndexedMethod Method,
         bool IsSignatureCheckedHandler,
+        bool IsReversePatch,
         bool HasRemovedSptAttribute,
         bool HasUnsupportedHarmonyIlAttribute,
-        string? RemovedOrUnsupportedAttributeName);
+        string? RemovedOrUnsupportedAttributeName,
+        Dictionary<int, HarmonyArgumentTarget>? HarmonyArgumentMappings);
 
     private sealed record DiscoveredPatchUnit(
         IndexedType PatchType,
         string TargetProviderMemberName,
         TargetExtractionResult Extraction,
-        IReadOnlyList<PatchHandlerInfo> Handlers);
+        IReadOnlyList<PatchHandlerInfo> Handlers,
+        bool IsReverseOnlyPatch = false);
 
     internal static IEnumerable<PatchTargetQuery> DiscoverStaticPatchQueries(
         InteropAssemblyIndex modAsm,
@@ -1274,7 +1360,8 @@ public static class PatchSafetyAnalyzer
             {
                 var (providerName, extraction) = FindAndExtractGetTargetMethod(modAsm, indexedType, modulePatchTypes, universe);
                 var handlers = CollectPatchHandlers(modAsm, td, indexedType, isModulePatch: true);
-                units.Add(new DiscoveredPatchUnit(indexedType, providerName, extraction, handlers));
+                var isReverseOnly = handlers.Count > 0 && handlers.All(static h => h.IsReversePatch);
+                units.Add(new DiscoveredPatchUnit(indexedType, providerName, extraction, handlers, isReverseOnly));
                 continue;
             }
 
@@ -1364,6 +1451,7 @@ public static class PatchSafetyAnalyzer
 
             var md = mr.GetMethodDefinition(mdHandle);
             var isSigChecked = false;
+            var isReversePatch = false;
             var hasRemovedSpt = false;
             var hasUnsupportedHarmony = false;
             string? badAttrName = null;
@@ -1386,6 +1474,10 @@ public static class PatchSafetyAnalyzer
                     hasUnsupportedHarmony = true;
                     badAttrName ??= TrimAttributeSuffix(attrName);
                 }
+                else if (attrName is "PatchReverse" or "PatchReverseAttribute" or "HarmonyReversePatch" or "HarmonyReversePatchAttribute")
+                {
+                    isReversePatch = true;
+                }
                 else if (ActivePatchHandlerAttributes.Contains(attrName))
                 {
                     isSigChecked = true;
@@ -1393,7 +1485,7 @@ public static class PatchSafetyAnalyzer
             }
 
             // Harmony convention method names on [HarmonyPatch] classes
-            if (!isModulePatch && !isSigChecked && !hasRemovedSpt && !hasUnsupportedHarmony)
+            if (!isModulePatch && !isSigChecked && !isReversePatch && !hasRemovedSpt && !hasUnsupportedHarmony)
             {
                 if (indexedMethod.Name is "Prefix" or "Postfix" or "Finalizer")
                 {
@@ -1406,14 +1498,19 @@ public static class PatchSafetyAnalyzer
                 }
             }
 
-            if (isSigChecked || hasRemovedSpt || hasUnsupportedHarmony)
+            if (isSigChecked || isReversePatch || hasRemovedSpt || hasUnsupportedHarmony)
             {
+                var harmonyArgMappings = isSigChecked
+                    ? CollectHarmonyArgumentMappings(modAsm, md, indexedMethod)
+                    : null;
                 list.Add(new PatchHandlerInfo(
                     indexedMethod,
                     isSigChecked,
+                    isReversePatch,
                     hasRemovedSpt,
                     hasUnsupportedHarmony,
-                    badAttrName));
+                    badAttrName,
+                    harmonyArgMappings));
             }
         }
 
@@ -1429,6 +1526,7 @@ public static class PatchSafetyAnalyzer
     {
         var mr = modAsm.MetadataReader;
         var classHarmonyAttrs = ExtractHarmonyPatchAttributes(modAsm, td.GetCustomAttributes(), isOnMethod: false);
+        var isClassReversePatch = HasReversePatchAttribute(mr, td.GetCustomAttributes());
 
         // Check for [HarmonyTargetMethod] / TargetMethod(), [HarmonyTargetMethods] / TargetMethods(), and method-level [HarmonyPatch]
         MethodDefinitionHandle targetMethodAttrHandle = default;
@@ -1515,14 +1613,19 @@ public static class PatchSafetyAnalyzer
                 IReadOnlyList<PatchHandlerInfo> methodHandlers = handlerByMethodHandle.TryGetValue(mdHandle, out var singleHandler)
                     ? [singleHandler]
                     : [];
+                var methodIsReverseOnly = isClassReversePatch ||
+                                          HasReversePatchAttribute(mr, md.GetCustomAttributes()) ||
+                                          (methodHandlers.Count > 0 && methodHandlers.All(static h => h.IsReversePatch));
                 var methodLabel = mr.GetString(md.Name);
-                units.Add(BuildHarmonyPatchUnit(indexedType, methodLabel, methodMerged, methodHandlers));
+                units.Add(BuildHarmonyPatchUnit(indexedType, methodLabel, methodMerged, methodHandlers, methodIsReverseOnly));
             }
         }
 
         IReadOnlyList<PatchHandlerInfo> classScopedHandlers = methodScopedHandles is null
             ? handlers
             : handlers.Where(h => !methodScopedHandles.Contains(h.Method.Handle)).ToList();
+        var classIsReverseOnly = isClassReversePatch ||
+                                 (classScopedHandlers.Count > 0 && classScopedHandlers.All(static h => h.IsReversePatch));
 
         if (!targetMethodAttrHandle.IsNil)
         {
@@ -1530,7 +1633,7 @@ public static class PatchSafetyAnalyzer
             {
                 var targetMethodName = mr.GetString(mr.GetMethodDefinition(targetMethodAttrHandle).Name);
                 var extraction = IlTargetResolver.ExtractFromMethodBody(modAsm, targetMethodAttrHandle, universe);
-                units.Add(new DiscoveredPatchUnit(indexedType, targetMethodName, extraction, classScopedHandlers));
+                units.Add(new DiscoveredPatchUnit(indexedType, targetMethodName, extraction, classScopedHandlers, classIsReverseOnly));
             }
 
             return;
@@ -1539,7 +1642,147 @@ public static class PatchSafetyAnalyzer
         if (classHarmonyAttrs.Count > 0 && (!hasHarmonyMethodAttrs || classScopedHandlers.Count > 0))
         {
             var merged = MergeHarmonySpecs(classHarmonyAttrs);
-            units.Add(BuildHarmonyPatchUnit(indexedType, "[HarmonyPatch]", merged, classScopedHandlers));
+            units.Add(BuildHarmonyPatchUnit(indexedType, "[HarmonyPatch]", merged, classScopedHandlers, classIsReverseOnly));
+        }
+    }
+
+    private static bool HasReversePatchAttribute(MetadataReader mr, CustomAttributeHandleCollection attributes)
+    {
+        foreach (var caHandle in attributes)
+        {
+            if (GetAttributeTypeShortName(mr, caHandle) is "HarmonyReversePatch" or "HarmonyReversePatchAttribute")
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    private static Dictionary<int, HarmonyArgumentTarget>? CollectHarmonyArgumentMappings(
+        InteropAssemblyIndex modAsm,
+        MethodDefinition md,
+        IndexedMethod indexedMethod)
+    {
+        var mr = modAsm.MetadataReader;
+        Dictionary<int, HarmonyArgumentTarget>? mappings = null;
+
+        // 1. Parameter-level [HarmonyArgument(int index)] or [HarmonyArgument(string originalName)]
+        foreach (var paramHandle in md.GetParameters())
+        {
+            var param = mr.GetParameter(paramHandle);
+            if (param.SequenceNumber <= 0 || param.SequenceNumber > indexedMethod.Parameters.Count)
+            {
+                continue;
+            }
+
+            foreach (var caHandle in param.GetCustomAttributes())
+            {
+                if (GetAttributeTypeShortName(mr, caHandle) is not ("HarmonyArgument" or "HarmonyArgumentAttribute"))
+                {
+                    continue;
+                }
+
+                if (TryDecodeHarmonyArgumentAttribute(modAsm, mr.GetCustomAttribute(caHandle), out var idx, out var origName, out _))
+                {
+                    mappings ??= [];
+                    mappings[param.SequenceNumber - 1] = new HarmonyArgumentTarget(idx, origName);
+                    break;
+                }
+            }
+        }
+
+        // 2. Method-level [HarmonyArgument(int index, string newName)] or [HarmonyArgument(string originalName, string newName)]
+        foreach (var caHandle in md.GetCustomAttributes())
+        {
+            if (GetAttributeTypeShortName(mr, caHandle) is not ("HarmonyArgument" or "HarmonyArgumentAttribute"))
+            {
+                continue;
+            }
+
+            if (TryDecodeHarmonyArgumentAttribute(modAsm, mr.GetCustomAttribute(caHandle), out var idx, out var origName, out var newName) &&
+                !string.IsNullOrEmpty(newName))
+            {
+                for (var i = 0; i < indexedMethod.Parameters.Count; i++)
+                {
+                    if (string.Equals(indexedMethod.Parameters[i].Name, newName, StringComparison.Ordinal))
+                    {
+                        mappings ??= [];
+                        mappings.TryAdd(i, new HarmonyArgumentTarget(idx, origName));
+                        break;
+                    }
+                }
+            }
+        }
+
+        return mappings;
+    }
+
+    private static bool TryDecodeHarmonyArgumentAttribute(
+        InteropAssemblyIndex modAsm,
+        CustomAttribute ca,
+        out int? mappedIndex,
+        out string? originalName,
+        out string? newName)
+    {
+        mappedIndex = null;
+        originalName = null;
+        newName = null;
+
+        var mr = modAsm.MetadataReader;
+        MethodSignature<TypeSig> ctorSig;
+        if (ca.Constructor.Kind == HandleKind.MemberReference)
+        {
+            ctorSig = mr.GetMemberReference((MemberReferenceHandle)ca.Constructor)
+                .DecodeMethodSignature(modAsm.SignatureProvider, default);
+        }
+        else if (ca.Constructor.Kind == HandleKind.MethodDefinition)
+        {
+            ctorSig = mr.GetMethodDefinition((MethodDefinitionHandle)ca.Constructor)
+                .DecodeSignature(modAsm.SignatureProvider, default);
+        }
+        else
+        {
+            return false;
+        }
+
+        if (ca.Value.IsNil || ctorSig.ParameterTypes.Length == 0)
+        {
+            return false;
+        }
+
+        var blob = mr.GetBlobReader(ca.Value);
+        if (blob.RemainingBytes < 2 || blob.ReadUInt16() != 0x0001)
+        {
+            return false;
+        }
+
+        try
+        {
+            var firstType = ctorSig.ParameterTypes[0].FullName;
+            if (firstType == "System.Int32")
+            {
+                mappedIndex = blob.ReadInt32();
+            }
+            else if (firstType == "System.String")
+            {
+                originalName = blob.ReadSerializedString();
+            }
+            else
+            {
+                return false;
+            }
+
+            if (ctorSig.ParameterTypes.Length >= 2 && ctorSig.ParameterTypes[1].FullName == "System.String")
+            {
+                newName = blob.ReadSerializedString();
+            }
+
+            return mappedIndex.HasValue || !string.IsNullOrEmpty(originalName);
+        }
+        catch (BadImageFormatException)
+        {
+            return false;
         }
     }
 
@@ -1547,7 +1790,8 @@ public static class PatchSafetyAnalyzer
         IndexedType indexedType,
         string providerLabel,
         PartialHarmonySpec merged,
-        IReadOnlyList<PatchHandlerInfo> handlers)
+        IReadOnlyList<PatchHandlerInfo> handlers,
+        bool isReverseOnlyPatch = false)
     {
         if (merged.DeclaringType is not null &&
             (merged.MemberName is not null || merged.MethodType is 3 or 4))
@@ -1571,14 +1815,16 @@ public static class PatchSafetyAnalyzer
                 indexedType,
                 providerLabel,
                 new TargetExtractionResult(TargetExtractionOutcome.StaticQuery, query, null),
-                handlers);
+                handlers,
+                isReverseOnlyPatch);
         }
 
         return new DiscoveredPatchUnit(
             indexedType,
             providerLabel,
             new TargetExtractionResult(TargetExtractionOutcome.UnresolvedDynamic, null, "Dynamic or multi-target [HarmonyPatch] specification."),
-            handlers);
+            handlers,
+            isReverseOnlyPatch);
     }
 
     private sealed record PartialHarmonySpec(

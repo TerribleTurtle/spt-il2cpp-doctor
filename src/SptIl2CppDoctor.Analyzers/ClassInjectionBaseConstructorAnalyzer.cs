@@ -40,6 +40,21 @@ internal static class ClassInjectionBaseConstructorAnalyzer
         return false;
     }
 
+    internal static bool HasExplicitPublicIntPtrConstructor(INamedTypeSymbol namedType)
+    {
+        foreach (var ctor in namedType.InstanceConstructors)
+        {
+            if (!ctor.IsImplicitlyDeclared &&
+                ctor.DeclaredAccessibility == Accessibility.Public &&
+                ClassInjectionConstructorHelpers.IsSingleIntPtrParameterConstructor(ctor))
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
     internal static void AnalyzeNonPointerBaseConstructors(
         Action<Diagnostic> reportDiagnostic,
         Compilation compilation,

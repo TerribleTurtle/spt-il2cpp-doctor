@@ -394,7 +394,7 @@ public sealed class RuleDocumentationAndSchemaParityTests
         Assert.Contains("<WarningsAsErrors>", coexistenceSection, StringComparison.Ordinal);
         Assert.Contains(".editorconfig", coexistenceSection, StringComparison.Ordinal);
 
-        string[] deferredRules = ["SPTIL004", "SPTIL005", "SPTIL006", "SPTIL008", "SPTIL009", "SPTIL010", "SPTIL014", "SPTIL019"];
+        string[] deferredRules = ["SPTIL004", "SPTIL005", "SPTIL006", "SPTIL008", "SPTIL009", "SPTIL014", "SPTIL019"];
         foreach (var ruleId in deferredRules)
         {
             Assert.Contains($"| `{ruleId}` |", coexistenceSection, StringComparison.Ordinal);
@@ -403,7 +403,7 @@ public sealed class RuleDocumentationAndSchemaParityTests
         // Guard: SPTIL005 maps to upstream SPT0008 (not SPT0007)
         Assert.Contains("| `SPTIL005` | `Error` | Deferred | `SPT0008` |", coexistenceSection, StringComparison.Ordinal);
 
-        string[] narrowedRules = ["SPTIL001", "SPTIL007", "SPTIL011", "SPTIL013", "SPTIL016", "SPTIL017", "SPTIL018", "SPTIL020", "SPTIL021", "SPTIL025"];
+        string[] narrowedRules = ["SPTIL001", "SPTIL007", "SPTIL010", "SPTIL011", "SPTIL013", "SPTIL016", "SPTIL017", "SPTIL018", "SPTIL020", "SPTIL021", "SPTIL025", "SPTIL030"];
         foreach (var ruleId in narrowedRules)
         {
             Assert.Contains($"| `{ruleId}` |", coexistenceSection, StringComparison.Ordinal);
@@ -1155,7 +1155,7 @@ public sealed class RuleDocumentationAndSchemaParityTests
             }
         }
 
-        Assert.Equal(18, coexRows);
+        Assert.Equal(19, coexRows);
 
         // 3. README.md Rule Categories table lists every distinct RuleCatalog category and exact rule/CodeFix/suppressor counts
         var actualCodeFixCount = Directory.EnumerateFiles(codeFixesDir, "*CodeFixProvider.cs", SearchOption.TopDirectoryOnly).Count();

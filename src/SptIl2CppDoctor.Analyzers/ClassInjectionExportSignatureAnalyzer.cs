@@ -148,17 +148,26 @@ internal static class ClassInjectionExportSignatureAnalyzer
 
             var isDirectIl2CppOverrideOrExplicitImpl = IsDirectIl2CppOverrideOrInterfaceImplementation(method, compilation);
 
-            // Any unsupported method whose types still pass runtime ClassInjector.IsTypeSupported (generic methods,
-            // by-ref returns, or closed generic managed Il2CppObjectBase subclasses) bypasses ReportIneligible and
-            // either exports a 0x0 MethodPointer or crashes ConvertMethodInfo at registration time.
-            var crashesOrExportsNullTrampoline = AllTypesPassRuntimeIsTypeSupported(method, compilation);
-
             // Methods overriding/implementing an IL2CPP slot, matching an unbound IL2CPP base/interface slot,
-            // or declaring an unbound Unity message callback silently fail IL2CPP binding when unsupported types are used.
+            // declaring a virtual/abstract generic method, or declaring an unbound Unity message callback
+            // fail IL2CPP binding when unsupported types or generic parameters are used.
             var isUnboundNamedIl2CppOrUnitySlot =
                 !boundCleanMethodNames.Contains(method.Name) &&
                 (il2CppSlotNames.Contains(method.Name) ||
                  (isUnityScript && MatchesUnityCallbackArity(method)));
+
+            // Non-virtual generic helpers using only bare type parameters T (IL2CPP_TYPE_MVAR) are handled cleanly
+            // by ClassInjector.cs:544-548,1489-1539 without crashing; only virtual/abstract/override generics,
+            // constructed-T IL2CPP params/returns (e.g. List<T>, Il2CppReferenceArray<T>), by-ref returns, or
+            // closed generic managed Il2CppObjectBase subclasses crash ConvertMethodInfo / export 0x0 trampolines.
+            var crashesOrExportsNullTrampoline = method.IsGenericMethod
+                ? AllTypesPassRuntimeIsTypeSupported(method, compilation) &&
+                  (method.IsVirtual ||
+                   method.IsAbstract ||
+                   method.IsOverride ||
+                   method.RefKind != RefKind.None ||
+                   HasConstructedGenericIl2CppOrClosedManagedGenericType(method, compilation))
+                : AllTypesPassRuntimeIsTypeSupported(method, compilation);
 
             if (!crashesOrExportsNullTrampoline &&
                 !isDirectIl2CppOverrideOrExplicitImpl &&
@@ -321,6 +330,49 @@ internal static class ClassInjectionExportSignatureAnalyzer
         }
 
         reason = string.Empty;
+        return false;
+    }
+
+    private static bool HasConstructedGenericIl2CppOrClosedManagedGenericType(IMethodSymbol method, Compilation compilation)
+    {
+        if (IsConstructedGenericIl2CppOrClosedManagedGeneric(method.ReturnType, compilation))
+        {
+            return true;
+        }
+
+        foreach (var parameter in method.Parameters)
+        {
+            if (IsConstructedGenericIl2CppOrClosedManagedGeneric(parameter.Type, compilation))
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    private static bool IsConstructedGenericIl2CppOrClosedManagedGeneric(ITypeSymbol type, Compilation compilation)
+    {
+        if (type.TypeKind is TypeKind.TypeParameter or TypeKind.Error)
+        {
+            return false;
+        }
+
+        if (type is INamedTypeSymbol { TypeKind: TypeKind.Class } classType &&
+            (Il2CppSymbols.IsExactType(classType, "Il2CppInterop.Runtime.InteropTypes", "Il2CppObjectBase") ||
+             Il2CppSymbols.InheritsFrom(classType, "Il2CppInterop.Runtime.InteropTypes", "Il2CppObjectBase")))
+        {
+            if (ContainsTypeParameters(classType))
+            {
+                return true;
+            }
+
+            if (Il2CppSymbols.IsManagedIl2CppSubclass(classType, compilation) && classType.IsGenericType)
+            {
+                return true;
+            }
+        }
+
         return false;
     }
 
@@ -492,7 +544,7 @@ internal static class ClassInjectionExportSignatureAnalyzer
 
     private static bool IsIl2CppBackedValueType(ITypeSymbol type, Compilation compilation)
     {
-        if (ContainsTypeParameters(type))
+        if (ContainsTypeParameters(type) || !type.IsUnmanagedType)
         {
             return false;
         }
@@ -502,6 +554,12 @@ internal static class ClassInjectionExportSignatureAnalyzer
         {
             return original is INamedTypeSymbol inSourceNamed &&
                    Il2CppSymbols.IsIl2CppGeneratedWrapper(inSourceNamed);
+        }
+
+        if (original is INamedTypeSymbol namedOriginal &&
+            Il2CppSymbols.IsIl2CppGeneratedWrapper(namedOriginal, compilation))
+        {
+            return true;
         }
 
         var ns = original.ContainingNamespace?.ToDisplayString() ?? string.Empty;
@@ -530,7 +588,21 @@ internal static class ClassInjectionExportSignatureAnalyzer
             return false;
         }
 
-        return true;
+        // Real BepInEx/interop & GameLibs assemblies were already matched by IsIl2CppGeneratedWrapper above.
+        // For synthetic Roslyn-compiled interop test stubs (which carry RuntimeCompatibilityAttribute),
+        // only trust known game/Unity interop assembly names so external managed mod helper DLL structs are rejected.
+        return asmName.Equals("Assembly-CSharp", StringComparison.OrdinalIgnoreCase) ||
+               asmName.Equals("Assembly-CSharp-firstpass", StringComparison.OrdinalIgnoreCase) ||
+               asmName.Equals("PlayerEnums", StringComparison.OrdinalIgnoreCase) ||
+               asmName.StartsWith("UnityEngine", StringComparison.OrdinalIgnoreCase) ||
+               asmName.StartsWith("Unity.", StringComparison.OrdinalIgnoreCase) ||
+               asmName.StartsWith("Il2Cpp", StringComparison.OrdinalIgnoreCase) ||
+               asmName.StartsWith("Comfort", StringComparison.OrdinalIgnoreCase) ||
+               asmName.StartsWith("Diz.", StringComparison.OrdinalIgnoreCase) ||
+               asmName.StartsWith("EFT", StringComparison.OrdinalIgnoreCase) ||
+               asmName.StartsWith("bsg.", StringComparison.OrdinalIgnoreCase) ||
+               asmName.StartsWith("Sirenix.", StringComparison.OrdinalIgnoreCase) ||
+               asmName.Equals("DissonanceVoip", StringComparison.OrdinalIgnoreCase);
     }
 
     private static bool IsNativeIl2CppInterface(ITypeSymbol? type, Compilation compilation)
