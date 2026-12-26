@@ -156,7 +156,7 @@ public sealed class Il2CppInterfaceEqualityAnalyzerTests
                     // 3. Concrete Il2CppObjectBase operator == / != (OperatorMethod != null)
                     var cEq = c1 == c2 || c1 != c2;
 
-                    // 4. Concrete UnityEngine.Object ReferenceEquals (explicitly allowed per BL-44)
+                    // 4. Concrete UnityEngine.Object ReferenceEquals (intentionally allowed)
                     var sEq = object.ReferenceEquals(s1, s2);
 
                     // 5. Managed interface equality
