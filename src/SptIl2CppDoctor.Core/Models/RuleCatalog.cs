@@ -131,7 +131,7 @@ public static class RuleCatalog
             "Patch targets an AOT-inlined IL2CPP method whose native callers bypass detours.",
             DiagnosticSeverity.Warning,
             DiagnosticCertainty.ConfirmedTrap,
-            "Patch the EFT/game callers listed in [InlinedInto.Callers] or a non-global ForwardsTo target instead of the AOT-inlined method.",
+            "Patch the named inlining EFT/game caller(s) (or postfix the caller and inspect __result for inlined constructors) or a non-global ForwardsTo target instead of the AOT-inlined method.",
             "protected override MethodBase GetTargetMethod() =>\n    AccessTools.PropertyGetter(typeof(AbstractGame), nameof(AbstractGame.InRaid));",
             "protected override MethodBase GetTargetMethod() =>\n    AccessTools.Method(typeof(LocalGame), nameof(LocalGame.Stop));"),
 
@@ -141,7 +141,7 @@ public static class RuleCatalog
             "Patch targets a generic method or reference-type generic class sharing one native IL2CPP body.",
             DiagnosticSeverity.Warning,
             DiagnosticCertainty.ConfirmedTrap,
-            "Patch a non-generic caller or inner helper instead of detouring a shared reference-type generic IL2CPP method body.",
+            "Patch a non-generic caller or inner helper instead of detouring a shared reference-type generic IL2CPP body (for Unity callbacks, attach a MonoBehaviour or guard __instance as Il2CppObjectBase with .TryCast<T>()).",
             "protected override MethodBase GetTargetMethod() =>\n    typeof(PoolManager).GetMethod(nameof(PoolManager.CreateFromPool))!.MakeGenericMethod(typeof(Player));",
             "protected override MethodBase GetTargetMethod() =>\n    AccessTools.Method(typeof(LocalGame), nameof(LocalGame.SpawnPlayer));"),
 
@@ -151,7 +151,7 @@ public static class RuleCatalog
             "Non-abstract managed Il2CppObjectBase subclass lacks a public (IntPtr) constructor chaining to base(ptr).",
             DiagnosticSeverity.Error,
             DiagnosticCertainty.ConfirmedTrap,
-            "Add public T(IntPtr ptr) : base(ptr) { } on non-abstract managed Il2CppObjectBase subclasses and call Il2CppInjection.RegisterAll.",
+            "Add public T(IntPtr ptr) : base(ptr) { } on non-abstract managed Il2CppObjectBase subclasses and ensure the type is registered (ClassInjector.RegisterTypeInIl2Cpp<T>(), AddComponent<T>(), or Il2CppInjection.RegisterAll).",
             "public sealed class CustomHud : MonoBehaviour\n{\n    private void Update() { }\n}",
             "public sealed class CustomHud : MonoBehaviour\n{\n    public CustomHud(IntPtr ptr) : base(ptr) { }\n    private void Update() { }\n}"),
 

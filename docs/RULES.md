@@ -315,7 +315,7 @@ protected override MethodBase GetTargetMethod() =>
 **Patch targets an AOT-inlined IL2CPP method whose native callers bypass detours**
 - **Category:** `Patching` · **Severity:** `Warning` · **Certainty:** `ConfirmedTrap` · **Engine:** `Engine A + B`
 - **Trigger:** `GetTargetMethod()` or `[HarmonyPatch]` resolves to an IL2CPP method carrying `[InlinedInto]` (`Count > 0` or `DirectCalls == 0`) or a zero-caller leaf method with no `GameAssembly.dll` `.pdata` runtime-function entry.
-- **Why it breaks in SPT 5.0 IL2CPP:** During C++ AOT compilation, MSVC inlined small getters and helpers (such as `AbstractGame.get_InRaid` or `Succeed = true` wrappers) directly into their C++ callers. Hooking the standalone function entry point succeeds without throwing an exception, yet inlined native call sites execute their embedded copy and bypass your patch in raid. `SP-Tushonka/Il2CppInterop` (`BepInXDX`) warns about this at runtime when the detour applies; `SPTIL008` reads the same `[InlinedInto]` metadata and `.pdata` table offline so you catch it before launching the game, and `spt-il2cpp-doctor inspect <Type.Method> --spt-dir <dir>` resolves 1-hop `[InlinedInto.Callers]` / `ForwardsTo` patchability (flagging callers that are themselves transitively inlined or shared-RVA). (Global `UnityEngine.*` and `System.*` `ForwardsTo` thunks are automatically filtered out of fix hints so you never hook engine-wide primitives.)
+- **Why it breaks in SPT 5.0 IL2CPP:** During C++ AOT compilation, MSVC inlined small getters and helpers (such as `AbstractGame.get_InRaid` or `Succeed = true` wrappers) directly into their C++ callers. Hooking the standalone function entry point succeeds without throwing an exception, yet inlined native call sites execute their embedded copy and bypass your patch in raid. `SP-Tushonka/Il2CppInterop` (`BepInXDX`) warns about this at runtime when the detour applies; `SPTIL008` reads the same `[InlinedInto]` metadata and `.pdata` table offline so you catch it before launching the game, and `spt-il2cpp-doctor inspect <Type.Method> --spt-dir <dir>` resolves 1-hop inlining callers and `ForwardsTo` patchability (flagging callers that are themselves transitively inlined or shared-RVA; for inlined constructors with zero direct native calls, postfix the caller and inspect `__result`). (Global `UnityEngine.*` and `System.*` `ForwardsTo` thunks are automatically filtered out of fix hints so you never hook engine-wide primitives.)
 
 **Before:**
 ```csharp
@@ -325,7 +325,7 @@ protected override MethodBase GetTargetMethod() =>
 
 **After:**
 ```csharp
-// Patch the specific non-inlined EFT caller listed in [InlinedInto.Callers]
+// Patch the specific non-inlined EFT caller reported by SPTIL008 / `inspect`
 protected override MethodBase GetTargetMethod() =>
     AccessTools.Method(typeof(LocalGame), nameof(LocalGame.Stop));
 ```
@@ -336,7 +336,7 @@ protected override MethodBase GetTargetMethod() =>
 **Patch targets a generic method or reference-type generic IL2CPP class sharing one native body**
 - **Category:** `Patching` · **Severity:** `Warning` · **Certainty:** `ConfirmedTrap` · **Engine:** `Engine A + B`
 - **Trigger:** `GetTargetMethod()` or `[HarmonyPatch]` targets a generic method (`IsGenericMethod`, including closed `MakeGenericMethod(...)` instantiations) or an instance/static method on a generic IL2CPP type instantiated with reference-type arguments.
-- **Why it breaks in SPT 5.0 IL2CPP:** IL2CPP generic sharing compiles one shared C++ function body (`__Canon`) for all reference-type instantiations (`PoolManager.CreateFromPool<Player>`, `PoolManager.CreateFromPool<LootItem>`, `BaseLocalGame<TPlayerOwner>`). Placing a native detour on one closed instantiation intercepts **every** reference-type call across the game, corrupting state or failing type checks on unrelated `T` instances.
+- **Why it breaks in SPT 5.0 IL2CPP:** IL2CPP generic sharing compiles one shared C++ function body (`__Canon`) for all reference-type instantiations (`PoolManager.CreateFromPool<Player>`, `PoolManager.CreateFromPool<LootItem>`, `BaseLocalGame<TPlayerOwner>`). Placing a native detour on one closed instantiation intercepts **every** reference-type call across the game, corrupting state or failing type checks on unrelated `T` instances. For Unity callbacks on generic screens/behaviours (such as `ItemObserveScreen<,>.Update`), prefer attaching a helper `MonoBehaviour` component or typing `__instance` as `Il2CppObjectBase` and narrowing with `.TryCast<T>()`.
 - **Source suppression (`scan` parity):** When a shared-generic patch is intentionally guarded at runtime (for example by checking native `ObjectClass == Il2CppClassPointerStore<T>.NativeClassPtr`), suppressing `SPTIL009` with `#pragma warning disable SPTIL009` or `[SuppressMessage]` in C# source is honored by both IDE builds and CLI `scan` (text and Markdown reports print an auditable `Suppressed in source` count; raw compiled-DLL-only scans stay strict).
 
 **Before:**
@@ -715,7 +715,7 @@ var slotViewsProp = AccessTools.Property(typeof(EquipmentTab), "_slotViews");
 - **Category:** `Lifecycle` · **Severity:** `Error` · **Certainty:** `ConfirmedTrap` · **Engine:** `Engine B (Roslyn)`
 - **IDE CodeFix:** `Alt+Enter` / Fix All (`BatchFixer`) in `SptIl2CppDoctor.Analyzers` rewrites `Chainloader.PluginInfos` -> `IL2CPPChainloader.Instance.Plugins` and `Chainloader.DependencyErrors` -> `IL2CPPChainloader.Instance.DependencyErrors` (qualifying locally as `BepInEx.Unity.IL2CPP.IL2CPPChainloader` when `using BepInEx.Unity.IL2CPP;` is not imported; non-deterministic `Chainloader.ManagerObject` sites decline cleanly).
 - **Trigger:** Code inside a compilation referencing `BepInEx.Unity.IL2CPP` accesses a member on BepInEx 5 `BepInEx.Bootstrap.Chainloader` (resolved in dual-referenced projects, or unresolved `BepInEx.Bootstrap.Chainloader.*` / `Chainloader.PluginInfos` / `Chainloader.DependencyErrors` / `using BepInEx.Bootstrap; Chainloader.*`).
-- **Why it breaks in SPT 5.0 IL2CPP:** BepInEx 6 IL2CPP replaced static `BepInEx.Bootstrap.Chainloader` with `BepInEx.Unity.IL2CPP.IL2CPPChainloader.Instance`, renamed `PluginInfos` to `Plugins`, and changed `PluginInfo.Instance` to `object` (cast it to `BasePlugin` to access another mod's `Config`). Active `#if` blocks targeting Mono and user-defined `Chainloader` symbols are ignored.
+- **Why it breaks in SPT 5.0 IL2CPP:** BepInEx 6 IL2CPP replaced static `BepInEx.Bootstrap.Chainloader` with `BepInEx.Unity.IL2CPP.IL2CPPChainloader.Instance`, renamed `PluginInfos` to `Plugins`, moved `PluginInfo.Metadata.Version` from `System.Version` to `SemanticVersioning.Version`, and changed `PluginInfo.Instance` to `object` (cast it to `BasePlugin` to access another mod's `Config`). Active `#if` blocks targeting Mono and user-defined `Chainloader` symbols are ignored.
 
 **Before (SPT 4.1 BepInEx 5):**
 ```csharp

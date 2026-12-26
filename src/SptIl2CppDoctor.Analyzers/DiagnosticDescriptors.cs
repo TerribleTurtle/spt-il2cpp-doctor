@@ -99,7 +99,7 @@ internal static class DiagnosticDescriptors
     public static readonly DiagnosticDescriptor Sptil010MissingIntPtrConstructor = new(
         id: "SPTIL010",
         title: "Non-abstract managed Il2CppObjectBase subclass lacks public (IntPtr) constructor chaining to base(ptr)",
-        messageFormat: "Managed Il2CppObjectBase subclass '{0}' must declare 'public {0}(IntPtr ptr) : base(ptr)' so IL2CPP trampolines and Il2CppObjectPool can wrap native instances; register injected types via 'Il2CppInjection.RegisterAll'",
+        messageFormat: "Managed Il2CppObjectBase subclass '{0}' must declare 'public {0}(IntPtr ptr) : base(ptr)' so IL2CPP trampolines and Il2CppObjectPool can wrap native instances; ensure it is registered via ClassInjector.RegisterTypeInIl2Cpp<T>(), AddComponent<T>(), or Il2CppInjection.RegisterAll",
         category: "ClassInjection",
         defaultSeverity: DiagnosticSeverity.Error,
         isEnabledByDefault: true,
