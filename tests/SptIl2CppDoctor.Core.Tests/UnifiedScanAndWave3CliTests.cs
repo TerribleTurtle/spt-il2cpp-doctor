@@ -2401,7 +2401,7 @@ public sealed class UnifiedScanAndWave3CliTests
     [Fact]
     public void UnifiedScan_Bl72_NewtonsoftIdentityDedup_AndProjectAssetsPrecedenceOverStaleLocalSptushonkaDlls()
     {
-        var tempRoot = Path.Combine(Path.GetTempPath(), $"spt_bl72_refs_{Guid.NewGuid():N}");
+        var tempRoot = Path.Combine(Path.GetTempPath(), $"spt_refs_identity_{Guid.NewGuid():N}");
         try
         {
             var spt5Root = Path.Combine(tempRoot, "SPT5");
@@ -3123,7 +3123,7 @@ public sealed class UnifiedScanAndWave3CliTests
     [Fact]
     public void UnifiedScan_SourceSuppressionBridge_HonorsPragmaAndSuppressMessageForSharedPatchRules_WhileKeepingDllOnlyStrict()
     {
-        var tempRoot = Path.Combine(Path.GetTempPath(), $"spt_bl97_suppression_{Guid.NewGuid():N}");
+        var tempRoot = Path.Combine(Path.GetTempPath(), $"spt_src_suppression_{Guid.NewGuid():N}");
         try
         {
             var spt5Root = Path.Combine(tempRoot, "spt5");
@@ -3563,7 +3563,7 @@ public sealed class UnifiedScanAndWave3CliTests
     [Fact]
     public void DeployedFolderScans_RecurseIntoSubfoldersEvenWhenLooseTopLevelDllsExist_AcrossScanCheckPatchesAndDiffApi()
     {
-        var tempRoot = Path.Combine(Path.GetTempPath(), $"spt_bl116_recurse_{Guid.NewGuid():N}");
+        var tempRoot = Path.Combine(Path.GetTempPath(), $"spt_recurse_plugins_{Guid.NewGuid():N}");
         try
         {
             var spt5Root = Path.Combine(tempRoot, "spt5");
@@ -3677,7 +3677,7 @@ public sealed class UnifiedScanAndWave3CliTests
     [Fact]
     public void TryFindCompiledProjectDll_SkipsStaleLegacyFrameworkBinariesForNet10Projects_AndMentionsBaseOutputPathWhenUnbuilt()
     {
-        var tempRoot = Path.Combine(Path.GetTempPath(), $"spt_bl116_tfm_dll_{Guid.NewGuid():N}");
+        var tempRoot = Path.Combine(Path.GetTempPath(), $"spt_tfm_dll_guard_{Guid.NewGuid():N}");
         try
         {
             var repoDir = Path.Combine(tempRoot, "UpgradedMod");
@@ -3777,7 +3777,7 @@ public sealed class UnifiedScanAndWave3CliTests
     [Fact]
     public void TransitiveProjectReferenceAndProjectAssets_PropagateIl2CppClientClassificationAcrossDiscoveryAndEngineB()
     {
-        var tempRoot = Path.Combine(Path.GetTempPath(), $"spt_bl116_transitive_{Guid.NewGuid():N}");
+        var tempRoot = Path.Combine(Path.GetTempPath(), $"spt_transitive_ref_{Guid.NewGuid():N}");
         try
         {
             var spt5Root = Path.Combine(tempRoot, "spt5");
@@ -3949,7 +3949,7 @@ public sealed class UnifiedScanAndWave3CliTests
     [Fact]
     public void DirectoryScans_SkipZeroByteAndMalformedCsprojFiles_WhileExplicitSingleMalformedCsprojExits2()
     {
-        var tempRoot = Path.Combine(Path.GetTempPath(), $"spt_bl116_badcsproj_{Guid.NewGuid():N}");
+        var tempRoot = Path.Combine(Path.GetTempPath(), $"spt_badcsproj_skip_{Guid.NewGuid():N}");
         try
         {
             var repoDir = Path.Combine(tempRoot, "mixed_repo");
@@ -4068,7 +4068,7 @@ public sealed class UnifiedScanAndWave3CliTests
     [Fact]
     public void UnifiedScan_ImplicitUsingsEnableWithoutObj_AndSemicolonReferencePaths_EnableFullEngineBDetection()
     {
-        var tempRoot = Path.Combine(Path.GetTempPath(), $"spt_bl119_impusings_{Guid.NewGuid():N}");
+        var tempRoot = Path.Combine(Path.GetTempPath(), $"spt_impusings_synth_{Guid.NewGuid():N}");
         try
         {
             var spt5Root = Path.Combine(tempRoot, "spt5");
@@ -4200,7 +4200,7 @@ public sealed class UnifiedScanAndWave3CliTests
     [Fact]
     public void UnifiedScan_DeduplicatesLegacySptGuidAgainstSptil003OnSameBepInDependencyLine_WhileKeepingStandaloneLiterals()
     {
-        var tempRoot = Path.Combine(Path.GetTempPath(), $"spt_bl129_dedup_{Guid.NewGuid():N}");
+        var tempRoot = Path.Combine(Path.GetTempPath(), $"spt_guid_dedup_{Guid.NewGuid():N}");
         try
         {
             var spt5Root = Path.Combine(tempRoot, "spt5");

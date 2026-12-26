@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "capturedAtUtc": "2026-12-26T19:08:03Z",
+  "capturedAtUtc": "2026-12-26T19:50:24Z",
   "description": "Pinned SPT 5.0 upstream versions, repository HEADs, and Il2CppInterop rule-surface hashes for tools/refresh-upstream.ps1.",
   "nuget": {
     "serviceIndexUrl": "https://nuget.sp-tushonka.com/v3/index.json",
@@ -97,7 +97,7 @@
     "sptAdditionsBlobSha": "29ffcd5fa8d922f2e144df734e1c0815e811f865",
     "passesDirectoryPrefix": "Il2CppInterop.Generator/Passes/",
     "passesCount": 43,
-    "passesAggregateSha256": "543146feb6951c6bf819cd05c88a186e2159e3926157e6fdc623e063d373e7d5",
+    "passesAggregateSha256": "d9d9d85de40debb067c42e4e0b6ec125f151ed4990dd5d912b75634c109d045a",
     "passes": {
       "Pass05CreateRenameGroups.cs": "e48edbc3dd39da736ea85b631d2a9befdaa562e3",
       "Pass10CreateTypedefs.cs": "84e8ecfa02c9aa2f65d680c4a9d114c41b6fe85c",
@@ -145,7 +145,7 @@
     },
     "commonDirectoryPrefix": "Il2CppInterop.Common/",
     "commonCount": 28,
-    "commonAggregateSha256": "71fcd0757b11ceef6db712112c88c186a8b3e2cac93fb528738c8d70e6ea1b06",
+    "commonAggregateSha256": "cd629e8c51c0d6d38b8b7a3bf7638eb0b18302d3001183449c82669bc389f295",
     "common": {
       "AssemblyInfo.cs": "9fbd1411abf5307a00dada84792904b48042020e",
       "Attributes/CachedScanResultsAttribute.cs": "4f2396d80d4bb717d56732ec2a7cd8eed531de62",
@@ -188,7 +188,7 @@
     },
     "runtimeInjectionDirectoryPrefix": "Il2CppInterop.Runtime/Injection/",
     "runtimeInjectionCount": 22,
-    "runtimeInjectionAggregateSha256": "e7d3f8c424679a4221f0053ae497ec8474575035325de11b43b64c54097fb391",
+    "runtimeInjectionAggregateSha256": "6c5e27fe38658228ff6a54dc788b84873e8fdbb746d34fd77b00d73ea48efb75",
     "runtimeInjection": {
       "ClassInjector.Constructors.cs": "882c93fbde868e79355f98d554936da176179d93",
       "ClassInjector.cs": "1803ba5f32fe172f0ea779ba00a751ca85671f58",
@@ -330,7 +330,7 @@
     },
     "runtimeInteropTypesDirectoryPrefix": "Il2CppInterop.Runtime/InteropTypes/",
     "runtimeInteropTypesCount": 12,
-    "runtimeInteropTypesAggregateSha256": "5febc4997fd1b159e879a0a69af7c270e191f9ef657065161252d39d182707a6",
+    "runtimeInteropTypesAggregateSha256": "9012a914b2419fa4b2f15eda38d3ce77ce7dabe66e6666aa911f73d0e1480ce0",
     "runtimeInteropTypes": {
       "Arrays/Il2CppArrayBase.cs": "f528959850e0e016fea33e52ee56c9593e6c50c6",
       "Arrays/Il2CppReferenceArray.cs": "4f3e17b28c705d47d3878e7526e04edfbc48e6f6",
@@ -383,7 +383,7 @@
       "Runtimes/Unity/BepInEx.Unity.IL2CPP/"
     ],
     "filesCount": 37,
-    "filesAggregateSha256": "b8b194c519537c44999da531ca97ea96e1f333fd92d805e6ea77d154bd225ce5",
+    "filesAggregateSha256": "ddf67c87f1a5d82088030ee023a3b1d323e11af12cc631daaa8a665282749477",
     "files": {
       "BasePlugin.cs": "3b51e33ab1701335480ec617501b64bc18e9ffc3",
       "Configuration/KeyboardShortcut.cs": "024b8df5bc9b4a6d0372f9047799a5d7cb39fa11",

@@ -286,9 +286,7 @@ public sealed class PluginLifecycleAnalyzer : DiagnosticAnalyzer
 
         foreach (var (pluginType, method) in candidateStrandedMethods)
         {
-            var original = method.OriginalDefinition;
-            if (invokedFromLoad.ContainsKey(original) ||
-                (forwardedByRegisteredDriver is not null && forwardedByRegisteredDriver.Contains(original)))
+            if (IsMethodOrOverriddenForwarded(method, invokedFromLoad, forwardedByRegisteredDriver))
             {
                 continue;
             }
@@ -300,6 +298,24 @@ public sealed class PluginLifecycleAnalyzer : DiagnosticAnalyzer
                     pluginType.Name,
                     method.Name));
         }
+    }
+
+    private static bool IsMethodOrOverriddenForwarded(
+        IMethodSymbol method,
+        ConcurrentDictionary<IMethodSymbol, byte> invokedFromLoad,
+        HashSet<IMethodSymbol>? forwardedByRegisteredDriver)
+    {
+        for (var current = method; current is not null; current = current.OverriddenMethod)
+        {
+            var original = current.OriginalDefinition;
+            if (invokedFromLoad.ContainsKey(original) ||
+                (forwardedByRegisteredDriver is not null && forwardedByRegisteredDriver.Contains(original)))
+            {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     private static bool IsRegisteredOrBaseOfRegistered(

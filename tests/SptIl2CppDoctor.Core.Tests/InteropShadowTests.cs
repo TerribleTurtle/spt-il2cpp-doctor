@@ -753,7 +753,7 @@ public sealed class InteropShadowTests
     [Fact]
     public void ProjectHealth_DirectBepInExInteropReferenceWithoutPrivateFalse_FlagsInteropAssemblyShadow_WhilePrivateFalseAndItemDefinitionGroupPass()
     {
-        var tempRoot = Path.Combine(Path.GetTempPath(), $"spt_bl129_interop_private_{Guid.NewGuid():N}");
+        var tempRoot = Path.Combine(Path.GetTempPath(), $"spt_interop_private_{Guid.NewGuid():N}");
         try
         {
             var badDir = Path.Combine(tempRoot, "missing_private_false");

@@ -405,9 +405,13 @@ public static partial class CompiledIlTrapAnalyzer
     // =========================================================================
 
     private abstract record ReflStackValue;
+    private sealed record ReflIntValue(int Value) : ReflStackValue;
     private sealed record ReflTypeValue(TypeSig TypeSig, bool IsByRef = false) : ReflStackValue;
     private sealed record ReflStringValue(string Value) : ReflStackValue;
-    private sealed record ReflTypeArrayValue(List<(TypeSig? TypeSig, bool IsByRef)> Elements) : ReflStackValue;
+    private sealed record ReflTypeArrayValue((TypeSig? TypeSig, bool IsByRef)[] Elements) : ReflStackValue
+    {
+        public bool IsComplete { get; set; } = true;
+    }
 
     private static void AnalyzeReflectionTypeArrayCalls(
         MetadataReader mr,
@@ -487,6 +491,12 @@ public static partial class CompiledIlTrapAnalyzer
                 continue;
             }
 
+            if (TryGetLdcI4Constant(inst, out var intConst))
+            {
+                stack.Add(new ReflIntValue(intConst));
+                continue;
+            }
+
             if (op == OpCodes.Ldstr)
             {
                 try
@@ -525,7 +535,7 @@ public static partial class CompiledIlTrapAnalyzer
 
             if (op == OpCodes.Newarr)
             {
-                PopReflStackSlots(stack, 1);
+                var poppedLen = PopReflStackSlots(stack, 1);
                 var isSystemTypeArray = false;
                 try
                 {
@@ -541,7 +551,9 @@ public static partial class CompiledIlTrapAnalyzer
                     isSystemTypeArray = false;
                 }
 
-                stack.Add(isSystemTypeArray ? new ReflTypeArrayValue([]) : null);
+                stack.Add(isSystemTypeArray && poppedLen[0] is ReflIntValue { Value: >= 0 and <= 64 } lenVal
+                    ? new ReflTypeArrayValue(new (TypeSig? TypeSig, bool IsByRef)[lenVal.Value])
+                    : null);
                 continue;
             }
 
@@ -550,13 +562,22 @@ public static partial class CompiledIlTrapAnalyzer
                 var popped = PopReflStackSlots(stack, 3);
                 if (popped[0] is ReflTypeArrayValue arrVal)
                 {
-                    if (popped[2] is ReflTypeValue tv)
+                    if (popped[1] is ReflIntValue { Value: var idx } && (uint)idx < (uint)arrVal.Elements.Length)
                     {
-                        arrVal.Elements.Add((tv.TypeSig, tv.IsByRef));
+                        if (popped[2] is ReflTypeValue tv)
+                        {
+                            arrVal.Elements[idx] = (tv.TypeSig, tv.IsByRef);
+                        }
+                        else
+                        {
+                            arrVal.Elements[idx] = (null, false);
+                            arrVal.IsComplete = false;
+                        }
                     }
                     else
                     {
-                        arrVal.Elements.Add((null, false));
+                        Array.Clear(arrVal.Elements);
+                        arrVal.IsComplete = false;
                     }
                 }
 
@@ -630,8 +651,7 @@ public static partial class CompiledIlTrapAnalyzer
                         if (string.Equals(targetMethodName, "MakeGenericType", StringComparison.Ordinal))
                         {
                             if (paramCount == 1 &&
-                                poppedArgs[firstParamIdx] is ReflTypeArrayValue genArgsArr &&
-                                genArgsArr.Elements.Count > 0 &&
+                                poppedArgs[firstParamIdx] is ReflTypeArrayValue { IsComplete: true, Elements.Length: > 0 } genArgsArr &&
                                 genArgsArr.Elements.All(static e => e.TypeSig is not null && !e.IsByRef))
                             {
                                 var concreteArgs = genArgsArr.Elements.Select(static e => e.TypeSig!).ToArray();
@@ -804,7 +824,7 @@ public static partial class CompiledIlTrapAnalyzer
             }
 
             typesArray = poppedArgs[firstParamIdx + typeArrayIndex] as ReflTypeArrayValue;
-            if (typesArray is null || typesArray.Elements.Count == 0)
+            if (typesArray is null || typesArray.Elements.Length == 0)
             {
                 return;
             }
@@ -863,7 +883,7 @@ public static partial class CompiledIlTrapAnalyzer
             }
         }
 
-        if (reflectedTargetType is null || typesArray is null || typesArray.Elements.Count == 0)
+        if (reflectedTargetType is null || typesArray is null || typesArray.Elements.Length == 0)
         {
             return;
         }
@@ -874,7 +894,7 @@ public static partial class CompiledIlTrapAnalyzer
         }
 
         var offendingPairs = new List<(string BadDisplay, string SuggestedDisplay)>();
-        var allResolved = true;
+        var allResolved = typesArray.IsComplete;
         foreach (var (elemSig, _) in typesArray.Elements)
         {
             if (elemSig is null)
@@ -1034,7 +1054,7 @@ public static partial class CompiledIlTrapAnalyzer
         bool isConstructor,
         bool isProperty,
         bool isDeclaredOnly,
-        List<(TypeSig? TypeSig, bool IsByRef)> entries,
+        (TypeSig? TypeSig, bool IsByRef)[] entries,
         InteropUniverse? universe)
     {
         if (!isConstructor && !isProperty && string.IsNullOrEmpty(memberName))
@@ -1047,7 +1067,7 @@ public static partial class CompiledIlTrapAnalyzer
             !isProperty &&
             !isDeclaredOnly &&
             string.Equals(memberName, "Equals", StringComparison.Ordinal) &&
-            entries.Count == 1 &&
+            entries.Length == 1 &&
             !entries[0].IsByRef &&
             string.Equals(entries[0].TypeSig?.FullName, "System.Object", StringComparison.Ordinal))
         {
@@ -1059,8 +1079,9 @@ public static partial class CompiledIlTrapAnalyzer
             return false;
         }
 
-        var currentHint = targetTypeSig.AssemblyName;
-        var currentName = GetUninstantiatedFullName(targetTypeSig);
+        var currentSig = targetTypeSig;
+        var currentHint = currentSig.AssemblyName;
+        var currentName = GetUninstantiatedFullName(currentSig);
         var visited = new HashSet<string>(StringComparer.Ordinal);
         var lookupName = isConstructor
             ? ".ctor"
@@ -1076,23 +1097,30 @@ public static partial class CompiledIlTrapAnalyzer
                 break;
             }
 
+            var currentTypeArgs = currentSig.Kind == TypeSigKind.GenericInstantiation
+                ? currentSig.GenericArguments
+                : null;
+
             var candidates = isProperty && string.IsNullOrEmpty(memberName)
                 ? resolved.AllProperties.Where(static p => p.Getter is not null).Select(static p => p.Getter!)
                 : resolved.FindMethods(lookupName);
 
             foreach (var m in candidates)
             {
-                if (m.HasNegativeOverloadPriority || m.Parameters.Count != entries.Count)
+                if (m.HasNegativeOverloadPriority || m.Parameters.Count != entries.Length)
                 {
                     continue;
                 }
 
                 var allMatch = true;
-                for (var i = 0; i < entries.Count; i++)
+                for (var i = 0; i < entries.Length; i++)
                 {
                     var expectedSig = entries[i].TypeSig;
                     var expectedByRef = entries[i].IsByRef;
-                    var paramSig = m.Parameters[i].Type;
+                    var rawParamSig = m.Parameters[i].Type;
+                    var paramSig = currentTypeArgs is not null
+                        ? rawParamSig.Substitute(currentTypeArgs, null)
+                        : rawParamSig;
                     var paramIsByRef = paramSig.Kind == TypeSigKind.ByRef;
                     if (paramIsByRef != expectedByRef || expectedSig is null)
                     {
@@ -1100,8 +1128,9 @@ public static partial class CompiledIlTrapAnalyzer
                         break;
                     }
 
-                    var actualBase = paramIsByRef && paramSig.ElementType is not null ? paramSig.ElementType : paramSig;
-                    if (!string.Equals(actualBase.FullName, expectedSig.FullName, StringComparison.Ordinal))
+                    var actualBase = paramSig.UnwrapByRef();
+                    var expectedBase = expectedSig.UnwrapByRef();
+                    if (!AreTypeSigsStructurallyEqual(actualBase, expectedBase, depth: 0))
                     {
                         allMatch = false;
                         break;
@@ -1119,11 +1148,90 @@ public static partial class CompiledIlTrapAnalyzer
                 break;
             }
 
-            currentHint = resolved.BaseType.AssemblyName;
-            currentName = GetUninstantiatedFullName(resolved.BaseType);
+            var nextBase = currentTypeArgs is not null
+                ? resolved.BaseType.Substitute(currentTypeArgs, null)
+                : resolved.BaseType;
+            currentSig = nextBase;
+            currentHint = nextBase.AssemblyName;
+            currentName = GetUninstantiatedFullName(nextBase);
         }
 
         return false;
+    }
+
+    private static bool AreTypeSigsStructurallyEqual(TypeSig actual, TypeSig expected, int depth)
+    {
+        if (depth > MaxTypeSigWalkDepth)
+        {
+            return false;
+        }
+
+        var actualKind = NormalizeKindForStructuralMatch(actual.Kind);
+        var expectedKind = NormalizeKindForStructuralMatch(expected.Kind);
+        if (actualKind != expectedKind)
+        {
+            return false;
+        }
+
+        switch (actualKind)
+        {
+            case TypeSigKind.Named:
+                return string.Equals(actual.FullName, expected.FullName, StringComparison.Ordinal);
+
+            case TypeSigKind.Array:
+                return actual.ElementType is not null &&
+                       expected.ElementType is not null &&
+                       string.Equals(ExtractArrayRankSuffix(actual.FullName), ExtractArrayRankSuffix(expected.FullName), StringComparison.Ordinal) &&
+                       AreTypeSigsStructurallyEqual(actual.ElementType, expected.ElementType, depth + 1);
+
+            case TypeSigKind.ByRef:
+            case TypeSigKind.UnmanagedPointer:
+                return actual.ElementType is not null &&
+                       expected.ElementType is not null &&
+                       AreTypeSigsStructurallyEqual(actual.ElementType, expected.ElementType, depth + 1);
+
+            case TypeSigKind.GenericInstantiation:
+                if (!string.Equals(GetUninstantiatedFullName(actual), GetUninstantiatedFullName(expected), StringComparison.Ordinal))
+                {
+                    return false;
+                }
+
+                var actualArgs = actual.GenericArguments;
+                var expectedArgs = expected.GenericArguments;
+                if (actualArgs is null || expectedArgs is null || actualArgs.Count != expectedArgs.Count)
+                {
+                    return false;
+                }
+
+                for (var i = 0; i < actualArgs.Count; i++)
+                {
+                    if (!AreTypeSigsStructurallyEqual(actualArgs[i], expectedArgs[i], depth + 1))
+                    {
+                        return false;
+                    }
+                }
+
+                return true;
+
+            case TypeSigKind.TypeParameter:
+            case TypeSigKind.MethodParameter:
+                return actual.GenericParameterIndex == expected.GenericParameterIndex;
+
+            case TypeSigKind.FunctionPointer:
+                return true;
+
+            default:
+                return string.Equals(actual.FullName, expected.FullName, StringComparison.Ordinal);
+        }
+    }
+
+    private static TypeSigKind NormalizeKindForStructuralMatch(TypeSigKind kind) =>
+        kind == TypeSigKind.Primitive ? TypeSigKind.Named : kind;
+
+    private static string ExtractArrayRankSuffix(string fullName)
+    {
+        var openIdx = fullName.LastIndexOf('[');
+        return openIdx >= 0 && fullName.EndsWith(']') ? fullName[openIdx..] : "[]";
     }
 
     private static bool IsSystemTypeArraySig(TypeSig sig) =>

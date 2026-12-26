@@ -1236,7 +1236,7 @@ public sealed class PatchSafetyAnalyzerTests
     [Fact]
     public void Analyze_HarmonyMixedScopes_PluralTargetMethods_AndILManipulator_MatchEngineBParity()
     {
-        var tempRoot = Path.Combine(Path.GetTempPath(), $"spt_patch_bl51_{Guid.NewGuid():N}");
+        var tempRoot = Path.Combine(Path.GetTempPath(), $"spt_patch_mixed_scope_{Guid.NewGuid():N}");
         try
         {
             var interopDir = Path.Combine(tempRoot, "BepInEx", "interop");
@@ -1780,7 +1780,7 @@ public sealed class PatchSafetyAnalyzerTests
     [Fact]
     public void Analyze_EmitsSptil005OnIl2CppDeclaringType_EvenWhenTargetMethodIsMissing()
     {
-        var tempRoot = Path.Combine(Path.GetTempPath(), $"spt_bl129_missing_sptil005_{Guid.NewGuid():N}");
+        var tempRoot = Path.Combine(Path.GetTempPath(), $"spt_missing_sptil005_{Guid.NewGuid():N}");
         try
         {
             var interopDir = Path.Combine(tempRoot, "BepInEx", "interop");

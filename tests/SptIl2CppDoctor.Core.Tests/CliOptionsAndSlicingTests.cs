@@ -945,7 +945,7 @@ public sealed class CliOptionsAndSlicingTests
     [Fact]
     public void DirectoryDllScan_SkipsNativeNonEcma335CompanionDlls_WhileSingleNativeDllAndNativeOnlyDirFailLoudly()
     {
-        var tempRoot = Path.Combine(Path.GetTempPath(), $"spt_wave8_bl19_{Guid.NewGuid():N}");
+        var tempRoot = Path.Combine(Path.GetTempPath(), $"spt_slice_filtered_clean_{Guid.NewGuid():N}");
         try
         {
             var mixedDir = Path.Combine(tempRoot, "mixed_plugin");

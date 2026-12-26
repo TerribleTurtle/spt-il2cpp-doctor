@@ -542,8 +542,14 @@ function Compute-Utf8StringSha256 {
 function Compute-BlobMapAggregateSha256 {
     param([System.Collections.IDictionary]$BlobMap)
 
+    $keys = [System.Collections.Generic.List[string]]::new()
+    foreach ($rawKey in $BlobMap.Keys) {
+        $keys.Add([string]$rawKey)
+    }
+    $keys.Sort([System.StringComparer]::Ordinal)
+
     $lines = [System.Collections.Generic.List[string]]::new()
-    foreach ($key in @($BlobMap.Keys | Sort-Object)) {
+    foreach ($key in $keys) {
         $lines.Add("${key}:$($BlobMap[$key])")
     }
     $payload = ($lines -join "`n")

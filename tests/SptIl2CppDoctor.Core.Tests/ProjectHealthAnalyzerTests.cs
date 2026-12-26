@@ -863,7 +863,7 @@ public sealed class ProjectHealthAnalyzerTests
     [Fact]
     public void Analyze_PreprocessorDirectivesAndSptRuntimePathJoins_SkipsInactive41BlocksAndSptRuntimeData_WhileFiringActive41AndRootSptData()
     {
-        var tempRoot = Path.Combine(Path.GetTempPath(), $"spt_proj_bl24_{Guid.NewGuid():N}");
+        var tempRoot = Path.Combine(Path.GetTempPath(), $"spt_proj_legacy_data_{Guid.NewGuid():N}");
         try
         {
             var portedDir = Path.Combine(tempRoot, "Ported50Mod");
@@ -1017,7 +1017,7 @@ public sealed class ProjectHealthAnalyzerTests
     [Fact]
     public void Analyze_StandaloneExeUtilityWithoutModRefs_SkippedInDirectoryAndSolutionDiscovery_WhileNet6Plugins_ModExe_AndExplicitCsprojStillFire()
     {
-        var tempRoot = Path.Combine(Path.GetTempPath(), $"spt_proj_bl25_{Guid.NewGuid():N}");
+        var tempRoot = Path.Combine(Path.GetTempPath(), $"spt_proj_exe_skip_{Guid.NewGuid():N}");
         try
         {
             var repoDir = Path.Combine(tempRoot, "fika_headless_like");
@@ -1797,7 +1797,7 @@ public sealed class ProjectHealthAnalyzerTests
     [Fact]
     public void Analyze_DualTargetMsBuildConditions_PrefersActiveSpt50Net10BranchAndSkipsInactiveLegacyBranch()
     {
-        var tempRoot = Path.Combine(Path.GetTempPath(), $"spt_bl119_dualcond_{Guid.NewGuid():N}");
+        var tempRoot = Path.Combine(Path.GetTempPath(), $"spt_dualcond_{Guid.NewGuid():N}");
         try
         {
             var repo1 = Path.Combine(tempRoot, "cond_config");
@@ -1913,7 +1913,7 @@ public sealed class ProjectHealthAnalyzerTests
     [Fact]
     public void Analyze_LegacyFrameworkPrecision_CatchesWildcardBepInEx5_UnityEngineModules_DirectManagedPaths_AndExpandedHintPath()
     {
-        var tempRoot = Path.Combine(Path.GetTempPath(), $"spt_bl119_legacy_{Guid.NewGuid():N}");
+        var tempRoot = Path.Combine(Path.GetTempPath(), $"spt_legacy_refs_{Guid.NewGuid():N}");
         try
         {
             Directory.CreateDirectory(tempRoot);
@@ -1964,7 +1964,7 @@ public sealed class ProjectHealthAnalyzerTests
     [Fact]
     public void Analyze_NuGetLocalRefSiblingConfig_DeduplicatesMissingConfig_AndSkipsUnexpandedPrePatchVersion()
     {
-        var tempRoot = Path.Combine(Path.GetTempPath(), $"spt_bl121_nuget_{Guid.NewGuid():N}");
+        var tempRoot = Path.Combine(Path.GetTempPath(), $"spt_nuget_scope_{Guid.NewGuid():N}");
         try
         {
             // Case 1: Direct 5.0 local HintPath client project with sibling server NuGet.Config (no sp-tushonka feed) -> 0 NUGET_SOURCE_MAPPING!
@@ -2067,7 +2067,7 @@ public sealed class ProjectHealthAnalyzerTests
     [Fact]
     public void TryDiscoverProjects_SkipsWildcardSptarkovServerMod_DesktopToolLibraries_AndUnityEditorHelpers()
     {
-        var tempRoot = Path.Combine(Path.GetTempPath(), $"spt_bl121_skip_{Guid.NewGuid():N}");
+        var tempRoot = Path.Combine(Path.GetTempPath(), $"spt_nonmod_skip_{Guid.NewGuid():N}");
         try
         {
             var repoDir = Path.Combine(tempRoot, "mixed_ecosystem");
@@ -2205,7 +2205,7 @@ public sealed class ProjectHealthAnalyzerTests
     [Fact]
     public void Analyze_LegacySptGuid_RestrictsToOfficialFirstPartyModules_AndTargetFrameworkMismatchReportsTargetFrameworksAndActualTfm()
     {
-        var tempRoot = Path.Combine(Path.GetTempPath(), $"spt_bl129_guid_tfm_{Guid.NewGuid():N}");
+        var tempRoot = Path.Combine(Path.GetTempPath(), $"spt_guid_tfm_{Guid.NewGuid():N}");
         try
         {
             Directory.CreateDirectory(tempRoot);

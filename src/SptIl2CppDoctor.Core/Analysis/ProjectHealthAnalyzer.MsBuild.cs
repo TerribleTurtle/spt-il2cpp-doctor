@@ -442,7 +442,7 @@ public static partial class ProjectHealthAnalyzer
         var comparison = StringComparison.OrdinalIgnoreCase;
         if (args.Count == 2)
         {
-            var cmpToken = UnquoteMsBuildToken(args[1].Trim());
+            var cmpToken = UnquoteMsBuildStringLiteral(args[1].Trim());
             if (!TryParseMsBuildStringComparison(cmpToken, out comparison))
             {
                 return false;
@@ -496,7 +496,7 @@ public static partial class ProjectHealthAnalyzer
                     quoteChar = '\0';
                 }
             }
-            else if (c is '\'' or '"')
+            else if (c is '\'' or '"' or '`')
             {
                 quoteChar = c;
             }
@@ -515,7 +515,8 @@ public static partial class ProjectHealthAnalyzer
     {
         if (token.Length >= 2 &&
             ((token[0] == '\'' && token[^1] == '\'') ||
-             (token[0] == '"' && token[^1] == '"')))
+             (token[0] == '"' && token[^1] == '"') ||
+             (token[0] == '`' && token[^1] == '`')))
         {
             return token[1..^1];
         }
@@ -1067,7 +1068,7 @@ public static partial class ProjectHealthAnalyzer
                 CollectXmlRecursive(propsFile, projectDirectory, workspaceBoundaryDir, visited, xmlChain);
 
                 var mergedProps = new Dictionary<string, string>(msbuildProps, StringComparer.OrdinalIgnoreCase);
-                foreach (var (k, v) in CollectSimpleMsBuildProperties(xmlChain))
+                foreach (var (k, v) in CollectSimpleMsBuildProperties(xmlChain, conditionEvalProps))
                 {
                     mergedProps[k] = v;
                 }
@@ -1263,10 +1264,19 @@ public static partial class ProjectHealthAnalyzer
         }
 
         var trimmed = rawPath.Trim();
-        return trimmed.StartsWith(@"\\", StringComparison.Ordinal) ||
-               trimmed.StartsWith("//", StringComparison.Ordinal) ||
-               trimmed.StartsWith(@"\??\", StringComparison.Ordinal);
+        if (trimmed.Length >= 2 && IsPathSeparatorChar(trimmed[0]) && IsPathSeparatorChar(trimmed[1]))
+        {
+            return true;
+        }
+
+        return trimmed.Length >= 4 &&
+               IsPathSeparatorChar(trimmed[0]) &&
+               trimmed[1] == '?' &&
+               trimmed[2] == '?' &&
+               IsPathSeparatorChar(trimmed[3]);
     }
+
+    private static bool IsPathSeparatorChar(char ch) => ch is '\\' or '/';
 
     internal static StringComparer FileSystemPathComparer =>
         OperatingSystem.IsWindows() || OperatingSystem.IsMacOS()

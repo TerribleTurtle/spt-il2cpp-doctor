@@ -400,7 +400,7 @@ public sealed class RuleDocumentationAndSchemaParityTests
             Assert.Contains($"| `{ruleId}` |", coexistenceSection, StringComparison.Ordinal);
         }
 
-        // Guard BL-73: SPTIL005 maps to upstream SPT0008 (not SPT0007)
+        // Guard: SPTIL005 maps to upstream SPT0008 (not SPT0007)
         Assert.Contains("| `SPTIL005` | `Error` | Deferred | `SPT0008` |", coexistenceSection, StringComparison.Ordinal);
 
         string[] narrowedRules = ["SPTIL001", "SPTIL007", "SPTIL011", "SPTIL013", "SPTIL016", "SPTIL017", "SPTIL018", "SPTIL020", "SPTIL021", "SPTIL025"];
@@ -415,7 +415,7 @@ public sealed class RuleDocumentationAndSchemaParityTests
             Assert.Contains("**Coexistence (`auto` / `defer`):**", ruleBody, StringComparison.Ordinal);
         }
 
-        // Guard BL-73: never recommend raw [HarmonyPatch] in After examples (contradicts SPT0014 / wiki)
+        // Guard: never recommend raw [HarmonyPatch] in After examples (contradicts SPT0014 / wiki)
         foreach (var rule in RuleCatalog.All)
         {
             if (rule.AfterSnippet is not null)
@@ -440,7 +440,7 @@ public sealed class RuleDocumentationAndSchemaParityTests
             searchPos = codeEnd + 3;
         }
 
-        // Guard BL-73: SPTSUP02 docs reflect actual PatchReverse support and do not claim Harmony* suppression
+        // Guard: SPTSUP02 docs reflect actual PatchReverse support and do not claim Harmony* suppression
         var sup02Start = rulesText.IndexOf("### SPTSUP02", StringComparison.Ordinal);
         Assert.True(sup02Start >= 0);
         var sup02Body = rulesText[sup02Start..];
@@ -850,7 +850,7 @@ public sealed class RuleDocumentationAndSchemaParityTests
             return sw.ToString();
         }
 
-        // Legacy v1 payload omitting the optional BL-41 additive summary properties must still validate
+        // Legacy v1 payload omitting the optional additive summary properties must still validate
         var legacyV1Node = JsonNode.Parse(RenderInspectJson(memberReport))!.AsObject();
         var legacySummary = legacyV1Node["summary"]!.AsObject();
         legacySummary.Remove("returnedMethods");

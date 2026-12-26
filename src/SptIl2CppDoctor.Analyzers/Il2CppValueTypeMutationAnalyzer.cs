@@ -565,10 +565,10 @@ public sealed class Il2CppValueTypeMutationAnalyzer : DiagnosticAnalyzer
         if (pass1ReachesBackEdge)
         {
             // Second pass over loop body to catch back-edge uncloned aliases mutated on iteration >= 2,
-            // skipped when the back-edge state is empty or unchanged from loop entry (prevents O(2^d) nested-loop walks).
+            // skipped when the back-edge state is unchanged from loop entry (prevents O(2^d) nested-loop walks).
             var secondPassState = entryState.Clone();
             secondPassState.MergeFrom(state);
-            if (!secondPassState.IsEmpty && !secondPassState.HasSameTrackedState(entryState))
+            if (!secondPassState.HasSameTrackedState(entryState))
             {
                 if (whileLoop.ConditionIsTop)
                 {
@@ -685,7 +685,7 @@ public sealed class Il2CppValueTypeMutationAnalyzer : DiagnosticAnalyzer
         {
             var secondPassState = entryState.Clone();
             secondPassState.MergeFrom(state);
-            if (!secondPassState.IsEmpty && !secondPassState.HasSameTrackedState(entryState))
+            if (!secondPassState.HasSameTrackedState(entryState))
             {
                 WalkOperation(forLoop.Condition, context, secondPassState, reportedSymbols, branchStates);
                 WalkOperation(forLoop.Body, context, secondPassState, reportedSymbols, branchStates);
@@ -770,7 +770,7 @@ public sealed class Il2CppValueTypeMutationAnalyzer : DiagnosticAnalyzer
         {
             var secondPassState = entryState.Clone();
             secondPassState.MergeFrom(state);
-            if (!secondPassState.IsEmpty && !secondPassState.HasSameTrackedState(entryState))
+            if (!secondPassState.HasSameTrackedState(entryState))
             {
                 BindForEachLoopControlVariable(forEachLoop, context.Compilation, secondPassState);
                 WalkOperation(forEachLoop.Body, context, secondPassState, reportedSymbols, branchStates);

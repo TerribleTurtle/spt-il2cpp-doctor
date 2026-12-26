@@ -1149,14 +1149,19 @@ public static partial class CompiledIlTrapAnalyzer
 
     private abstract class InterfaceRegStackValue;
 
+    private sealed class IntConstStackValue(int value) : InterfaceRegStackValue
+    {
+        public int Value { get; } = value;
+    }
+
     private sealed class TypeSigStackValue(TypeSig typeSig) : InterfaceRegStackValue
     {
         public TypeSig TypeSig { get; } = typeSig;
     }
 
-    private sealed class TypeArrayStackValue : InterfaceRegStackValue
+    private sealed class TypeArrayStackValue(int length) : InterfaceRegStackValue
     {
-        public List<TypeSig> Elements { get; } = [];
+        public TypeSig?[] Elements { get; } = new TypeSig?[length];
         public bool IsComplete { get; set; } = true;
     }
 
@@ -1215,16 +1220,51 @@ public static partial class CompiledIlTrapAnalyzer
         }
 
         var stack = new List<InterfaceRegStackValue?>();
+        var branchStacks = new Dictionary<int, List<InterfaceRegStackValue?>>();
         var locals = new Dictionary<int, InterfaceRegStackValue?>();
+        var prevUnconditional = false;
         var createdCollections = new List<InterfaceCollectionStackValue>();
 
         foreach (var inst in instructions)
         {
+            if (branchStacks.TryGetValue(inst.Offset, out var incomingStack))
+            {
+                if (prevUnconditional)
+                {
+                    stack = [.. incomingStack];
+                }
+                else if (stack.Count == incomingStack.Count)
+                {
+                    for (var i = 0; i < stack.Count; i++)
+                    {
+                        if (!AreInterfaceRegStackValuesCompatible(stack[i], incomingStack[i]))
+                        {
+                            stack[i] = null;
+                        }
+                    }
+                }
+                else
+                {
+                    stack = [.. incomingStack];
+                }
+            }
+            else if (prevUnconditional)
+            {
+                stack.Clear();
+            }
+
+            prevUnconditional = false;
             var op = inst.OpCode;
 
             if (op == OpCodes.Dup)
             {
                 stack.Add(stack.Count > 0 ? stack[^1] : null);
+                continue;
+            }
+
+            if (TryGetLdcI4Constant(inst, out var intConst))
+            {
+                stack.Add(new IntConstStackValue(intConst));
                 continue;
             }
 
@@ -1255,7 +1295,7 @@ public static partial class CompiledIlTrapAnalyzer
 
             if (op == OpCodes.Newarr)
             {
-                PopGenericStackSlots(stack, 1);
+                var poppedLen = PopGenericStackSlots(stack, 1);
                 var isSystemTypeArray = false;
                 try
                 {
@@ -1276,7 +1316,9 @@ public static partial class CompiledIlTrapAnalyzer
                     isSystemTypeArray = false;
                 }
 
-                stack.Add(isSystemTypeArray ? new TypeArrayStackValue() : null);
+                stack.Add(isSystemTypeArray && poppedLen[0] is IntConstStackValue { Value: >= 0 and <= 64 } lenVal
+                    ? new TypeArrayStackValue(lenVal.Value)
+                    : null);
                 continue;
             }
 
@@ -1285,12 +1327,21 @@ public static partial class CompiledIlTrapAnalyzer
                 var popped = PopGenericStackSlots(stack, 3);
                 if (popped[0] is TypeArrayStackValue arrVal)
                 {
-                    if (popped[2] is TypeSigStackValue typeVal)
+                    if (popped[1] is IntConstStackValue { Value: var idx } && (uint)idx < (uint)arrVal.Elements.Length)
                     {
-                        arrVal.Elements.Add(typeVal.TypeSig);
+                        if (popped[2] is TypeSigStackValue typeVal)
+                        {
+                            arrVal.Elements[idx] = typeVal.TypeSig;
+                        }
+                        else
+                        {
+                            arrVal.Elements[idx] = null;
+                            arrVal.IsComplete = false;
+                        }
                     }
                     else
                     {
+                        Array.Clear(arrVal.Elements);
                         arrVal.IsComplete = false;
                     }
                 }
@@ -1350,10 +1401,17 @@ public static partial class CompiledIlTrapAnalyzer
                     paramCount == 1)
                 {
                     InterfaceCollectionStackValue? collVal = null;
-                    if (poppedArgs[firstParamIdx] is TypeArrayStackValue { IsComplete: true, Elements.Count: > 0 } arr)
+                    if (poppedArgs[firstParamIdx] is TypeArrayStackValue { IsComplete: true, Elements.Length: > 0 } arr &&
+                        arr.Elements.All(static e => e is not null))
                     {
                         var label = op == OpCodes.Newobj ? "Il2CppInterfaceCollection" : "RegisterTypeOptions.Interfaces";
-                        collVal = new InterfaceCollectionStackValue([.. arr.Elements], label);
+                        var nonNullElements = new List<TypeSig>(arr.Elements.Length);
+                        foreach (var elem in arr.Elements)
+                        {
+                            nonNullElements.Add(elem!);
+                        }
+
+                        collVal = new InterfaceCollectionStackValue(nonNullElements, label);
                         createdCollections.Add(collVal);
                     }
 
@@ -1437,6 +1495,28 @@ public static partial class CompiledIlTrapAnalyzer
             for (var i = 0; i < pushCount; i++)
             {
                 stack.Add(null);
+            }
+
+            if (op == OpCodes.Leave || op == OpCodes.Leave_S)
+            {
+                stack.Clear();
+            }
+
+            if (op.OperandType is OperandType.ShortInlineBrTarget or OperandType.InlineBrTarget)
+            {
+                RecordInterfaceRegBranchStack(branchStacks, inst.OperandInt32, stack);
+            }
+            else if (op.OperandType == OperandType.InlineSwitch && inst.SwitchTargets is not null)
+            {
+                foreach (var target in inst.SwitchTargets)
+                {
+                    RecordInterfaceRegBranchStack(branchStacks, target, stack);
+                }
+            }
+
+            if (op.FlowControl is FlowControl.Branch or FlowControl.Return or FlowControl.Throw)
+            {
+                prevUnconditional = true;
             }
         }
 
@@ -1558,6 +1638,67 @@ public static partial class CompiledIlTrapAnalyzer
         {
             return null;
         }
+    }
+
+    private static bool AreInterfaceRegStackValuesCompatible(InterfaceRegStackValue? left, InterfaceRegStackValue? right)
+    {
+        if (ReferenceEquals(left, right))
+        {
+            return true;
+        }
+
+        if (left is IntConstStackValue li && right is IntConstStackValue ri)
+        {
+            return li.Value == ri.Value;
+        }
+
+        if (left is TypeSigStackValue lt && right is TypeSigStackValue rt)
+        {
+            return Equals(lt.TypeSig, rt.TypeSig);
+        }
+
+        return false;
+    }
+
+    private static void RecordInterfaceRegBranchStack(
+        Dictionary<int, List<InterfaceRegStackValue?>> branchStacks,
+        int targetOffset,
+        List<InterfaceRegStackValue?> stack)
+    {
+        if (!branchStacks.TryGetValue(targetOffset, out var existing))
+        {
+            branchStacks[targetOffset] = [.. stack];
+            return;
+        }
+
+        if (existing.Count == stack.Count)
+        {
+            for (var i = 0; i < existing.Count; i++)
+            {
+                if (!AreInterfaceRegStackValuesCompatible(existing[i], stack[i]))
+                {
+                    existing[i] = null;
+                }
+            }
+        }
+    }
+
+    private static bool TryGetLdcI4Constant(IlInstruction inst, out int value)
+    {
+        var op = inst.OpCode;
+        if (op == OpCodes.Ldc_I4_M1) { value = -1; return true; }
+        if (op == OpCodes.Ldc_I4_0) { value = 0; return true; }
+        if (op == OpCodes.Ldc_I4_1) { value = 1; return true; }
+        if (op == OpCodes.Ldc_I4_2) { value = 2; return true; }
+        if (op == OpCodes.Ldc_I4_3) { value = 3; return true; }
+        if (op == OpCodes.Ldc_I4_4) { value = 4; return true; }
+        if (op == OpCodes.Ldc_I4_5) { value = 5; return true; }
+        if (op == OpCodes.Ldc_I4_6) { value = 6; return true; }
+        if (op == OpCodes.Ldc_I4_7) { value = 7; return true; }
+        if (op == OpCodes.Ldc_I4_8) { value = 8; return true; }
+        if (op == OpCodes.Ldc_I4_S || op == OpCodes.Ldc_I4) { value = inst.OperandInt32; return true; }
+        value = 0;
+        return false;
     }
 
     private static InterfaceRegStackValue?[] PopGenericStackSlots(List<InterfaceRegStackValue?> stack, int count)

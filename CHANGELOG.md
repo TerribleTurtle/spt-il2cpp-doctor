@@ -32,7 +32,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 - Improve manifest and resolver precision: detect `BepInEx.Core 5.*` wildcards, Mono `UnityEngine.Modules`, direct/expanded `EscapeFromTarkov_Data/Managed` paths, and semicolon-delimited `<Reference Include>` lists; exempt direct 5.0 local-reference projects from sibling server `NuGet.Config` warnings and deduplicate missing `nuget.config` per workspace; skip unexpanded `$(...)` in `PREPATCH_VERSION_GATE`; skip wildcard `SPTarkov.*.dll` server mods, non-mod desktop/tool libraries, and `UNITY_EDITOR`-only helpers; restrict `LEGACY_SPT_GUID` / `SPTIL003` to the 7 official first-party SPT module GUIDs and deduplicate same-line `[BepInDependency]` hits; flag direct `BepInEx/interop` `<Reference>` entries lacking `<Private>false</Private>` under `INTEROP_ASSEMBLY_SHADOW`; report `<TargetFrameworks>` + actual TFM in `TARGET_FRAMEWORK_MISMATCH`; fold `typeof(T).BaseType` in `PatchTargetResolver` and `SPTIL021`; walk base generated wrappers in `SPTIL021` for inherited properties on managed subclasses; and emit Engine A `SPTIL005` on IL2CPP declaring types even on `MISSING_TARGET`.
 
 ### Verification
-- `474/474` unit tests passing (`dotnet build -c Release -warnaserror`, `dotnet test -c Release --no-build`, `dotnet pack -c Release --no-build`, single-file `win-x64` publish verified `1.3.0`), plus `tools/refresh-upstream.ps1 -CheckOnly` (`22/22` `UP_TO_DATE`).
+- `486/486` unit tests passing (`dotnet build -c Release -warnaserror`, `dotnet test -c Release --no-build`, `dotnet pack -c Release --no-build`, single-file `win-x64` publish verified `1.3.0`), plus `tools/refresh-upstream.ps1 -CheckOnly` (`22/22` `UP_TO_DATE`).
 
 ## [1.2.1] - 2026-12-25
 

@@ -2115,7 +2115,7 @@ public static partial class UnifiedEngineScanner
         ISymbol? declaredSymbol = null;
         for (var current = node; current is not null; current = current.Parent)
         {
-            if (current is VariableDeclaratorSyntax or BaseMethodDeclarationSyntax or BasePropertyDeclarationSyntax or BaseTypeDeclarationSyntax or DelegateDeclarationSyntax)
+            if (current is VariableDeclaratorSyntax { Parent.Parent: BaseFieldDeclarationSyntax } or BaseMethodDeclarationSyntax or BasePropertyDeclarationSyntax or BaseTypeDeclarationSyntax or DelegateDeclarationSyntax)
             {
                 declaredSymbol = model.GetDeclaredSymbol(current);
                 if (declaredSymbol is not null)
@@ -2194,13 +2194,6 @@ public static partial class UnifiedEngineScanner
             _ => DoctorSeverity.Info,
         };
 
-    private static readonly EnumerationOptions RecursiveCaseInsensitiveOptions = new()
-    {
-        MatchCasing = MatchCasing.CaseInsensitive,
-        RecurseSubdirectories = true,
-        IgnoreInaccessible = true,
-    };
-
     private static string? TryFindCompiledProjectDll(
         ProjectHealthAnalyzer.DiscoveredProject project,
         string workspaceBoundaryDir)
@@ -2241,7 +2234,22 @@ public static partial class UnifiedEngineScanner
 
                 foreach (var dll in matchingDlls)
                 {
-                    if (IsReferenceAssemblySubdirectory(dll) || !HasEcma335Metadata(dll))
+                    if (IsReferenceAssemblySubdirectory(dll))
+                    {
+                        continue;
+                    }
+
+                    bool hasMetadata;
+                    try
+                    {
+                        hasMetadata = HasEcma335Metadata(dll);
+                    }
+                    catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+                    {
+                        continue;
+                    }
+
+                    if (!hasMetadata)
                     {
                         continue;
                     }
