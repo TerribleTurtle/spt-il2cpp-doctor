@@ -2399,7 +2399,7 @@ public sealed class UnifiedScanAndWave3CliTests
     }
 
     [Fact]
-    public void UnifiedScan_Bl72_NewtonsoftIdentityDedup_AndProjectAssetsPrecedenceOverStaleLocalSptushonkaDlls()
+    public void UnifiedScan_NewtonsoftIdentityDedup_AndProjectAssetsPrecedenceOverStaleLocalSptushonkaDlls()
     {
         var tempRoot = Path.Combine(Path.GetTempPath(), $"spt_refs_identity_{Guid.NewGuid():N}");
         try

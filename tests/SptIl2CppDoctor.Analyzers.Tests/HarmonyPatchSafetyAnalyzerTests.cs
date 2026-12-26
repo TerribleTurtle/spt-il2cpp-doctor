@@ -1278,7 +1278,7 @@ public sealed class HarmonyPatchSafetyAnalyzerTests
     }
 
     [Fact]
-    public async Task Sptil006_BL28_UnboundPrivateProbeParams_ContainingTypeGenerics_AndMixedHarmonyPatchScopes()
+    public async Task Sptil006_UnboundPrivateProbeParams_ContainingTypeGenerics_AndMixedHarmonyPatchScopes()
     {
         const string source = """
             using System;
@@ -1475,7 +1475,7 @@ public sealed class HarmonyPatchSafetyAnalyzerTests
     }
 
     [Fact]
-    public async Task Sptil006_BL28_TrulyUnboundPrivateProbeMetadataTypes_AllowCompatibleBasesInterfacesAndCovariance_AndRejectMismatches()
+    public async Task Sptil006_TrulyUnboundPrivateProbeMetadataTypes_AllowCompatibleBasesInterfacesAndCovariance_AndRejectMismatches()
     {
         // Emit a valid ECMA-335 interop assembly whose TypeDef MetadataName contains a literal '.' ("Dotted.Payload"),
         // which Roslyn's GetTypeByMetadataName cannot rebind into mainCompilation while privateProbe resolves it on private methods.

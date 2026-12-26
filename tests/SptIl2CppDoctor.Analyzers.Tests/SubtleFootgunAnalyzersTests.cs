@@ -619,7 +619,7 @@ public sealed class SubtleFootgunAnalyzersTests
     }
 
     [Fact]
-    public async Task Sptil015_BL20_SharedBufferHandles_AndStrictStraightLineCopyMutateWriteBack_ProduceZeroDiagnostics()
+    public async Task Sptil015_SharedBufferHandles_AndStrictStraightLineCopyMutateWriteBack_ProduceZeroDiagnostics()
     {
         const string source = """
             using System.Collections.Generic;
@@ -722,7 +722,7 @@ public sealed class SubtleFootgunAnalyzersTests
     }
 
     [Fact]
-    public async Task Sptil015_BL20_Guardrails_InterveningRead_EarlyExit_IndexShift_ReceiverEscape_PostWriteBackMutation_AndValueParam_StillWarn()
+    public async Task Sptil015_Guardrails_InterveningRead_EarlyExit_IndexShift_ReceiverEscape_PostWriteBackMutation_AndValueParam_StillWarn()
     {
         const string source = """
             using System;
@@ -1006,7 +1006,7 @@ public sealed class SubtleFootgunAnalyzersTests
     }
 
     [Fact]
-    public async Task Sptil015_BL27_RefLocalSkip_PreBreakLoopAlias_AndSwitchExpressionFlow()
+    public async Task Sptil015_RefLocalSkip_PreBreakLoopAlias_AndSwitchExpressionFlow()
     {
         const string source = """
             using System;
@@ -1015,7 +1015,7 @@ public sealed class SubtleFootgunAnalyzersTests
 
             namespace SampleMod;
 
-            public static class Bl27FlowPrecisionCases
+            public static class FlowPrecisionCases
             {
                 // --- ZERO-FP CLEAN CASES ---
 
@@ -1397,7 +1397,7 @@ public sealed class SubtleFootgunAnalyzersTests
     }
 
     [Fact]
-    public async Task Sptil015_BL122_DirectMemberWritesOnFreshBoxIl2CppReceivers_ReportWarningsAndAvoidFalsePositives()
+    public async Task Sptil015_DirectMemberWritesOnFreshBoxIl2CppReceivers_ReportWarningsAndAvoidFalsePositives()
     {
         const string extraStub = """
             using System;

@@ -156,7 +156,7 @@ public class MyPlugin : BasePlugin
 ### SPTIL002
 **Unity `MonoBehaviour` lifecycle methods are never called on `BasePlugin`**
 - **Category:** `Lifecycle` · **Severity:** `Error` · **Certainty:** `ConfirmedTrap` · **Engine:** `Engine B (Roslyn)`
-- **Trigger:** A subclass of `BepInEx.Unity.IL2CPP.BasePlugin` declares a 0-argument Unity message callback (`Awake`, `Start`, `Update`, `FixedUpdate`, `LateUpdate`, `OnEnable`, `OnDisable`, `OnDestroy`, or `OnGUI`), unless the method is explicitly invoked from `BasePlugin.Load()` or from a same-assembly `MonoBehaviour` driver registered via `AddComponent<T>()` / `AddUnityComponent<T>()` (or a base class of such a driver).
+- **Trigger:** A subclass of `BepInEx.Unity.IL2CPP.BasePlugin` declares a 0-argument Unity message callback (`Awake`, `Start`, `Update`, `FixedUpdate`, `LateUpdate`, `OnEnable`, `OnDisable`, `OnDestroy`, or `OnGUI`), unless the method (or a virtual base-plugin method it overrides) is explicitly invoked from `BasePlugin.Load()` or from a same-assembly `MonoBehaviour` driver registered via `AddComponent<T>()` / `AddUnityComponent<T>()` (or a base class of such a driver).
 - **Why it breaks in SPT 5.0 IL2CPP:** Unlike Mono `BaseUnityPlugin` (which inherited `UnityEngine.MonoBehaviour`), `BepInEx.Unity.IL2CPP.BasePlugin` inherits `System.Object`. Unity's player loop never dispatches `Awake`, `Update`, or `OnGUI` to `BasePlugin`, so hotkeys, HUD overlays, and deferred init silently never run unless explicitly forwarded.
 
 **Before (silent no-op in SPT 5.0):**

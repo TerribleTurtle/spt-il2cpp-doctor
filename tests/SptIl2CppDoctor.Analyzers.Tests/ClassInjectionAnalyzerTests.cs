@@ -2420,7 +2420,7 @@ public sealed class ClassInjectionAnalyzerTests
     }
 
     [Fact]
-    public async Task Sptil030_BL125_NonAbstractGenericManagedIl2CppSubclasses_ReportErrorAndSkipAbstractAndNonGeneric()
+    public async Task Sptil030_NonAbstractGenericManagedIl2CppSubclasses_ReportErrorAndSkipAbstractAndNonGeneric()
     {
         const string source = """
             using System;

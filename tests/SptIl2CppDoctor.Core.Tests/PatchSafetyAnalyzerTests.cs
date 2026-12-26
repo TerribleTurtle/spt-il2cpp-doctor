@@ -1260,7 +1260,7 @@ public sealed class PatchSafetyAnalyzerTests
                 using HarmonyLib;
                 using SPTushonka.Reflection.Patching;
 
-                namespace SampleBl51Mod;
+                namespace SampleMixedScopeMod;
 
                 // (a) Mixed class-level + method-level [HarmonyPatch] must retain class-scoped handlers AND let method-level attrs override class defaults
                 [HarmonyPatch(typeof(GameWorld), nameof(GameWorld.HandleError))]
@@ -1331,52 +1331,52 @@ public sealed class PatchSafetyAnalyzerTests
                 }
                 """;
 
-            var modPath = SyntheticAssemblyCompiler.WriteAssembly(modDir, "SampleBl51Mod", modSource, [interopBytes, frameworkBytes]);
+            var modPath = SyntheticAssemblyCompiler.WriteAssembly(modDir, "SampleMixedScopeMod", modSource, [interopBytes, frameworkBytes]);
             var report = PatchSafetyAnalyzer.Analyze([modPath], tempRoot);
 
             // (a) Mixed class + method [HarmonyPatch] scopes
             var mixedPrefixDiag = Assert.Single(
                 report.Diagnostics,
-                d => d.SourceType == "SampleBl51Mod.MixedScopeWithBothTrapsPatch" && d.RuleId == RuleIds.Sptil006PatchSignatureMismatch);
+                d => d.SourceType == "SampleMixedScopeMod.MixedScopeWithBothTrapsPatch" && d.RuleId == RuleIds.Sptil006PatchSignatureMismatch);
             Assert.Equal("Prefix", mixedPrefixDiag.SourceMember);
             Assert.Equal(DiagnosticCertainty.ConfirmedTrap, mixedPrefixDiag.Certainty);
 
             var mixedFinalizerDiag = Assert.Single(
                 report.Diagnostics,
-                d => d.SourceType == "SampleBl51Mod.MixedScopeWithBothTrapsPatch" && d.RuleId == RuleIds.Sptil005TripleUnderscoreField);
+                d => d.SourceType == "SampleMixedScopeMod.MixedScopeWithBothTrapsPatch" && d.RuleId == RuleIds.Sptil005TripleUnderscoreField);
             Assert.Equal("Finalizer", mixedFinalizerDiag.SourceMember);
             Assert.Equal(DiagnosticCertainty.ConfirmedTrap, mixedFinalizerDiag.Certainty);
 
             var mixedInlinedDiag = Assert.Single(
                 report.Diagnostics,
-                d => d.SourceType == "SampleBl51Mod.MixedScopeWithBothTrapsPatch" && d.RuleId == RuleIds.Sptil008InlinedTarget);
+                d => d.SourceType == "SampleMixedScopeMod.MixedScopeWithBothTrapsPatch" && d.RuleId == RuleIds.Sptil008InlinedTarget);
             Assert.Equal("InRaidPostfix", mixedInlinedDiag.SourceMember);
             Assert.Equal(DiagnosticCertainty.ConfirmedTrap, mixedInlinedDiag.Certainty);
 
-            Assert.DoesNotContain(report.Diagnostics, d => d.SourceType == "SampleBl51Mod.MixedScopeWithBothTrapsPatch" && d.RuleId == RuleIds.MissingTarget);
-            Assert.DoesNotContain(report.Diagnostics, d => d.SourceType == "SampleBl51Mod.CleanMixedScopePatch");
+            Assert.DoesNotContain(report.Diagnostics, d => d.SourceType == "SampleMixedScopeMod.MixedScopeWithBothTrapsPatch" && d.RuleId == RuleIds.MissingTarget);
+            Assert.DoesNotContain(report.Diagnostics, d => d.SourceType == "SampleMixedScopeMod.CleanMixedScopePatch");
 
             // (b) [HarmonyTargetMethods] / TargetMethods()
             var pluralAttrDynamic = Assert.Single(
                 report.Diagnostics,
-                d => d.SourceType == "SampleBl51Mod.PluralAttrOnlyPatch" && d.RuleId == RuleIds.UnresolvedDynamicTarget);
+                d => d.SourceType == "SampleMixedScopeMod.PluralAttrOnlyPatch" && d.RuleId == RuleIds.UnresolvedDynamicTarget);
             Assert.Equal("FindTargets", pluralAttrDynamic.SourceMember);
-            AssertRuleForPatch(report, "SampleBl51Mod.PluralAttrOnlyPatch", RuleIds.Sptil004RemovedPatchKind, DiagnosticCertainty.ConfirmedTrap);
-            AssertRuleForPatch(report, "SampleBl51Mod.PluralAttrOnlyPatch", RuleIds.Sptil005TripleUnderscoreField, DiagnosticCertainty.ConfirmedTrap);
+            AssertRuleForPatch(report, "SampleMixedScopeMod.PluralAttrOnlyPatch", RuleIds.Sptil004RemovedPatchKind, DiagnosticCertainty.ConfirmedTrap);
+            AssertRuleForPatch(report, "SampleMixedScopeMod.PluralAttrOnlyPatch", RuleIds.Sptil005TripleUnderscoreField, DiagnosticCertainty.ConfirmedTrap);
 
             var conventionPluralDynamic = Assert.Single(
                 report.Diagnostics,
-                d => d.SourceType == "SampleBl51Mod.PartialClassAttrWithTargetMethodsPatch" && d.RuleId == RuleIds.UnresolvedDynamicTarget);
+                d => d.SourceType == "SampleMixedScopeMod.PartialClassAttrWithTargetMethodsPatch" && d.RuleId == RuleIds.UnresolvedDynamicTarget);
             Assert.Equal("TargetMethods", conventionPluralDynamic.SourceMember);
-            AssertRuleForPatch(report, "SampleBl51Mod.PartialClassAttrWithTargetMethodsPatch", RuleIds.Sptil004RemovedPatchKind, DiagnosticCertainty.ConfirmedTrap);
-            AssertRuleForPatch(report, "SampleBl51Mod.PartialClassAttrWithTargetMethodsPatch", RuleIds.Sptil005TripleUnderscoreField, DiagnosticCertainty.ConfirmedTrap);
+            AssertRuleForPatch(report, "SampleMixedScopeMod.PartialClassAttrWithTargetMethodsPatch", RuleIds.Sptil004RemovedPatchKind, DiagnosticCertainty.ConfirmedTrap);
+            AssertRuleForPatch(report, "SampleMixedScopeMod.PartialClassAttrWithTargetMethodsPatch", RuleIds.Sptil005TripleUnderscoreField, DiagnosticCertainty.ConfirmedTrap);
             Assert.DoesNotContain(
                 report.Diagnostics,
-                d => d.SourceType == "SampleBl51Mod.PartialClassAttrWithTargetMethodsPatch" && d.RuleId == RuleIds.MissingTarget);
+                d => d.SourceType == "SampleMixedScopeMod.PartialClassAttrWithTargetMethodsPatch" && d.RuleId == RuleIds.MissingTarget);
 
             // (c) [HarmonyILManipulator] and convention ILManipulator -> SPTIL004
-            AssertRuleForPatch(report, "SampleBl51Mod.ExplicitHarmonyILManipulatorPatch", RuleIds.Sptil004RemovedPatchKind, DiagnosticCertainty.ConfirmedTrap);
-            AssertRuleForPatch(report, "SampleBl51Mod.ConventionILManipulatorPatch", RuleIds.Sptil004RemovedPatchKind, DiagnosticCertainty.ConfirmedTrap);
+            AssertRuleForPatch(report, "SampleMixedScopeMod.ExplicitHarmonyILManipulatorPatch", RuleIds.Sptil004RemovedPatchKind, DiagnosticCertainty.ConfirmedTrap);
+            AssertRuleForPatch(report, "SampleMixedScopeMod.ConventionILManipulatorPatch", RuleIds.Sptil004RemovedPatchKind, DiagnosticCertainty.ConfirmedTrap);
         }
         finally
         {
