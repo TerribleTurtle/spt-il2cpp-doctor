@@ -1677,6 +1677,16 @@ try {
         -ContextLabel "'$surfaceRepo@$surfaceHeadSha'" `
         -StripSinglePrefix
 
+    $commonPrefix = [string](Get-OptionalPropertyValue -Object $surfacesCfg -PropertyName "commonDirectoryPrefix")
+    $liveCommonSurface = $null
+    if (-not [string]::IsNullOrWhiteSpace($commonPrefix)) {
+        $liveCommonSurface = Get-TreeCsBlobsMap `
+            -TreeEntries $treeEntries `
+            -DirectoryPrefixes @($commonPrefix) `
+            -ContextLabel "'$surfaceRepo@$surfaceHeadSha'" `
+            -StripSinglePrefix
+    }
+
     $harmonyPrefix = [string](Get-OptionalPropertyValue -Object $surfacesCfg -PropertyName "harmonySupportDirectoryPrefix")
     $liveHarmonySurface = $null
     if (-not [string]::IsNullOrWhiteSpace($harmonyPrefix)) {
@@ -1853,6 +1863,12 @@ try {
             passesAggregateSha256 = $livePassesSurface.AggregateSha256
             passes                = $livePassesSurface.Files
         }
+        if ($null -ne $liveCommonSurface) {
+            $updatedIl2CppSurfaces["commonDirectoryPrefix"] = $commonPrefix
+            $updatedIl2CppSurfaces["commonCount"] = $liveCommonSurface.Count
+            $updatedIl2CppSurfaces["commonAggregateSha256"] = $liveCommonSurface.AggregateSha256
+            $updatedIl2CppSurfaces["common"] = $liveCommonSurface.Files
+        }
         if ($null -ne $liveHarmonySurface) {
             $updatedIl2CppSurfaces["harmonySupportDirectoryPrefix"] = $harmonyPrefix
             $updatedIl2CppSurfaces["harmonySupportCount"] = $liveHarmonySurface.Count
@@ -2016,6 +2032,17 @@ try {
         -BaselineCount ([int]$surfacesCfg.passesCount) `
         -BaselineAggregateSha ([string]$surfacesCfg.passesAggregateSha256) `
         -LiveSurface $livePassesSurface
+
+    if ($null -ne $liveCommonSurface) {
+        Add-BlobMapDriftRow `
+            -Rows $rows `
+            -Signal "Il2CppInterop:Common" `
+            -ActionOnDrift "Review attributes/MethodAddressToToken/Il2CppInteropUtils rules (Common changed)" `
+            -BaselineFilesObj (Get-OptionalPropertyValue -Object $surfacesCfg -PropertyName "common") `
+            -BaselineCount ([int](Get-OptionalPropertyValue -Object $surfacesCfg -PropertyName "commonCount")) `
+            -BaselineAggregateSha ([string](Get-OptionalPropertyValue -Object $surfacesCfg -PropertyName "commonAggregateSha256")) `
+            -LiveSurface $liveCommonSurface
+    }
 
     if ($null -ne $liveHarmonySurface) {
         Add-BlobMapDriftRow `

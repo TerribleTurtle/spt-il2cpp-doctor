@@ -4,7 +4,7 @@ All notable changes to `spt-il2cpp-doctor` are documented in this file.
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## [1.3.0] - 2026-12-26
 
 ### Added
 - Add Engine A rule `INTEROP_ASSEMBLY_SHADOW` (`Manifest`, `ConfirmedTrap`) across `UnifiedEngineScanner` and `ProjectHealthAnalyzer` to detect managed plugin DLLs, redistributed interop copies, `bin/` managed siblings, strong-named compiled `AssemblyRef` mismatches on IL2CPP assemblies, colliding NuGet `<PackageReference>` entries (`Newtonsoft.Json`, `ZLogger`, `Utf8StringInterpolation`, `WebSocketSharp*`, plus `--spt-dir` / `project.assets.json` interop matches), and `<None>` / `<Content CopyToOutputDirectory>` copies colliding with `BepInEx/interop/*.dll` (respecting `ExcludeAssets`, `ILRepack`/`ILMerge`, and renamed `AssemblyLoadContext` payloads).
@@ -17,7 +17,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ### Changed
 - Clarify rule documentation and fix hints across `SPTIL002`, `SPTIL003`, `SPTIL008`, `SPTIL009`, `SPTIL010`, `SPTIL021`, `SPTIL022`, `LEGACY_SPT_DATA_PATH`, and `INTEROP_ASSEMBLY_SHADOW` (exact `BepInEx 6` SemVer operators, EFT's native `Newtonsoft.Json` interop wrapper naming, Unity callback/generic sharing guidance, and `PluginInfo.Metadata.Version` `SemanticVersioning.Version` note).
-- Expand `tools/refresh-upstream.ps1`, `tools/upstream-baseline.json`, and `.github/scripts/sync-upstream-issue.ps1` `RuleSurface` drift tracking to cover `Il2CppInterop.Runtime/Runtime/`, `Il2CppInterop.Runtime/InteropTypes/`, `Il2CppInterop.Runtime/ManagedArguments.cs`, and `SP-Tushonka/BepInXDX` `Runtimes/Unity/BepInEx.Unity.IL2CPP/`.
+- Expand `tools/refresh-upstream.ps1`, `tools/upstream-baseline.json`, and `.github/scripts/sync-upstream-issue.ps1` `RuleSurface` drift tracking to cover `Il2CppInterop.Common/`, `Il2CppInterop.Runtime/Runtime/`, `Il2CppInterop.Runtime/InteropTypes/`, `Il2CppInterop.Runtime/ManagedArguments.cs`, and `SP-Tushonka/BepInXDX` `Runtimes/Unity/BepInEx.Unity.IL2CPP/`.
+- Refresh `tools/upstream-baseline.json` and [README.md](https://github.com/TerribleTurtle/spt-il2cpp-doctor/blob/main/README.md) to `BepInEx.Unity.IL2CPP` `6.0.0-be.104` (`6496f23dd1`) and `Il2CppInterop@aeb8854345` (`Il2CppInterop.Runtime` `1.6.30`), promote `SPTIL026`–`SPTIL030` into `AnalyzerReleases.Shipped.md` (`Release 1.3.0`), and bump package and CLI versions to `1.3.0`.
 
 ### Fixed
 - Fix IDE CodeFix compiler errors in `Il2CppInterfaceClosureCodeFixProvider` (`SPTIL024`: drop explicit array lengths on `new Type[1] { ... }` preventing `CS0847`, skip unbound/out-of-scope generic interfaces preventing `CS0246`, qualify shadowed generic type arguments, and unwrap parenthesized `typeof(Sub)` targets) and `IntPtrConstructorCodeFixProvider` (`SPTIL010`: support C# 14 `partial` `(IntPtr)` constructors by inspecting `PartialImplementationPart`, syncing accessibility across both parts, and never emitting `: base(ptr)` on defining declarations).
@@ -29,6 +30,9 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 - Recurse into deployed plugin subdirectories during folder `scan`, `check-patches`, and `diff-api` even when loose top-level `.dll`s exist; guard `TryFindCompiledProjectDll` by target framework / `TargetFrameworkAttribute` (with `<BaseOutputPath>` guidance on `UNBUILT_PROJECT_ASSEMBLY`); propagate IL2CPP client classification transitively across `<ProjectReference>` and `obj/project.assets.json`; and skip 0-byte/malformed `.csproj` files during directory scans while keeping explicit single-`.csproj` targets failing loudly.
 - Evaluate MSBuild `Condition`s across `<TargetFramework>`, `<PackageReference>`, `<PropertyGroup>`, and `<ItemGroup>` in dual-target projects (preferring active `net10.0` branches) and synthesize standard .NET SDK implicit global usings when `<ImplicitUsings>enable</ImplicitUsings>` lacks `obj/*.GlobalUsings.g.cs`.
 - Improve manifest and resolver precision: detect `BepInEx.Core 5.*` wildcards, Mono `UnityEngine.Modules`, direct/expanded `EscapeFromTarkov_Data/Managed` paths, and semicolon-delimited `<Reference Include>` lists; exempt direct 5.0 local-reference projects from sibling server `NuGet.Config` warnings and deduplicate missing `nuget.config` per workspace; skip unexpanded `$(...)` in `PREPATCH_VERSION_GATE`; skip wildcard `SPTarkov.*.dll` server mods, non-mod desktop/tool libraries, and `UNITY_EDITOR`-only helpers; restrict `LEGACY_SPT_GUID` / `SPTIL003` to the 7 official first-party SPT module GUIDs and deduplicate same-line `[BepInDependency]` hits; flag direct `BepInEx/interop` `<Reference>` entries lacking `<Private>false</Private>` under `INTEROP_ASSEMBLY_SHADOW`; report `<TargetFrameworks>` + actual TFM in `TARGET_FRAMEWORK_MISMATCH`; fold `typeof(T).BaseType` in `PatchTargetResolver` and `SPTIL021`; walk base generated wrappers in `SPTIL021` for inherited properties on managed subclasses; and emit Engine A `SPTIL005` on IL2CPP declaring types even on `MISSING_TARGET`.
+
+### Verification
+- `474/474` unit tests passing (`dotnet build -c Release -warnaserror`, `dotnet test -c Release --no-build`, `dotnet pack -c Release --no-build`, single-file `win-x64` publish verified `1.3.0`), plus `tools/refresh-upstream.ps1 -CheckOnly` (`22/22` `UP_TO_DATE`).
 
 ## [1.2.1] - 2026-12-25
 

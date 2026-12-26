@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "capturedAtUtc": "2026-12-25T20:24:40Z",
+  "capturedAtUtc": "2026-12-26T19:08:03Z",
   "description": "Pinned SPT 5.0 upstream versions, repository HEADs, and Il2CppInterop rule-surface hashes for tools/refresh-upstream.ps1.",
   "nuget": {
     "serviceIndexUrl": "https://nuget.sp-tushonka.com/v3/index.json",
@@ -35,7 +35,7 @@
       {
         "id": "BepInEx.Unity.IL2CPP",
         "versionFilterRegex": "^6\\.",
-        "latestVersion": "6.0.0-be.103",
+        "latestVersion": "6.0.0-be.104",
         "localRelativePath": "BepInEx/core/BepInEx.Unity.IL2CPP.dll",
         "localCompareMode": "nugetAndGitCommit",
         "linkedGitHubRepo": "SP-Tushonka/BepInXDX",
@@ -66,9 +66,9 @@
       {
         "repo": "SP-Tushonka/Il2CppInterop",
         "branch": "master",
-        "headSha": "c7ec9bc583df38b71f94573f5f830f56dcead070",
-        "commitDateUtc": "2026-12-25T16:29:39Z",
-        "commitSubject": "Fix freezes while unloading assets",
+        "headSha": "aeb88543451edbb0f5fb7ed2104a0c486e80d9c4",
+        "commitDateUtc": "2026-12-26T13:19:29Z",
+        "commitSubject": "Patch explicit interface implementations natively",
         "impact": "Doctor rules & local SPT 5.0 install"
       },
       {
@@ -83,9 +83,9 @@
       {
         "repo": "SP-Tushonka/BepInXDX",
         "branch": "master",
-        "headSha": "e6609f09762488a34373b4b8f019a2e78df1e113",
-        "commitDateUtc": "2026-12-25T16:29:40Z",
-        "commitSubject": "Load the game's libraries before copies from mods",
+        "headSha": "6496f23dd183f02a7375220e9748a20587e3503e",
+        "commitDateUtc": "2026-12-26T12:50:21Z",
+        "commitSubject": "Add each log source to Logger.Sources once",
         "impact": "Local SPT 5.0 install & plugin host checks"
       }
     ]
@@ -143,6 +143,39 @@
       "SPT/PassSptUnstripStaticFields.cs": "ddea80bf6143288bd383e50c7b0a3f3e159db869",
       "SPT/PassSptValueTypeHelpers.cs": "bc390bb7aba7e20f0b01975e5b57526c1fb6a35e"
     },
+    "commonDirectoryPrefix": "Il2CppInterop.Common/",
+    "commonCount": 28,
+    "commonAggregateSha256": "71fcd0757b11ceef6db712112c88c186a8b3e2cac93fb528738c8d70e6ea1b06",
+    "common": {
+      "AssemblyInfo.cs": "9fbd1411abf5307a00dada84792904b48042020e",
+      "Attributes/CachedScanResultsAttribute.cs": "4f2396d80d4bb717d56732ec2a7cd8eed531de62",
+      "Attributes/CallerCountAttribute.cs": "ebb1043acb0c7ff86896a7009f439cb45ec2ee1d",
+      "Attributes/FieldAccessorAttribute.cs": "3887e93b20e8944db4978a5f0a8390fad50fab9e",
+      "Attributes/InlinedIntoAttribute.cs": "a4b0d440d091ad09842f798a817e33863e52d1b2",
+      "Attributes/ObfuscatedNameAttribute.cs": "a0b6c54f21e7e0cc702c1fff51b96fb74e477912",
+      "Attributes/OriginalNameAttribute.cs": "ff798fca9239684a21f455debe096da3e19d7f68",
+      "Attributes/SharedBodyAttribute.cs": "61444dba6052508070a31b615841f7da74d9c405",
+      "Attributes/UnstrippedAttribute.cs": "26316185752b6820a99be2a1c550122b9b789f9b",
+      "Extensions/AssemblyExtensions.cs": "a783e6da7784ca37d054204a53253ded5deca77c",
+      "Host/BaseHost.cs": "eee92bc2d4101db37a1d46d447382cb0d1552c2a",
+      "Host/IHostComponent.cs": "236f2bb983cec346b439497c4e5d46983aec5db5",
+      "Il2CppInteropUtils.cs": "790fb9a22ce3617af6cf95ca3bac7a0dd6b402fa",
+      "Logger.cs": "cc5cafe6cbace4ce910c32810c94d7c465ce63f8",
+      "Maps/MethodAddressToTokenMap.cs": "b993e5517f7110cc50b4ffd72818a2f2748febe1",
+      "Maps/MethodAddressToTokenMapBase.cs": "b57b66f89fb33df6836d8b322fe5733457e095a0",
+      "Maps/MethodXrefScanCache.cs": "5702df897adb4a67d231843e3a06c8f7ce535c54",
+      "MiniILParser.cs": "62f0d6008d66e4ed018beec758da44f206ce6d13",
+      "XrefScans/GeneratedDatabasesUtil.cs": "f8538077e1a8b565da2ea1ea5550f292b1b98521",
+      "XrefScans/IXrefScannerImpl.cs": "4b8a5306dc073b9590b106d764eff4d98833989f",
+      "XrefScans/XrefInstance.cs": "e77fd9d08ec9a1951ad56fbc5a7580dd69e84858",
+      "XrefScans/XrefScanMethodDb.cs": "3958f4a7f15b102ae9f8f943547c3af5a0018340",
+      "XrefScans/XrefScanner.cs": "e16c22d753bae24b00c42853c7cc48fc11ee0c5f",
+      "XrefScans/XrefScannerLowLevel.cs": "de08aeff6d3d6441624eea22dfcc84c994c203c6",
+      "XrefScans/XrefScannerManager.cs": "8025a517d54c46c93edd03cd8b3266d00b230cc7",
+      "XrefScans/XrefScanUtil.cs": "10f9b2380e6142a34c50476ab91e673a1d04e96a",
+      "XrefScans/XrefScanUtilFinder.cs": "319a5a2e74e6a8e975041279ee2e5649d88135d4",
+      "XrefScans/XrefType.cs": "1a1501f7f02e7e3a013ab410b51895437bf9e427"
+    },
     "harmonySupportDirectoryPrefix": "Il2CppInterop.HarmonySupport/",
     "harmonySupportCount": 5,
     "harmonySupportAggregateSha256": "96a0b4d05c182be224756f78b1bdfeeb0a5d89648d2c920f07032b938886e76c",
@@ -155,10 +188,10 @@
     },
     "runtimeInjectionDirectoryPrefix": "Il2CppInterop.Runtime/Injection/",
     "runtimeInjectionCount": 22,
-    "runtimeInjectionAggregateSha256": "cec5ba35a63833f904157e8f2ac638ed566b223886703e353f84b3d2cc0a0462",
+    "runtimeInjectionAggregateSha256": "e7d3f8c424679a4221f0053ae497ec8474575035325de11b43b64c54097fb391",
     "runtimeInjection": {
       "ClassInjector.Constructors.cs": "882c93fbde868e79355f98d554936da176179d93",
-      "ClassInjector.cs": "faa238db2e24bea52fb0e37543d94ecbf2c33cd5",
+      "ClassInjector.cs": "1803ba5f32fe172f0ea779ba00a751ca85671f58",
       "ClassInjector.Debug.cs": "458105b636b0a34211574548ac734d71bf6a1608",
       "CustomAttributeSupport.cs": "b9b21253aa5c5090beb4688725869c24f0221c6f",
       "DetourProvider.cs": "24ce64baaab34f85e697afd474e0c55f05f31751",
@@ -297,7 +330,7 @@
     },
     "runtimeInteropTypesDirectoryPrefix": "Il2CppInterop.Runtime/InteropTypes/",
     "runtimeInteropTypesCount": 12,
-    "runtimeInteropTypesAggregateSha256": "019a3ff8b714a07f8a7ec64027222b31151fe8835c00b0a17d18bde1129e1345",
+    "runtimeInteropTypesAggregateSha256": "5febc4997fd1b159e879a0a69af7c270e191f9ef657065161252d39d182707a6",
     "runtimeInteropTypes": {
       "Arrays/Il2CppArrayBase.cs": "f528959850e0e016fea33e52ee56c9593e6c50c6",
       "Arrays/Il2CppReferenceArray.cs": "4f3e17b28c705d47d3878e7526e04edfbc48e6f6",
@@ -307,7 +340,7 @@
       "Fields/Il2CppStringField.cs": "c26a16e7f6a636112f7cf738beb59718007d0c4b",
       "Fields/Il2CppValueField.cs": "2e26edb6e5275ded6262f6c44028ce54f8819f0e",
       "IIl2CppObjectBase.cs": "653dc5d7fe6c9c8682768ef98e13e6082a9a61a1",
-      "Il2CppObjectBase.cs": "f1408469b96843fa4915cb9383d9ab6b8a3d759f",
+      "Il2CppObjectBase.cs": "318f0e9000f64e404787273dd294c88ea5d4a6ed",
       "Il2CppObjectBase.Lifetime.cs": "77c7f9d77169e056965144a96f8db37cb5b847d0",
       "Il2CppObjectBase.Semantics.cs": "e2368dff495e73f7af52406e2b34a953afb758e7",
       "Il2CppSpans.cs": "b4f3f4818e80e6e02bd5496d61ae19eba1b52b83"
@@ -350,7 +383,7 @@
       "Runtimes/Unity/BepInEx.Unity.IL2CPP/"
     ],
     "filesCount": 37,
-    "filesAggregateSha256": "25933acff2ba7b4dce7e850e88c6b057a901c37559ed0aef45af98287427b3af",
+    "filesAggregateSha256": "b8b194c519537c44999da531ca97ea96e1f333fd92d805e6ea77d154bd225ce5",
     "files": {
       "BasePlugin.cs": "3b51e33ab1701335480ec617501b64bc18e9ffc3",
       "Configuration/KeyboardShortcut.cs": "024b8df5bc9b4a6d0372f9047799a5d7cb39fa11",
@@ -367,7 +400,7 @@
       "Hook/INativeDetour.cs": "6ebab6538ec564e37dc842532a9774a9f220099f",
       "Hook/X64CodeMemory.cs": "757fb4a79b62e0da3533d2119fcb56673a1ca4b9",
       "Hook/X64Relocator.cs": "63de471fa2a2cb9f042c21825ba8953f18c2167f",
-      "IL2CPPChainloader.cs": "bf7b585c67b13722d30c30ee92abc90ba90f5404",
+      "IL2CPPChainloader.cs": "476c6e21ca683fb732a2e2cd000bdd85f9fbafd7",
       "Il2CppInteropManager.AsmToCecilConverter.cs": "05855bbada91e28607e9e076ff8454734807a963",
       "Il2CppInteropManager.cs": "7b28ee289b1106cae494c5f6e19e5aa86f60e7ec",
       "Logging/BepInExLoggerProvider.cs": "4d9f791a1d86bcb2697c9da1758e8ac4acb43b1b",

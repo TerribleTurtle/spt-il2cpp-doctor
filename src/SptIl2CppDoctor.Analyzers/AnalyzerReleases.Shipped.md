@@ -53,3 +53,15 @@ SPTIL024 | ClassInjection | Warning | Il2CppInterfaceRegistrationAnalyzer
 Rule ID | Category | Severity | Notes
 --------|----------|----------|-------
 SPTIL025 | ClassInjection | Warning | Il2CppGenericCustomEnumAnalyzer
+
+## Release 1.3.0
+
+### New Rules
+
+Rule ID | Category | Severity | Notes
+--------|----------|----------|-------
+SPTIL026 | RuntimeFootgun | Warning | Il2CppOutBufferArrayAnalyzer
+SPTIL027 | RuntimeFootgun | Warning | Il2CppConditionalWeakTableAnalyzer
+SPTIL028 | Reflection | Warning | Il2CppReflectionTypeArrayAnalyzer
+SPTIL029 | RuntimeFootgun | Warning | Il2CppInterfaceEqualityAnalyzer
+SPTIL030 | ClassInjection | Error | ClassInjectionAnalyzer
