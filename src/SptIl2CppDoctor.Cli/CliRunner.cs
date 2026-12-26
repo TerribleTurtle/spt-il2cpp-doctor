@@ -1110,10 +1110,7 @@ public static class CliRunner
 
         if (Directory.Exists(resolvedTargetPath))
         {
-            var allFound = Directory.EnumerateFiles(resolvedTargetPath, "*.dll", SearchOption.TopDirectoryOnly)
-                .Select(Path.GetFullPath)
-                .OrderBy(static p => p, StringComparer.OrdinalIgnoreCase)
-                .ToArray();
+            var allFound = UnifiedEngineScanner.EnumerateDeployedDirectoryDlls(resolvedTargetPath);
 
             if (allFound.Length == 0)
             {
@@ -1281,7 +1278,7 @@ public static class CliRunner
 
             case "check-project":
                 writer.WriteLine("Command: check-project");
-                writer.WriteLine("  Audit .sln/.slnx/.csproj TargetFramework (net10.0), nuget.config source mappings, server package traps, and legacy GUID/data paths.");
+                writer.WriteLine("  Audit .sln/.slnx/.csproj TargetFramework (net10.0), nuget.config source mappings, server package traps, interop shadowing, and legacy GUID/data paths.");
                 writer.WriteLine();
                 writer.WriteLine("Usage:");
                 writer.WriteLine("  spt-il2cpp-doctor check-project [sln|slnx|csproj|dir] [options]  (target defaults to '.')");
@@ -1390,7 +1387,7 @@ public static class CliRunner
                 writer.WriteLine("  map-symbols <sym|dll>    Map SPT 4.1 method_N/smethod_N symbols to SPT 5.0 targets");
                 writer.WriteLine();
                 writer.WriteLine("Common Options:");
-                writer.WriteLine("  --spt-dir <dir>              Target SPT IL2CPP root directory (alias: --spt5-dir, mutually exclusive; falls back to $env:SPT_DIR / $env:SPT5_DIR)");
+                writer.WriteLine("  --spt-dir <dir>              Target SPT IL2CPP root or BepInEx/interop directory (alias: --spt5-dir, mutually exclusive; falls back to $env:SPT_DIR / $env:SPT5_DIR)");
                 writer.WriteLine("  --spt4-dir <dir>             SPT 4.1 root directory for map-symbols & inline enrichment on scan/check-patches/diff-api (falls back to $env:SPT4_DIR)");
                 writer.WriteLine("  -f, --format <fmt>           text | markdown (md) | json | sarif (text | json for inspect, map-symbols & explain)");
                 writer.WriteLine("  -o, --out <file>             Write report to file (inferred format from .md/.json/.sarif; overlap-guarded)");
@@ -1436,8 +1433,8 @@ public static class CliRunner
         writer.WriteLine();
         writer.WriteLine("Options:");
         writer.WriteLine(spt5Required
-            ? "  --spt-dir <dir>          Required target SPT IL2CPP root directory (alias: --spt5-dir, mutually exclusive; defaults to $env:SPT_DIR / $env:SPT5_DIR)"
-            : "  --spt-dir <dir>          Optional target SPT IL2CPP root directory (alias: --spt5-dir, mutually exclusive; defaults to $env:SPT_DIR / $env:SPT5_DIR)");
+            ? "  --spt-dir <dir>          Required target SPT IL2CPP root or BepInEx/interop directory (alias: --spt5-dir, mutually exclusive; defaults to $env:SPT_DIR / $env:SPT5_DIR)"
+            : "  --spt-dir <dir>          Optional target SPT IL2CPP root or BepInEx/interop directory (alias: --spt5-dir, mutually exclusive; defaults to $env:SPT_DIR / $env:SPT5_DIR)");
         if (supportsSpt4)
         {
             writer.WriteLine("  --spt4-dir <dir>         Optional SPT 4.1 root directory for inline method_N mapping (defaults to $env:SPT4_DIR when --spt-dir is active)");

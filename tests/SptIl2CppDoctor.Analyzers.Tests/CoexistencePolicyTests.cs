@@ -25,13 +25,18 @@ public sealed class CoexistencePolicyTests
         "SPTIL020",
     ];
 
-    private static readonly string[] FiveUniqueAlwaysActiveRuleIds =
+    private static readonly string[] AlwaysActiveUniqueRuleIds =
     [
         "SPTIL002",
         "SPTIL003",
         "SPTIL012",
         "SPTIL015",
         "SPTIL023",
+        "SPTIL026",
+        "SPTIL027",
+        "SPTIL028",
+        "SPTIL029",
+        "SPTIL030",
     ];
 
     private const string CoexistenceInteropStubSource = """
@@ -93,6 +98,8 @@ public sealed class CoexistencePolicyTests
                 public T AddDisposable<T>(T disposable) => disposable;
             }
 
+            public interface ISampleNativeInterface : IIl2CppObjectBase { }
+
             public class Player : UnityEngine.MonoBehaviour
             {
                 private static readonly IntPtr NativeMethodInfoPtr_Init = new IntPtr(1);
@@ -109,6 +116,10 @@ public sealed class CoexistencePolicyTests
 
                 [OverloadResolutionPriority(-1)]
                 public void SendNativeTag(string tag) => _ = tag;
+
+                public int OverlapSphereNonAlloc(Il2CppInterop.Runtime.InteropTypes.Arrays.Il2CppStructArray<int> results) => results.Length;
+
+                public void TakeNativeObject(Il2CppSystem.Object obj) => _ = obj;
             }
         }
         """;
@@ -205,7 +216,7 @@ public sealed class CoexistencePolicyTests
 
             private void LateUpdate() { }
 
-            private void Update(List<int> badManagedList) => _ = badManagedList;
+            private System.Threading.Tasks.Task Update() => System.Threading.Tasks.Task.CompletedTask;
         }
 
         // SPTIL011 + local SPTIL020 (both deferred)
@@ -249,10 +260,10 @@ public sealed class CoexistencePolicyTests
             public ZeroPointerBaseBehaviour() : base(IntPtr.Zero) { }
         }
 
-        // SPTIL014 (deferred to SPT0106) + SPTIL015 (unique, never deferred) + SPTIL019 (deferred)
+        // SPTIL014 (deferred to SPT0106) + SPTIL015/023/026-029 (unique, never deferred) + SPTIL019 (deferred)
         public static class RuntimeFootgunAndThreadScopeTriggers
         {
-            public static void Execute(CompositeDisposable ui, MongoID sourceId)
+            public static void Execute(CompositeDisposable ui, MongoID sourceId, Player player, ISampleNativeInterface left, ISampleNativeInterface right)
             {
                 ui.AddDisposable(() => { });
 
@@ -260,12 +271,24 @@ public sealed class CoexistencePolicyTests
                 aliasedCopy._counter = 99UL;
 
                 MainThread.AttachToIl2Cpp();
+
+                var managedBuffer = new int[4];
+                _ = player.OverlapSphereNonAlloc(managedBuffer);
+                _ = new System.Runtime.CompilerServices.ConditionalWeakTable<Player, string>();
+                _ = typeof(Player).GetMethod(nameof(Player.TakeNativeObject), new[] { typeof(object) });
+                _ = left == right;
             }
 
             public static async System.Threading.Tasks.Task AwaitIl2CppTask(Il2CppSystem.Threading.Tasks.Task task)
             {
                 await task;
             }
+        }
+
+        // SPTIL030 (unique, never deferred)
+        public sealed class GenericManagedIl2CppBehaviour<T> : MonoBehaviour
+        {
+            public GenericManagedIl2CppBehaviour(IntPtr ptr) : base(ptr) { }
         }
         """;
 
@@ -297,6 +320,10 @@ public sealed class CoexistencePolicyTests
             new Il2CppValueTypeMutationAnalyzer(),
             new Il2CppThreadScopeAnalyzer(),
             new Il2CppTaskAwaitAnalyzer(),
+            new Il2CppOutBufferArrayAnalyzer(),
+            new Il2CppConditionalWeakTableAnalyzer(),
+            new Il2CppReflectionTypeArrayAnalyzer(),
+            new Il2CppInterfaceEqualityAnalyzer(),
         };
 
         if (includeSuppressorStubs)
@@ -395,8 +422,8 @@ public sealed class CoexistencePolicyTests
             Assert.Equal(2, diagnostics.Count(static d => d.Id == "SPTIL020"));
         }
 
-        // All 5 unique rules NEVER defer in any mode
-        foreach (var uniqueId in FiveUniqueAlwaysActiveRuleIds)
+        // All unique always-active rules (including SPTIL026-SPTIL030) NEVER defer in any mode
+        foreach (var uniqueId in AlwaysActiveUniqueRuleIds)
         {
             Assert.Contains(uniqueId, emittedIds);
         }
@@ -441,6 +468,7 @@ public sealed class CoexistencePolicyTests
         {
             Assert.DoesNotContain(semanticDiags, static d => d.Id is "SPTIL010" or "SPTIL011" or "SPTIL020");
             Assert.Contains(semanticDiags, static d => d.Id == "SPTIL012");
+            Assert.Contains(semanticDiags, static d => d.Id == "SPTIL030");
         }
         else
         {
@@ -448,6 +476,7 @@ public sealed class CoexistencePolicyTests
             Assert.Contains(semanticDiags, static d => d.Id == "SPTIL011");
             Assert.Contains(semanticDiags, static d => d.Id == "SPTIL020");
             Assert.Contains(semanticDiags, static d => d.Id == "SPTIL012");
+            Assert.Contains(semanticDiags, static d => d.Id == "SPTIL030");
         }
     }
 

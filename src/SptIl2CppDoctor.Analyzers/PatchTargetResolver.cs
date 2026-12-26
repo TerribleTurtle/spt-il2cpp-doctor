@@ -760,6 +760,21 @@ internal static class PatchTargetResolver
     {
         var prop = propRef.Property;
         if (propRef.Instance is not null &&
+            string.Equals(prop.Name, "BaseType", StringComparison.Ordinal) &&
+            IsSystemTypeOrTypeInfo(prop.ContainingType))
+        {
+            var recv = EvaluateExpression(propRef.Instance, ctx);
+            if (recv is TypeVal { IsByRef: false, Type: INamedTypeSymbol namedType })
+            {
+                return namedType.BaseType is { TypeKind: not TypeKind.Error } baseType
+                    ? new TypeVal(baseType)
+                    : NullVal.Instance;
+            }
+
+            return DynamicVal.Instance;
+        }
+
+        if (propRef.Instance is not null &&
             Il2CppSymbols.IsExactType(prop.ContainingType, "System.Reflection", "PropertyInfo"))
         {
             var recv = EvaluateExpression(propRef.Instance, ctx);

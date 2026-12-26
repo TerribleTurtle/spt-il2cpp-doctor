@@ -147,7 +147,9 @@ public sealed class IndexedType
     public IReadOnlyList<TypeSig> Interfaces { get; }
     public int GenericArity { get; }
     public IReadOnlyList<bool> GenericParamIsValueTypeConstrained { get; }
-    public bool HasPdmMethods { get; }
+    public bool HasPdmMethods { get; private set; }
+
+    internal void MarkHasPdmMethods() => HasPdmMethods = true;
     public int FieldCount => _fieldNames.Count;
     public int PropertyCount => _propertiesByName.Count;
     public IReadOnlyList<IndexedMethod> AllMethods => _allMethods;
@@ -459,7 +461,7 @@ public sealed class InteropAssemblyIndex : IDisposable
 
                         case KnownAttributeKind.InlinedInto:
                             if (ca.Parent.Kind == HandleKind.MethodDefinition &&
-                                TryDecodeInlinedIntoAttribute(mr, ca.Value, out var inlinedInfo))
+                                TryDecodeInlinedIntoAttribute(mr, ca.Constructor, ca.Value, out var inlinedInfo))
                             {
                                 inlinedByMethodRow[MetadataTokens.GetRowNumber(ca.Parent)] = inlinedInfo;
                             }
@@ -828,23 +830,7 @@ public sealed class InteropAssemblyIndex : IDisposable
 
         if (hasPdmMethods)
         {
-            return new IndexedType(
-                this,
-                tdHandle,
-                fullName,
-                typeObfName,
-                td.Attributes,
-                baseType,
-                interfaces,
-                genericParams.Count,
-                valueTypeConstrained,
-                allMethods,
-                methodsByName,
-                propertiesByName,
-                allProperties,
-                fieldNames,
-                allFields,
-                hasPdmMethods: true);
+            indexedType.MarkHasPdmMethods();
         }
 
         return indexedType;
@@ -1015,7 +1001,47 @@ public sealed class InteropAssemblyIndex : IDisposable
         }
     }
 
-    private static bool TryDecodeInlinedIntoAttribute(MetadataReader mr, BlobHandle blobHandle, out InlinedIntoInfo info)
+    private static int TryReadConstructorParamCount(MetadataReader mr, EntityHandle ctorHandle)
+    {
+        try
+        {
+            BlobHandle sigBlob = ctorHandle.Kind switch
+            {
+                HandleKind.MethodDefinition => mr.GetMethodDefinition((MethodDefinitionHandle)ctorHandle).Signature,
+                HandleKind.MemberReference => mr.GetMemberReference((MemberReferenceHandle)ctorHandle).Signature,
+                _ => default,
+            };
+
+            if (sigBlob.IsNil)
+            {
+                return -1;
+            }
+
+            var sigReader = mr.GetBlobReader(sigBlob);
+            if (sigReader.RemainingBytes < 2)
+            {
+                return -1;
+            }
+
+            var header = sigReader.ReadByte();
+            if ((header & 0x10) != 0)
+            {
+                _ = sigReader.ReadCompressedInteger();
+            }
+
+            return sigReader.ReadCompressedInteger();
+        }
+        catch (BadImageFormatException)
+        {
+            return -1;
+        }
+    }
+
+    private static bool TryDecodeInlinedIntoAttribute(
+        MetadataReader mr,
+        EntityHandle ctorHandle,
+        BlobHandle blobHandle,
+        out InlinedIntoInfo info)
     {
         info = null!;
         if (blobHandle.IsNil)
@@ -1053,7 +1079,15 @@ public sealed class InteropAssemblyIndex : IDisposable
 
             var count = reader.ReadInt32();
             var directCalls = reader.ReadInt32();
-            var forwardsTo = reader.RemainingBytes > 0 ? reader.ReadSerializedString() : null;
+
+            // Per ECMA-335 II.23.3, every CustomAttrib blob ends with a 2-byte uint16 NumNamed trailer.
+            // Only decode a 4th fixed `string forwardsTo` argument when the attribute constructor declares >= 4 parameters
+            // (or fallback: more than the 2-byte trailer remains when ctor param count cannot be read).
+            var fixedParamCount = TryReadConstructorParamCount(mr, ctorHandle);
+            var hasForwardsToFixedArg = fixedParamCount >= 4 || (fixedParamCount < 0 && reader.RemainingBytes > 2);
+            var forwardsTo = hasForwardsToFixedArg && reader.RemainingBytes > 2
+                ? reader.ReadSerializedString()
+                : null;
             info = new InlinedIntoInfo(callers, count, directCalls, forwardsTo);
             return true;
         }

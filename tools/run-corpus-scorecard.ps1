@@ -227,6 +227,7 @@ try {
     }
 
     foreach ($entry in $entries) {
+        $entryTier1FpCount = 0
         $entryRoot = Join-Path $resolvedCorpusDir $entry.era $entry.id
         $entryRepoDir = Join-Path $entryRoot "repo"
         $entryDllDir = Join-Path $entryRoot "dlls"
@@ -276,6 +277,7 @@ try {
         if ([bool]$entry.zeroFpGate) {
             $nonUnbuiltScanFps = @($scanDiags | Where-Object { $_.ruleId -ne "UNBUILT_PROJECT_ASSEMBLY" })
             if ($nonUnbuiltScanFps.Count -gt 0) {
+                $entryTier1FpCount += $nonUnbuiltScanFps.Count
                 $tier1FalsePositiveCount += $nonUnbuiltScanFps.Count
                 foreach ($fp in $nonUnbuiltScanFps) {
                     $tier1FpDetails.Add("[$($entry.id) scan] $($fp.ruleId) ($($fp.severity)/$($fp.certainty)) in $($fp.assemblyName): $($fp.message)")
@@ -358,6 +360,7 @@ try {
                 }
 
                 if ([bool]$entry.zeroFpGate -and $patchDiags.Count -gt 0) {
+                    $entryTier1FpCount += $patchDiags.Count
                     $tier1FalsePositiveCount += $patchDiags.Count
                     foreach ($fp in $patchDiags) {
                         $tier1FpDetails.Add("[$($entry.id) check-patches] $($fp.ruleId) ($($fp.severity)/$($fp.certainty)) in $($fp.assemblyName): $($fp.message)")
@@ -384,6 +387,7 @@ try {
                     Add-RuleHits -Diagnostics $diffDiags -EntryId $entry.id -Era $entry.era -Bucket "diff-api"
 
                     if ([bool]$entry.zeroFpGate -and $diffDiags.Count -gt 0) {
+                        $entryTier1FpCount += $diffDiags.Count
                         $tier1FalsePositiveCount += $diffDiags.Count
                         foreach ($fp in $diffDiags) {
                             $tier1FpDetails.Add("[$($entry.id) diff-api] $($fp.ruleId) ($($fp.severity)/$($fp.certainty)) in $($fp.assemblyName): $($fp.message)")
@@ -398,7 +402,7 @@ try {
             $status = "CRASH"
             $failed++
         }
-        elseif ([bool]$entry.zeroFpGate -and $tier1FalsePositiveCount -gt 0) {
+        elseif ([bool]$entry.zeroFpGate -and $entryTier1FpCount -gt 0) {
             $status = "TIER1_FP"
             $failed++
         }

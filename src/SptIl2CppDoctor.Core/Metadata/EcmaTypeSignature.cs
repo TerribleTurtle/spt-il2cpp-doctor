@@ -56,7 +56,8 @@ public sealed record TypeSig(
         {
             TypeSigKind.ByRef when ElementType is not null => $"{ElementType.ToDisplayString()}&",
             TypeSigKind.UnmanagedPointer when ElementType is not null => $"{ElementType.ToDisplayString()}*",
-            TypeSigKind.Array when ElementType is not null => $"{ElementType.ToDisplayString()}[]",
+            TypeSigKind.Array when ElementType is not null =>
+                $"{ElementType.ToDisplayString()}{ExtractArrayBracketSuffix(FullName)}",
             TypeSigKind.GenericInstantiation when GenericArguments is { Count: > 0 } =>
                 $"{StripBacktick(FullName)}<{string.Join(", ", GenericArguments.Select(a => a.ToDisplayString()))}>",
             _ => FullName,
@@ -66,6 +67,12 @@ public sealed record TypeSig(
     {
         var idx = name.IndexOf('`', StringComparison.Ordinal);
         return idx >= 0 ? name[..idx] : name;
+    }
+
+    private static string ExtractArrayBracketSuffix(string fullName)
+    {
+        var openIdx = fullName.LastIndexOf('[');
+        return openIdx >= 0 && fullName.EndsWith(']') ? fullName[openIdx..] : "[]";
     }
 }
 

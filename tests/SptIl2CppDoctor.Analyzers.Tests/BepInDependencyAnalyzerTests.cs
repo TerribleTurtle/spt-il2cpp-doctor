@@ -165,4 +165,41 @@ public sealed class BepInDependencyAnalyzerTests
 
         Assert.Empty(diagnostics);
     }
+
+    [Fact]
+    public async Task Sptil003_RestrictsLegacyGuidMatchingToOfficialSptModules_IgnoringThirdPartyComSptMods()
+    {
+        const string source = """
+            using BepInEx;
+            using BepInEx.Unity.IL2CPP;
+
+            namespace SampleMod;
+
+            [BepInPlugin("com.author.mod", "Mod", "1.0.0")]
+            // Third-party mods whose GUIDs happen to start with com.spt. or com.aki. must NOT trigger SPTIL003!
+            [BepInDependency("com.spt.batteriesrecharged", ">=1.0.0")]
+            [BepInDependency("com.spt.tasklistlocations")]
+            [BepInDependency("com.spt.core.mymod", ">=1.0.0")]
+            [BepInDependency("com.aki.thirdpartyhelper", ">=2.0.0")]
+            // Official first-party SPT modules MUST trigger SPTIL003!
+            [BepInDependency("com.spt.common", ">=5.0.0")]
+            [BepInDependency("com.spt.reflection", ">=5.0.0")]
+            [BepInDependency("com.aki.prepatch", ">=5.0.0")]
+            public sealed class SamplePlugin : BasePlugin
+            {
+                public override void Load() { }
+            }
+            """;
+
+        var compilation = AnalyzerTestHarness.CreateModCompilation(source, includeBepInExIl2Cpp: true);
+        var diagnostics = await AnalyzerTestHarness.RunAnalyzersAsync(
+            compilation,
+            [new BepInDependencyAnalyzer()]);
+
+        Assert.Equal(3, diagnostics.Length);
+        var messages = diagnostics.Select(static d => d.GetMessage(CultureInfo.InvariantCulture)).ToArray();
+        Assert.Contains(messages, static m => m.Contains("com.spt.common", StringComparison.Ordinal) && m.Contains("com.sptushonka.common", StringComparison.Ordinal));
+        Assert.Contains(messages, static m => m.Contains("com.spt.reflection", StringComparison.Ordinal) && m.Contains("com.sptushonka.reflection", StringComparison.Ordinal));
+        Assert.Contains(messages, static m => m.Contains("com.aki.prepatch", StringComparison.Ordinal) && m.Contains("com.sptushonka.prepatch", StringComparison.Ordinal));
+    }
 }

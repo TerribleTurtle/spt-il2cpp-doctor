@@ -823,9 +823,23 @@ public static class InteropInspector
         {
             if (inlined.Count > 0)
             {
-                var directMsg = inlined.DirectCalls > 0
-                    ? $"{inlined.DirectCalls} direct native call(s) remain"
-                    : "0 direct native calls";
+                string directMsg;
+                if (inlined.DirectCalls > 0)
+                {
+                    directMsg = $"{inlined.DirectCalls} direct native call(s) remain";
+                }
+                else if (!method.IsConstructor && PatchSafetyAnalyzer.IsUnityEngineMessage(method, universe))
+                {
+                    directMsg = "0 direct native calls; Unity message dispatch may still invoke it";
+                }
+                else if (method.IsVirtual)
+                {
+                    directMsg = "0 direct native calls; virtual/interface dispatch may still invoke it";
+                }
+                else
+                {
+                    directMsg = "0 direct native calls";
+                }
                 notes.Add($"AOT-inlined into {inlined.Count} native caller(s) ({directMsg}; SPTIL008). Inspect 1-hop callers below for safe detour targets.");
             }
             else if (core.IsInlined)
@@ -1786,7 +1800,7 @@ public static class InteropInspector
         return sb.ToString();
     }
 
-    private static bool IsMethodInlined(
+    internal static bool IsMethodInlined(
         IndexedMethod method,
         InteropUniverse universe,
         bool isPdataInlinedLeaf)
@@ -1873,13 +1887,15 @@ public static class InteropInspector
 
         var sharerEntries = universe.MethodAddressDb.GetSharers(rva, maxResults: MaxEvaluatedSharers + 1);
         var otherLayouts = new List<(ReturnBufferClassification ReturnBuf, NativeSlotInfo[]? Slots)>();
-        var hadUnresolvedSharer = sharedCount > MaxEvaluatedSharers;
+        var hadUnresolvedSharer = sharedCount > MaxEvaluatedSharers + 1;
+        var sawSelf = false;
 
         foreach (var entry in sharerEntries)
         {
             if (entry.MetadataToken == method.MetadataToken &&
                 string.Equals(entry.ShortAssemblyName, definingAsm.ShortAssemblyName, StringComparison.OrdinalIgnoreCase))
             {
+                sawSelf = true;
                 continue;
             }
 
@@ -1896,6 +1912,11 @@ public static class InteropInspector
                 ? null
                 : BuildNativeSlotLayout(universe, otherMethod.DeclaringType, otherMethod);
             otherLayouts.Add((otherRetBuf, otherSlots));
+        }
+
+        if (!sawSelf && sharedCount > MaxEvaluatedSharers)
+        {
+            hadUnresolvedSharer = true;
         }
 
         // Fixed-point slot elimination mirroring Il2CppInterop SharedBodyGuard.Create

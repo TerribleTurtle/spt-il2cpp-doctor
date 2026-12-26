@@ -4,6 +4,7 @@ using System.Xml.Linq;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
 using Microsoft.CodeAnalysis.CSharp.Syntax;
+using SptIl2CppDoctor.Analyzers;
 using SptIl2CppDoctor.Core.Models;
 using DoctorSeverity = SptIl2CppDoctor.Core.Models.DiagnosticSeverity;
 
@@ -283,13 +284,17 @@ public static partial class ProjectHealthAnalyzer
         HashSet<string> reportedGuids,
         List<DoctorDiagnostic> diagnostics)
     {
+        if (!BepInDependencyAnalyzer.TryMapLegacySptGuid(guid, out var replacement))
+        {
+            return;
+        }
+
         if (!reportedGuids.Add($"{filePath}|{guid}"))
         {
             return;
         }
 
         var locationNote = matchLine.HasValue ? $"line {matchLine.Value}" : contextLabel;
-        var replacement = Regex.Replace(guid, @"^com\.(?:spt|aki)\.", "com.sptushonka.", RegexOptions.IgnoreCase);
         diagnostics.Add(new DoctorDiagnostic(
             RuleId: RuleIds.LegacySptGuid,
             Severity: DoctorSeverity.Warning,
@@ -330,8 +335,8 @@ public static partial class ProjectHealthAnalyzer
             RuleId: RuleIds.LegacySptDataPath,
             Severity: DoctorSeverity.Warning,
             Certainty: DiagnosticCertainty.ConfirmedTrap,
-            Message: $"Legacy runtime path literal '{legacyFolder}' found in '{Path.GetFileName(filePath)}' ({locationNote}); SPT 5.0 renamed 'SPT_Data' to 'SPT_Runtime'.",
-            RecommendedFix: $"Replace '{legacyFolder}' with 'SPT_Runtime'.",
+            Message: $"Legacy runtime path literal '{legacyFolder}' found in '{Path.GetFileName(filePath)}' ({locationNote}); SPT 5.0 moved root-level 'SPT_Data' under 'SPT_Runtime' (e.g. 'SPT_Runtime/SPT_Data' or 'SPT_Runtime/user').",
+            RecommendedFix: $"Update root-level '{legacyFolder}' to live under 'SPT_Runtime' (e.g. Path.Combine(root, \"SPT_Runtime\", \"SPT_Data\", ...)), or use RequestHandler HTTP endpoints instead of disk paths.",
             AssemblyName: projectName,
             AssemblyPath: null,
             SourceType: sourceType,

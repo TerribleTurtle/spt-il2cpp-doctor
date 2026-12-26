@@ -7,11 +7,12 @@
     <IsPackable>false</IsPackable>
     <EnforceExtendedAnalyzerRules>true</EnforceExtendedAnalyzerRules>
     <IsRoslynComponent>true</IsRoslynComponent>
-    <Description>Read-only Roslyn IDE analyzers (SPTIL001-SPTIL025) and diagnostic suppressors (SPTSUP01-SPTSUP02) for SPT 5.0 (SPTushonka / BepInXDX) Unity 6 IL2CPP client mods.</Description>
+    <Description>Read-only Roslyn IDE analyzers (SPTIL001-SPTIL030) and diagnostic suppressors (SPTSUP01-SPTSUP02) for SPT 5.0 (SPTushonka / BepInXDX) Unity 6 IL2CPP client mods.</Description>
   </PropertyGroup>
 
   <ItemGroup>
     <InternalsVisibleTo Include="SptIl2CppDoctor.CodeFixes" />
+    <InternalsVisibleTo Include="SptIl2CppDoctor.Core" />
   </ItemGroup>
 
   <ItemGroup>

@@ -17,7 +17,8 @@ public sealed class ClassInjectionAnalyzer : DiagnosticAnalyzer
             DiagnosticDescriptors.Sptil011MissingInvokeBaseConstructor,
             DiagnosticDescriptors.Sptil012UnsupportedIl2CppExportSignature,
             DiagnosticDescriptors.Sptil017NonPointerBaseConstructor,
-            DiagnosticDescriptors.Sptil020MissingDerivedConstructorBody);
+            DiagnosticDescriptors.Sptil020MissingDerivedConstructorBody,
+            DiagnosticDescriptors.Sptil030GenericManagedIl2CppSubclass);
 
     public override void Initialize(AnalysisContext context)
     {
@@ -92,9 +93,22 @@ public sealed class ClassInjectionAnalyzer : DiagnosticAnalyzer
         ClassInjectionCompilationState compilationState)
     {
         if (context.Symbol is not INamedTypeSymbol namedType ||
-            namedType.IsGenericType ||
             !Il2CppSymbols.IsManagedIl2CppSubclass(namedType, context.Compilation))
         {
+            return;
+        }
+
+        if (namedType.IsGenericType)
+        {
+            if (!namedType.IsAbstract)
+            {
+                context.ReportDiagnostic(
+                    Diagnostic.Create(
+                        DiagnosticDescriptors.Sptil030GenericManagedIl2CppSubclass,
+                        Il2CppSymbols.GetPrimaryLocation(namedType),
+                        namedType.ToDisplayString(SymbolDisplayFormat.MinimallyQualifiedFormat)));
+            }
+
             return;
         }
 
@@ -112,9 +126,41 @@ public sealed class ClassInjectionAnalyzer : DiagnosticAnalyzer
         ClassInjectionCompilationState compilationState)
     {
         if (symbolStartContext.Symbol is not INamedTypeSymbol namedType ||
-            namedType.IsGenericType ||
             !Il2CppSymbols.IsManagedIl2CppSubclass(namedType, symbolStartContext.Compilation))
         {
+            return;
+        }
+
+        if (namedType.IsGenericType)
+        {
+            // Concrete subclasses can inherit from an abstract generic base (recommended by SPTIL030).
+            // Record the abstract generic base's constructor/helper body flows without emitting
+            // SPTIL010/011/017/020 directly on the abstract generic definition itself.
+            if (namedType.IsAbstract && !Il2CppSymbols.HasGameClassAttribute(namedType))
+            {
+                var abstractState = new TypeAnalysisState(namedType);
+                symbolStartContext.RegisterOperationBlockAction(
+                    opBlockContext =>
+                    {
+                        if (opBlockContext.OwningSymbol is not IMethodSymbol method ||
+                            method.ContainingType is not { } containingType ||
+                            !SymbolEqualityComparer.Default.Equals(containingType.OriginalDefinition, namedType.OriginalDefinition))
+                        {
+                            return;
+                        }
+
+                        var originalMethod = ClassInjectionConstructorHelpers.NormalizeMethodSymbol(method);
+                        DerivedConstructorBodyFlowAnalyzer.RecordMethodBodyFlows(
+                            namedType,
+                            method,
+                            originalMethod,
+                            opBlockContext.OperationBlocks,
+                            abstractState,
+                            compilationState,
+                            trackBodyFlows: true);
+                    });
+            }
+
             return;
         }
 

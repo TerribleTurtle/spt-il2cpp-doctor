@@ -619,7 +619,7 @@ public sealed class SubtleFootgunAnalyzersTests
     }
 
     [Fact]
-    public async Task Sptil015_BL20_SharedBufferHandles_AndStrictStraightLineCopyMutateWriteBack_ProduceZeroDiagnostics()
+    public async Task Sptil015_SharedBufferHandles_AndStrictStraightLineCopyMutateWriteBack_ProduceZeroDiagnostics()
     {
         const string source = """
             using System.Collections.Generic;
@@ -722,7 +722,7 @@ public sealed class SubtleFootgunAnalyzersTests
     }
 
     [Fact]
-    public async Task Sptil015_BL20_Guardrails_InterveningRead_EarlyExit_IndexShift_ReceiverEscape_PostWriteBackMutation_AndValueParam_StillWarn()
+    public async Task Sptil015_Guardrails_InterveningRead_EarlyExit_IndexShift_ReceiverEscape_PostWriteBackMutation_AndValueParam_StillWarn()
     {
         const string source = """
             using System;
@@ -967,16 +967,46 @@ public sealed class SubtleFootgunAnalyzersTests
             [new Il2CppValueTypeMutationAnalyzer()]);
 
         Assert.All(diagnostics, static d => Assert.Equal("SPTIL015", d.Id));
+        var reportedMethods = diagnostics
+            .Select(static d => d.Location.SourceTree?.GetRoot().FindToken(d.Location.SourceSpan.Start).Parent?.AncestorsAndSelf()
+                .OfType<Microsoft.CodeAnalysis.CSharp.Syntax.MethodDeclarationSyntax>()
+                .FirstOrDefault()?.Identifier.ValueText)
+            .Where(static name => !string.IsNullOrEmpty(name))
+            .ToHashSet(StringComparer.Ordinal);
+
+        string[] expectedUnsafeMethods =
+        [
+            "InterveningReadBeforeWriteBack",
+            "EarlyReturnBeforeWriteBack",
+            "EarlyThrowBeforeWriteBack",
+            "OuterLoopBreakBeforeWriteBack",
+            "MutatedIndexBetweenReadAndWriteBack",
+            "ReceiverEscapesToMethodBeforeWriteBack",
+            "PostWriteBackMutationStillWarns",
+            "ByValueParameterWriteBackStillWarns",
+            "RefParameterWriteBackStillWarns",
+            "PreAliasedFieldBeforeWriteBackStillWarns",
+            "PreAliasedPropertyBeforeWriteBackStillWarns",
+            "SequentialWriteBackReadingFirstResidualLocalStillWarns",
+            "CrossBlockResidualAliasReadAfterSecondWriteBackStillWarns",
+            "LoopCarriedOuterResidualAliasReadOnNextIterationStillWarns",
+            "ForInitializerResidualAliasCarriesAcrossIterationsStillWarns",
+            "ChainedFieldReceiverEscapeBeforeWriteBackStillWarns",
+        ];
+
+        foreach (var methodName in expectedUnsafeMethods)
+        {
+            Assert.Contains(methodName, reportedMethods);
+        }
+
         Assert.Contains(diagnostics, static d => d.GetMessage(CultureInfo.InvariantCulture).Contains("'crossBlockSecond'", StringComparison.Ordinal));
         Assert.Contains(diagnostics, static d => d.GetMessage(CultureInfo.InvariantCulture).Contains("'loopCarriedCur'", StringComparison.Ordinal));
         Assert.Contains(diagnostics, static d => d.GetMessage(CultureInfo.InvariantCulture).Contains("'forInitCur'", StringComparison.Ordinal));
         Assert.Contains(diagnostics, static d => d.GetMessage(CultureInfo.InvariantCulture).Contains("'chainedFieldCopy'", StringComparison.Ordinal));
-        Assert.True(diagnostics.Length >= 16, $"Expected >= 16 diagnostics, got {diagnostics.Length}.");
-        Assert.All(diagnostics, static d => Assert.Equal("SPTIL015", d.Id));
     }
 
     [Fact]
-    public async Task Sptil015_BL27_RefLocalSkip_PreBreakLoopAlias_AndSwitchExpressionFlow()
+    public async Task Sptil015_RefLocalSkip_PreBreakLoopAlias_AndSwitchExpressionFlow()
     {
         const string source = """
             using System;
@@ -985,7 +1015,7 @@ public sealed class SubtleFootgunAnalyzersTests
 
             namespace SampleMod;
 
-            public static class Bl27FlowPrecisionCases
+            public static class FlowPrecisionCases
             {
                 // --- ZERO-FP CLEAN CASES ---
 
@@ -1364,5 +1394,140 @@ public sealed class SubtleFootgunAnalyzersTests
         Assert.Contains(diagnostics, static d => d.GetMessage(CultureInfo.InvariantCulture).Contains("BrokenCustomTemplate.CustomSlots", StringComparison.Ordinal));
         Assert.Contains(diagnostics, static d => d.GetMessage(CultureInfo.InvariantCulture).Contains("BrokenCustomRequirement.RequiredItemId", StringComparison.Ordinal));
         Assert.Contains(diagnostics, static d => d.GetMessage(CultureInfo.InvariantCulture).Contains("BrokenDialogAction.ForceTrigger", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task Sptil015_DirectMemberWritesOnFreshBoxIl2CppReceivers_ReportWarningsAndAvoidFalsePositives()
+    {
+        const string extraStub = """
+            using System;
+            using Il2CppInterop.Runtime.InteropTypes;
+            using Il2CppInterop.Runtime.InteropTypes.Arrays;
+
+            namespace EFT
+            {
+                public sealed class LightState : Il2CppSystem.ValueType
+                {
+                    public LightState(IntPtr ptr) : base(ptr) { }
+                    public bool IsActive { get; set; }
+                    public int Mode { get; set; }
+                    public Player? Owner { get; set; }
+                    public Il2CppStructArray<int>? Flags { get; set; }
+                }
+
+                public class Player : Il2CppSystem.Object
+                {
+                    public Player(IntPtr ptr) : base(ptr) { }
+                    public float Health { get; set; }
+                }
+
+                public class TacticalComboVisualController : UnityEngine.MonoBehaviour
+                {
+                    public TacticalComboVisualController(IntPtr ptr) : base(ptr) { }
+                    public Il2CppReferenceArray<LightState> LightStates => new Il2CppReferenceArray<LightState>(1);
+                    public LightState ActiveState { get => new LightState(IntPtr.Zero); set { } }
+                    public LightState GetCurrentState() => new LightState(IntPtr.Zero);
+                    public Il2CppSystem.Collections.Generic.List<LightState> StateList => new Il2CppSystem.Collections.Generic.List<LightState>(IntPtr.Zero);
+                }
+            }
+            """;
+
+        var extraRef = AnalyzerTestHarness.CompileInteropStubReference("TacticalStubs", extraStub);
+
+        const string source = """
+            using System;
+            using System.Collections.Generic;
+            using EFT;
+            using Il2CppInterop.Runtime.InteropTypes.Arrays;
+
+            namespace SampleMod;
+
+            public sealed class ManagedHolder
+            {
+                public LightState CachedState { get; set; } = new LightState(IntPtr.Zero);
+                public LightState GetCachedState() => CachedState;
+            }
+
+            public sealed class FreshBoxWriteProbe
+            {
+                public static void BadDirectWrites(
+                    TacticalComboVisualController ctrl,
+                    Il2CppReferenceArray<LightState> states,
+                    int i)
+                {
+                    // 1. Direct write on Il2CppReferenceArray<T>[i] indexer receiver (BetterTacticalDevicesHandling pattern)
+                    states[i].IsActive = true;
+
+                    // 2. Compound assignment on IL2CPP property receiver
+                    ctrl.ActiveState.Mode += 1;
+
+                    // 3. Increment on IL2CPP List<T>[i] indexer receiver
+                    ctrl.StateList[i].Mode++;
+
+                    // 4. Direct write on IL2CPP method-call receiver
+                    ctrl.GetCurrentState().IsActive = false;
+
+                    // 5. Direct write via chained property + indexer
+                    ctrl.LightStates[0].Mode = 2;
+
+                    // 6. Direct write inside a for loop must emit exactly 1 diagnostic (no 2-pass duplicate)
+                    for (var idx = 0; idx < states.Length; idx++)
+                    {
+                        states[idx].IsActive = true;
+                    }
+                }
+
+                public static void SafePatterns(
+                    TacticalComboVisualController ctrl,
+                    Il2CppReferenceArray<LightState> states,
+                    Il2CppSystem.Object boxedState,
+                    LightState[] managedArray,
+                    List<LightState> managedList,
+                    ManagedHolder managedHolder,
+                    int i)
+                {
+                    // Safe 1: Copy into local, mutate, write back
+                    var state = states[i];
+                    state.IsActive = true;
+                    states[i] = state;
+
+                    // Safe 2: Write to a heap reference-type class accessed THROUGH a fresh-box struct field
+                    states[i].Owner!.Health = 100f;
+
+                    // Safe 3: Cast<T>() wraps an existing native pointer in-place rather than allocating a throwaway fresh box
+                    boxedState.Cast<LightState>().IsActive = true;
+
+                    // Safe 4: Write to a heap IL2CPP array accessed THROUGH a fresh-box struct field
+                    _ = states[i].Flags;
+
+                    // Safe 5: Plain managed CLR array, managed List<T>, and managed holder properties/methods (no fresh il2cpp_value_box)
+                    managedArray[i].IsActive = true;
+                    managedList[i].IsActive = true;
+                    managedHolder.CachedState.IsActive = true;
+                    managedHolder.GetCachedState().IsActive = true;
+
+                    // Safe 6: Object initializer on new LightState
+                    var created = new LightState(IntPtr.Zero) { IsActive = true };
+                    _ = created;
+                }
+            }
+            """;
+
+        var compilation = AnalyzerTestHarness.CreateModCompilation(
+            source,
+            includeBepInExIl2Cpp: true,
+            extraReferences: [SyntheticWave4DInteropReference.Value, extraRef]);
+
+        var diagnostics = await AnalyzerTestHarness.RunAnalyzersAsync(
+            compilation,
+            [new Il2CppValueTypeMutationAnalyzer()]);
+
+        var sptil015 = diagnostics.Where(static d => d.Id == "SPTIL015").ToArray();
+        Assert.Equal(6, sptil015.Length);
+        Assert.All(sptil015, static d =>
+        {
+            Assert.Equal(DiagnosticSeverity.Warning, d.Severity);
+            Assert.Contains("temporary native box", d.GetMessage(CultureInfo.InvariantCulture), StringComparison.Ordinal);
+        });
     }
 }

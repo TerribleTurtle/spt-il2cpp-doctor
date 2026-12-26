@@ -29,6 +29,13 @@ public static partial class SymbolAnchorMapper
         private readonly Dictionary<(IndexedType Type5, InteropAssemblyIndex Asm5), List<IndexedMethod>> _clean50 = new();
         private readonly Dictionary<(IndexedType Type4, IndexedType Type5), CachedTypeSpine> _spines = new();
 
+        internal AnchorMemoCache(InteropUniverse? universe5 = null)
+        {
+            Universe5 = universe5;
+        }
+
+        internal InteropUniverse? Universe5 { get; }
+
         internal int SpineBuildCount { get; private set; }
 
         internal List<IndexedMethod> GetClean41Methods(IndexedType type4)
@@ -160,7 +167,7 @@ public static partial class SymbolAnchorMapper
         ArgumentNullException.ThrowIfNull(universe4);
         ArgumentNullException.ThrowIfNull(universe5);
 
-        cache ??= new AnchorMemoCache();
+        cache ??= new AnchorMemoCache(universe5);
         var entries = new List<SymbolMappingEntry>();
 
         if (TryResolveDllInputs(symbolOrDll, out var dllPaths))
@@ -302,7 +309,7 @@ public static partial class SymbolAnchorMapper
         }
 
         universe4 ??= InteropUniverse.OpenSpt4(spt4Dir);
-        cache ??= new AnchorMemoCache();
+        cache ??= new AnchorMemoCache(universe5);
 
         var type4Start = universe4.ResolveType(assemblyHint, typeFullName, out _);
         if (type4Start is null)
@@ -812,7 +819,7 @@ public static partial class SymbolAnchorMapper
                 .FirstOrDefault();
             if (directSameName is not null)
             {
-                var exactMatch = BuildCandidateMatch(asm5, directSameName, 100.0);
+                var exactMatch = BuildCandidateMatch(asm5, directSameName, 100.0, cache.Universe5);
                 return new SymbolMappingEntry(
                     QuerySymbol: queryLabel,
                     SourceType: type4.FullName,
@@ -942,7 +949,8 @@ public static partial class SymbolAnchorMapper
                 r5,
                 count5,
                 enclosedBothSides,
-                enclosedOneSide));
+                enclosedOneSide,
+                cache.Universe5));
         }
 
         scored.Sort(static (a, b) =>
@@ -1068,7 +1076,8 @@ public static partial class SymbolAnchorMapper
         int rank5,
         int count5,
         bool enclosedBothSides,
-        bool enclosedOneSide)
+        bool enclosedOneSide,
+        InteropUniverse? universe5 = null)
     {
         var score = 0.0;
 
@@ -1151,7 +1160,7 @@ public static partial class SymbolAnchorMapper
         }
 
         var boundedScore = Math.Clamp(score, 0.0, 100.0);
-        var matchModel = BuildCandidateMatch(asm5, c5, boundedScore);
+        var matchModel = BuildCandidateMatch(asm5, c5, boundedScore, universe5);
         var normSigKey = BuildNormalizedSignatureKey(c5.IsStatic, c5.IsVirtual, ret5, p5);
 
         return new ScoredCandidate(
@@ -1372,7 +1381,7 @@ public static partial class SymbolAnchorMapper
             var siblings = sigCounts[sigKey];
             if (siblings.Count > 1)
             {
-                var cands = siblings.Select(s => BuildCandidateMatch(asm5, s, 65.0)).ToArray();
+                var cands = siblings.Select(s => BuildCandidateMatch(asm5, s, 65.0, cache.Universe5)).ToArray();
                 entries.Add(new SymbolMappingEntry(
                     QuerySymbol: filterMethodName is null ? $"{type5.FullName}.{pdm.Name}" : queryLabel,
                     SourceType: type5.FullName,
@@ -1392,7 +1401,7 @@ public static partial class SymbolAnchorMapper
                 var band = leftName is not null && (rightName is not null || hasClosureHint)
                     ? SymbolConfidenceBand.High
                     : SymbolConfidenceBand.Medium;
-                var single = BuildCandidateMatch(asm5, pdm, band == SymbolConfidenceBand.High ? 85.0 : 70.0);
+                var single = BuildCandidateMatch(asm5, pdm, band == SymbolConfidenceBand.High ? 85.0 : 70.0, cache.Universe5);
                 var inlinedNote = single.IsInlined
                     ? " Warning: carries [InlinedInto]; patch its caller instead."
                     : string.Empty;
@@ -1816,7 +1825,8 @@ public static partial class SymbolAnchorMapper
     private static SymbolCandidateMatch BuildCandidateMatch(
         InteropAssemblyIndex asm5,
         IndexedMethod m5,
-        double score) =>
+        double score,
+        InteropUniverse? universe5 = null) =>
         new(
             TargetAssembly: asm5.ShortAssemblyName,
             TargetType: m5.DeclaringType.FullName,
@@ -1825,7 +1835,9 @@ public static partial class SymbolAnchorMapper
             Score: Math.Round(score, 2),
             IsPdmLocalFunction: IsPdm50MethodName(m5.Name),
             ObfuscatedNativeName: m5.ObfuscatedName,
-            IsInlined: m5.InlinedInto is not null,
+            IsInlined: universe5 is not null
+                ? InteropInspector.IsMethodInlined(m5, universe5, isPdataInlinedLeaf: false)
+                : m5.InlinedInto is { } inlined && (inlined.Count > 0 || inlined.DirectCalls == 0),
             CallerCount: m5.CallerCount);
 
     private static string FormatMethodSignature(IndexedMethod method)

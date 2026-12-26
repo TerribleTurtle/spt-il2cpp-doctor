@@ -29,6 +29,11 @@ public static class RuleIds
     public const string Sptil023BareAwaitOnIl2CppTask = "SPTIL023";
     public const string Sptil024IncompleteIl2CppInterfaceRegistration = "SPTIL024";
     public const string Sptil025CustomEnumInIl2CppGeneric = "SPTIL025";
+    public const string Sptil026ManagedArrayOutBuffer = "SPTIL026";
+    public const string Sptil027ConditionalWeakTableOnIl2Cpp = "SPTIL027";
+    public const string Sptil028ClrTypeInIl2CppReflectionSignature = "SPTIL028";
+    public const string Sptil029InterfaceReferenceEquality = "SPTIL029";
+    public const string Sptil030GenericManagedIl2CppSubclass = "SPTIL030";
 
     public const string SharedNativeBody = "SHARED_NATIVE_BODY";
     public const string MissingTarget = "MISSING_TARGET";
@@ -46,6 +51,7 @@ public static class RuleIds
     public const string PrePatchVersionGate = "PREPATCH_VERSION_GATE";
     public const string LegacySptGuid = "LEGACY_SPT_GUID";
     public const string LegacySptDataPath = "LEGACY_SPT_DATA_PATH";
+    public const string InteropAssemblyShadow = "INTEROP_ASSEMBLY_SHADOW";
     public const string UnbuiltProjectAssembly = "UNBUILT_PROJECT_ASSEMBLY";
 }
 
@@ -129,7 +135,7 @@ public static class RuleCatalog
             "Patch targets an AOT-inlined IL2CPP method whose native callers bypass detours.",
             DiagnosticSeverity.Warning,
             DiagnosticCertainty.ConfirmedTrap,
-            "Patch the EFT/game callers listed in [InlinedInto.Callers] or a non-global ForwardsTo target instead of the AOT-inlined method.",
+            "Patch the named inlining EFT/game caller(s) (or postfix the caller and inspect __result for inlined constructors) or a non-global ForwardsTo target instead of the AOT-inlined method.",
             "protected override MethodBase GetTargetMethod() =>\n    AccessTools.PropertyGetter(typeof(AbstractGame), nameof(AbstractGame.InRaid));",
             "protected override MethodBase GetTargetMethod() =>\n    AccessTools.Method(typeof(LocalGame), nameof(LocalGame.Stop));"),
 
@@ -139,7 +145,7 @@ public static class RuleCatalog
             "Patch targets a generic method or reference-type generic class sharing one native IL2CPP body.",
             DiagnosticSeverity.Warning,
             DiagnosticCertainty.ConfirmedTrap,
-            "Patch a non-generic caller or inner helper instead of detouring a shared reference-type generic IL2CPP method body.",
+            "Patch a non-generic caller or inner helper instead of detouring a shared reference-type generic IL2CPP body (for Unity callbacks, attach a MonoBehaviour or guard __instance as Il2CppObjectBase with .TryCast<T>()).",
             "protected override MethodBase GetTargetMethod() =>\n    typeof(PoolManager).GetMethod(nameof(PoolManager.CreateFromPool))!.MakeGenericMethod(typeof(Player));",
             "protected override MethodBase GetTargetMethod() =>\n    AccessTools.Method(typeof(LocalGame), nameof(LocalGame.SpawnPlayer));"),
 
@@ -149,7 +155,7 @@ public static class RuleCatalog
             "Non-abstract managed Il2CppObjectBase subclass lacks a public (IntPtr) constructor chaining to base(ptr).",
             DiagnosticSeverity.Error,
             DiagnosticCertainty.ConfirmedTrap,
-            "Add public T(IntPtr ptr) : base(ptr) { } on non-abstract managed Il2CppObjectBase subclasses and call Il2CppInjection.RegisterAll.",
+            "Add public T(IntPtr ptr) : base(ptr) { } on non-abstract managed Il2CppObjectBase subclasses and ensure the type is registered (ClassInjector.RegisterTypeInIl2Cpp<T>(), AddComponent<T>(), or Il2CppInjection.RegisterAll).",
             "public sealed class CustomHud : MonoBehaviour\n{\n    private void Update() { }\n}",
             "public sealed class CustomHud : MonoBehaviour\n{\n    public CustomHud(IntPtr ptr) : base(ptr) { }\n    private void Update() { }\n}"),
 
@@ -196,12 +202,12 @@ public static class RuleCatalog
         Create(
             RuleIds.Sptil015UnclonedValueTypeMutation,
             "RuntimeFootgun",
-            "Copied non-blittable IL2CPP struct wrapper is mutated without calling .Clone().",
+            "Non-blittable IL2CPP struct wrapper is mutated without calling .Clone() or directly on a temporary fresh-box receiver.",
             DiagnosticSeverity.Warning,
             DiagnosticCertainty.ConfirmedTrap,
-            "Call .Clone() before mutating a copied non-blittable Il2CppSystem.ValueType wrapper to allocate an independent native box.",
-            "var nextId = baseMongoId;\nnextId._counter++;",
-            "var nextId = baseMongoId.Clone();\nnextId._counter++;"),
+            "Call .Clone() before mutating a copied non-blittable Il2CppSystem.ValueType wrapper; for direct writes on IL2CPP indexers/properties/methods (e.g. states[i].Field = x), copy into a local, mutate the local, and assign it back.",
+            "var nextId = baseMongoId;\nnextId._counter++;\n// Or direct write on fresh-box IL2CPP indexer:\nstates[i].IsActive = true;",
+            "var nextId = baseMongoId.Clone();\nnextId._counter++;\n// Or copy-mutate-writeback:\nvar state = states[i];\nstate.IsActive = true;\nstates[i] = state;"),
 
         Create(
             RuleIds.Sptil016NativeJsonPlainField,
@@ -302,6 +308,56 @@ public static class RuleCatalog
             "On Il2CppInterop.Runtime 1.6.30+, call EnumInjector.RegisterEnumInIl2Cpp<T>() before registering or using the generic type (Il2CppInjection.RegisterAll skips enums); on <= 1.6.29, use a built-in IL2CPP enum (optionally extended via EnumInjector.InjectEnumValues<T>) or inherit a non-generic/dynamic IL2CPP base such as EmptyContextInteractions or DynamicContextInteractions.",
             "public sealed class InsuranceInteractions : ContextInteractions<InsuranceInteractions.EInsuranceAction>\n{\n    public enum EInsuranceAction { Insure }\n}",
             "// On Il2CppInterop.Runtime 1.6.30+, call EnumInjector.RegisterEnumInIl2Cpp<EInsuranceAction>() before ClassInjector.RegisterTypeInIl2Cpp<InsuranceInteractions>().\n// On <= 1.6.29, use a built-in IL2CPP enum or a non-generic/dynamic base such as EmptyContextInteractions:\npublic sealed class InsuranceInteractions : ContextInteractions<EItemInfoButton>\n{\n}"),
+
+        Create(
+            RuleIds.Sptil026ManagedArrayOutBuffer,
+            "RuntimeFootgun",
+            "Managed T[] implicitly converts to a throwaway IL2CPP array on a mutating out-buffer API, leaving the managed array silently zero-filled.",
+            DiagnosticSeverity.Warning,
+            DiagnosticCertainty.ConfirmedTrap,
+            "Allocate and pass an Il2CppStructArray<T>, Il2CppReferenceArray<T>, or Il2CppStringArray directly instead of a managed T[] (or copy results out of the IL2CPP array after the call).",
+            "var corners = new Vector3[4];\nrectTransform.GetWorldCorners(corners);",
+            "var corners = new Il2CppStructArray<Vector3>(4);\nrectTransform.GetWorldCorners(corners);"),
+
+        Create(
+            RuleIds.Sptil027ConditionalWeakTableOnIl2Cpp,
+            "RuntimeFootgun",
+            "ConditionalWeakTable<TKey, TValue> keyed on an Il2CppObjectBase or IIl2CppObjectBase wrapper silently loses entries on wrapper GC.",
+            DiagnosticSeverity.Warning,
+            DiagnosticCertainty.ConfirmedTrap,
+            "Key a Dictionary<IntPtr, TValue> / ConcurrentDictionary<IntPtr, TValue> by native .Pointer (or a stable native ID like GetInstanceID() / Item.Id) cleared on teardown, or attach an injected MonoBehaviour component.",
+            "private static readonly ConditionalWeakTable<Item, ExtraState> States = new();",
+            "private static readonly Dictionary<IntPtr, ExtraState> States = new();\n// Key by item.Pointer and clear on GameWorld.OnDispose / OnDestroy"),
+
+        Create(
+            RuleIds.Sptil028ClrTypeInIl2CppReflectionSignature,
+            "Reflection",
+            "CLR System.* or T[] type in reflection Type[] signature misses the IL2CPP method overload or hits a synthetic wrapper.",
+            DiagnosticSeverity.Warning,
+            DiagnosticCertainty.ConfirmedTrap,
+            "Replace managed System.* types and T[] arrays in Type[] passed to Type.GetMethod/GetConstructor/GetProperty or AccessTools.Method/Constructor with their Il2CppSystem.* and Il2CppStructArray<T>/Il2CppReferenceArray<T>/Il2CppStringArray equivalents.",
+            "var method = AccessTools.Method(typeof(InventoryController), \"Apply\", new[] { typeof(System.Collections.Generic.List<Item>), typeof(string[]) });",
+            "var method = AccessTools.Method(typeof(InventoryController), \"Apply\", new[] { typeof(Il2CppSystem.Collections.Generic.List<Item>), typeof(Il2CppStringArray) });"),
+
+        Create(
+            RuleIds.Sptil029InterfaceReferenceEquality,
+            "RuntimeFootgun",
+            "CLR reference equality (==, !=, or ReferenceEquals) on IIl2CppObjectBase interface operands compares transient managed proxies instead of native pointers.",
+            DiagnosticSeverity.Warning,
+            DiagnosticCertainty.ConfirmedTrap,
+            "Compare native pointers (a?.Pointer == b?.Pointer) or cast to Il2CppObjectBase before using == / != on IIl2CppObjectBase interface operands.",
+            "if (currentOwner == targetOwner)\n{\n    Apply();\n}",
+            "if (currentOwner?.Pointer == targetOwner?.Pointer)\n{\n    Apply();\n}"),
+
+        Create(
+            RuleIds.Sptil030GenericManagedIl2CppSubclass,
+            "ClassInjection",
+            "Non-abstract generic managed subclass of Il2CppObjectBase cannot be registered by ClassInjector.",
+            DiagnosticSeverity.Error,
+            DiagnosticCertainty.ConfirmedTrap,
+            "Move shared generic logic onto an abstract base class with non-generic concrete subclasses, or remove the generic type parameters (including enclosing generic outer types).",
+            "public sealed class PooledBehaviour<T> : MonoBehaviour\n{\n    public PooledBehaviour(IntPtr ptr) : base(ptr) { }\n}",
+            "public abstract class PooledBehaviourBase<T> : MonoBehaviour\n{\n    protected PooledBehaviourBase(IntPtr ptr) : base(ptr) { }\n}\npublic sealed class IntPooledBehaviour : PooledBehaviourBase<int>\n{\n    public IntPooledBehaviour(IntPtr ptr) : base(ptr) { }\n}"),
 
         Create(
             RuleIds.SharedNativeBody,
@@ -436,12 +492,22 @@ public static class RuleCatalog
         Create(
             RuleIds.LegacySptDataPath,
             "Manifest",
-            "Legacy SPT_Data or Aki_Data path literal moved to SPT_Runtime in SPT 5.0.",
+            "Legacy SPT_Data or Aki_Data path literal moved under SPT_Runtime in SPT 5.0.",
             DiagnosticSeverity.Warning,
             DiagnosticCertainty.ConfirmedTrap,
-            "Replace legacy SPT_Data or Aki_Data runtime directory literals with SPT_Runtime.",
+            "Update root-level SPT_Data or Aki_Data literals to live under SPT_Runtime (e.g. Path.Combine(root, \"SPT_Runtime\", \"SPT_Data\", ...)), or use RequestHandler HTTP endpoints.",
             "var dataDir = Path.Combine(rootDir, \"SPT_Data\");",
             "var dataDir = Path.Combine(rootDir, \"SPT_Runtime\");"),
+
+        Create(
+            RuleIds.InteropAssemblyShadow,
+            "Manifest",
+            "Plugin package, build output, or assembly reference collides with an assembly name shipped in BepInEx/interop/.",
+            DiagnosticSeverity.Error,
+            DiagnosticCertainty.ConfirmedTrap,
+            "Remove colliding managed DLLs from BepInEx/plugins/ and output copies: use System.Text.Json or EFT's native Newtonsoft.Json interop wrapper instead of managed Newtonsoft.Json, set <Private>false</Private> on interop references, or internalize with ILRepack / load a renamed payload via AssemblyLoadContext.",
+            "<PackageReference Include=\"Newtonsoft.Json\" Version=\"13.0.3\" />\n<None Include=\"libs\\Newtonsoft.Json.dll\" CopyToOutputDirectory=\"PreserveNewest\" />",
+            "<!-- Use System.Text.Json or EFT's native Newtonsoft.Json interop wrapper (from EscapeFromTushonka.GameLibs) instead of bundling Newtonsoft.Json.dll -->"),
 
         Create(
             RuleIds.UnbuiltProjectAssembly,

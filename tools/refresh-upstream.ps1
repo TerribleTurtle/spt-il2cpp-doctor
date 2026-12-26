@@ -542,8 +542,14 @@ function Compute-Utf8StringSha256 {
 function Compute-BlobMapAggregateSha256 {
     param([System.Collections.IDictionary]$BlobMap)
 
+    $keys = [System.Collections.Generic.List[string]]::new()
+    foreach ($rawKey in $BlobMap.Keys) {
+        $keys.Add([string]$rawKey)
+    }
+    $keys.Sort([System.StringComparer]::Ordinal)
+
     $lines = [System.Collections.Generic.List[string]]::new()
-    foreach ($key in @($BlobMap.Keys | Sort-Object)) {
+    foreach ($key in $keys) {
         $lines.Add("${key}:$($BlobMap[$key])")
     }
     $payload = ($lines -join "`n")
@@ -1417,6 +1423,7 @@ try {
     $githubCfg = Get-OptionalPropertyValue -Object $baseline -PropertyName "github"
     $surfacesCfg = Get-OptionalPropertyValue -Object $baseline -PropertyName "il2cppInteropSurfaces"
     $modulesSurfacesCfg = Get-OptionalPropertyValue -Object $baseline -PropertyName "modulesSurfaces"
+    $bepInXdxSurfacesCfg = Get-OptionalPropertyValue -Object $baseline -PropertyName "bepInXdxSurfaces"
     $rawAnalyzersSurfaceCfg = Get-OptionalPropertyValue -Object $baseline -PropertyName "analyzersSurface"
     $rawWikiSurfacesCfg = Get-OptionalPropertyValue -Object $baseline -PropertyName "wikiSurfaces"
     if ($null -eq $nugetCfg -or $null -eq $githubCfg -or $null -eq $surfacesCfg) {
@@ -1676,6 +1683,16 @@ try {
         -ContextLabel "'$surfaceRepo@$surfaceHeadSha'" `
         -StripSinglePrefix
 
+    $commonPrefix = [string](Get-OptionalPropertyValue -Object $surfacesCfg -PropertyName "commonDirectoryPrefix")
+    $liveCommonSurface = $null
+    if (-not [string]::IsNullOrWhiteSpace($commonPrefix)) {
+        $liveCommonSurface = Get-TreeCsBlobsMap `
+            -TreeEntries $treeEntries `
+            -DirectoryPrefixes @($commonPrefix) `
+            -ContextLabel "'$surfaceRepo@$surfaceHeadSha'" `
+            -StripSinglePrefix
+    }
+
     $harmonyPrefix = [string](Get-OptionalPropertyValue -Object $surfacesCfg -PropertyName "harmonySupportDirectoryPrefix")
     $liveHarmonySurface = $null
     if (-not [string]::IsNullOrWhiteSpace($harmonyPrefix)) {
@@ -1693,6 +1710,62 @@ try {
             -TreeEntries $treeEntries `
             -DirectoryPrefixes @($injectionPrefix) `
             -ContextLabel "'$surfaceRepo@$surfaceHeadSha'" `
+            -StripSinglePrefix
+    }
+
+    $runtimeCorePrefix = [string](Get-OptionalPropertyValue -Object $surfacesCfg -PropertyName "runtimeCoreDirectoryPrefix")
+    $liveRuntimeCoreSurface = $null
+    if (-not [string]::IsNullOrWhiteSpace($runtimeCorePrefix)) {
+        $liveRuntimeCoreSurface = Get-TreeCsBlobsMap `
+            -TreeEntries $treeEntries `
+            -DirectoryPrefixes @($runtimeCorePrefix) `
+            -ContextLabel "'$surfaceRepo@$surfaceHeadSha'" `
+            -StripSinglePrefix
+    }
+
+    $runtimeInteropTypesPrefix = [string](Get-OptionalPropertyValue -Object $surfacesCfg -PropertyName "runtimeInteropTypesDirectoryPrefix")
+    $liveRuntimeInteropTypesSurface = $null
+    if (-not [string]::IsNullOrWhiteSpace($runtimeInteropTypesPrefix)) {
+        $liveRuntimeInteropTypesSurface = Get-TreeCsBlobsMap `
+            -TreeEntries $treeEntries `
+            -DirectoryPrefixes @($runtimeInteropTypesPrefix) `
+            -ContextLabel "'$surfaceRepo@$surfaceHeadSha'" `
+            -StripSinglePrefix
+    }
+
+    $managedArgsPath = [string](Get-OptionalPropertyValue -Object $surfacesCfg -PropertyName "runtimeManagedArgumentsPath")
+    $liveManagedArgsSha = $null
+    if (-not [string]::IsNullOrWhiteSpace($managedArgsPath)) {
+        $managedArgsEntry = $treeEntries | Where-Object { $_.type -eq "blob" -and $_.path -eq $managedArgsPath } | Select-Object -First 1
+        if ($null -eq $managedArgsEntry -or [string]$managedArgsEntry.sha -notmatch '^[0-9a-fA-F]{40}$') {
+            throw "Could not locate blob '$managedArgsPath' in '$surfaceRepo@$surfaceHeadSha'."
+        }
+        $liveManagedArgsSha = ([string]$managedArgsEntry.sha).ToLowerInvariant()
+    }
+
+    $liveBepInXdxSurface = $null
+    $bepInXdxSurfaceRepo = $null
+    $bepInXdxWatchedPrefixes = @()
+    if ($null -ne $bepInXdxSurfacesCfg) {
+        $bepInXdxSurfaceRepo = [string]$bepInXdxSurfacesCfg.repo
+        if (-not $liveGitHub.ContainsKey($bepInXdxSurfaceRepo)) {
+            throw "Baseline bepInXdxSurfaces.repo '$bepInXdxSurfaceRepo' is not present in github.repos."
+        }
+        $bepInXdxHeadSha = $liveGitHub[$bepInXdxSurfaceRepo].HeadSha
+        $bepInXdxTreeUrl = "https://api.github.com/repos/$bepInXdxSurfaceRepo/git/trees/${bepInXdxHeadSha}?recursive=1"
+        $bepInXdxTreeResp = Invoke-JsonApi -Uri $bepInXdxTreeUrl -Kind "GitHub" -RequestTimeoutSec $TimeoutSec
+        if ([bool](Get-OptionalPropertyValue -Object $bepInXdxTreeResp -PropertyName "truncated")) {
+            throw "GitHub git tree response for '$bepInXdxSurfaceRepo@$bepInXdxHeadSha' was truncated; cannot safely verify BepInXDX surfaces."
+        }
+        $bepInXdxTreeEntries = @(Get-OptionalPropertyValue -Object $bepInXdxTreeResp -PropertyName "tree")
+        if ($bepInXdxTreeEntries.Count -eq 0) {
+            throw "GitHub git tree response for '$bepInXdxSurfaceRepo@$bepInXdxHeadSha' returned zero entries."
+        }
+        $bepInXdxWatchedPrefixes = @((Get-OptionalPropertyValue -Object $bepInXdxSurfacesCfg -PropertyName "watchedPrefixes") | ForEach-Object { [string]$_ })
+        $liveBepInXdxSurface = Get-TreeCsBlobsMap `
+            -TreeEntries $bepInXdxTreeEntries `
+            -DirectoryPrefixes $bepInXdxWatchedPrefixes `
+            -ContextLabel "'$bepInXdxSurfaceRepo@$bepInXdxHeadSha'" `
             -StripSinglePrefix
     }
 
@@ -1796,6 +1869,12 @@ try {
             passesAggregateSha256 = $livePassesSurface.AggregateSha256
             passes                = $livePassesSurface.Files
         }
+        if ($null -ne $liveCommonSurface) {
+            $updatedIl2CppSurfaces["commonDirectoryPrefix"] = $commonPrefix
+            $updatedIl2CppSurfaces["commonCount"] = $liveCommonSurface.Count
+            $updatedIl2CppSurfaces["commonAggregateSha256"] = $liveCommonSurface.AggregateSha256
+            $updatedIl2CppSurfaces["common"] = $liveCommonSurface.Files
+        }
         if ($null -ne $liveHarmonySurface) {
             $updatedIl2CppSurfaces["harmonySupportDirectoryPrefix"] = $harmonyPrefix
             $updatedIl2CppSurfaces["harmonySupportCount"] = $liveHarmonySurface.Count
@@ -1807,6 +1886,22 @@ try {
             $updatedIl2CppSurfaces["runtimeInjectionCount"] = $liveInjectionSurface.Count
             $updatedIl2CppSurfaces["runtimeInjectionAggregateSha256"] = $liveInjectionSurface.AggregateSha256
             $updatedIl2CppSurfaces["runtimeInjection"] = $liveInjectionSurface.Files
+        }
+        if ($null -ne $liveRuntimeCoreSurface) {
+            $updatedIl2CppSurfaces["runtimeCoreDirectoryPrefix"] = $runtimeCorePrefix
+            $updatedIl2CppSurfaces["runtimeCoreCount"] = $liveRuntimeCoreSurface.Count
+            $updatedIl2CppSurfaces["runtimeCoreAggregateSha256"] = $liveRuntimeCoreSurface.AggregateSha256
+            $updatedIl2CppSurfaces["runtimeCore"] = $liveRuntimeCoreSurface.Files
+        }
+        if ($null -ne $liveRuntimeInteropTypesSurface) {
+            $updatedIl2CppSurfaces["runtimeInteropTypesDirectoryPrefix"] = $runtimeInteropTypesPrefix
+            $updatedIl2CppSurfaces["runtimeInteropTypesCount"] = $liveRuntimeInteropTypesSurface.Count
+            $updatedIl2CppSurfaces["runtimeInteropTypesAggregateSha256"] = $liveRuntimeInteropTypesSurface.AggregateSha256
+            $updatedIl2CppSurfaces["runtimeInteropTypes"] = $liveRuntimeInteropTypesSurface.Files
+        }
+        if ($null -ne $liveManagedArgsSha) {
+            $updatedIl2CppSurfaces["runtimeManagedArgumentsPath"] = $managedArgsPath
+            $updatedIl2CppSurfaces["runtimeManagedArgumentsBlobSha"] = $liveManagedArgsSha
         }
 
         $updatedBaseline = [ordered]@{
@@ -1830,6 +1925,16 @@ try {
                 filesCount           = $liveModulesSurface.Count
                 filesAggregateSha256 = $liveModulesSurface.AggregateSha256
                 files                = $liveModulesSurface.Files
+            }
+        }
+        if ($null -ne $liveBepInXdxSurface) {
+            $updatedBaseline["bepInXdxSurfaces"] = [ordered]@{
+                repo                 = $bepInXdxSurfaceRepo
+                branch               = [string]$bepInXdxSurfacesCfg.branch
+                watchedPrefixes      = $bepInXdxWatchedPrefixes
+                filesCount           = $liveBepInXdxSurface.Count
+                filesAggregateSha256 = $liveBepInXdxSurface.AggregateSha256
+                files                = $liveBepInXdxSurface.Files
             }
         }
         if ($null -ne $liveAnalyzersSurface) {
@@ -1867,6 +1972,7 @@ try {
         $githubCfg = $baseline.github
         $surfacesCfg = $baseline.il2cppInteropSurfaces
         $modulesSurfacesCfg = Get-OptionalPropertyValue -Object $baseline -PropertyName "modulesSurfaces"
+        $bepInXdxSurfacesCfg = Get-OptionalPropertyValue -Object $baseline -PropertyName "bepInXdxSurfaces"
         $rawAnalyzersSurfaceCfg = Get-OptionalPropertyValue -Object $baseline -PropertyName "analyzersSurface"
         $analyzersSurfaceFromBaseline = ($null -ne $rawAnalyzersSurfaceCfg)
         if ($analyzersSurfaceFromBaseline) { $analyzersSurfaceCfg = $rawAnalyzersSurfaceCfg }
@@ -1933,6 +2039,17 @@ try {
         -BaselineAggregateSha ([string]$surfacesCfg.passesAggregateSha256) `
         -LiveSurface $livePassesSurface
 
+    if ($null -ne $liveCommonSurface) {
+        Add-BlobMapDriftRow `
+            -Rows $rows `
+            -Signal "Il2CppInterop:Common" `
+            -ActionOnDrift "Review attributes/MethodAddressToToken/Il2CppInteropUtils rules (Common changed)" `
+            -BaselineFilesObj (Get-OptionalPropertyValue -Object $surfacesCfg -PropertyName "common") `
+            -BaselineCount ([int](Get-OptionalPropertyValue -Object $surfacesCfg -PropertyName "commonCount")) `
+            -BaselineAggregateSha ([string](Get-OptionalPropertyValue -Object $surfacesCfg -PropertyName "commonAggregateSha256")) `
+            -LiveSurface $liveCommonSurface
+    }
+
     if ($null -ne $liveHarmonySurface) {
         Add-BlobMapDriftRow `
             -Rows $rows `
@@ -1955,6 +2072,41 @@ try {
             -LiveSurface $liveInjectionSurface
     }
 
+    if ($null -ne $liveRuntimeCoreSurface) {
+        Add-BlobMapDriftRow `
+            -Rows $rows `
+            -Signal "Il2CppInterop:Runtime/Runtime" `
+            -ActionOnDrift "Review wrapper-resolution/Il2CppObjectPool rules (Runtime/Runtime changed)" `
+            -BaselineFilesObj (Get-OptionalPropertyValue -Object $surfacesCfg -PropertyName "runtimeCore") `
+            -BaselineCount ([int](Get-OptionalPropertyValue -Object $surfacesCfg -PropertyName "runtimeCoreCount")) `
+            -BaselineAggregateSha ([string](Get-OptionalPropertyValue -Object $surfacesCfg -PropertyName "runtimeCoreAggregateSha256")) `
+            -LiveSurface $liveRuntimeCoreSurface
+    }
+
+    if ($null -ne $liveRuntimeInteropTypesSurface) {
+        Add-BlobMapDriftRow `
+            -Rows $rows `
+            -Signal "Il2CppInterop:Runtime/InteropTypes" `
+            -ActionOnDrift "Review Il2CppObjectBase/Array/Field rules (Runtime/InteropTypes changed)" `
+            -BaselineFilesObj (Get-OptionalPropertyValue -Object $surfacesCfg -PropertyName "runtimeInteropTypes") `
+            -BaselineCount ([int](Get-OptionalPropertyValue -Object $surfacesCfg -PropertyName "runtimeInteropTypesCount")) `
+            -BaselineAggregateSha ([string](Get-OptionalPropertyValue -Object $surfacesCfg -PropertyName "runtimeInteropTypesAggregateSha256")) `
+            -LiveSurface $liveRuntimeInteropTypesSurface
+    }
+
+    if ($null -ne $liveManagedArgsSha) {
+        $baseManagedArgsSha = ([string](Get-OptionalPropertyValue -Object $surfacesCfg -PropertyName "runtimeManagedArgumentsBlobSha")).ToLowerInvariant()
+        $managedArgsMatch = (-not [string]::IsNullOrWhiteSpace($baseManagedArgsSha)) -and ($baseManagedArgsSha -eq $liveManagedArgsSha)
+        Add-CheckRow -Rows $rows `
+            -Scope "Upstream" `
+            -Category "RuleSurface" `
+            -Signal "Il2CppInterop:ManagedArguments.cs" `
+            -Expected $(if ([string]::IsNullOrWhiteSpace($baseManagedArgsSha)) { "<unpinned>" } else { Format-ShortSha $baseManagedArgsSha }) `
+            -Observed (Format-ShortSha $liveManagedArgsSha) `
+            -Status $(if ($managedArgsMatch) { "UP_TO_DATE" } else { "DRIFT_DETECTED" }) `
+            -Action $(if ($managedArgsMatch) { "None" } else { "Review managed-argument/coroutine marshaling rules (ManagedArguments.cs changed)" })
+    }
+
     if ($null -ne $liveModulesSurface) {
         Add-BlobMapDriftRow `
             -Rows $rows `
@@ -1964,6 +2116,17 @@ try {
             -BaselineCount ([int](Get-OptionalPropertyValue -Object $modulesSurfacesCfg -PropertyName "filesCount")) `
             -BaselineAggregateSha ([string](Get-OptionalPropertyValue -Object $modulesSurfacesCfg -PropertyName "filesAggregateSha256")) `
             -LiveSurface $liveModulesSurface
+    }
+
+    if ($null -ne $liveBepInXdxSurface) {
+        Add-BlobMapDriftRow `
+            -Rows $rows `
+            -Signal "BepInXDX:BepInEx.Unity.IL2CPP" `
+            -ActionOnDrift "Review BasePlugin/Chainloader/interop-loading rules (SP-Tushonka/BepInXDX changed)" `
+            -BaselineFilesObj (Get-OptionalPropertyValue -Object $bepInXdxSurfacesCfg -PropertyName "files") `
+            -BaselineCount ([int](Get-OptionalPropertyValue -Object $bepInXdxSurfacesCfg -PropertyName "filesCount")) `
+            -BaselineAggregateSha ([string](Get-OptionalPropertyValue -Object $bepInXdxSurfacesCfg -PropertyName "filesAggregateSha256")) `
+            -LiveSurface $liveBepInXdxSurface
     }
 
     if ($null -ne $liveAnalyzersSurface) {

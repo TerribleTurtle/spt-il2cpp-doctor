@@ -282,11 +282,14 @@ internal static class AnalyzerTestHarness
             public abstract class Il2CppArrayBase<T> : Il2CppObjectBase
             {
                 protected Il2CppArrayBase(IntPtr pointer) : base(pointer) { }
+                public virtual T this[int index] { get => default!; set { } }
+                public int Length => 0;
             }
 
             public sealed class Il2CppStructArray<T> : Il2CppArrayBase<T> where T : unmanaged
             {
                 public Il2CppStructArray(IntPtr pointer) : base(pointer) { }
+                public Il2CppStructArray(long size) : base(IntPtr.Zero) { }
                 public static implicit operator T[](Il2CppStructArray<T> arr) => Array.Empty<T>();
                 public static implicit operator Il2CppStructArray<T>(T[] arr) => new Il2CppStructArray<T>(IntPtr.Zero);
             }
@@ -294,6 +297,7 @@ internal static class AnalyzerTestHarness
             public sealed class Il2CppReferenceArray<T> : Il2CppArrayBase<T>
             {
                 public Il2CppReferenceArray(IntPtr pointer) : base(pointer) { }
+                public Il2CppReferenceArray(long size) : base(IntPtr.Zero) { }
                 public static implicit operator T[](Il2CppReferenceArray<T> arr) => Array.Empty<T>();
                 public static implicit operator Il2CppReferenceArray<T>(T[] arr) => new Il2CppReferenceArray<T>(IntPtr.Zero);
             }
@@ -301,6 +305,7 @@ internal static class AnalyzerTestHarness
             public sealed class Il2CppStringArray : Il2CppArrayBase<string>
             {
                 public Il2CppStringArray(IntPtr pointer) : base(pointer) { }
+                public Il2CppStringArray(long size) : base(IntPtr.Zero) { }
                 public static implicit operator string[](Il2CppStringArray arr) => Array.Empty<string>();
                 public static implicit operator Il2CppStringArray(string[] arr) => new Il2CppStringArray(IntPtr.Zero);
             }
@@ -496,9 +501,15 @@ internal static class AnalyzerTestHarness
                     public Collider(IntPtr pointer) : base(pointer) { }
                 }
 
+                public struct ContactPoint
+                {
+                    public float x, y, z;
+                }
+
                 public class Collision : Il2CppObjectBase
                 {
                     public Collision(IntPtr pointer) : base(pointer) { }
+                    public int GetContacts(Il2CppInterop.Runtime.InteropTypes.Arrays.Il2CppStructArray<ContactPoint> contacts) => 0;
                 }
 
                 public class Collider2D : Component

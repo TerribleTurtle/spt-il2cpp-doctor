@@ -33,7 +33,11 @@ public sealed class Il2CppGenericCustomEnumAnalyzer : DiagnosticAnalyzer
                 return;
             }
 
-            var privateMetadataProbe = Il2CppSymbols.CreatePrivateMetadataProbe(compilation);
+            var lazyPrivateMetadataProbe = new Lazy<CSharpCompilation>(
+                () => Il2CppSymbols.CreatePrivateMetadataProbe(compilation),
+                LazyThreadSafetyMode.ExecutionAndPublication);
+            var wrapperCache = new ConcurrentDictionary<INamedTypeSymbol, bool>(SymbolEqualityComparer.Default);
+            var hasTypeArgsCache = new ConcurrentDictionary<INamedTypeSymbol, bool>(SymbolEqualityComparer.Default);
             var deferOperations = CoexistencePolicy.ShouldDeferOverlappingRules(compilationContext);
             var runtimeVersion = Il2CppSymbols.GetIl2CppInteropRuntimeVersion(compilation);
             var supportsRegisteredCustomEnums = Il2CppSymbols.IsVersionAtLeast(runtimeVersion, 1, 6, 30);
@@ -44,7 +48,9 @@ public sealed class Il2CppGenericCustomEnumAnalyzer : DiagnosticAnalyzer
                 // constructs an incomplete native Il2CppClass, so report immediately for fast IDE feedback.
                 RegisterDetectionActions(
                     compilationContext,
-                    privateMetadataProbe,
+                    lazyPrivateMetadataProbe,
+                    wrapperCache,
+                    hasTypeArgsCache,
                     deferOperations,
                     recordFinding: static (report, finding) =>
                         ReportCustomEnum(report, finding, supportsRegisteredCustomEnums: false));
@@ -67,7 +73,9 @@ public sealed class Il2CppGenericCustomEnumAnalyzer : DiagnosticAnalyzer
 
             RegisterDetectionActions(
                 compilationContext,
-                privateMetadataProbe,
+                lazyPrivateMetadataProbe,
+                wrapperCache,
+                hasTypeArgsCache,
                 deferOperations,
                 recordFinding: (_, finding) => pendingFindings.Add(finding));
 
@@ -93,13 +101,15 @@ public sealed class Il2CppGenericCustomEnumAnalyzer : DiagnosticAnalyzer
 
     private static void RegisterDetectionActions(
         CompilationStartAnalysisContext compilationContext,
-        CSharpCompilation privateMetadataProbe,
+        Lazy<CSharpCompilation> lazyPrivateMetadataProbe,
+        ConcurrentDictionary<INamedTypeSymbol, bool> wrapperCache,
+        ConcurrentDictionary<INamedTypeSymbol, bool> hasTypeArgsCache,
         bool deferOperations,
         Action<Action<Diagnostic>, PendingFinding> recordFinding)
     {
         // Base-type and interface lists are never checked by upstream SPT0106; always keep active.
         compilationContext.RegisterSyntaxNodeAction(
-            syntaxContext => AnalyzeBaseTypeSyntax(syntaxContext, privateMetadataProbe, recordFinding),
+            syntaxContext => AnalyzeBaseTypeSyntax(syntaxContext, lazyPrivateMetadataProbe, wrapperCache, hasTypeArgsCache, recordFinding),
             SyntaxKind.SimpleBaseType,
             SyntaxKind.PrimaryConstructorBaseType);
 
@@ -108,15 +118,15 @@ public sealed class Il2CppGenericCustomEnumAnalyzer : DiagnosticAnalyzer
         if (!deferOperations)
         {
             compilationContext.RegisterOperationAction(
-                opContext => AnalyzeObjectCreation(opContext, privateMetadataProbe, recordFinding),
+                opContext => AnalyzeObjectCreation(opContext, lazyPrivateMetadataProbe, wrapperCache, hasTypeArgsCache, recordFinding),
                 OperationKind.ObjectCreation);
 
             compilationContext.RegisterOperationAction(
-                opContext => AnalyzePropertyReference(opContext, privateMetadataProbe, recordFinding),
+                opContext => AnalyzePropertyReference(opContext, lazyPrivateMetadataProbe, wrapperCache, hasTypeArgsCache, recordFinding),
                 OperationKind.PropertyReference);
 
             compilationContext.RegisterOperationAction(
-                opContext => AnalyzeInvocation(opContext, privateMetadataProbe, recordFinding),
+                opContext => AnalyzeInvocation(opContext, lazyPrivateMetadataProbe, wrapperCache, hasTypeArgsCache, recordFinding),
                 OperationKind.Invocation);
         }
     }
@@ -236,7 +246,9 @@ public sealed class Il2CppGenericCustomEnumAnalyzer : DiagnosticAnalyzer
 
     private static void AnalyzeBaseTypeSyntax(
         SyntaxNodeAnalysisContext context,
-        CSharpCompilation privateMetadataProbe,
+        Lazy<CSharpCompilation> lazyPrivateMetadataProbe,
+        ConcurrentDictionary<INamedTypeSymbol, bool> wrapperCache,
+        ConcurrentDictionary<INamedTypeSymbol, bool> hasTypeArgsCache,
         Action<Action<Diagnostic>, PendingFinding> recordFinding)
     {
         if (context.Node is not BaseTypeSyntax baseTypeSyntax ||
@@ -245,7 +257,8 @@ public sealed class Il2CppGenericCustomEnumAnalyzer : DiagnosticAnalyzer
             return;
         }
 
-        if (context.SemanticModel.GetTypeInfo(baseTypeSyntax.Type, context.CancellationToken).Type is not INamedTypeSymbol baseOrInterfaceType)
+        if (context.SemanticModel.GetTypeInfo(baseTypeSyntax.Type, context.CancellationToken).Type is not INamedTypeSymbol baseOrInterfaceType ||
+            !HasAnyTypeArguments(baseOrInterfaceType, hasTypeArgsCache))
         {
             return;
         }
@@ -254,7 +267,9 @@ public sealed class Il2CppGenericCustomEnumAnalyzer : DiagnosticAnalyzer
         InspectNamedTypeForCustomEnums(
             baseOrInterfaceType,
             context.Compilation,
-            privateMetadataProbe,
+            lazyPrivateMetadataProbe,
+            wrapperCache,
+            hasTypeArgsCache,
             enclosingTypeForCircularCheck: declaringType,
             resolveLocation: () => baseTypeSyntax.Type.GetLocation(),
             onFinding: finding => recordFinding(context.ReportDiagnostic, finding));
@@ -262,11 +277,14 @@ public sealed class Il2CppGenericCustomEnumAnalyzer : DiagnosticAnalyzer
 
     private static void AnalyzeObjectCreation(
         OperationAnalysisContext context,
-        CSharpCompilation privateMetadataProbe,
+        Lazy<CSharpCompilation> lazyPrivateMetadataProbe,
+        ConcurrentDictionary<INamedTypeSymbol, bool> wrapperCache,
+        ConcurrentDictionary<INamedTypeSymbol, bool> hasTypeArgsCache,
         Action<Action<Diagnostic>, PendingFinding> recordFinding)
     {
         var creation = (IObjectCreationOperation)context.Operation;
-        if (creation.Type is not INamedTypeSymbol createdType)
+        if (creation.Type is not INamedTypeSymbol createdType ||
+            !HasAnyTypeArguments(createdType, hasTypeArgsCache))
         {
             return;
         }
@@ -274,7 +292,9 @@ public sealed class Il2CppGenericCustomEnumAnalyzer : DiagnosticAnalyzer
         InspectNamedTypeForCustomEnums(
             createdType,
             context.Compilation,
-            privateMetadataProbe,
+            lazyPrivateMetadataProbe,
+            wrapperCache,
+            hasTypeArgsCache,
             enclosingTypeForCircularCheck: null,
             resolveLocation: () => creation.Syntax.GetLocation(),
             onFinding: finding => recordFinding(context.ReportDiagnostic, finding));
@@ -282,11 +302,15 @@ public sealed class Il2CppGenericCustomEnumAnalyzer : DiagnosticAnalyzer
 
     private static void AnalyzePropertyReference(
         OperationAnalysisContext context,
-        CSharpCompilation privateMetadataProbe,
+        Lazy<CSharpCompilation> lazyPrivateMetadataProbe,
+        ConcurrentDictionary<INamedTypeSymbol, bool> wrapperCache,
+        ConcurrentDictionary<INamedTypeSymbol, bool> hasTypeArgsCache,
         Action<Action<Diagnostic>, PendingFinding> recordFinding)
     {
         var propRef = (IPropertyReferenceOperation)context.Operation;
-        if (!propRef.Property.IsStatic || propRef.Property.ContainingType is not { } containingType)
+        if (!propRef.Property.IsStatic ||
+            propRef.Property.ContainingType is not { } containingType ||
+            !HasAnyTypeArguments(containingType, hasTypeArgsCache))
         {
             return;
         }
@@ -294,7 +318,9 @@ public sealed class Il2CppGenericCustomEnumAnalyzer : DiagnosticAnalyzer
         InspectNamedTypeForCustomEnums(
             containingType,
             context.Compilation,
-            privateMetadataProbe,
+            lazyPrivateMetadataProbe,
+            wrapperCache,
+            hasTypeArgsCache,
             enclosingTypeForCircularCheck: null,
             resolveLocation: () => propRef.Syntax.GetLocation(),
             onFinding: finding => recordFinding(context.ReportDiagnostic, finding));
@@ -302,7 +328,9 @@ public sealed class Il2CppGenericCustomEnumAnalyzer : DiagnosticAnalyzer
 
     private static void AnalyzeInvocation(
         OperationAnalysisContext context,
-        CSharpCompilation privateMetadataProbe,
+        Lazy<CSharpCompilation> lazyPrivateMetadataProbe,
+        ConcurrentDictionary<INamedTypeSymbol, bool> wrapperCache,
+        ConcurrentDictionary<INamedTypeSymbol, bool> hasTypeArgsCache,
         Action<Action<Diagnostic>, PendingFinding> recordFinding)
     {
         var invocation = (IInvocationOperation)context.Operation;
@@ -313,30 +341,40 @@ public sealed class Il2CppGenericCustomEnumAnalyzer : DiagnosticAnalyzer
             return;
         }
 
+        var checkStaticType = targetMethod.IsStatic && HasAnyTypeArguments(containingType, hasTypeArgsCache);
+        var checkGenericMethod = targetMethod.TypeArguments.Length > 0;
+        if (!checkStaticType && !checkGenericMethod)
+        {
+            return;
+        }
+
         Location? cachedLocation = null;
         Location GetLocation() => cachedLocation ??= invocation.Syntax.GetLocation();
 
-        if (targetMethod.IsStatic)
+        if (checkStaticType)
         {
             InspectNamedTypeForCustomEnums(
                 containingType,
                 context.Compilation,
-                privateMetadataProbe,
+                lazyPrivateMetadataProbe,
+                wrapperCache,
+                hasTypeArgsCache,
                 enclosingTypeForCircularCheck: null,
                 resolveLocation: GetLocation,
                 onFinding: finding => recordFinding(context.ReportDiagnostic, finding));
         }
 
-        if (targetMethod.TypeArguments.Length > 0 &&
-            IsGeneratedIl2CppType(containingType, context.Compilation, privateMetadataProbe))
+        if (checkGenericMethod &&
+            IsGeneratedIl2CppType(containingType, context.Compilation, lazyPrivateMetadataProbe, wrapperCache))
         {
-            var reportedDirect = new HashSet<INamedTypeSymbol>(SymbolEqualityComparer.Default);
-            var visitedNested = new HashSet<INamedTypeSymbol>(SymbolEqualityComparer.Default);
-            var reportedNested = new HashSet<(INamedTypeSymbol GenericType, INamedTypeSymbol CustomEnum)>(SymbolPairComparer.Instance);
+            HashSet<INamedTypeSymbol>? reportedDirect = null;
+            HashSet<INamedTypeSymbol>? visitedNested = null;
+            HashSet<(INamedTypeSymbol GenericType, INamedTypeSymbol CustomEnum)>? reportedNested = null;
             foreach (var typeArg in targetMethod.TypeArguments)
             {
-                if (IsCustomManagedEnum(typeArg, context.Compilation, privateMetadataProbe, out var customEnum))
+                if (IsCustomManagedEnum(typeArg, context.Compilation, lazyPrivateMetadataProbe, wrapperCache, out var customEnum))
                 {
+                    reportedDirect ??= new HashSet<INamedTypeSymbol>(SymbolEqualityComparer.Default);
                     if (reportedDirect.Add(customEnum))
                     {
                         recordFinding(
@@ -348,12 +386,16 @@ public sealed class Il2CppGenericCustomEnumAnalyzer : DiagnosticAnalyzer
                                 enclosingCircularType: null));
                     }
                 }
-                else if (typeArg is INamedTypeSymbol nestedNamed)
+                else if (typeArg is INamedTypeSymbol nestedNamed && HasAnyTypeArguments(nestedNamed, hasTypeArgsCache))
                 {
+                    visitedNested ??= new HashSet<INamedTypeSymbol>(SymbolEqualityComparer.Default);
+                    reportedNested ??= new HashSet<(INamedTypeSymbol GenericType, INamedTypeSymbol CustomEnum)>(SymbolPairComparer.Instance);
                     InspectNamedTypeForCustomEnums(
                         nestedNamed,
                         context.Compilation,
-                        privateMetadataProbe,
+                        lazyPrivateMetadataProbe,
+                        wrapperCache,
+                        hasTypeArgsCache,
                         enclosingTypeForCircularCheck: null,
                         resolveLocation: GetLocation,
                         onFinding: finding => recordFinding(context.ReportDiagnostic, finding),
@@ -364,16 +406,62 @@ public sealed class Il2CppGenericCustomEnumAnalyzer : DiagnosticAnalyzer
         }
     }
 
+    private static bool HasAnyTypeArguments(
+        INamedTypeSymbol type,
+        ConcurrentDictionary<INamedTypeSymbol, bool> hasTypeArgsCache)
+    {
+        if (hasTypeArgsCache.TryGetValue(type, out var cached))
+        {
+            return cached;
+        }
+
+        var result = ComputeHasAnyTypeArguments(type, hasTypeArgsCache);
+        hasTypeArgsCache.TryAdd(type, result);
+        return result;
+    }
+
+    private static bool ComputeHasAnyTypeArguments(
+        INamedTypeSymbol type,
+        ConcurrentDictionary<INamedTypeSymbol, bool> hasTypeArgsCache)
+    {
+        for (var current = type; current is not null; current = current.ContainingType)
+        {
+            if (current.TypeArguments.Length > 0)
+            {
+                return true;
+            }
+        }
+
+        var baseType = type.BaseType;
+        if (baseType is null || IsBaseWalkTerminator(baseType))
+        {
+            return false;
+        }
+
+        return HasAnyTypeArguments(baseType, hasTypeArgsCache);
+    }
+
+    private static bool IsBaseWalkTerminator(INamedTypeSymbol baseType) =>
+        baseType.SpecialType is SpecialType.System_Object or SpecialType.System_ValueType or SpecialType.System_Enum ||
+        Il2CppSymbols.IsExactType(baseType, "Il2CppInterop.Runtime.InteropTypes", "Il2CppObjectBase");
+
     private static void InspectNamedTypeForCustomEnums(
         INamedTypeSymbol rootType,
         Compilation compilation,
-        CSharpCompilation privateMetadataProbe,
+        Lazy<CSharpCompilation> lazyPrivateMetadataProbe,
+        ConcurrentDictionary<INamedTypeSymbol, bool> wrapperCache,
+        ConcurrentDictionary<INamedTypeSymbol, bool> hasTypeArgsCache,
         INamedTypeSymbol? enclosingTypeForCircularCheck,
         Func<Location> resolveLocation,
         Action<PendingFinding> onFinding,
         HashSet<INamedTypeSymbol>? visited = null,
         HashSet<(INamedTypeSymbol GenericType, INamedTypeSymbol CustomEnum)>? reported = null)
     {
+        if (!HasAnyTypeArguments(rootType, hasTypeArgsCache))
+        {
+            return;
+        }
+
         visited ??= new HashSet<INamedTypeSymbol>(SymbolEqualityComparer.Default);
         reported ??= new HashSet<(INamedTypeSymbol GenericType, INamedTypeSymbol CustomEnum)>(SymbolPairComparer.Instance);
         Location? cachedLocation = null;
@@ -387,12 +475,24 @@ public sealed class Il2CppGenericCustomEnumAnalyzer : DiagnosticAnalyzer
 
             for (var current = type; current is not null; current = current.ContainingType)
             {
-                if (current.TypeArguments.Length == 0 || IsIl2CppInteropRuntimeType(current))
+                if (IsIl2CppInteropRuntimeType(current))
                 {
                     continue;
                 }
 
-                if (!IsGeneratedIl2CppType(current, compilation, privateMetadataProbe))
+                if (current.TypeArguments.Length == 0)
+                {
+                    if (!IsGeneratedIl2CppType(current, compilation, lazyPrivateMetadataProbe, wrapperCache) &&
+                        current.BaseType is { } nonGenericBase &&
+                        !IsBaseWalkTerminator(nonGenericBase))
+                    {
+                        Walk(nonGenericBase);
+                    }
+
+                    continue;
+                }
+
+                if (!IsGeneratedIl2CppType(current, compilation, lazyPrivateMetadataProbe, wrapperCache))
                 {
                     if (current.BaseType is { } wrappedBase)
                     {
@@ -409,7 +509,7 @@ public sealed class Il2CppGenericCustomEnumAnalyzer : DiagnosticAnalyzer
 
                 foreach (var typeArg in current.TypeArguments)
                 {
-                    if (IsCustomManagedEnum(typeArg, compilation, privateMetadataProbe, out var customEnum))
+                    if (IsCustomManagedEnum(typeArg, compilation, lazyPrivateMetadataProbe, wrapperCache, out var customEnum))
                     {
                         if (reported.Add((current, customEnum)))
                         {
@@ -426,7 +526,7 @@ public sealed class Il2CppGenericCustomEnumAnalyzer : DiagnosticAnalyzer
                                 circularEnclosing));
                         }
                     }
-                    else if (typeArg is INamedTypeSymbol nestedNamed)
+                    else if (typeArg is INamedTypeSymbol nestedNamed && HasAnyTypeArguments(nestedNamed, hasTypeArgsCache))
                     {
                         Walk(nestedNamed);
                     }
@@ -440,7 +540,8 @@ public sealed class Il2CppGenericCustomEnumAnalyzer : DiagnosticAnalyzer
     private static bool IsGeneratedIl2CppType(
         INamedTypeSymbol? type,
         Compilation compilation,
-        CSharpCompilation privateMetadataProbe)
+        Lazy<CSharpCompilation> lazyPrivateMetadataProbe,
+        ConcurrentDictionary<INamedTypeSymbol, bool> wrapperCache)
     {
         if (type is null || type.TypeKind == TypeKind.Error)
         {
@@ -452,7 +553,24 @@ public sealed class Il2CppGenericCustomEnumAnalyzer : DiagnosticAnalyzer
             return false;
         }
 
-        return Il2CppSymbols.IsIl2CppGeneratedWrapper(type, compilation, privateMetadataProbe);
+        return IsCachedIl2CppGeneratedWrapper(type, compilation, lazyPrivateMetadataProbe, wrapperCache);
+    }
+
+    private static bool IsCachedIl2CppGeneratedWrapper(
+        INamedTypeSymbol type,
+        Compilation compilation,
+        Lazy<CSharpCompilation> lazyPrivateMetadataProbe,
+        ConcurrentDictionary<INamedTypeSymbol, bool> wrapperCache)
+    {
+        var original = type.OriginalDefinition;
+        if (wrapperCache.TryGetValue(original, out var cached))
+        {
+            return cached;
+        }
+
+        var computed = Il2CppSymbols.IsIl2CppGeneratedWrapper(original, compilation, lazyPrivateMetadataProbe.Value);
+        wrapperCache.TryAdd(original, computed);
+        return computed;
     }
 
     private static bool IsIl2CppInteropRuntimeType(INamedTypeSymbol type)
@@ -476,11 +594,12 @@ public sealed class Il2CppGenericCustomEnumAnalyzer : DiagnosticAnalyzer
     private static bool IsCustomManagedEnum(
         ITypeSymbol typeArg,
         Compilation compilation,
-        CSharpCompilation privateMetadataProbe,
+        Lazy<CSharpCompilation> lazyPrivateMetadataProbe,
+        ConcurrentDictionary<INamedTypeSymbol, bool> wrapperCache,
         out INamedTypeSymbol customEnum)
     {
         if (typeArg is INamedTypeSymbol { TypeKind: TypeKind.Enum } enumType &&
-            !Il2CppSymbols.IsIl2CppGeneratedWrapper(enumType, compilation, privateMetadataProbe))
+            !IsCachedIl2CppGeneratedWrapper(enumType, compilation, lazyPrivateMetadataProbe, wrapperCache))
         {
             customEnum = enumType;
             return true;

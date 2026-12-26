@@ -112,13 +112,17 @@ public sealed class Il2CppInterfaceClosureCodeFixProvider : CodeFixProvider
                     }
 
                     // If passed as explicit `new[] { typeof(...) }` inside attribute arg, edit that array initializer; otherwise append to attribute args.
-                    if (attrSyntax.ArgumentList.Arguments.Count == 1 &&
-                        TryFindInitializerSyntax(attrSyntax.ArgumentList.Arguments[0].Expression) is { } attrArrayInit)
+                    SyntaxNode targetNode = attrSyntax.ArgumentList.Arguments.Count == 1 &&
+                        TryFindInitializerSyntax(attrSyntax.ArgumentList.Arguments[0].Expression) is { } attrArrayInit
+                            ? attrArrayInit
+                            : attrSyntax.ArgumentList;
+
+                    if (missing.Any(m => ContainsUnboundOrOutOfScopeTypeParameter(m, semanticModel, targetNode.SpanStart)))
                     {
-                        return new FixTarget(attrArrayInit, missing);
+                        return null;
                     }
 
-                    return new FixTarget(attrSyntax.ArgumentList, missing);
+                    return new FixTarget(targetNode, missing);
                 }
             }
 
@@ -173,7 +177,7 @@ public sealed class Il2CppInterfaceClosureCodeFixProvider : CodeFixProvider
             return null;
         }
 
-        var targetBaseType = TryFindRegisteredBaseType(op);
+        var targetBaseType = Il2CppInterfaceRegistrationAnalyzer.TryFindRegisteredTargetBaseType(op);
         var missingBases = Il2CppInterfaceRegistrationAnalyzer.FindMissingBaseIl2CppInterfaces(
             listedInterfaces,
             targetBaseType,
@@ -184,7 +188,13 @@ public sealed class Il2CppInterfaceClosureCodeFixProvider : CodeFixProvider
         }
 
         var containerNode = TryFindInitializerOrCollectionSyntax(listOp.Syntax);
-        return containerNode is not null ? new FixTarget(containerNode, missingBases) : null;
+        if (containerNode is null ||
+            missingBases.Any(m => ContainsUnboundOrOutOfScopeTypeParameter(m, semanticModel, containerNode.SpanStart)))
+        {
+            return null;
+        }
+
+        return new FixTarget(containerNode, missingBases);
     }
 
     private static async Task<Document> AddMissingInterfacesAsync(
@@ -249,6 +259,15 @@ public sealed class Il2CppInterfaceClosureCodeFixProvider : CodeFixProvider
             }
 
             updatedNode = initExpr.WithExpressions(newExprs);
+            if (initExpr.Parent is ArrayCreationExpressionSyntax arrayCreation &&
+                HasExplicitArrayRankSize(arrayCreation.Type))
+            {
+                var updatedArrayType = DropExplicitArrayRankSizes(arrayCreation.Type);
+                var updatedArrayCreation = arrayCreation
+                    .WithType(updatedArrayType)
+                    .WithInitializer((InitializerExpressionSyntax)updatedNode);
+                return document.WithSyntaxRoot(root.ReplaceNode(arrayCreation, updatedArrayCreation));
+            }
         }
         else if (target.NodeToReplace is CollectionExpressionSyntax collExpr)
         {
@@ -287,25 +306,49 @@ public sealed class Il2CppInterfaceClosureCodeFixProvider : CodeFixProvider
         }
 
         var fullName = type.ToDisplayString(SymbolDisplayFormat.CSharpErrorMessageFormat);
+        if (!HasShadowedRootNamespace(type, semanticModel, position))
+        {
+            return fullName;
+        }
+
+        return type.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat);
+    }
+
+    private static bool HasShadowedRootNamespace(ITypeSymbol type, SemanticModel semanticModel, int position)
+    {
+        if (type is IArrayTypeSymbol arrayType)
+        {
+            return HasShadowedRootNamespace(arrayType.ElementType, semanticModel, position);
+        }
+
         var ns = type.ContainingNamespace;
-        if (ns is null || ns.IsGlobalNamespace)
+        if (ns is { IsGlobalNamespace: false })
         {
-            return fullName;
+            var rootNsName = GetRootNamespaceName(ns);
+            var rootNsLookup = semanticModel.LookupNamespacesAndTypes(position, name: rootNsName);
+            var rootSymbolLookup = semanticModel.LookupSymbols(position, name: rootNsName);
+            var hasNonNamespaceShadow = rootSymbolLookup.Any(static s => s.Kind != SymbolKind.Namespace);
+            if (hasNonNamespaceShadow ||
+                rootNsLookup.Length != 1 ||
+                rootNsLookup[0] is not INamespaceSymbol { ContainingNamespace.IsGlobalNamespace: true } foundNs ||
+                !string.Equals(foundNs.Name, rootNsName, StringComparison.Ordinal))
+            {
+                return true;
+            }
         }
 
-        var rootNsName = GetRootNamespaceName(ns);
-        var rootNsLookup = semanticModel.LookupNamespacesAndTypes(position, name: rootNsName);
-        var rootSymbolLookup = semanticModel.LookupSymbols(position, name: rootNsName);
-        var hasNonNamespaceShadow = rootSymbolLookup.Any(static s => s.Kind != SymbolKind.Namespace);
-        if (!hasNonNamespaceShadow &&
-            rootNsLookup.Length == 1 &&
-            rootNsLookup[0] is INamespaceSymbol { ContainingNamespace.IsGlobalNamespace: true } foundNs &&
-            string.Equals(foundNs.Name, rootNsName, StringComparison.Ordinal))
+        if (type is INamedTypeSymbol named)
         {
-            return fullName;
+            foreach (var arg in named.TypeArguments)
+            {
+                if (HasShadowedRootNamespace(arg, semanticModel, position))
+                {
+                    return true;
+                }
+            }
         }
 
-        return $"global::{fullName}";
+        return false;
     }
 
     private static string GetRootNamespaceName(INamespaceSymbol ns)
@@ -354,34 +397,90 @@ public sealed class Il2CppInterfaceClosureCodeFixProvider : CodeFixProvider
         };
     }
 
-    private static INamedTypeSymbol? TryFindRegisteredBaseType(IOperation operation)
+    internal static bool ContainsUnboundOrOutOfScopeTypeParameter(
+        ITypeSymbol type,
+        SemanticModel semanticModel,
+        int position)
     {
-        for (var current = operation.Parent; current is not null; current = current.Parent)
+        if (type.TypeKind == TypeKind.Error)
         {
-            if (current is IInvocationOperation inv &&
-                string.Equals(inv.TargetMethod.Name, "RegisterTypeInIl2Cpp", StringComparison.Ordinal) &&
-                Il2CppSymbols.IsExactType(
-                    inv.TargetMethod.ContainingType,
-                    Il2CppInterfaceRegistrationAnalyzer.Il2CppInjectionNamespace,
-                    Il2CppInterfaceRegistrationAnalyzer.ClassInjectorMetadataName))
+            return true;
+        }
+
+        if (type is ITypeParameterSymbol typeParam)
+        {
+            var inScope = semanticModel.LookupSymbols(position, name: typeParam.Name);
+            return !inScope.Any(s => SymbolEqualityComparer.Default.Equals(s, typeParam));
+        }
+
+        if (type is IArrayTypeSymbol arrayType)
+        {
+            return ContainsUnboundOrOutOfScopeTypeParameter(arrayType.ElementType, semanticModel, position);
+        }
+
+        if (type is IPointerTypeSymbol pointerType)
+        {
+            return ContainsUnboundOrOutOfScopeTypeParameter(pointerType.PointedAtType, semanticModel, position);
+        }
+
+        if (type is INamedTypeSymbol namedType)
+        {
+            if (namedType.IsUnboundGenericType)
             {
-                if (inv.TargetMethod.TypeArguments.Length == 1 &&
-                    inv.TargetMethod.TypeArguments[0] is INamedTypeSymbol genericTarget)
-                {
-                    return genericTarget.BaseType;
-                }
+                return true;
+            }
 
-                if (inv.Arguments.Length >= 1 &&
-                    inv.Arguments[0].Value is ITypeOfOperation typeOfArg &&
-                    typeOfArg.TypeOperand is INamedTypeSymbol typeofTarget)
-                {
-                    return typeofTarget.BaseType;
-                }
+            if (namedType.ContainingType is { } containing &&
+                ContainsUnboundOrOutOfScopeTypeParameter(containing, semanticModel, position))
+            {
+                return true;
+            }
 
-                return null;
+            foreach (var typeArg in namedType.TypeArguments)
+            {
+                if (ContainsUnboundOrOutOfScopeTypeParameter(typeArg, semanticModel, position))
+                {
+                    return true;
+                }
             }
         }
 
-        return null;
+        return false;
+    }
+
+    private static bool HasExplicitArrayRankSize(ArrayTypeSyntax arrayType)
+    {
+        foreach (var rank in arrayType.RankSpecifiers)
+        {
+            foreach (var size in rank.Sizes)
+            {
+                if (size is not OmittedArraySizeExpressionSyntax)
+                {
+                    return true;
+                }
+            }
+        }
+
+        return false;
+    }
+
+    private static ArrayTypeSyntax DropExplicitArrayRankSizes(ArrayTypeSyntax arrayType)
+    {
+        var updatedRanks = new SyntaxList<ArrayRankSpecifierSyntax>();
+        foreach (var rank in arrayType.RankSpecifiers)
+        {
+            var sizes = rank.Sizes;
+            for (var i = 0; i < sizes.Count; i++)
+            {
+                if (sizes[i] is not OmittedArraySizeExpressionSyntax)
+                {
+                    sizes = sizes.Replace(sizes[i], SyntaxFactory.OmittedArraySizeExpression());
+                }
+            }
+
+            updatedRanks = updatedRanks.Add(rank.WithSizes(sizes));
+        }
+
+        return arrayType.WithRankSpecifiers(updatedRanks);
     }
 }

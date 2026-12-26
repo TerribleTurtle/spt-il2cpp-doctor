@@ -81,18 +81,24 @@ public sealed class IntPtrConstructorCodeFixProvider : CodeFixProvider
         }
 
         // 2. Check across all partial declarations for an existing single-(IntPtr) instance constructor.
-        var (existingCtorSymbol, existingIntPtrCtor, existingCtorDocument) = await FindExistingSingleIntPtrConstructorAsync(
+        var existingCtor = await FindExistingSingleIntPtrConstructorAsync(
             context.Document.Project,
             namedType,
             context.CancellationToken).ConfigureAwait(false);
 
         var className = classDecl.Identifier.ValueText;
-        if (existingCtorSymbol is not null && existingIntPtrCtor is not null && existingCtorDocument is not null)
+        if (existingCtor is not null)
         {
+            if (existingCtor.IsUnfixablePartial)
+            {
+                return;
+            }
+
+            var implCtorSymbol = existingCtor.ImplementingSymbol;
             var alreadyForwardsValidly = await ExistingInitializerForwardsIntPtrToBaseAsync(
                 context.Document.Project,
-                existingCtorSymbol,
-                existingCtorSymbol.Parameters[0],
+                implCtorSymbol,
+                implCtorSymbol.Parameters[0],
                 new HashSet<IMethodSymbol>(SymbolEqualityComparer.Default),
                 context.CancellationToken).ConfigureAwait(false);
 
@@ -108,22 +114,20 @@ public sealed class IntPtrConstructorCodeFixProvider : CodeFixProvider
             context.RegisterCodeFix(
                 CodeAction.Create(
                     title: repairTitle,
-                    createChangedSolution: async ct =>
-                    {
-                        var updatedDoc = await RepairExistingIntPtrConstructorAsync(
-                            existingCtorDocument,
-                            existingIntPtrCtor,
-                            rewriteInitializerToBase: !alreadyForwardsValidly,
-                            ct).ConfigureAwait(false);
-                        return updatedDoc.Project.Solution;
-                    },
+                    createChangedSolution: ct => RepairExistingIntPtrConstructorSolutionAsync(
+                        context.Document.Project.Solution,
+                        existingCtor,
+                        rewriteInitializerToBase: !alreadyForwardsValidly,
+                        ct),
                     equivalenceKey: EquivalenceKey),
                 diagnostic);
             return;
         }
 
         // 3. No primary constructor and no existing single-(IntPtr) constructor: insert a new public T(IntPtr ptr) : base(ptr) { }.
-        if (!CanChainToBaseIntPtrConstructor(namedType, semanticModel.Compilation))
+        if (!CanChainToBaseIntPtrConstructor(namedType, semanticModel.Compilation) ||
+            (classDecl.OpenBraceToken.IsMissing &&
+             (classDecl.SemicolonToken.IsKind(SyntaxKind.None) || classDecl.SemicolonToken.IsMissing)))
         {
             return;
         }
@@ -226,10 +230,69 @@ public sealed class IntPtrConstructorCodeFixProvider : CodeFixProvider
             }
         }
 
-        return !baseType.IsAbstract && Il2CppSymbols.IsManagedIl2CppSubclass(baseType, compilation);
+        if (!sameAssembly ||
+            baseType.IsAbstract ||
+            baseType.IsGenericType ||
+            !Il2CppSymbols.IsManagedIl2CppSubclass(baseType, compilation))
+        {
+            return false;
+        }
+
+        foreach (var syntaxRef in baseType.OriginalDefinition.DeclaringSyntaxReferences)
+        {
+            if (syntaxRef.GetSyntax() is ClassDeclarationSyntax { ParameterList: not null })
+            {
+                return false;
+            }
+        }
+
+        return true;
     }
 
-    private static async Task<(IMethodSymbol? Symbol, ConstructorDeclarationSyntax? Ctor, Document? Document)> FindExistingSingleIntPtrConstructorAsync(
+    internal sealed class ExistingIntPtrConstructorInfo
+    {
+        private ExistingIntPtrConstructorInfo(
+            IMethodSymbol implementingSymbol,
+            ConstructorDeclarationSyntax? implementingSyntax,
+            DocumentId? implementingDocumentId,
+            ConstructorDeclarationSyntax? definingSyntax,
+            DocumentId? definingDocumentId,
+            bool isUnfixablePartial)
+        {
+            ImplementingSymbol = implementingSymbol;
+            ImplementingSyntax = implementingSyntax;
+            ImplementingDocumentId = implementingDocumentId;
+            DefiningSyntax = definingSyntax;
+            DefiningDocumentId = definingDocumentId;
+            IsUnfixablePartial = isUnfixablePartial;
+        }
+
+        public IMethodSymbol ImplementingSymbol { get; }
+        public ConstructorDeclarationSyntax? ImplementingSyntax { get; }
+        public DocumentId? ImplementingDocumentId { get; }
+        public ConstructorDeclarationSyntax? DefiningSyntax { get; }
+        public DocumentId? DefiningDocumentId { get; }
+        public bool IsUnfixablePartial { get; }
+
+        public static ExistingIntPtrConstructorInfo Unfixable(IMethodSymbol symbol) =>
+            new(symbol, null, null, null, null, isUnfixablePartial: true);
+
+        public static ExistingIntPtrConstructorInfo Regular(
+            IMethodSymbol symbol,
+            ConstructorDeclarationSyntax ctorSyntax,
+            DocumentId documentId) =>
+            new(symbol, ctorSyntax, documentId, definingSyntax: null, definingDocumentId: null, isUnfixablePartial: false);
+
+        public static ExistingIntPtrConstructorInfo Partial(
+            IMethodSymbol implementingSymbol,
+            ConstructorDeclarationSyntax definingSyntax,
+            DocumentId definingDocumentId,
+            ConstructorDeclarationSyntax implementingSyntax,
+            DocumentId implementingDocumentId) =>
+            new(implementingSymbol, implementingSyntax, implementingDocumentId, definingSyntax, definingDocumentId, isUnfixablePartial: false);
+    }
+
+    private static async Task<ExistingIntPtrConstructorInfo?> FindExistingSingleIntPtrConstructorAsync(
         Project project,
         INamedTypeSymbol namedType,
         CancellationToken cancellationToken)
@@ -244,18 +307,71 @@ public sealed class IntPtrConstructorCodeFixProvider : CodeFixProvider
                 continue;
             }
 
-            foreach (var syntaxRef in ctor.DeclaringSyntaxReferences)
+            var isPartial = ctor.IsPartialDefinition ||
+                            ctor.PartialDefinitionPart is not null ||
+                            ctor.PartialImplementationPart is not null;
+
+            if (isPartial)
             {
-                if (await syntaxRef.GetSyntaxAsync(cancellationToken).ConfigureAwait(false) is ConstructorDeclarationSyntax ctorSyntax &&
-                    project.GetDocument(ctorSyntax.SyntaxTree) is { } ctorDoc)
+                var defSymbol = (ctor.PartialDefinitionPart ?? ctor).OriginalDefinition;
+                var implSymbol = defSymbol.PartialImplementationPart?.OriginalDefinition;
+                if (implSymbol is null)
                 {
-                    return (ctor.OriginalDefinition, ctorSyntax, ctorDoc);
+                    return ExistingIntPtrConstructorInfo.Unfixable(defSymbol);
                 }
+
+                var (defSyntax, defDoc) = await TryGetConstructorSyntaxAndDocumentAsync(project, defSymbol, cancellationToken).ConfigureAwait(false);
+                var (implSyntax, implDoc) = await TryGetConstructorSyntaxAndDocumentAsync(project, implSymbol, cancellationToken).ConfigureAwait(false);
+                if (defSyntax is null || defDoc is null || implSyntax is null || implDoc is null ||
+                    IsPartialDefiningDeclaration(implSyntax) || !IsPartialDefiningDeclaration(defSyntax))
+                {
+                    return ExistingIntPtrConstructorInfo.Unfixable(defSymbol);
+                }
+
+                return ExistingIntPtrConstructorInfo.Partial(
+                    implSymbol,
+                    defSyntax,
+                    defDoc.Id,
+                    implSyntax,
+                    implDoc.Id);
+            }
+
+            var (regularSyntax, regularDoc) = await TryGetConstructorSyntaxAndDocumentAsync(project, ctor.OriginalDefinition, cancellationToken).ConfigureAwait(false);
+            if (regularSyntax is not null && regularDoc is not null)
+            {
+                if (IsPartialDefiningDeclaration(regularSyntax))
+                {
+                    return ExistingIntPtrConstructorInfo.Unfixable(ctor.OriginalDefinition);
+                }
+
+                return ExistingIntPtrConstructorInfo.Regular(ctor.OriginalDefinition, regularSyntax, regularDoc.Id);
             }
         }
 
-        return (null, null, null);
+        return null;
     }
+
+    private static async Task<(ConstructorDeclarationSyntax? Syntax, Document? Document)> TryGetConstructorSyntaxAndDocumentAsync(
+        Project project,
+        IMethodSymbol ctor,
+        CancellationToken cancellationToken)
+    {
+        foreach (var syntaxRef in ctor.DeclaringSyntaxReferences)
+        {
+            if (await syntaxRef.GetSyntaxAsync(cancellationToken).ConfigureAwait(false) is ConstructorDeclarationSyntax ctorSyntax &&
+                project.GetDocument(ctorSyntax.SyntaxTree) is { } ctorDoc)
+            {
+                return (ctorSyntax, ctorDoc);
+            }
+        }
+
+        return (null, null);
+    }
+
+    internal static bool IsPartialDefiningDeclaration(ConstructorDeclarationSyntax ctorSyntax) =>
+        ctorSyntax.Modifiers.Any(SyntaxKind.PartialKeyword) &&
+        ctorSyntax.Body is null &&
+        ctorSyntax.ExpressionBody is null;
 
     private static async Task<bool> ExistingInitializerForwardsIntPtrToBaseAsync(
         Project project,
@@ -264,14 +380,15 @@ public sealed class IntPtrConstructorCodeFixProvider : CodeFixProvider
         HashSet<IMethodSymbol> visited,
         CancellationToken cancellationToken)
     {
-        var originalCtor = ctor.OriginalDefinition;
-        if (!visited.Add(originalCtor))
+        var canonicalCtor = ClassInjectionConstructorHelpers.NormalizeMethodSymbol(ctor);
+        if (!visited.Add(canonicalCtor))
         {
             return false;
         }
 
+        var implCtor = (canonicalCtor.PartialImplementationPart ?? canonicalCtor).OriginalDefinition;
         IInvocationOperation? initializerOp = null;
-        foreach (var syntaxRef in originalCtor.DeclaringSyntaxReferences)
+        foreach (var syntaxRef in implCtor.DeclaringSyntaxReferences)
         {
             var syntax = await syntaxRef.GetSyntaxAsync(cancellationToken).ConfigureAwait(false);
             if (syntax is ConstructorDeclarationSyntax { Initializer: { } initSyntax } &&
@@ -298,7 +415,7 @@ public sealed class IntPtrConstructorCodeFixProvider : CodeFixProvider
 
             var unwrapped = UnwrapIdentityOrIntPtrConversion(arg.Value);
             if (unwrapped is IParameterReferenceOperation paramRef &&
-                SymbolEqualityComparer.Default.Equals(paramRef.Parameter.OriginalDefinition, ptrParam.OriginalDefinition))
+                IsMatchingConstructorParameter(paramRef.Parameter, ptrParam, canonicalCtor))
             {
                 forwardedTargetParam = arg.Parameter.OriginalDefinition;
                 break;
@@ -312,8 +429,8 @@ public sealed class IntPtrConstructorCodeFixProvider : CodeFixProvider
             return false;
         }
 
-        var targetCtor = initializerOp.TargetMethod.OriginalDefinition;
-        if (SymbolEqualityComparer.Default.Equals(targetCtor.ContainingType.OriginalDefinition, originalCtor.ContainingType.OriginalDefinition))
+        var targetCtor = ClassInjectionConstructorHelpers.NormalizeMethodSymbol(initializerOp.TargetMethod);
+        if (SymbolEqualityComparer.Default.Equals(targetCtor.ContainingType.OriginalDefinition, canonicalCtor.ContainingType.OriginalDefinition))
         {
             return await ExistingInitializerForwardsIntPtrToBaseAsync(
                 project,
@@ -324,6 +441,23 @@ public sealed class IntPtrConstructorCodeFixProvider : CodeFixProvider
         }
 
         return true;
+    }
+
+    private static bool IsMatchingConstructorParameter(
+        IParameterSymbol candidate,
+        IParameterSymbol expected,
+        IMethodSymbol canonicalOwner)
+    {
+        if (SymbolEqualityComparer.Default.Equals(candidate.OriginalDefinition, expected.OriginalDefinition))
+        {
+            return true;
+        }
+
+        return candidate.Ordinal == expected.Ordinal &&
+               candidate.ContainingSymbol is IMethodSymbol candidateMethod &&
+               SymbolEqualityComparer.Default.Equals(
+                   ClassInjectionConstructorHelpers.NormalizeMethodSymbol(candidateMethod),
+                   canonicalOwner);
     }
 
     private static IOperation UnwrapIdentityOrIntPtrConversion(IOperation operation)
@@ -378,22 +512,70 @@ public sealed class IntPtrConstructorCodeFixProvider : CodeFixProvider
         return document.WithSyntaxRoot(root.ReplaceNode(classDecl, updatedClass));
     }
 
-    private static async Task<Document> RepairExistingIntPtrConstructorAsync(
-        Document document,
-        ConstructorDeclarationSyntax ctorSyntax,
+    internal static async Task<Solution> RepairExistingIntPtrConstructorSolutionAsync(
+        Solution solution,
+        ExistingIntPtrConstructorInfo existingCtor,
         bool rewriteInitializerToBase,
         CancellationToken cancellationToken)
     {
-        var root = await document.GetSyntaxRootAsync(cancellationToken).ConfigureAwait(false);
-        if (root is null)
+        if (existingCtor.ImplementingSyntax is null || existingCtor.ImplementingDocumentId is null)
         {
-            return document;
+            return solution;
         }
 
-        var updatedCtor = EnsurePublicAccessibility(ctorSyntax);
-        if (!rewriteInitializerToBase)
+        var implDocId = existingCtor.ImplementingDocumentId;
+        var defDocId = existingCtor.DefiningDocumentId;
+
+        // Same-document partial constructor: replace defining + implementing declarations in a single ReplaceNodes pass.
+        if (existingCtor.DefiningSyntax is not null && defDocId is not null && defDocId == implDocId)
         {
-            return document.WithSyntaxRoot(root.ReplaceNode(ctorSyntax, updatedCtor));
+            var doc = solution.GetDocument(implDocId);
+            var root = doc is not null ? await doc.GetSyntaxRootAsync(cancellationToken).ConfigureAwait(false) : null;
+            if (doc is null || root is null)
+            {
+                return solution;
+            }
+
+            var updatedDef = RepairConstructorDeclarationSyntax(existingCtor.DefiningSyntax, rewriteInitializerToBase: false);
+            var updatedImpl = RepairConstructorDeclarationSyntax(existingCtor.ImplementingSyntax, rewriteInitializerToBase);
+            var newRoot = root.ReplaceNodes(
+                new[] { existingCtor.DefiningSyntax, existingCtor.ImplementingSyntax },
+                (orig, _) => orig == existingCtor.DefiningSyntax ? updatedDef : updatedImpl);
+            return solution.WithDocumentSyntaxRoot(implDocId, newRoot);
+        }
+
+        var updatedSolution = solution;
+        if (existingCtor.DefiningSyntax is not null && defDocId is not null)
+        {
+            var defDoc = updatedSolution.GetDocument(defDocId);
+            var defRoot = defDoc is not null ? await defDoc.GetSyntaxRootAsync(cancellationToken).ConfigureAwait(false) : null;
+            if (defDoc is not null && defRoot is not null)
+            {
+                var updatedDef = RepairConstructorDeclarationSyntax(existingCtor.DefiningSyntax, rewriteInitializerToBase: false);
+                updatedSolution = updatedSolution.WithDocumentSyntaxRoot(defDocId, defRoot.ReplaceNode(existingCtor.DefiningSyntax, updatedDef));
+            }
+        }
+
+        var implDoc = updatedSolution.GetDocument(implDocId);
+        var implRoot = implDoc is not null ? await implDoc.GetSyntaxRootAsync(cancellationToken).ConfigureAwait(false) : null;
+        if (implDoc is not null && implRoot is not null)
+        {
+            var updatedImpl = RepairConstructorDeclarationSyntax(existingCtor.ImplementingSyntax, rewriteInitializerToBase);
+            updatedSolution = updatedSolution.WithDocumentSyntaxRoot(implDocId, implRoot.ReplaceNode(existingCtor.ImplementingSyntax, updatedImpl));
+        }
+
+        return updatedSolution;
+    }
+
+    internal static ConstructorDeclarationSyntax RepairConstructorDeclarationSyntax(
+        ConstructorDeclarationSyntax ctorSyntax,
+        bool rewriteInitializerToBase)
+    {
+        var updatedCtor = EnsurePublicAccessibility(ctorSyntax);
+        // C# 14 forbids constructor initializers on partial defining declarations (CS9279/CS9280).
+        if (!rewriteInitializerToBase || IsPartialDefiningDeclaration(updatedCtor))
+        {
+            return updatedCtor;
         }
 
         var paramIdentifier = ctorSyntax.ParameterList.Parameters[0].Identifier.Text;
@@ -412,30 +594,26 @@ public sealed class IntPtrConstructorCodeFixProvider : CodeFixProvider
                         existingInit.ThisOrBaseKeyword.TrailingTrivia))
                 .WithArgumentList(baseArgList.WithTrailingTrivia(existingInit.ArgumentList.GetTrailingTrivia()));
 
-            updatedCtor = updatedCtor.WithInitializer(newInit);
-        }
-        else
-        {
-            var closeParen = updatedCtor.ParameterList.CloseParenToken;
-            var hadTrailingWhitespace = closeParen.TrailingTrivia.Any(static t =>
-                t.IsKind(SyntaxKind.WhitespaceTrivia) || t.IsKind(SyntaxKind.EndOfLineTrivia));
-            var colonLeading = hadTrailingWhitespace
-                ? SyntaxTriviaList.Empty
-                : SyntaxTriviaList.Create(SyntaxFactory.Space);
-
-            var trailingAfterInitializer = NeedsTrailingSpaceBeforeBody(updatedCtor)
-                ? SyntaxTriviaList.Create(SyntaxFactory.Space)
-                : SyntaxTriviaList.Empty;
-
-            var newInit = SyntaxFactory.ConstructorInitializer(SyntaxKind.BaseConstructorInitializer, baseArgList)
-                .WithColonToken(SyntaxFactory.Token(colonLeading, SyntaxKind.ColonToken, SyntaxTriviaList.Create(SyntaxFactory.Space)))
-                .WithThisOrBaseKeyword(SyntaxFactory.Token(SyntaxKind.BaseKeyword))
-                .WithTrailingTrivia(trailingAfterInitializer);
-
-            updatedCtor = updatedCtor.WithInitializer(newInit);
+            return updatedCtor.WithInitializer(newInit);
         }
 
-        return document.WithSyntaxRoot(root.ReplaceNode(ctorSyntax, updatedCtor));
+        var closeParen = updatedCtor.ParameterList.CloseParenToken;
+        var hadTrailingWhitespace = closeParen.TrailingTrivia.Any(static t =>
+            t.IsKind(SyntaxKind.WhitespaceTrivia) || t.IsKind(SyntaxKind.EndOfLineTrivia));
+        var colonLeading = hadTrailingWhitespace
+            ? SyntaxTriviaList.Empty
+            : SyntaxTriviaList.Create(SyntaxFactory.Space);
+
+        var trailingAfterInitializer = NeedsTrailingSpaceBeforeBody(updatedCtor)
+            ? SyntaxTriviaList.Create(SyntaxFactory.Space)
+            : SyntaxTriviaList.Empty;
+
+        var addedInit = SyntaxFactory.ConstructorInitializer(SyntaxKind.BaseConstructorInitializer, baseArgList)
+            .WithColonToken(SyntaxFactory.Token(colonLeading, SyntaxKind.ColonToken, SyntaxTriviaList.Create(SyntaxFactory.Space)))
+            .WithThisOrBaseKeyword(SyntaxFactory.Token(SyntaxKind.BaseKeyword))
+            .WithTrailingTrivia(trailingAfterInitializer);
+
+        return updatedCtor.WithInitializer(addedInit);
     }
 
     private static bool NeedsTrailingSpaceBeforeBody(ConstructorDeclarationSyntax ctorSyntax)

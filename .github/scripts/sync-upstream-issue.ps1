@@ -355,7 +355,7 @@ function Build-IssueBody {
     $lines.Add('')
     $lines.Add('## Refresh Checklist')
     $lines.Add('')
-    $lines.Add('1. Review any `Il2CppInterop` (`SPT-Additions.md`, generator passes, `HarmonySupport`, `Runtime/Injection`), `SP-Tushonka/modules` (`PrePatch`/`Reflection`), `SPTushonka.Analyzers.IL2CPP` (rules, CodeFix `*` flags, `GameClassAttributes.g.cs` hash), or `SP-Tushonka/wiki` (NuGet/IL2CPP/porting pages) changes against doctor rules and coexistence policy. If `EscapeFromTushonka.GameLibs` bumped, also check `spt-data-diff` against the new EFT build.')
+    $lines.Add('1. Review any `Il2CppInterop` (`SPT-Additions.md`, generator passes, `Common`, `HarmonySupport`, `Runtime/Injection`, `Runtime/Runtime`, `Runtime/InteropTypes`, `ManagedArguments.cs`), `SP-Tushonka/BepInXDX` (`BepInEx.Unity.IL2CPP`), `SP-Tushonka/modules` (`PrePatch`/`Reflection`), `SPTushonka.Analyzers.IL2CPP` (rules, CodeFix `*` flags, `GameClassAttributes.g.cs` hash), or `SP-Tushonka/wiki` (NuGet/IL2CPP/porting pages) changes against doctor rules and coexistence policy. If `EscapeFromTushonka.GameLibs` bumped, also check `spt-data-diff` against the new EFT build.')
     $lines.Add('2. Refresh the pinned baseline: `pwsh -NoProfile -File tools/refresh-upstream.ps1 -WriteBaseline`.')
     $lines.Add('3. Update `README.md` / `docs/RULES.md` if baseline versions or coexistence mappings changed and verify `dotnet build -warnaserror && dotnet test --no-build`.')
     $lines.Add('')

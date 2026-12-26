@@ -11,6 +11,111 @@ function Resolve-FullPathFromPwd {
     return [System.IO.Path]::GetFullPath($RawPath, $PWD.ProviderPath)
 }
 
+function Test-IsExistingOrReparsePath {
+    param([Parameter(Mandatory)][string]$Path)
+
+    if (Test-Path -LiteralPath $Path) {
+        return $true
+    }
+
+    try {
+        $dirInfo = [System.IO.DirectoryInfo]::new($Path)
+        if (-not [string]::IsNullOrEmpty($dirInfo.LinkTarget)) {
+            return $true
+        }
+    }
+    catch [System.IO.IOException], [System.UnauthorizedAccessException], [System.ArgumentException] {}
+
+    try {
+        $fileInfo = [System.IO.FileInfo]::new($Path)
+        if (-not [string]::IsNullOrEmpty($fileInfo.LinkTarget)) {
+            return $true
+        }
+    }
+    catch [System.IO.IOException], [System.UnauthorizedAccessException], [System.ArgumentException] {}
+
+    return $false
+}
+
+function ConvertFrom-Win32DevicePrefix {
+    param([Parameter(Mandatory)][string]$Path)
+
+    if ($Path.StartsWith('\??\', [System.StringComparison]::Ordinal) -or
+        $Path.StartsWith('\\?\', [System.StringComparison]::Ordinal)) {
+        $stripped = $Path.Substring(4)
+        if ($stripped.StartsWith('UNC\', [System.StringComparison]::OrdinalIgnoreCase)) {
+            return '\\' + $stripped.Substring(4)
+        }
+        return $stripped
+    }
+
+    return $Path
+}
+
+function Resolve-SingleSegmentLinkTarget {
+    param([Parameter(Mandatory)][string]$SegmentPath)
+
+    $linkTarget = $null
+    if (Test-Path -LiteralPath $SegmentPath -PathType Container) {
+        $di = [System.IO.DirectoryInfo]::new($SegmentPath)
+        try {
+            $resolved = $di.ResolveLinkTarget($true)
+            if ($null -ne $resolved) {
+                return ConvertFrom-Win32DevicePrefix -Path $resolved.FullName
+            }
+        }
+        catch [System.IO.IOException] {}
+        $linkTarget = $di.LinkTarget
+    }
+    elseif (Test-Path -LiteralPath $SegmentPath -PathType Leaf) {
+        $fi = [System.IO.FileInfo]::new($SegmentPath)
+        try {
+            $resolved = $fi.ResolveLinkTarget($true)
+            if ($null -ne $resolved) {
+                return ConvertFrom-Win32DevicePrefix -Path $resolved.FullName
+            }
+        }
+        catch [System.IO.IOException] {}
+        $linkTarget = $fi.LinkTarget
+    }
+    else {
+        # Dangling symlink/junction: Test-Path returns $false, so inspect LinkTarget lexically (matching CliRunner.cs).
+        try {
+            $di = [System.IO.DirectoryInfo]::new($SegmentPath)
+            if (-not [string]::IsNullOrEmpty($di.LinkTarget)) {
+                $linkTarget = $di.LinkTarget
+            }
+        }
+        catch [System.IO.IOException], [System.UnauthorizedAccessException], [System.ArgumentException] {}
+
+        if ([string]::IsNullOrEmpty($linkTarget)) {
+            try {
+                $fi = [System.IO.FileInfo]::new($SegmentPath)
+                if (-not [string]::IsNullOrEmpty($fi.LinkTarget)) {
+                    $linkTarget = $fi.LinkTarget
+                }
+            }
+            catch [System.IO.IOException], [System.UnauthorizedAccessException], [System.ArgumentException] {}
+        }
+    }
+
+    if ([string]::IsNullOrEmpty($linkTarget)) {
+        return $null
+    }
+
+    $normalizedTarget = ConvertFrom-Win32DevicePrefix -Path $linkTarget
+    if ([System.IO.Path]::IsPathRooted($normalizedTarget)) {
+        return [System.IO.Path]::GetFullPath($normalizedTarget)
+    }
+
+    $parent = [System.IO.Path]::GetDirectoryName($SegmentPath)
+    if ([string]::IsNullOrEmpty($parent)) {
+        return [System.IO.Path]::GetFullPath($normalizedTarget)
+    }
+
+    return [System.IO.Path]::GetFullPath([System.IO.Path]::Combine($parent, $normalizedTarget))
+}
+
 function Resolve-CanonicalPath {
     param([Parameter(Mandatory)][string]$RawPath)
 
@@ -20,7 +125,7 @@ function Resolve-CanonicalPath {
     for ($hop = 0; $hop -lt 16; $hop++) {
         $tail = [System.Collections.Generic.Stack[string]]::new()
         $current = $full
-        while (-not [string]::IsNullOrEmpty($current) -and -not (Test-Path -LiteralPath $current)) {
+        while (-not [string]::IsNullOrEmpty($current) -and -not (Test-IsExistingOrReparsePath -Path $current)) {
             $leaf = [System.IO.Path]::GetFileName($current)
             $parent = [System.IO.Path]::GetDirectoryName($current)
             if ([string]::IsNullOrEmpty($parent) -or $parent -eq $current) {
@@ -32,7 +137,7 @@ function Resolve-CanonicalPath {
             $current = $parent
         }
 
-        if ([string]::IsNullOrEmpty($current) -or -not (Test-Path -LiteralPath $current)) {
+        if ([string]::IsNullOrEmpty($current) -or -not (Test-IsExistingOrReparsePath -Path $current)) {
             return $full.TrimEnd('\', '/')
         }
 
@@ -56,16 +161,9 @@ function Resolve-CanonicalPath {
         $redirected = $false
         while ($segments.Count -gt 0) {
             $rebuilt = Join-Path $rebuilt $segments.Pop()
-            $targetInfo = $null
-            if (Test-Path -LiteralPath $rebuilt -PathType Container) {
-                $targetInfo = ([System.IO.DirectoryInfo]::new($rebuilt)).ResolveLinkTarget($true)
-            }
-            elseif (Test-Path -LiteralPath $rebuilt -PathType Leaf) {
-                $targetInfo = ([System.IO.FileInfo]::new($rebuilt)).ResolveLinkTarget($true)
-            }
-
-            if ($null -ne $targetInfo) {
-                $rebuilt = $targetInfo.FullName
+            $targetPath = Resolve-SingleSegmentLinkTarget -SegmentPath $rebuilt
+            if ($null -ne $targetPath) {
+                $rebuilt = $targetPath
                 $redirected = $true
             }
         }

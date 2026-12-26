@@ -448,7 +448,7 @@ public sealed class DoctorReport
                 default:
                     return (
                         $"CLEAN (0 diagnostics across {targetCount} target(s)).",
-                        "Run the 5-item post-scan runtime checklist in game (BepInEx/LogOutput.log, asset bundles, worker threads, dynamic patches).");
+                        "Run the 6-item post-scan runtime checklist in game (BepInEx/LogOutput.log, asset bundles, worker threads, dynamic patches, raid-scoped static caches).");
             }
         }
 

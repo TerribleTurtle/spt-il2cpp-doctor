@@ -251,12 +251,17 @@ public sealed class AddDisposableActionCastCodeFixProvider : CodeFixProvider
             return false;
         }
 
-        // Static extension-method call syntax ('Ext.AddDisposable(node, cb)'): verify static container has matching 2-arg overload.
+        // Extension-method call syntax (both reduced 'node.AddDisposable(cb)' with 1 syntax arg
+        // and static 'Ext.AddDisposable(node, cb)' with 2 syntax args): verify static container has matching 2-arg overload.
         if (invocationOp.Instance is null && invocationOp.TargetMethod.IsExtensionMethod)
         {
             var container = invocationOp.TargetMethod.ContainingType;
+            var isReducedSyntax =
+                invocationOp.Arguments.Length == 2 &&
+                !invocationSyntax.ArgumentList.Span.Contains(invocationOp.Arguments[0].Syntax.Span);
+            var expectedSyntaxArgCount = isReducedSyntax ? 1 : 2;
             if (container is null ||
-                invocationSyntax.ArgumentList.Arguments.Count != 2 ||
+                invocationSyntax.ArgumentList.Arguments.Count != expectedSyntaxArgCount ||
                 invocationOp.Arguments.Length != 2 ||
                 invocationOp.TargetMethod.Parameters.Length != 2)
             {

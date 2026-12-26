@@ -117,9 +117,37 @@ public sealed class Il2CppFieldReflectionAnalyzer : DiagnosticAnalyzer
             return;
         }
 
-        // Guard: skip managed injected subclasses (both in-source and external compiled mod DLLs).
-        if (!Il2CppSymbols.IsIl2CppGeneratedWrapper(namedType, compilation, lazyPrivateProbe.Value))
+        var isGeneratedWrapper = Il2CppSymbols.IsIl2CppGeneratedWrapper(namedType, compilation, lazyPrivateProbe.Value);
+        if (!isGeneratedWrapper)
         {
+            // Managed injected subclass of an IL2CPP wrapper: walk base generated wrappers for inherited native properties
+            // when a named, non-DeclaredOnly field lookup finds no real CLR field.
+            if (query.IsBulkLookup ||
+                string.IsNullOrEmpty(query.FieldName) ||
+                query.IsDeclaredOnly ||
+                (query.ConstantBindingFlags is int declaredFlags && (declaredFlags & BindingFlagsDeclaredOnly) != 0) ||
+                Il2CppSymbols.IsIl2CppGeneratedFieldName(query.FieldName!) ||
+                HasRealClrField(namedType, query.FieldName!, query, compilation, lazyPrivateProbe))
+            {
+                return;
+            }
+
+            if (TryFindInheritedGeneratedWrapperProperty(namedType, query.FieldName!, query, compilation, lazyPrivateProbe, out var declaringWrapper))
+            {
+                var subDisplay = namedType.ToDisplayString(SymbolDisplayFormat.MinimallyQualifiedFormat);
+                var baseDisplay = declaringWrapper.ToDisplayString(SymbolDisplayFormat.MinimallyQualifiedFormat);
+                var inheritedMsg =
+                    $"Call to '{query.ApiDisplayName}' looks up CLR field '{query.FieldName}' on managed IL2CPP subclass '{subDisplay}', " +
+                    $"but '{query.FieldName}' is an inherited generated IL2CPP property on '{baseDisplay}' rather than a CLR field, so field reflection returns null — " +
+                    "access the generated property directly or use AccessTools.Property / Type.GetProperty";
+
+                context.ReportDiagnostic(
+                    Diagnostic.Create(
+                        DiagnosticDescriptors.Sptil021ClrFieldReflectionOnIl2CppWrapper,
+                        invocation.Syntax.GetLocation(),
+                        inheritedMsg));
+            }
+
             return;
         }
 
@@ -572,7 +600,7 @@ public sealed class Il2CppFieldReflectionAnalyzer : DiagnosticAnalyzer
                !string.IsNullOrWhiteSpace(value);
     }
 
-    private static bool TryResolveTypeColonField(
+    internal static bool TryResolveTypeColonField(
         IOperation? argOp,
         IOperation contextOperation,
         Compilation compilation,
@@ -612,7 +640,7 @@ public sealed class Il2CppFieldReflectionAnalyzer : DiagnosticAnalyzer
         return true;
     }
 
-    private static ITypeSymbol? TryResolveStaticType(
+    internal static ITypeSymbol? TryResolveStaticType(
         IOperation? operation,
         IOperation contextOperation,
         Compilation compilation,
@@ -684,6 +712,23 @@ public sealed class Il2CppFieldReflectionAnalyzer : DiagnosticAnalyzer
                 return null;
             }
 
+            case IPropertyReferenceOperation propRef:
+            {
+                if (propRef.Instance is not null &&
+                    string.Equals(propRef.Property.Name, "BaseType", StringComparison.Ordinal) &&
+                    (Il2CppSymbols.IsExactType(propRef.Property.ContainingType, "System", "Type") ||
+                     Il2CppSymbols.IsExactType(propRef.Property.ContainingType, "System.Reflection", "TypeInfo")))
+                {
+                    var recvType = TryResolveStaticType(propRef.Instance, propRef, compilation, depth + 1);
+                    if (recvType is INamedTypeSymbol { BaseType: { TypeKind: not TypeKind.Error } baseType })
+                    {
+                        return baseType;
+                    }
+                }
+
+                return null;
+            }
+
             case ILocalReferenceOperation localRef:
             {
                 var initExpr = TryResolveSingleBlockLocalValue(localRef.Local, contextOperation);
@@ -697,7 +742,7 @@ public sealed class Il2CppFieldReflectionAnalyzer : DiagnosticAnalyzer
         }
     }
 
-    private static string? TryResolveConstantString(IOperation? operation, IOperation contextOperation, int depth)
+    internal static string? TryResolveConstantString(IOperation? operation, IOperation contextOperation, int depth)
     {
         if (operation is null || depth > MaxLocalResolutionDepth)
         {
@@ -745,7 +790,7 @@ public sealed class Il2CppFieldReflectionAnalyzer : DiagnosticAnalyzer
         return null;
     }
 
-    private static IOperation? TryResolveSingleBlockLocalValue(ILocalSymbol targetLocal, IOperation useOperation)
+    internal static IOperation? TryResolveSingleBlockLocalValue(ILocalSymbol targetLocal, IOperation useOperation)
     {
         IBlockOperation? enclosingBlock = null;
         IOperation? useStatement = null;
@@ -878,6 +923,102 @@ public sealed class Il2CppFieldReflectionAnalyzer : DiagnosticAnalyzer
         return false;
     }
 
+    private static bool TryFindInheritedGeneratedWrapperProperty(
+        INamedTypeSymbol targetType,
+        string propertyName,
+        FieldLookupQuery query,
+        Compilation compilation,
+        Lazy<CSharpCompilation> lazyPrivateProbe,
+        out INamedTypeSymbol declaringWrapper)
+    {
+        declaringWrapper = null!;
+        var comparison = query.ConstantBindingFlags is int flags && (flags & BindingFlagsIgnoreCase) != 0
+            ? StringComparison.OrdinalIgnoreCase
+            : StringComparison.Ordinal;
+
+        var cur = (targetType.IsUnboundGenericType ? targetType.OriginalDefinition : targetType).BaseType;
+        var depth = 0;
+
+        while (cur is not null &&
+               cur.TypeKind != TypeKind.Error &&
+               cur.SpecialType != SpecialType.System_Object &&
+               !Il2CppSymbols.IsExactType(cur.OriginalDefinition, "Il2CppInterop.Runtime.InteropTypes", "Il2CppObjectBase") &&
+               depth++ < MaxBaseWalkDepth)
+        {
+            if (Il2CppSymbols.IsIl2CppGeneratedWrapper(cur, compilation, lazyPrivateProbe.Value))
+            {
+                if (TypeHasMatchingProperty(cur, propertyName, comparison, query))
+                {
+                    declaringWrapper = cur;
+                    return true;
+                }
+
+                if (!SymbolEqualityComparer.Default.Equals(cur.OriginalDefinition.ContainingAssembly, compilation.Assembly))
+                {
+                    var privateType = Il2CppSymbols.ResolveTypeWithPrivateMembers(compilation, lazyPrivateProbe.Value, cur);
+                    if (!SymbolEqualityComparer.Default.Equals(privateType, cur.OriginalDefinition) &&
+                        TypeHasMatchingProperty(privateType, propertyName, comparison, query))
+                    {
+                        declaringWrapper = cur;
+                        return true;
+                    }
+                }
+            }
+
+            cur = cur.BaseType;
+        }
+
+        return false;
+    }
+
+    private static bool TypeHasMatchingProperty(
+        INamedTypeSymbol type,
+        string propertyName,
+        StringComparison comparison,
+        FieldLookupQuery query)
+    {
+        foreach (var member in type.GetMembers())
+        {
+            if (member is not IPropertySymbol prop || prop.IsIndexer)
+            {
+                continue;
+            }
+
+            if (!string.Equals(prop.Name, propertyName, comparison) &&
+                !string.Equals(prop.MetadataName, propertyName, comparison))
+            {
+                continue;
+            }
+
+            if (query.IsStaticOnlyLookup && !prop.IsStatic)
+            {
+                continue;
+            }
+
+            if (query.ConstantBindingFlags is int flags)
+            {
+                var hasInstance = (flags & BindingFlagsInstance) != 0;
+                var hasStatic = (flags & BindingFlagsStatic) != 0;
+                if (hasInstance || hasStatic)
+                {
+                    if (prop.IsStatic && !hasStatic)
+                    {
+                        continue;
+                    }
+
+                    if (!prop.IsStatic && !hasInstance)
+                    {
+                        continue;
+                    }
+                }
+            }
+
+            return true;
+        }
+
+        return false;
+    }
+
     private static bool HasRealClrField(
         INamedTypeSymbol targetType,
         string fieldName,
@@ -1002,10 +1143,10 @@ public sealed class Il2CppFieldReflectionAnalyzer : DiagnosticAnalyzer
         return hasStatic && hasNonPublic && !hasInstance && !hasPublic;
     }
 
-    private static bool IsSystemType(ITypeSymbol? symbol) =>
+    internal static bool IsSystemType(ITypeSymbol? symbol) =>
         Il2CppSymbols.IsExactType(symbol, "System", "Type");
 
-    private static IOperation UnwrapTrivialConversions(IOperation operation)
+    internal static IOperation UnwrapTrivialConversions(IOperation operation)
     {
         var current = operation;
         while (true)
@@ -1026,7 +1167,7 @@ public sealed class Il2CppFieldReflectionAnalyzer : DiagnosticAnalyzer
         }
     }
 
-    private static IOperation?[] OrderArgumentsByParameterOrdinal(IInvocationOperation invocation)
+    internal static IOperation?[] OrderArgumentsByParameterOrdinal(IInvocationOperation invocation)
     {
         var ordered = new IOperation?[invocation.TargetMethod.Parameters.Length];
         foreach (var arg in invocation.Arguments)

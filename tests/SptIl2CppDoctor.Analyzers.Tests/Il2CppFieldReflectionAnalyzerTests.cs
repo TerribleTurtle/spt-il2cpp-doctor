@@ -689,4 +689,66 @@ public sealed class Il2CppFieldReflectionAnalyzerTests
             Assert.Equal(5, messages.Count(static m => m.Contains("'Type.GetField'", StringComparison.Ordinal)));
         }
     }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Sptil021_WalksBaseTypesOnManagedSubclassesForInheritedGeneratedProperties_WhilePreservingManagedFieldGuards(bool useGameLibsRefStub)
+    {
+        var interopRef = useGameLibsRefStub ? GameLibsStubRef.Value : FullInteropRef.Value;
+        var externalModRef = CreateExternalManagedModRef(interopRef);
+
+        const string source = """
+            using System;
+            using System.Reflection;
+            using EFT.UI;
+            using ExternalModLib;
+            using HarmonyLib;
+
+            namespace SampleMod;
+
+            public sealed class ManagedDerivedTab : EquipmentTab
+            {
+                private int _managedOnlyField;
+                public ManagedDerivedTab(IntPtr ptr) : base(ptr) { _ = _managedOnlyField; }
+            }
+
+            public static class InheritedPropertyChecks
+            {
+                public static void Run()
+                {
+                    // Must FLAG: inherited generated IL2CPP wrapper properties on managed subclasses & via typeof(T).BaseType
+                    _ = AccessTools.Field(typeof(ManagedDerivedTab), "_slotViews");
+                    _ = typeof(ManagedDerivedTab).GetField("_armbandSlot", BindingFlags.Instance | BindingFlags.Public);
+                    _ = AccessTools.Field(typeof(ExternalManagedTab), "_slotViews");
+                    _ = typeof(ManagedDerivedTab).BaseType?.GetField("_slotViews");
+
+                    // Must NOT flag: real managed CLR fields, DeclaredOnly on managed subclass, non-existent name on managed subclass, or bulk GetFields on managed subclass
+                    _ = AccessTools.Field(typeof(ManagedDerivedTab), "_managedOnlyField");
+                    _ = AccessTools.Field(typeof(ExternalManagedTab), "_managedState");
+                    _ = AccessTools.DeclaredField(typeof(ManagedDerivedTab), "_slotViews");
+                    _ = typeof(ManagedDerivedTab).GetField("_slotViews", BindingFlags.Instance | BindingFlags.Public | BindingFlags.DeclaredOnly);
+                    _ = AccessTools.Field(typeof(ManagedDerivedTab), "_doesNotExistAnywhere");
+                    _ = typeof(ManagedDerivedTab).GetFields(BindingFlags.Instance | BindingFlags.NonPublic);
+                }
+            }
+            """;
+
+        var compilation = AnalyzerTestHarness.CreateModCompilation(
+            source,
+            includeBepInExIl2Cpp: true,
+            extraReferences: [interopRef, externalModRef]);
+
+        Assert.Empty(compilation.GetDiagnostics().Where(static d => d.Severity == DiagnosticSeverity.Error));
+
+        var diagnostics = await AnalyzerTestHarness.RunAnalyzersAsync(
+            compilation,
+            [new Il2CppFieldReflectionAnalyzer()]);
+
+        Assert.Equal(4, diagnostics.Length);
+        Assert.All(diagnostics, static d => Assert.Equal("SPTIL021", d.Id));
+        var messages = diagnostics.Select(static d => d.GetMessage(CultureInfo.InvariantCulture)).ToArray();
+        Assert.Equal(3, messages.Count(static m => m.Contains("_slotViews", StringComparison.Ordinal)));
+        Assert.Single(messages, static m => m.Contains("_armbandSlot", StringComparison.Ordinal));
+    }
 }

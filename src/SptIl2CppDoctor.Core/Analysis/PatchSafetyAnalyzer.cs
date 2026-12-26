@@ -198,6 +198,7 @@ public static class PatchSafetyAnalyzer
                         TargetAssembly: resolution.DefiningAssembly?.ShortAssemblyName,
                         TargetType: query.TargetType.FullName,
                         TargetMember: query.MemberName));
+                    EmitSptil005IfDeclaringTypeIsIl2Cpp(modAsm, unit, universe, query, diagnostics);
                     continue;
                 }
 
@@ -219,6 +220,7 @@ public static class PatchSafetyAnalyzer
                         TargetAssembly: query.TargetType.AssemblyName,
                         TargetType: query.TargetType.FullName,
                         TargetMember: query.MemberName));
+                    EmitSptil005IfDeclaringTypeIsIl2Cpp(modAsm, unit, universe, query, diagnostics);
                     continue;
                 }
 
@@ -432,9 +434,23 @@ public static class PatchSafetyAnalyzer
                 var callersList = callers.Count > 0
                     ? string.Join(", ", callers)
                     : $"{inlined.Count} native function(s)";
-                var directNote = inlined.DirectCalls > 0
-                    ? $"({inlined.DirectCalls} direct calls still reach it)"
-                    : "(0 direct native calls)";
+                string directNote;
+                if (inlined.DirectCalls > 0)
+                {
+                    directNote = $"({inlined.DirectCalls} direct calls still reach it)";
+                }
+                else if (!targetMethod.IsConstructor && IsUnityEngineMessage(targetMethod, universe))
+                {
+                    directNote = "(0 direct native calls; Unity message dispatch may still invoke it)";
+                }
+                else if (targetMethod.IsVirtual)
+                {
+                    directNote = "(0 direct native calls; virtual/interface dispatch may still invoke it)";
+                }
+                else
+                {
+                    directNote = "(0 direct native calls)";
+                }
 
                 var gameCallers = callers.Where(static c => !IsGlobalEngineOrBclMethodTarget(c)).ToList();
                 string recommendedFix;
@@ -662,6 +678,52 @@ public static class PatchSafetyAnalyzer
         return string.Join('+', formatted);
     }
 
+    private static void EmitSptil005IfDeclaringTypeIsIl2Cpp(
+        InteropAssemblyIndex modAsm,
+        DiscoveredPatchUnit unit,
+        InteropUniverse universe,
+        PatchTargetQuery query,
+        List<DoctorDiagnostic> diagnostics)
+    {
+        var declaringType = universe.ResolveType(query.TargetType.AssemblyName, query.TargetType.FullName, out var declAsm);
+        if (declaringType is null || declAsm is null)
+        {
+            return;
+        }
+
+        var isIl2CppDeclaringType =
+            universe.GetAssemblyTier(declAsm.ShortAssemblyName) == AssemblyOriginTier.Interop ||
+            universe.IsIl2CppObjectType(declaringType);
+        if (!isIl2CppDeclaringType)
+        {
+            return;
+        }
+
+        foreach (var handler in unit.Handlers)
+        {
+            foreach (var p in handler.Method.Parameters)
+            {
+                if (p.Name.Length > 3 && p.Name.StartsWith("___", StringComparison.Ordinal))
+                {
+                    var fieldName = p.Name[3..];
+                    diagnostics.Add(new DoctorDiagnostic(
+                        RuleId: RuleIds.Sptil005TripleUnderscoreField,
+                        Severity: DiagnosticSeverity.Error,
+                        Certainty: DiagnosticCertainty.ConfirmedTrap,
+                        Message: $"Patch method '{unit.PatchType.FullName}.{handler.Method.Name}' uses Harmony triple-underscore parameter '{p.Name}', which fails on IL2CPP wrapper types where fields are generated as properties.",
+                        RecommendedFix: $"Access '__instance.{fieldName}' property directly instead of '{p.Name}'.",
+                        AssemblyName: modAsm.ShortAssemblyName,
+                        AssemblyPath: modAsm.FilePath,
+                        SourceType: unit.PatchType.FullName,
+                        SourceMember: handler.Method.Name,
+                        TargetAssembly: declAsm.ShortAssemblyName,
+                        TargetType: declaringType.FullName,
+                        TargetMember: query.MemberName));
+                }
+            }
+        }
+    }
+
     private static void CheckSelfContainedHandlerTrapsWhenTargetUnresolved(
         InteropAssemblyIndex modAsm,
         DiscoveredPatchUnit unit,
@@ -817,7 +879,7 @@ public static class PatchSafetyAnalyzer
                normalized.StartsWith("Il2CppInterop.", StringComparison.Ordinal);
     }
 
-    private static bool IsUnityEngineMessage(IndexedMethod method, InteropUniverse universe)
+    internal static bool IsUnityEngineMessage(IndexedMethod method, InteropUniverse universe)
     {
         if (!UnityEngineMessageNames.Contains(method.Name) &&
             !method.Name.StartsWith("On", StringComparison.Ordinal))

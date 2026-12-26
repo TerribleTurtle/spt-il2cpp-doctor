@@ -358,4 +358,42 @@ public sealed class DiagnosticSuppressorTests
         Assert.Equal("IDE0051", remaining.Id);
         Assert.Contains("TrulyUnusedHelper", remaining.GetMessage(CultureInfo.InvariantCulture), StringComparison.Ordinal);
     }
+
+    [Fact]
+    public async Task Sptsup02_SuppressesOnAudioFilterReadWithIl2CppStructArrayFloat_NotFloatArray_AndSuppressesOnAnimatorMove()
+    {
+        const string source = """
+            using System;
+            using Il2CppInterop.Runtime.InteropTypes.Arrays;
+            using UnityEngine;
+
+            namespace SampleMod;
+
+            public sealed class AudioAndAnimatorBehaviour : MonoBehaviour
+            {
+                public AudioAndAnimatorBehaviour(IntPtr ptr) : base(ptr) { }
+
+                // Valid IL2CPP signatures -> MUST be suppressed by SPTSUP02
+                private void OnAudioFilterRead(Il2CppStructArray<float> data, int channels) { }
+                private void OnAnimatorMove() { }
+
+                // Invalid managed float[] signature -> MUST NOT be suppressed by SPTSUP02
+                private void OnAudioFilterRead(float[] data, int channels) { }
+            }
+            """;
+
+        var compilation = AnalyzerTestHarness.CreateModCompilation(source, includeBepInExIl2Cpp: true);
+        var activeDiagnostics = await AnalyzerTestHarness.RunAnalyzersAsync(
+            compilation,
+            [
+                new AnalyzerTestHarness.UpstreamIde0051StubAnalyzer(),
+                new Il2CppUnusedMemberSuppressor(),
+            ],
+            reportSuppressedDiagnostics: false);
+
+        var remaining = Assert.Single(activeDiagnostics);
+        Assert.Equal("IDE0051", remaining.Id);
+        Assert.Contains("OnAudioFilterRead", remaining.GetMessage(CultureInfo.InvariantCulture), StringComparison.Ordinal);
+        Assert.DoesNotContain(activeDiagnostics, static d => d.GetMessage(CultureInfo.InvariantCulture).Contains("OnAnimatorMove", StringComparison.Ordinal));
+    }
 }

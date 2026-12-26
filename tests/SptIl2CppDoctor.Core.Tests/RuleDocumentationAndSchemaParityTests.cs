@@ -29,14 +29,14 @@ public sealed class RuleDocumentationAndSchemaParityTests
             .Where(static f => f.IsLiteral && !f.IsInitOnly && f.FieldType == typeof(string))
             .ToArray();
 
-        Assert.Equal(40, ruleIdFields.Length);
+        Assert.Equal(46, ruleIdFields.Length);
         var reflectedRuleIds = ruleIdFields
             .Select(static f => (string)f.GetRawConstantValue()!)
             .ToArray();
-        Assert.Equal(40, reflectedRuleIds.Distinct(StringComparer.Ordinal).Count());
+        Assert.Equal(46, reflectedRuleIds.Distinct(StringComparer.Ordinal).Count());
 
         // 2. Verify 100% set equality and metadata completeness in RuleCatalog.All
-        Assert.Equal(40, RuleCatalog.All.Count);
+        Assert.Equal(46, RuleCatalog.All.Count);
         var catalogIds = RuleCatalog.All.Select(static r => r.Id).ToArray();
         Assert.Equal(
             reflectedRuleIds.OrderBy(static x => x, StringComparer.Ordinal),
@@ -54,7 +54,7 @@ public sealed class RuleDocumentationAndSchemaParityTests
             Assert.False(string.IsNullOrWhiteSpace(rule.AfterSnippet), $"Rule {rule.Id} missing AfterSnippet.");
         }
 
-        // 3. Reflect DiagnosticDescriptors (SPTIL001-SPTIL025 + SPTSUP01-SPTSUP02) and live Roslyn analyzers/suppressors
+        // 3. Reflect DiagnosticDescriptors (SPTIL001-SPTIL030 + SPTSUP01-SPTSUP02) and live Roslyn analyzers/suppressors
         var analyzersAssembly = typeof(PluginLifecycleAnalyzer).Assembly;
         var descriptorsClass = analyzersAssembly.GetType("SptIl2CppDoctor.Analyzers.DiagnosticDescriptors", throwOnError: true)!;
 
@@ -70,7 +70,7 @@ public sealed class RuleDocumentationAndSchemaParityTests
             .Select(static f => (Microsoft.CodeAnalysis.SuppressionDescriptor)f.GetValue(null)!)
             .ToArray();
 
-        Assert.Equal(25, descriptorFields.Length);
+        Assert.Equal(30, descriptorFields.Length);
         Assert.Equal(2, suppressionFields.Length);
         Assert.Equal(["SPTSUP01", "SPTSUP02"], suppressionFields.Select(static s => s.Id).OrderBy(static x => x, StringComparer.Ordinal).ToArray());
 
@@ -83,7 +83,7 @@ public sealed class RuleDocumentationAndSchemaParityTests
             .SelectMany(static a => a.SupportedDiagnostics)
             .DistinctBy(static d => d.Id)
             .ToArray();
-        Assert.Equal(25, supportedByAnalyzers.Length);
+        Assert.Equal(30, supportedByAnalyzers.Length);
 
         var concreteSuppressors = analyzersAssembly
             .GetExportedTypes()
@@ -124,14 +124,14 @@ public sealed class RuleDocumentationAndSchemaParityTests
             .OrderBy(static t => t.FullName, StringComparer.Ordinal)
             .ToArray();
 
-        Assert.Equal(14, expectedTypes.Length);
+        Assert.Equal(18, expectedTypes.Length);
         Assert.Equal(expectedTypes.Length, registered.Length);
         Assert.Equal(expectedTypes.Length, registeredTypes.Distinct().Count());
         Assert.Equal(expectedTypes, registeredTypes);
     }
 
     [Fact]
-    public void RulesMarkdown_Anchors_QuickIndexLinks_AndCodeBlocks_MatchAll40RulesAnd2Suppressors()
+    public void RulesMarkdown_Anchors_QuickIndexLinks_AndCodeBlocks_MatchAll46RulesAnd2Suppressors()
     {
         var repoRoot = FindRepositoryRoot();
         var rulesMdPath = Path.Combine(repoRoot, "docs", "RULES.md");
@@ -400,7 +400,7 @@ public sealed class RuleDocumentationAndSchemaParityTests
             Assert.Contains($"| `{ruleId}` |", coexistenceSection, StringComparison.Ordinal);
         }
 
-        // Guard BL-73: SPTIL005 maps to upstream SPT0008 (not SPT0007)
+        // Guard: SPTIL005 maps to upstream SPT0008 (not SPT0007)
         Assert.Contains("| `SPTIL005` | `Error` | Deferred | `SPT0008` |", coexistenceSection, StringComparison.Ordinal);
 
         string[] narrowedRules = ["SPTIL001", "SPTIL007", "SPTIL011", "SPTIL013", "SPTIL016", "SPTIL017", "SPTIL018", "SPTIL020", "SPTIL021", "SPTIL025"];
@@ -415,7 +415,7 @@ public sealed class RuleDocumentationAndSchemaParityTests
             Assert.Contains("**Coexistence (`auto` / `defer`):**", ruleBody, StringComparison.Ordinal);
         }
 
-        // Guard BL-73: never recommend raw [HarmonyPatch] in After examples (contradicts SPT0014 / wiki)
+        // Guard: never recommend raw [HarmonyPatch] in After examples (contradicts SPT0014 / wiki)
         foreach (var rule in RuleCatalog.All)
         {
             if (rule.AfterSnippet is not null)
@@ -440,7 +440,7 @@ public sealed class RuleDocumentationAndSchemaParityTests
             searchPos = codeEnd + 3;
         }
 
-        // Guard BL-73: SPTSUP02 docs reflect actual PatchReverse support and do not claim Harmony* suppression
+        // Guard: SPTSUP02 docs reflect actual PatchReverse support and do not claim Harmony* suppression
         var sup02Start = rulesText.IndexOf("### SPTSUP02", StringComparison.Ordinal);
         Assert.True(sup02Start >= 0);
         var sup02Body = rulesText[sup02Start..];
@@ -850,7 +850,7 @@ public sealed class RuleDocumentationAndSchemaParityTests
             return sw.ToString();
         }
 
-        // Legacy v1 payload omitting the optional BL-41 additive summary properties must still validate
+        // Legacy v1 payload omitting the optional additive summary properties must still validate
         var legacyV1Node = JsonNode.Parse(RenderInspectJson(memberReport))!.AsObject();
         var legacySummary = legacyV1Node["summary"]!.AsObject();
         legacySummary.Remove("returnedMethods");

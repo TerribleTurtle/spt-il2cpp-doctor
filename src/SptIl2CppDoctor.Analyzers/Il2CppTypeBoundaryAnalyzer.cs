@@ -34,10 +34,10 @@ public sealed class Il2CppTypeBoundaryAnalyzer : DiagnosticAnalyzer
             var deferOverlapping = CoexistencePolicy.ShouldDeferOverlappingRules(compilationContext);
             var runtimeVersion = Il2CppSymbols.GetIl2CppInteropRuntimeVersion(compilationContext.Compilation);
             var supportsGenericInstantiationWrappers = Il2CppSymbols.IsVersionAtLeast(runtimeVersion, 1, 6, 30);
-            var subtypeIndex = new SubtypeInterfaceIndex(compilationContext.Compilation);
             var lazyPrivateProbe = new Lazy<CSharpCompilation>(
                 () => Il2CppSymbols.CreatePrivateMetadataProbe(compilationContext.Compilation),
                 LazyThreadSafetyMode.ExecutionAndPublication);
+            var subtypeIndex = new SubtypeInterfaceIndex(compilationContext.Compilation, lazyPrivateProbe);
 
             compilationContext.RegisterOperationAction(
                 opCtx => AnalyzeIsType(opCtx, subtypeIndex, lazyPrivateProbe, deferOverlapping, supportsGenericInstantiationWrappers),
@@ -655,16 +655,16 @@ public sealed class Il2CppTypeBoundaryAnalyzer : DiagnosticAnalyzer
         }
 
         private readonly Compilation _compilation;
-        private readonly ConcurrentDictionary<IAssemblySymbol, Dictionary<INamedTypeSymbol, AncestorSubtypeBucket>> _assemblyIndexes =
+        private readonly Lazy<CSharpCompilation> _lazyPrivateProbe;
+        private readonly ConcurrentDictionary<IAssemblySymbol, Lazy<Dictionary<INamedTypeSymbol, AncestorSubtypeBucket>>> _assemblyIndexes =
             new(SymbolEqualityComparer.Default);
-        private readonly Lazy<IReadOnlyList<INamedTypeSymbol>> _managedIl2CppClasses;
+        private readonly ConcurrentDictionary<IAssemblySymbol, Lazy<List<INamedTypeSymbol>>> _managedIl2CppClassesByAssembly =
+            new(SymbolEqualityComparer.Default);
 
-        public SubtypeInterfaceIndex(Compilation compilation)
+        public SubtypeInterfaceIndex(Compilation compilation, Lazy<CSharpCompilation> lazyPrivateProbe)
         {
             _compilation = compilation;
-            _managedIl2CppClasses = new Lazy<IReadOnlyList<INamedTypeSymbol>>(
-                () => CollectManagedIl2CppClasses(_compilation.Assembly),
-                LazyThreadSafetyMode.ExecutionAndPublication);
+            _lazyPrivateProbe = lazyPrivateProbe;
         }
 
         public bool HasSubtypeImplementing(INamedTypeSymbol baseClass, INamedTypeSymbol targetInterface)
@@ -707,11 +707,18 @@ public sealed class Il2CppTypeBoundaryAnalyzer : DiagnosticAnalyzer
 
         public bool HasManagedSubtypeImplementing(INamedTypeSymbol targetInterface)
         {
-            foreach (var managedClass in _managedIl2CppClasses.Value)
+            var targetAsm = targetInterface.OriginalDefinition.ContainingAssembly;
+            foreach (var candidateAsm in EnumerateAssembliesSeeingInterface(targetAsm, secondInterfaceAssembly: null))
             {
-                if (CanSubtypeImplementInterface(managedClass, targetInterface))
+                var managedClasses = _managedIl2CppClassesByAssembly.GetOrAdd(
+                    candidateAsm,
+                    asm => new Lazy<List<INamedTypeSymbol>>(() => CollectManagedIl2CppClasses(asm), LazyThreadSafetyMode.ExecutionAndPublication)).Value;
+                foreach (var managedClass in managedClasses)
                 {
-                    return true;
+                    if (CanSubtypeImplementInterface(managedClass, targetInterface))
+                    {
+                        return true;
+                    }
                 }
             }
 
@@ -720,17 +727,71 @@ public sealed class Il2CppTypeBoundaryAnalyzer : DiagnosticAnalyzer
 
         public bool HasManagedTypeImplementingBoth(INamedTypeSymbol firstInterface, INamedTypeSymbol secondInterface)
         {
-            foreach (var managedClass in _managedIl2CppClasses.Value)
+            var firstAsm = firstInterface.OriginalDefinition.ContainingAssembly;
+            var secondAsm = secondInterface.OriginalDefinition.ContainingAssembly;
+            foreach (var candidateAsm in EnumerateAssembliesSeeingInterface(firstAsm, secondAsm))
             {
-                if (CanSubtypeImplementInterface(managedClass, firstInterface) &&
-                    CanSubtypeImplementInterface(managedClass, secondInterface))
+                var managedClasses = _managedIl2CppClassesByAssembly.GetOrAdd(
+                    candidateAsm,
+                    asm => new Lazy<List<INamedTypeSymbol>>(() => CollectManagedIl2CppClasses(asm), LazyThreadSafetyMode.ExecutionAndPublication)).Value;
+                foreach (var managedClass in managedClasses)
                 {
-                    return true;
+                    if (CanSubtypeImplementInterface(managedClass, firstInterface) &&
+                        CanSubtypeImplementInterface(managedClass, secondInterface))
+                    {
+                        return true;
+                    }
                 }
             }
 
             return false;
         }
+
+        private IEnumerable<IAssemblySymbol> EnumerateAssembliesSeeingInterface(
+            IAssemblySymbol? firstInterfaceAssembly,
+            IAssemblySymbol? secondInterfaceAssembly)
+        {
+            yield return _compilation.Assembly;
+
+            foreach (var reference in _compilation.References)
+            {
+                if (_compilation.GetAssemblyOrModuleSymbol(reference) is not IAssemblySymbol candidateAsm ||
+                    SymbolEqualityComparer.Default.Equals(candidateAsm, _compilation.Assembly) ||
+                    IsCoreBclAssemblyName(candidateAsm.Name) ||
+                    IsIl2CppRuntimeOrGeneratedAssembly(candidateAsm))
+                {
+                    continue;
+                }
+
+                if (firstInterfaceAssembly is not null &&
+                    !SymbolEqualityComparer.Default.Equals(candidateAsm, firstInterfaceAssembly) &&
+                    !ReferencesAssemblyByName(candidateAsm, firstInterfaceAssembly.Name))
+                {
+                    continue;
+                }
+
+                if (secondInterfaceAssembly is not null &&
+                    !SymbolEqualityComparer.Default.Equals(candidateAsm, secondInterfaceAssembly) &&
+                    !ReferencesAssemblyByName(candidateAsm, secondInterfaceAssembly.Name))
+                {
+                    continue;
+                }
+
+                yield return candidateAsm;
+            }
+        }
+
+        private bool IsIl2CppRuntimeOrGeneratedAssembly(IAssemblySymbol assembly) =>
+            assembly.Name.StartsWith("Il2CppInterop.", StringComparison.OrdinalIgnoreCase) ||
+            Il2CppSymbols.IsExternalAsmResolverIl2CppAssembly(assembly, _compilation);
+
+        private static bool IsCoreBclAssemblyName(string assemblyName) =>
+            assemblyName.Equals("mscorlib", StringComparison.OrdinalIgnoreCase) ||
+            assemblyName.Equals("netstandard", StringComparison.OrdinalIgnoreCase) ||
+            assemblyName.Equals("System.Private.CoreLib", StringComparison.OrdinalIgnoreCase) ||
+            assemblyName.Equals("System.Runtime", StringComparison.OrdinalIgnoreCase) ||
+            assemblyName.StartsWith("System.", StringComparison.OrdinalIgnoreCase) ||
+            assemblyName.StartsWith("Microsoft.", StringComparison.OrdinalIgnoreCase);
 
         private bool AssemblyHasSubtypeImplementing(
             IAssemblySymbol? assembly,
@@ -742,7 +803,9 @@ public sealed class Il2CppTypeBoundaryAnalyzer : DiagnosticAnalyzer
                 return false;
             }
 
-            var map = _assemblyIndexes.GetOrAdd(assembly, BuildAssemblyIndex);
+            var map = _assemblyIndexes.GetOrAdd(
+                assembly,
+                asm => new Lazy<Dictionary<INamedTypeSymbol, AncestorSubtypeBucket>>(() => BuildAssemblyIndex(asm), LazyThreadSafetyMode.ExecutionAndPublication)).Value;
             if (!map.TryGetValue(baseOriginal, out var bucket) ||
                 !bucket.InterfaceOriginals.Contains(targetInterface.OriginalDefinition))
             {
@@ -853,14 +916,14 @@ public sealed class Il2CppTypeBoundaryAnalyzer : DiagnosticAnalyzer
             }
         }
 
-        private static List<INamedTypeSymbol> CollectManagedIl2CppClasses(IAssemblySymbol assembly)
+        private List<INamedTypeSymbol> CollectManagedIl2CppClasses(IAssemblySymbol assembly)
         {
             var list = new List<INamedTypeSymbol>();
             CollectFromNamespace(assembly.GlobalNamespace, list);
             return list;
         }
 
-        private static void CollectFromNamespace(INamespaceSymbol ns, List<INamedTypeSymbol> list)
+        private void CollectFromNamespace(INamespaceSymbol ns, List<INamedTypeSymbol> list)
         {
             foreach (var member in ns.GetMembers())
             {
@@ -875,10 +938,13 @@ public sealed class Il2CppTypeBoundaryAnalyzer : DiagnosticAnalyzer
             }
         }
 
-        private static void CollectFromType(INamedTypeSymbol type, List<INamedTypeSymbol> list)
+        private void CollectFromType(INamedTypeSymbol type, List<INamedTypeSymbol> list)
         {
             if (type.TypeKind == TypeKind.Class &&
-                Il2CppSymbols.InheritsFrom(type, "Il2CppInterop.Runtime.InteropTypes", "Il2CppObjectBase"))
+                !type.IsStatic &&
+                type.AllInterfaces.Length > 0 &&
+                Il2CppSymbols.InheritsFrom(type, "Il2CppInterop.Runtime.InteropTypes", "Il2CppObjectBase") &&
+                !Il2CppSymbols.IsIl2CppGeneratedWrapper(type, _compilation, _lazyPrivateProbe.Value))
             {
                 list.Add(type);
             }

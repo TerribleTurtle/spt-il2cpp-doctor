@@ -1,8 +1,10 @@
+using System.Collections.Concurrent;
 using System.Collections.Immutable;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
 using Microsoft.CodeAnalysis.CSharp.Syntax;
 using Microsoft.CodeAnalysis.Diagnostics;
+using Microsoft.CodeAnalysis.Operations;
 
 namespace SptIl2CppDoctor.Analyzers;
 
@@ -57,9 +59,30 @@ public sealed class PluginLifecycleAnalyzer : DiagnosticAnalyzer
                 out var hasGlobalBootstrapUsing,
                 out var globalLegacyAliases);
 
+            var candidateStrandedMethods = new ConcurrentBag<(INamedTypeSymbol PluginType, IMethodSymbol Method)>();
+            var registeredMonoBehaviours = new ConcurrentDictionary<INamedTypeSymbol, byte>(SymbolEqualityComparer.Default);
+            var invokedFromLoad = new ConcurrentDictionary<IMethodSymbol, byte>(SymbolEqualityComparer.Default);
+            var invokedFromMonoBehaviour = new ConcurrentBag<(INamedTypeSymbol CallerMonoBehaviour, IMethodSymbol TargetMethod)>();
+
             compilationContext.RegisterSymbolAction(
-                symbolContext => AnalyzeNamedType(symbolContext, deferOverlapping),
+                symbolContext => AnalyzeNamedType(symbolContext, deferOverlapping, candidateStrandedMethods),
                 SymbolKind.NamedType);
+
+            compilationContext.RegisterOperationAction(
+                opContext => AnalyzeInvocation(
+                    opContext,
+                    registeredMonoBehaviours,
+                    invokedFromLoad,
+                    invokedFromMonoBehaviour),
+                OperationKind.Invocation);
+
+            compilationContext.RegisterCompilationEndAction(
+                endContext => ReportUnforwardedStrandedMethods(
+                    endContext,
+                    candidateStrandedMethods,
+                    registeredMonoBehaviours,
+                    invokedFromLoad,
+                    invokedFromMonoBehaviour));
 
             compilationContext.RegisterSyntaxNodeAction(
                 nodeContext => AnalyzeMemberAccess(nodeContext, hasGlobalBootstrapUsing, globalLegacyAliases),
@@ -67,7 +90,10 @@ public sealed class PluginLifecycleAnalyzer : DiagnosticAnalyzer
         });
     }
 
-    private static void AnalyzeNamedType(SymbolAnalysisContext context, bool deferOverlapping)
+    private static void AnalyzeNamedType(
+        SymbolAnalysisContext context,
+        bool deferOverlapping,
+        ConcurrentBag<(INamedTypeSymbol PluginType, IMethodSymbol Method)> candidateStrandedMethods)
     {
         if (context.Symbol is not INamedTypeSymbol namedType || namedType.TypeKind != TypeKind.Class)
         {
@@ -112,13 +138,207 @@ public sealed class PluginLifecycleAnalyzer : DiagnosticAnalyzer
                 continue;
             }
 
+            candidateStrandedMethods.Add((namedType, method));
+        }
+    }
+
+    private static void AnalyzeInvocation(
+        OperationAnalysisContext context,
+        ConcurrentDictionary<INamedTypeSymbol, byte> registeredMonoBehaviours,
+        ConcurrentDictionary<IMethodSymbol, byte> invokedFromLoad,
+        ConcurrentBag<(INamedTypeSymbol CallerMonoBehaviour, IMethodSymbol TargetMethod)> invokedFromMonoBehaviour)
+    {
+        var invocation = (IInvocationOperation)context.Operation;
+        var target = invocation.TargetMethod;
+        var compilationAssembly = context.Compilation.Assembly;
+
+        if (string.Equals(target.Name, "AddComponent", StringComparison.Ordinal) ||
+            string.Equals(target.Name, "AddUnityComponent", StringComparison.Ordinal))
+        {
+            var registeredType = TryExtractRegisteredMonoBehaviourType(invocation, compilationAssembly);
+            if (registeredType is not null)
+            {
+                registeredMonoBehaviours.TryAdd(registeredType.OriginalDefinition, 0);
+            }
+
+            return;
+        }
+
+        if (target.IsStatic ||
+            target.IsGenericMethod ||
+            target.Parameters.Length != 0 ||
+            !StrandedBasePluginUnityMessages.Contains(target.Name) ||
+            target.ContainingType is not { } targetType ||
+            !SymbolEqualityComparer.Default.Equals(targetType.ContainingAssembly, compilationAssembly) ||
+            !Il2CppSymbols.InheritsFrom(targetType, "BepInEx.Unity.IL2CPP", "BasePlugin"))
+        {
+            return;
+        }
+
+        var containingSymbol = context.ContainingSymbol;
+        if (containingSymbol is IMethodSymbol callerMethod &&
+            !callerMethod.IsStatic &&
+            callerMethod.Parameters.Length == 0 &&
+            string.Equals(callerMethod.Name, "Load", StringComparison.Ordinal) &&
+            callerMethod.ContainingType is { } loadOwner &&
+            Il2CppSymbols.InheritsFrom(loadOwner, "BepInEx.Unity.IL2CPP", "BasePlugin"))
+        {
+            invokedFromLoad.TryAdd(target.OriginalDefinition, 0);
+            return;
+        }
+
+        if (containingSymbol?.ContainingType is { } callerType &&
+            SymbolEqualityComparer.Default.Equals(callerType.ContainingAssembly, compilationAssembly) &&
+            Il2CppSymbols.InheritsFrom(callerType, "UnityEngine", "MonoBehaviour"))
+        {
+            invokedFromMonoBehaviour.Add((callerType.OriginalDefinition, target.OriginalDefinition));
+        }
+    }
+
+    private static INamedTypeSymbol? TryExtractRegisteredMonoBehaviourType(
+        IInvocationOperation invocation,
+        IAssemblySymbol compilationAssembly)
+    {
+        var target = invocation.TargetMethod;
+        if (target.TypeArguments.Length == 1 &&
+            target.TypeArguments[0] is INamedTypeSymbol genericArg &&
+            IsSameAssemblyMonoBehaviour(genericArg, compilationAssembly))
+        {
+            return genericArg;
+        }
+
+        if (invocation.Arguments.Length == 1)
+        {
+            var argType = TryExtractTypeOperandFromArgument(invocation.Arguments[0].Value);
+            if (argType is not null && IsSameAssemblyMonoBehaviour(argType, compilationAssembly))
+            {
+                return argType;
+            }
+        }
+
+        return null;
+    }
+
+    private static INamedTypeSymbol? TryExtractTypeOperandFromArgument(IOperation operation)
+    {
+        var current = operation;
+        while (current is IParenthesizedOperation or IConversionOperation)
+        {
+            current = current is IParenthesizedOperation paren
+                ? paren.Operand
+                : ((IConversionOperation)current).Operand;
+        }
+
+        if (current is ITypeOfOperation typeOfOp && typeOfOp.TypeOperand is INamedTypeSymbol named)
+        {
+            return named;
+        }
+
+        if (current is IInvocationOperation inv &&
+            Il2CppSymbols.IsExactType(inv.TargetMethod.ContainingType, "Il2CppInterop.Runtime", "Il2CppType"))
+        {
+            if (string.Equals(inv.TargetMethod.Name, "Of", StringComparison.Ordinal) &&
+                inv.TargetMethod.TypeArguments.Length == 1 &&
+                inv.TargetMethod.TypeArguments[0] is INamedTypeSymbol ofArg)
+            {
+                return ofArg;
+            }
+
+            if (string.Equals(inv.TargetMethod.Name, "From", StringComparison.Ordinal) &&
+                inv.Arguments.Length >= 1)
+            {
+                return TryExtractTypeOperandFromArgument(inv.Arguments[0].Value);
+            }
+        }
+
+        return null;
+    }
+
+    private static bool IsSameAssemblyMonoBehaviour(INamedTypeSymbol type, IAssemblySymbol compilationAssembly) =>
+        type.TypeKind == TypeKind.Class &&
+        SymbolEqualityComparer.Default.Equals(type.ContainingAssembly, compilationAssembly) &&
+        Il2CppSymbols.InheritsFrom(type, "UnityEngine", "MonoBehaviour");
+
+    private static void ReportUnforwardedStrandedMethods(
+        CompilationAnalysisContext context,
+        ConcurrentBag<(INamedTypeSymbol PluginType, IMethodSymbol Method)> candidateStrandedMethods,
+        ConcurrentDictionary<INamedTypeSymbol, byte> registeredMonoBehaviours,
+        ConcurrentDictionary<IMethodSymbol, byte> invokedFromLoad,
+        ConcurrentBag<(INamedTypeSymbol CallerMonoBehaviour, IMethodSymbol TargetMethod)> invokedFromMonoBehaviour)
+    {
+        if (candidateStrandedMethods.IsEmpty)
+        {
+            return;
+        }
+
+        HashSet<IMethodSymbol>? forwardedByRegisteredDriver = null;
+        if (!registeredMonoBehaviours.IsEmpty && !invokedFromMonoBehaviour.IsEmpty)
+        {
+            foreach (var (callerMb, targetMethod) in invokedFromMonoBehaviour)
+            {
+                if (IsRegisteredOrBaseOfRegistered(callerMb, registeredMonoBehaviours))
+                {
+                    forwardedByRegisteredDriver ??= new HashSet<IMethodSymbol>(SymbolEqualityComparer.Default);
+                    forwardedByRegisteredDriver.Add(targetMethod);
+                }
+            }
+        }
+
+        foreach (var (pluginType, method) in candidateStrandedMethods)
+        {
+            if (IsMethodOrOverriddenForwarded(method, invokedFromLoad, forwardedByRegisteredDriver))
+            {
+                continue;
+            }
+
             context.ReportDiagnostic(
                 Diagnostic.Create(
                     DiagnosticDescriptors.Sptil002StrandedUnityMessageOnBasePlugin,
                     Il2CppSymbols.GetPrimaryLocation(method),
-                    namedType.Name,
+                    pluginType.Name,
                     method.Name));
         }
+    }
+
+    private static bool IsMethodOrOverriddenForwarded(
+        IMethodSymbol method,
+        ConcurrentDictionary<IMethodSymbol, byte> invokedFromLoad,
+        HashSet<IMethodSymbol>? forwardedByRegisteredDriver)
+    {
+        for (var current = method; current is not null; current = current.OverriddenMethod)
+        {
+            var original = current.OriginalDefinition;
+            if (invokedFromLoad.ContainsKey(original) ||
+                (forwardedByRegisteredDriver is not null && forwardedByRegisteredDriver.Contains(original)))
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    private static bool IsRegisteredOrBaseOfRegistered(
+        INamedTypeSymbol callerMb,
+        ConcurrentDictionary<INamedTypeSymbol, byte> registeredMonoBehaviours)
+    {
+        if (registeredMonoBehaviours.ContainsKey(callerMb))
+        {
+            return true;
+        }
+
+        foreach (var registered in registeredMonoBehaviours.Keys)
+        {
+            for (var cur = registered.BaseType; cur is not null; cur = cur.BaseType)
+            {
+                if (SymbolEqualityComparer.Default.Equals(cur.OriginalDefinition, callerMb))
+                {
+                    return true;
+                }
+            }
+        }
+
+        return false;
     }
 
     private static bool InheritsMonoBaseUnityPlugin(INamedTypeSymbol namedType, out bool isUnresolvedErrorSymbol)

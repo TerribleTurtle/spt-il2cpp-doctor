@@ -167,7 +167,8 @@ internal static class ClassInjectionBaseConstructorAnalyzer
         var initializer = ClassInjectionConstructorHelpers.FindConstructorInitializerInvocation(canonicalCtor, methodOperations);
         if (initializer is null)
         {
-            return Il2CppSymbols.HasGameClassAttribute(ctor.ContainingType?.BaseType) &&
+            return (Il2CppSymbols.HasGameClassAttribute(ctor.ContainingType?.BaseType) ||
+                    methodOperations.IsEmpty) &&
                    ForwardsParameterToGameClassBaseBySyntax(canonicalCtor, ptrParam);
         }
 
@@ -703,11 +704,23 @@ internal static class ClassInjectionBaseConstructorAnalyzer
     private static IOperation UnwrapIdentityOrIntPtrConversion(IOperation operation)
     {
         var current = operation;
-        while (current is IConversionOperation conversion &&
-               (conversion.Conversion.IsIdentity ||
-                conversion.Type?.SpecialType == SpecialType.System_IntPtr))
+        while (current is IParenthesizedOperation or IConversionOperation)
         {
-            current = conversion.Operand;
+            if (current is IParenthesizedOperation paren)
+            {
+                current = paren.Operand;
+                continue;
+            }
+
+            var conversion = (IConversionOperation)current;
+            if (conversion.Conversion.IsIdentity ||
+                conversion.Type?.SpecialType == SpecialType.System_IntPtr)
+            {
+                current = conversion.Operand;
+                continue;
+            }
+
+            break;
         }
 
         return current;

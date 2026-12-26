@@ -82,10 +82,11 @@ public sealed class BepInDependencyCodeFixProvider : CodeFixProvider
                 if (constVer.HasValue)
                 {
                     var rawVersion = constVer.Value as string;
-                    if (!BepInDependencyAnalyzer.IsValidExplicitSemVerRange(rawVersion))
+                    if (!BepInDependencyAnalyzer.IsValidExplicitSemVerRange(rawVersion) &&
+                        TryBuildValidSuggestedRange(rawVersion, out var candidateRange))
                     {
                         versionArgIndex = i;
-                        suggestedRange = BuildValidSuggestedRange(rawVersion);
+                        suggestedRange = candidateRange;
                     }
                 }
             }
@@ -177,24 +178,38 @@ public sealed class BepInDependencyCodeFixProvider : CodeFixProvider
         return positionalIndex;
     }
 
-    private static string BuildValidSuggestedRange(string? rawVersion)
+    private static bool TryBuildValidSuggestedRange(string? rawVersion, out string suggestedRange)
     {
-        if (!string.IsNullOrWhiteSpace(rawVersion) &&
-            BepInDependencyAnalyzer.TryBuildSuggestedThreePartRange(rawVersion!.Trim(), out var normalizedCore, out var suffix))
+        if (string.IsNullOrWhiteSpace(rawVersion))
         {
-            var withSuffix = ">=" + normalizedCore + suffix;
-            if (BepInDependencyAnalyzer.IsValidExplicitSemVerRange(withSuffix))
-            {
-                return withSuffix;
-            }
-
-            var coreOnly = ">=" + normalizedCore;
-            if (BepInDependencyAnalyzer.IsValidExplicitSemVerRange(coreOnly))
-            {
-                return coreOnly;
-            }
+            suggestedRange = ">=1.0.0";
+            return true;
         }
 
-        return ">=1.0.0";
+        var trimmed = rawVersion!.Trim();
+        if (!BepInDependencyAnalyzer.TryBuildSuggestedThreePartRange(trimmed, out var normalizedCore, out var suffix))
+        {
+            // Decline non-empty compound or unparseable ranges (e.g. ">=3.5.0 <4.0.0.0", "~>3.5.0")
+            // instead of silently clobbering the author's version floor to ">=1.0.0".
+            suggestedRange = string.Empty;
+            return false;
+        }
+
+        var withSuffix = ">=" + normalizedCore + suffix;
+        if (BepInDependencyAnalyzer.IsValidExplicitSemVerRange(withSuffix))
+        {
+            suggestedRange = withSuffix;
+            return true;
+        }
+
+        var coreOnly = ">=" + normalizedCore;
+        if (BepInDependencyAnalyzer.IsValidExplicitSemVerRange(coreOnly))
+        {
+            suggestedRange = coreOnly;
+            return true;
+        }
+
+        suggestedRange = string.Empty;
+        return false;
     }
 }

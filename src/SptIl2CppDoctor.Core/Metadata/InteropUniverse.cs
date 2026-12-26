@@ -1,4 +1,5 @@
 using System.Collections.Concurrent;
+using System.Diagnostics.CodeAnalysis;
 using System.Reflection.Metadata;
 using SptIl2CppDoctor.Core.Models;
 
@@ -20,6 +21,8 @@ public sealed class InteropUniverse : IDisposable
 
     private readonly Dictionary<string, RegisteredAssemblyPath> _pathsByShortName =
         new(StringComparer.OrdinalIgnoreCase);
+    private readonly Dictionary<string, RegisteredAssemblyPath> _interopPathsByShortName =
+        new(StringComparer.OrdinalIgnoreCase);
     private readonly List<RegisteredAssemblyPath> _priorityPaths = [];
     private readonly ConcurrentDictionary<string, InteropAssemblyIndex?> _loadedAssemblies =
         new(StringComparer.OrdinalIgnoreCase);
@@ -40,7 +43,18 @@ public sealed class InteropUniverse : IDisposable
         PdataIndex = pdataIndex;
         UpstreamBaseline = upstreamBaseline;
 
-        foreach (var item in priorityPaths.OrderBy(p => p.Tier).ThenBy(p => p.ShortName, StringComparer.OrdinalIgnoreCase))
+        foreach (var item in priorityPaths
+                     .Where(static p => p.Tier == AssemblyOriginTier.Interop)
+                     .OrderBy(static p => p.ShortName, StringComparer.OrdinalIgnoreCase))
+        {
+            _interopPathsByShortName.TryAdd(item.ShortName, item);
+        }
+
+        // Preserve Interop > BepInExCore > ExtraOrPlugin precedence so plugin/core DLLs never shadow Interop entries,
+        // while keeping _priorityPaths ordered by Tier for fast non-colliding plugin/core lookup.
+        foreach (var item in priorityPaths
+                     .OrderByDescending(static p => p.Tier)
+                     .ThenBy(static p => p.ShortName, StringComparer.OrdinalIgnoreCase))
         {
             if (_pathsByShortName.TryAdd(item.ShortName, item))
             {
@@ -48,7 +62,15 @@ public sealed class InteropUniverse : IDisposable
             }
         }
 
-        var hasInterop = _priorityPaths.Any(p => p.Tier == AssemblyOriginTier.Interop) ||
+        _priorityPaths.Sort(static (a, b) =>
+        {
+            var tierCmp = a.Tier.CompareTo(b.Tier);
+            return tierCmp != 0
+                ? tierCmp
+                : StringComparer.OrdinalIgnoreCase.Compare(a.ShortName, b.ShortName);
+        });
+
+        var hasInterop = _interopPathsByShortName.Count > 0 ||
                          _pathsByShortName.ContainsKey("Assembly-CSharp");
 
         var refStubsOnly = false;
@@ -97,9 +119,21 @@ public sealed class InteropUniverse : IDisposable
                 throw new DirectoryNotFoundException($"SPT 5.0 directory does not exist: '{spt5Dir}'.");
             }
 
-            upstreamBaseline = UpstreamBaselineChecker.CheckDirectory(spt5Dir);
+            var trimmedSptDir = Path.TrimEndingDirectorySeparator(Path.GetFullPath(spt5Dir));
+            var parent1 = Path.GetDirectoryName(trimmedSptDir);
+            var parent2 = parent1 is not null ? Path.GetDirectoryName(parent1) : null;
+            var isDirectBepInExInteropDir =
+                Path.GetFileName(trimmedSptDir).Equals("interop", StringComparison.OrdinalIgnoreCase) &&
+                parent1 is not null &&
+                Path.GetFileName(parent1).Equals("BepInEx", StringComparison.OrdinalIgnoreCase);
 
-            var bepInExDir = Path.Combine(spt5Dir, "BepInEx");
+            upstreamBaseline = UpstreamBaselineChecker.CheckDirectory(trimmedSptDir);
+            if (!upstreamBaseline.HasDrift && isDirectBepInExInteropDir && parent2 is not null)
+            {
+                upstreamBaseline = UpstreamBaselineChecker.CheckDirectory(parent2);
+            }
+
+            var bepInExDir = Path.Combine(trimmedSptDir, "BepInEx");
             var pluginsDir = Path.Combine(bepInExDir, "plugins");
             var coreDir = Path.Combine(bepInExDir, "core");
             var interopDir = Path.Combine(bepInExDir, "interop");
@@ -122,14 +156,23 @@ public sealed class InteropUniverse : IDisposable
             {
                 // Supports pointing --spt-dir directly at an interop folder or NuGet GameLibs ref/net10.0 directory,
                 // while never mistaking an unlaunched SPT root (which has BepInEx/ without BepInEx/interop/) for interop DLLs.
-                CollectDlls(spt5Dir, SearchOption.TopDirectoryOnly, AssemblyOriginTier.Interop, discovered);
+                CollectDlls(trimmedSptDir, SearchOption.TopDirectoryOnly, AssemblyOriginTier.Interop, discovered);
+
+                if (isDirectBepInExInteropDir && parent1 is not null)
+                {
+                    var siblingCore = Path.Combine(parent1, "core");
+                    if (Directory.Exists(siblingCore))
+                    {
+                        CollectDlls(siblingCore, SearchOption.TopDirectoryOnly, AssemblyOriginTier.BepInExCore, discovered);
+                    }
+                }
             }
 
             if (loadNativeMaps)
             {
                 var dbPath = File.Exists(Path.Combine(interopDir, "MethodAddressToToken.db"))
                     ? Path.Combine(interopDir, "MethodAddressToToken.db")
-                    : Path.Combine(spt5Dir, "MethodAddressToToken.db");
+                    : Path.Combine(trimmedSptDir, "MethodAddressToToken.db");
                 if (File.Exists(dbPath))
                 {
                     try
@@ -142,10 +185,21 @@ public sealed class InteropUniverse : IDisposable
                     }
                 }
 
-                var gameAssemblyPath = File.Exists(Path.Combine(spt5Dir, "GameAssembly.dll"))
-                    ? Path.Combine(spt5Dir, "GameAssembly.dll")
-                    : Path.Combine(Path.GetDirectoryName(spt5Dir) ?? spt5Dir, "GameAssembly.dll");
-                if (File.Exists(gameAssemblyPath))
+                string? gameAssemblyPath = null;
+                if (File.Exists(Path.Combine(trimmedSptDir, "GameAssembly.dll")))
+                {
+                    gameAssemblyPath = Path.Combine(trimmedSptDir, "GameAssembly.dll");
+                }
+                else if (parent1 is not null && File.Exists(Path.Combine(parent1, "GameAssembly.dll")))
+                {
+                    gameAssemblyPath = Path.Combine(parent1, "GameAssembly.dll");
+                }
+                else if (parent2 is not null && File.Exists(Path.Combine(parent2, "GameAssembly.dll")))
+                {
+                    gameAssemblyPath = Path.Combine(parent2, "GameAssembly.dll");
+                }
+
+                if (gameAssemblyPath is not null)
                 {
                     try
                     {
@@ -215,8 +269,27 @@ public sealed class InteropUniverse : IDisposable
         return new InteropUniverse(methodAddressDb: null, PdataIndex.Empty, discovered, upstreamBaseline: null);
     }
 
+    public IReadOnlyCollection<string> InteropAssemblyShortNames => _interopPathsByShortName.Keys;
+
     public bool HasRegisteredAssembly(string shortAssemblyName) =>
         _pathsByShortName.ContainsKey(MethodAddressDb.NormalizeShortAssemblyName(shortAssemblyName));
+
+    public bool HasInteropAssembly(string shortAssemblyName) =>
+        !string.IsNullOrWhiteSpace(shortAssemblyName) &&
+        _interopPathsByShortName.ContainsKey(MethodAddressDb.NormalizeShortAssemblyName(shortAssemblyName));
+
+    public bool TryGetInteropAssemblyPath(string shortAssemblyName, [NotNullWhen(true)] out string? filePath)
+    {
+        if (!string.IsNullOrWhiteSpace(shortAssemblyName) &&
+            _interopPathsByShortName.TryGetValue(MethodAddressDb.NormalizeShortAssemblyName(shortAssemblyName), out var reg))
+        {
+            filePath = reg.FilePath;
+            return true;
+        }
+
+        filePath = null;
+        return false;
+    }
 
     public AssemblyOriginTier? GetAssemblyTier(string shortAssemblyName) =>
         _pathsByShortName.TryGetValue(MethodAddressDb.NormalizeShortAssemblyName(shortAssemblyName), out var reg)
@@ -516,8 +589,7 @@ public sealed class InteropUniverse : IDisposable
             return true;
         }
 
-        if (typeFullName.StartsWith("Il2CppInterop.Runtime.InteropTypes.Arrays.", StringComparison.Ordinal) ||
-            typeFullName.StartsWith("Il2CppSystem.", StringComparison.Ordinal))
+        if (typeFullName.StartsWith("Il2CppInterop.Runtime.InteropTypes.Arrays.", StringComparison.Ordinal))
         {
             return true;
         }
@@ -528,7 +600,19 @@ public sealed class InteropUniverse : IDisposable
             return cached;
         }
 
-        var result = ComputeIsIl2CppObjectType(assemblyHint, typeFullName, depth: 0);
+        var resolved = ResolveType(assemblyHint, typeFullName, out _);
+        bool result;
+        if (resolved is not null)
+        {
+            result = resolved.BaseType?.FullName is "System.ValueType" or "System.Enum"
+                ? false
+                : ComputeIsIl2CppObjectType(assemblyHint, typeFullName, depth: 0);
+        }
+        else
+        {
+            result = typeFullName.StartsWith("Il2CppSystem.", StringComparison.Ordinal);
+        }
+
         _il2CppTypeMemo[key] = result;
         return result;
     }
@@ -564,20 +648,19 @@ public sealed class InteropUniverse : IDisposable
             return true;
         }
 
-        // Note: Il2CppSystem.ValueType subclasses are non-blittable heap-box reference wrappers in C#, NOT CLR structs!
-        if (sig.FullName.StartsWith("Il2CppSystem.", StringComparison.Ordinal))
-        {
-            return false;
-        }
-
         var key = (sig.AssemblyName ?? string.Empty, sig.FullName);
         if (_valueTypeMemo.TryGetValue(key, out var cached))
         {
             return cached;
         }
 
+        // Resolve first so Il2CppSystem.* blittable structs (Guid, DateTime) and enums (StringComparison)
+        // whose BaseType is System.ValueType / System.Enum are recognized as CLR value types, while
+        // non-blittable Il2CppSystem.ValueType heap-box wrappers (and unresolved Il2CppSystem.* refs) return false.
         var resolved = ResolveType(sig.AssemblyName, sig.FullName, out _);
-        var isVal = resolved?.BaseType?.FullName is "System.ValueType" or "System.Enum";
+        var isVal = resolved is not null
+            ? resolved.BaseType?.FullName is "System.ValueType" or "System.Enum"
+            : false;
         _valueTypeMemo[key] = isVal;
         return isVal;
     }
@@ -824,13 +907,8 @@ public sealed class InteropUniverse : IDisposable
     private Dictionary<string, string> BuildInteropTypeDirectory(bool includeNested)
     {
         var map = new Dictionary<string, string>(StringComparer.Ordinal);
-        foreach (var reg in _priorityPaths)
+        foreach (var reg in _interopPathsByShortName.Values)
         {
-            if (reg.Tier != AssemblyOriginTier.Interop)
-            {
-                continue;
-            }
-
             // If already loaded into memory, reuse its type dictionary directly
             if (_loadedAssemblies.TryGetValue(reg.ShortName, out var loaded) && loaded is not null)
             {

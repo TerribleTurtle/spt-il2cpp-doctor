@@ -53,7 +53,8 @@ public sealed class Il2CppUnusedMemberSuppressor : DiagnosticSuppressor
             "OnMouseOver",
             "OnMouseUp",
             "OnMouseUpAsButton",
-            "OnParticleSystemStopped");
+            "OnParticleSystemStopped",
+            "OnAnimatorMove");
 
     private static readonly ImmutableHashSet<string> ZeroArgCoroutineUnityMessages =
         ImmutableHashSet.Create(
@@ -223,7 +224,9 @@ public sealed class Il2CppUnusedMemberSuppressor : DiagnosticSuppressor
             return method.Name switch
             {
                 "OnAudioFilterRead" =>
-                    first is IArrayTypeSymbol { Rank: 1, ElementType.SpecialType: SpecialType.System_Single } &&
+                    first is INamedTypeSymbol { TypeArguments.Length: 1 } structArray &&
+                    Il2CppSymbols.IsExactType(structArray.OriginalDefinition, "Il2CppInterop.Runtime.InteropTypes.Arrays", "Il2CppStructArray`1") &&
+                    structArray.TypeArguments[0].SpecialType == SpecialType.System_Single &&
                     second.SpecialType == SpecialType.System_Int32,
                 "OnRenderImage" =>
                     Il2CppSymbols.IsExactType(first, "UnityEngine", "RenderTexture") &&
