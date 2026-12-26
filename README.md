@@ -66,7 +66,7 @@ Check scope: Full SPT 5.0 checks (interop DLLs, MethodAddressToToken.db, and Gam
 
 > **Standalone developer tool — not a game mod.** Never extract `spt-il2cpp-doctor-1.2.1-win-x64.zip` into `BepInEx/plugins/` or `user/mods/`. Both NuGet packages install from `nuget.org` and never require `nuget.sp-tushonka.com`.
 
-**Requirements:** Point `--spt-dir` (or `$env:SPT_DIR`) at an SPT 5.0 install that has been launched once so `BepInEx/interop/*.dll` and `MethodAddressToToken.db` exist. Pass `--spt4-dir` (or `$env:SPT4_DIR`) alongside it for 4.1 `map-symbols` and inline `method_N` hints. Without `--spt-dir`, `scan` runs in degraded mode (`CI_DEGRADED_MODE`) and skips binary RVA/`.pdata`/`diff-api` checks.
+**Requirements:** Point `--spt-dir` (or `$env:SPT_DIR`) at an SPT 5.0 install (or its `BepInEx/interop` directory) that has been launched once so `BepInEx/interop/*.dll` and `MethodAddressToToken.db` exist. Pass `--spt4-dir` (or `$env:SPT4_DIR`) alongside it for 4.1 `map-symbols` and inline `method_N` hints. Without `--spt-dir`, `scan` runs in degraded mode (`CI_DEGRADED_MODE`) and skips binary RVA/`.pdata`/`diff-api` checks.
 
 ### 1. Standalone Windows Zip (No `.NET` SDK Required)
 1. Download `spt-il2cpp-doctor-1.2.1-win-x64.zip` from [GitHub Releases (`v1.2.1`)](https://github.com/TerribleTurtle/spt-il2cpp-doctor/releases/tag/v1.2.1) (includes `README.md`, `LICENSE`, SHA-256 `checksums.txt`, SLSA provenance, and VirusTotal links).
