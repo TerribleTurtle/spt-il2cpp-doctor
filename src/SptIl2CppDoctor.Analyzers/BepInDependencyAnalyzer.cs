@@ -179,6 +179,17 @@ public sealed class BepInDependencyAnalyzer : DiagnosticAnalyzer
         return true;
     }
 
+    private static readonly HashSet<string> OfficialLegacySptModuleNames = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "core",
+        "custom",
+        "singleplayer",
+        "debugging",
+        "common",
+        "reflection",
+        "prepatch",
+    };
+
     internal static bool TryMapLegacySptGuid(string? guid, out string replacementGuid)
     {
         replacementGuid = string.Empty;
@@ -193,13 +204,25 @@ public sealed class BepInDependencyAnalyzer : DiagnosticAnalyzer
 
         if (trimmed.StartsWith(sptPrefix, StringComparison.OrdinalIgnoreCase))
         {
-            replacementGuid = "com.sptushonka." + trimmed.Substring(sptPrefix.Length).ToLowerInvariant();
+            var suffix = trimmed.Substring(sptPrefix.Length);
+            if (!OfficialLegacySptModuleNames.Contains(suffix))
+            {
+                return false;
+            }
+
+            replacementGuid = "com.sptushonka." + suffix.ToLowerInvariant();
             return true;
         }
 
         if (trimmed.StartsWith(akiPrefix, StringComparison.OrdinalIgnoreCase))
         {
-            replacementGuid = "com.sptushonka." + trimmed.Substring(akiPrefix.Length).ToLowerInvariant();
+            var suffix = trimmed.Substring(akiPrefix.Length);
+            if (!OfficialLegacySptModuleNames.Contains(suffix))
+            {
+                return false;
+            }
+
+            replacementGuid = "com.sptushonka." + suffix.ToLowerInvariant();
             return true;
         }
 

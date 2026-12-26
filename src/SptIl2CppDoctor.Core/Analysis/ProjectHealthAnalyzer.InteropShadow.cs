@@ -32,6 +32,19 @@ public static partial class ProjectHealthAnalyzer
         int? Line,
         int? Column);
 
+    internal sealed record DirectInteropReferenceInfo(
+        string ReferenceName,
+        string InteropPath,
+        bool HasExplicitPrivateFalse,
+        string FilePath,
+        int? Line,
+        int? Column);
+
+    internal static bool ContainsBepInExInteropPath(string? expandedPath) =>
+        !string.IsNullOrWhiteSpace(expandedPath) &&
+        (expandedPath.Contains(@"BepInEx\interop\", StringComparison.OrdinalIgnoreCase) ||
+         expandedPath.Contains("BepInEx/interop/", StringComparison.OrdinalIgnoreCase));
+
     internal static bool IsKnownDegradedInteropCollisionName(string assemblyShortName) =>
         !string.IsNullOrWhiteSpace(assemblyShortName) &&
         DegradedInteropThirdPartyAssemblyNames.Contains(MethodAddressDb.NormalizeShortAssemblyName(assemblyShortName));
@@ -109,9 +122,12 @@ public static partial class ProjectHealthAnalyzer
     private static void AuditInteropAssemblyShadow(
         DiscoveredProject project,
         Dictionary<string, string> msbuildProps,
-        IReadOnlyList<(string Tfm, string FilePath, int? Line, int? Column)> tfms,
+        IReadOnlyList<(string Tfm, string ElementName, string FilePath, int? Line, int? Column)> tfms,
         IReadOnlyList<PackageReferenceInfo> packageRefs,
         IReadOnlyList<OutputCopyItemInfo> outputCopyItems,
+        List<DirectInteropReferenceInfo> interopDirectRefs,
+        bool defaultReferencePrivateFalse,
+        HashSet<string> updatedPrivateFalseRefs,
         bool copyLocalLockFileAssemblies,
         bool isTestProjectProperty,
         IReadOnlySet<string> interopAssemblyNames,
@@ -138,6 +154,38 @@ public static partial class ProjectHealthAnalyzer
 
         var usesIlRepackOrIlMerge = packageRefs.Any(static p => IsIlRepackOrIlMergePackage(p.Id));
         var reportedExplicitCopyStems = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+        // 0. Direct <Reference> entries pointing at BepInEx/interop without <Private>false</Private>
+        if (!defaultReferencePrivateFalse && interopDirectRefs.Count > 0)
+        {
+            var reportedDirectInteropRefs = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach (var directRef in interopDirectRefs)
+            {
+                if (directRef.HasExplicitPrivateFalse ||
+                    updatedPrivateFalseRefs.Contains(directRef.ReferenceName) ||
+                    !reportedDirectInteropRefs.Add($"{directRef.FilePath}|{directRef.ReferenceName}"))
+                {
+                    continue;
+                }
+
+                diagnostics.Add(new DoctorDiagnostic(
+                    RuleId: RuleIds.InteropAssemblyShadow,
+                    Severity: DiagnosticSeverity.Warning,
+                    Certainty: DiagnosticCertainty.ConfirmedTrap,
+                    Message: $"Direct 'BepInEx/interop' reference '{directRef.ReferenceName}' ('{directRef.InteropPath}') in '{project.ProjectName}' omits <Private>false</Private>; MSBuild copies the interop DLL into build output, risking redistribution into BepInEx/plugins/ and version drift.",
+                    RecommendedFix: $"Add <Private>false</Private> to the '{directRef.ReferenceName}' <Reference> (or set <ItemDefinitionGroup><Reference><Private>false</Private></Reference></ItemDefinitionGroup>, or reference 'EscapeFromTushonka.GameLibs' instead).",
+                    AssemblyName: project.ProjectName,
+                    AssemblyPath: null,
+                    SourceType: "Reference",
+                    SourceMember: directRef.ReferenceName,
+                    TargetAssembly: directRef.ReferenceName,
+                    TargetType: null,
+                    TargetMember: null,
+                    FilePath: directRef.FilePath,
+                    Line: directRef.Line,
+                    Column: directRef.Column));
+            }
+        }
 
         // 1. Explicit <None> / <Content CopyToOutputDirectory="Always|PreserveNewest"> copying a colliding .dll
         // Always Error (never exempted by ILRepack).

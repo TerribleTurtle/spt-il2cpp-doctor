@@ -4,6 +4,7 @@ using System.Xml.Linq;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
 using Microsoft.CodeAnalysis.CSharp.Syntax;
+using SptIl2CppDoctor.Analyzers;
 using SptIl2CppDoctor.Core.Models;
 using DoctorSeverity = SptIl2CppDoctor.Core.Models.DiagnosticSeverity;
 
@@ -283,13 +284,17 @@ public static partial class ProjectHealthAnalyzer
         HashSet<string> reportedGuids,
         List<DoctorDiagnostic> diagnostics)
     {
+        if (!BepInDependencyAnalyzer.TryMapLegacySptGuid(guid, out var replacement))
+        {
+            return;
+        }
+
         if (!reportedGuids.Add($"{filePath}|{guid}"))
         {
             return;
         }
 
         var locationNote = matchLine.HasValue ? $"line {matchLine.Value}" : contextLabel;
-        var replacement = Regex.Replace(guid, @"^com\.(?:spt|aki)\.", "com.sptushonka.", RegexOptions.IgnoreCase);
         diagnostics.Add(new DoctorDiagnostic(
             RuleId: RuleIds.LegacySptGuid,
             Severity: DoctorSeverity.Warning,

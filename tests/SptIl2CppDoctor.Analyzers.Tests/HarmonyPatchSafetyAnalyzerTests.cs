@@ -1856,6 +1856,55 @@ public sealed class HarmonyPatchSafetyAnalyzerTests
         }
     }
 
+    [Fact]
+    public async Task TargetResolver_FoldsTypeOfBaseType_ForPatchSafetyChecks()
+    {
+        const string source = """
+            using System;
+            using System.Reflection;
+            using EFT;
+            using HarmonyLib;
+            using SPTushonka.Reflection.Patching;
+
+            namespace SampleMod;
+
+            public sealed class DerivedGameWorld : GameWorld
+            {
+                public DerivedGameWorld(IntPtr ptr) : base(ptr) { }
+            }
+
+            public sealed class BaseTypeInlinedPatch : ModulePatch
+            {
+                protected override MethodBase? GetTargetMethod() =>
+                    AccessTools.PropertyGetter(typeof(DerivedGameWorld).BaseType!, nameof(GameWorld.InRaid));
+
+                [PatchPostfix]
+                private static void Postfix(ref bool __result) { }
+            }
+
+            public sealed class BaseTypeSignatureMismatchPatch : ModulePatch
+            {
+                protected override MethodBase? GetTargetMethod() =>
+                    typeof(DerivedGameWorld).BaseType?.GetMethod(nameof(GameWorld.HandleError));
+
+                [PatchPrefix]
+                private static void Prefix(System.Exception error) { }
+            }
+            """;
+
+        var compilation = AnalyzerTestHarness.CreateModCompilation(
+            source,
+            includeBepInExIl2Cpp: true,
+            extraReferences: [FullInteropRef.Value]);
+
+        var diagnostics = await AnalyzerTestHarness.RunAnalyzersAsync(
+            compilation,
+            [new HarmonyPatchSafetyAnalyzer()]);
+
+        Assert.Contains(diagnostics, static d => d.Id == "SPTIL008" && d.GetMessage(CultureInfo.InvariantCulture).Contains("get_InRaid", StringComparison.Ordinal));
+        Assert.Contains(diagnostics, static d => d.Id == "SPTIL006" && d.GetMessage(CultureInfo.InvariantCulture).Contains("HandleError", StringComparison.Ordinal));
+    }
+
     private static int ReplaceAsciiTokenInPlace(byte[] buffer, string search, string replacement)
     {
         var needle = Encoding.ASCII.GetBytes(search);

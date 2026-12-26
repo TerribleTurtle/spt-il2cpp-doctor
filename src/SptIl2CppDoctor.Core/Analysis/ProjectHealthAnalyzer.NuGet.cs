@@ -12,7 +12,6 @@ public static partial class ProjectHealthAnalyzer
         DiscoveredProject project,
         string workspaceBoundaryDir,
         List<(string Id, string? Version, string FilePath, int? Line, int? Column)> packageRefs,
-        List<(string Name, string? HintPath, string FilePath, int? Line, int? Column, int? HintLine, int? HintColumn)> assemblyRefs,
         bool hasInvalidTfm,
         bool hasLegacyRefs,
         bool isSelfBuildingSptushonkaModules,
@@ -21,8 +20,6 @@ public static partial class ProjectHealthAnalyzer
         HashSet<string> auditedNuGetIssues,
         List<DoctorDiagnostic> diagnostics)
     {
-        var configChain = DiscoverNuGetConfigChain(project.ProjectDirectory, workspaceBoundaryDir);
-
         var usesSptEcosystemPackages = packageRefs.Any(static p =>
             p.Id.StartsWith("SPTushonka.", StringComparison.OrdinalIgnoreCase) ||
             p.Id.StartsWith("EscapeFromTushonka.", StringComparison.OrdinalIgnoreCase) ||
@@ -30,22 +27,18 @@ public static partial class ProjectHealthAnalyzer
             p.Id.StartsWith("Il2CppInterop.", StringComparison.OrdinalIgnoreCase) ||
             p.Id.StartsWith("UnityEngine.", StringComparison.OrdinalIgnoreCase));
 
-        var usesDirect50HintPathsOnly = !usesSptEcosystemPackages &&
-            !hasInvalidTfm &&
-            !hasLegacyRefs &&
-            assemblyRefs.Any(static r =>
-                r.Name.Equals("BepInEx.Unity.IL2CPP", StringComparison.OrdinalIgnoreCase) ||
-                r.Name.StartsWith("SPTushonka.", StringComparison.OrdinalIgnoreCase) ||
-                r.Name.StartsWith("Il2CppInterop.", StringComparison.OrdinalIgnoreCase));
+        // Direct 5.0 local-reference projects (and non-SPT-NuGet net10.0 libraries) do not restore from nuget.sp-tushonka.com,
+        // even when a sibling server NuGet.Config exists in the repository.
+        if (!usesSptEcosystemPackages && !hasInvalidTfm && !hasLegacyRefs)
+        {
+            return;
+        }
+
+        var configChain = DiscoverNuGetConfigChain(project.ProjectDirectory, workspaceBoundaryDir);
 
         if (configChain.Count == 0)
         {
-            if (usesDirect50HintPathsOnly)
-            {
-                return;
-            }
-
-            if (usesSptEcosystemPackages || hasInvalidTfm || hasLegacyRefs)
+            if (auditedNuGetIssues.Add($"{workspaceBoundaryDir}|missing_config"))
             {
                 diagnostics.Add(new DoctorDiagnostic(
                     RuleId: RuleIds.NuGetSourceMapping,

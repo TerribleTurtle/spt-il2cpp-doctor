@@ -12,6 +12,7 @@
 
   <ItemGroup>
     <InternalsVisibleTo Include="SptIl2CppDoctor.CodeFixes" />
+    <InternalsVisibleTo Include="SptIl2CppDoctor.Core" />
   </ItemGroup>
 
   <ItemGroup>

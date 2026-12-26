@@ -98,7 +98,585 @@ public static partial class ProjectHealthAnalyzer
         return false;
     }
 
-    internal static Dictionary<string, string> CollectSimpleMsBuildProperties(List<(string Path, XDocument Doc)> xmlChain)
+    internal enum MsBuildConditionResult
+    {
+        Unknown = 0,
+        True = 1,
+        False = 2,
+    }
+
+    internal sealed record ActiveBranchContext(
+        Dictionary<string, string> Properties,
+        Dictionary<string, string> ConditionEvalProperties,
+        bool HasNet10Branch);
+
+    internal static ActiveBranchContext BuildActiveBranchContext(List<(string Path, XDocument Doc)> xmlChain)
+    {
+        var preliminaryProps = CollectSimpleMsBuildProperties(xmlChain);
+        var evalProps = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+
+        string? firstNet10Tfm = null;
+        XElement? firstNet10Element = null;
+        var hasCompetingNonNet10ConditionWithConfig = false;
+
+        foreach (var (_, doc) in xmlChain)
+        {
+            foreach (var el in doc.Descendants())
+            {
+                if (IsInsideMsBuildTarget(el))
+                {
+                    continue;
+                }
+
+                var local = el.Name.LocalName;
+                if (!local.Equals("TargetFramework", StringComparison.OrdinalIgnoreCase) &&
+                    !local.Equals("TargetFrameworks", StringComparison.OrdinalIgnoreCase))
+                {
+                    continue;
+                }
+
+                var expanded = ExpandSimpleProperties(el.Value, preliminaryProps);
+                var pieces = expanded.Split(';', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+                var net10Piece = pieces.FirstOrDefault(static p => !p.Contains("$(", StringComparison.Ordinal) && IsNet10TargetFramework(p));
+                if (net10Piece is not null)
+                {
+                    if (firstNet10Tfm is null)
+                    {
+                        firstNet10Tfm = net10Piece;
+                        firstNet10Element = el;
+                    }
+                }
+                else if (pieces.Length > 0)
+                {
+                    for (var cur = el; cur is not null; cur = cur.Parent)
+                    {
+                        var cond = GetAttributeOrdinalIgnoreCase(cur, "Condition");
+                        if (!string.IsNullOrWhiteSpace(cond) &&
+                            cond.Contains("$(Configuration)", StringComparison.OrdinalIgnoreCase))
+                        {
+                            hasCompetingNonNet10ConditionWithConfig = true;
+                        }
+                    }
+                }
+            }
+        }
+
+        var hasNet10Branch = firstNet10Tfm is not null;
+        if (hasNet10Branch)
+        {
+            evalProps["TargetFramework"] = firstNet10Tfm!;
+            if (firstNet10Element is not null)
+            {
+                SeedConditionPropertiesFromWinningBranch(firstNet10Element, evalProps);
+            }
+
+            if (hasCompetingNonNet10ConditionWithConfig && !evalProps.ContainsKey("Configuration"))
+            {
+                evalProps["Configuration"] = "Release";
+            }
+        }
+
+        // Re-collect properties skipping inactive conditional branches (where Condition evaluates to False).
+        var activeProps = CollectSimpleMsBuildProperties(xmlChain, evalProps);
+        foreach (var (k, v) in activeProps)
+        {
+            evalProps.TryAdd(k, v);
+        }
+
+        return new ActiveBranchContext(activeProps, evalProps, hasNet10Branch);
+    }
+
+    private static void SeedConditionPropertiesFromWinningBranch(
+        XElement element,
+        Dictionary<string, string> evalProps)
+    {
+        for (var cur = element; cur is not null; cur = cur.Parent)
+        {
+            var rawCond = GetAttributeOrdinalIgnoreCase(cur, "Condition");
+            if (string.IsNullOrWhiteSpace(rawCond))
+            {
+                continue;
+            }
+
+            foreach (var clause in SplitConditionByLogicalOperator(rawCond, "And"))
+            {
+                var trimmed = StripOuterParens(clause.Trim());
+                if (trimmed.Contains(" Or ", StringComparison.OrdinalIgnoreCase))
+                {
+                    continue;
+                }
+
+                var eqIdx = trimmed.IndexOf("==", StringComparison.Ordinal);
+                if (eqIdx > 0)
+                {
+                    var lhs = UnquoteMsBuildToken(trimmed[..eqIdx].Trim());
+                    var rhs = UnquoteMsBuildToken(trimmed[(eqIdx + 2)..].Trim());
+                    if (TryExtractSimplePropertyName(lhs, out var propName) && !rhs.Contains("$(", StringComparison.Ordinal))
+                    {
+                        if (!propName.Equals("TargetFramework", StringComparison.OrdinalIgnoreCase) && !string.IsNullOrEmpty(rhs))
+                        {
+                            evalProps[propName] = rhs;
+                        }
+                    }
+                    else if (TryExtractSimplePropertyName(rhs, out propName) && !lhs.Contains("$(", StringComparison.Ordinal))
+                    {
+                        if (!propName.Equals("TargetFramework", StringComparison.OrdinalIgnoreCase) && !string.IsNullOrEmpty(lhs))
+                        {
+                            evalProps[propName] = lhs;
+                        }
+                    }
+
+                    continue;
+                }
+
+                var neqIdx = trimmed.IndexOf("!=", StringComparison.Ordinal);
+                if (neqIdx > 0)
+                {
+                    var lhs = UnquoteMsBuildToken(trimmed[..neqIdx].Trim());
+                    var rhs = UnquoteMsBuildToken(trimmed[(neqIdx + 2)..].Trim());
+                    if (TryExtractSimplePropertyName(lhs, out var propName) && rhs.Length == 0)
+                    {
+                        evalProps.TryAdd(propName, "true");
+                    }
+                    else if (TryExtractSimplePropertyName(rhs, out propName) && lhs.Length == 0)
+                    {
+                        evalProps.TryAdd(propName, "true");
+                    }
+                }
+            }
+        }
+    }
+
+    internal static MsBuildConditionResult EvaluateElementConditionChain(
+        XElement element,
+        Dictionary<string, string> evalProps,
+        bool excludeTargetFrameworkProperty = false)
+    {
+        var overall = MsBuildConditionResult.True;
+
+        for (var cur = element; cur is not null; cur = cur.Parent)
+        {
+            var rawCond = GetAttributeOrdinalIgnoreCase(cur, "Condition");
+            if (string.IsNullOrWhiteSpace(rawCond))
+            {
+                continue;
+            }
+
+            var res = EvaluateMsBuildCondition(rawCond, evalProps, excludeTargetFrameworkProperty);
+            if (res == MsBuildConditionResult.False)
+            {
+                return MsBuildConditionResult.False;
+            }
+
+            if (res == MsBuildConditionResult.Unknown)
+            {
+                overall = MsBuildConditionResult.Unknown;
+            }
+        }
+
+        return overall;
+    }
+
+    private static MsBuildConditionResult EvaluateMsBuildCondition(
+        string rawCondition,
+        Dictionary<string, string> evalProps,
+        bool excludeTargetFrameworkProperty)
+    {
+        var expr = StripOuterParens(rawCondition.Trim());
+        if (expr.Length == 0)
+        {
+            return MsBuildConditionResult.True;
+        }
+
+        var orParts = SplitConditionByLogicalOperator(expr, "Or");
+        if (orParts.Count > 1)
+        {
+            var hasUnknown = false;
+            foreach (var part in orParts)
+            {
+                var r = EvaluateMsBuildCondition(part, evalProps, excludeTargetFrameworkProperty);
+                if (r == MsBuildConditionResult.True)
+                {
+                    return MsBuildConditionResult.True;
+                }
+
+                if (r == MsBuildConditionResult.Unknown)
+                {
+                    hasUnknown = true;
+                }
+            }
+
+            return hasUnknown ? MsBuildConditionResult.Unknown : MsBuildConditionResult.False;
+        }
+
+        var andParts = SplitConditionByLogicalOperator(expr, "And");
+        if (andParts.Count > 1)
+        {
+            var hasUnknown = false;
+            foreach (var part in andParts)
+            {
+                var r = EvaluateMsBuildCondition(part, evalProps, excludeTargetFrameworkProperty);
+                if (r == MsBuildConditionResult.False)
+                {
+                    return MsBuildConditionResult.False;
+                }
+
+                if (r == MsBuildConditionResult.Unknown)
+                {
+                    hasUnknown = true;
+                }
+            }
+
+            return hasUnknown ? MsBuildConditionResult.Unknown : MsBuildConditionResult.True;
+        }
+
+        if (expr.StartsWith('!') && !expr.StartsWith("!=", StringComparison.Ordinal))
+        {
+            var inner = EvaluateMsBuildCondition(expr[1..], evalProps, excludeTargetFrameworkProperty);
+            return inner switch
+            {
+                MsBuildConditionResult.True => MsBuildConditionResult.False,
+                MsBuildConditionResult.False => MsBuildConditionResult.True,
+                _ => MsBuildConditionResult.Unknown,
+            };
+        }
+
+        // Handle == and != comparisons outside quotes/parens
+        if (TrySplitTopLevelComparison(expr, out var op, out var rawLhs, out var rawRhs))
+        {
+            var lhs = EvaluateConditionAtom(rawLhs, evalProps, excludeTargetFrameworkProperty);
+            var rhs = EvaluateConditionAtom(rawRhs, evalProps, excludeTargetFrameworkProperty);
+            if (lhs is null || rhs is null)
+            {
+                return MsBuildConditionResult.Unknown;
+            }
+
+            var equal = string.Equals(lhs, rhs, StringComparison.OrdinalIgnoreCase);
+            return op == "=="
+                ? (equal ? MsBuildConditionResult.True : MsBuildConditionResult.False)
+                : (!equal ? MsBuildConditionResult.True : MsBuildConditionResult.False);
+        }
+
+        // Handle property string methods or standalone booleans (e.g. $(TargetFramework.StartsWith('net10')) or $(SPT5))
+        var atom = EvaluateConditionAtom(expr, evalProps, excludeTargetFrameworkProperty);
+        if (atom is not null)
+        {
+            if (atom.Equals("true", StringComparison.OrdinalIgnoreCase))
+            {
+                return MsBuildConditionResult.True;
+            }
+
+            if (atom.Equals("false", StringComparison.OrdinalIgnoreCase))
+            {
+                return MsBuildConditionResult.False;
+            }
+        }
+
+        return MsBuildConditionResult.Unknown;
+    }
+
+    private static string? EvaluateConditionAtom(
+        string rawToken,
+        Dictionary<string, string> evalProps,
+        bool excludeTargetFrameworkProperty)
+    {
+        var unquoted = UnquoteMsBuildToken(rawToken.Trim());
+
+        // Support $(Prop.StartsWith('x')) / $(Prop.Contains('x')) / $(Prop.EndsWith('x'))
+        if (unquoted.StartsWith("$(", StringComparison.Ordinal) && unquoted.EndsWith(')') &&
+            TryEvaluatePropertyStringMethod(unquoted, evalProps, excludeTargetFrameworkProperty, out var methodBool))
+        {
+            return methodBool ? "true" : "false";
+        }
+
+        var expanded = ExpandConditionProperties(unquoted, evalProps, excludeTargetFrameworkProperty);
+        return expanded.Contains("$(", StringComparison.Ordinal) || expanded.Contains("@(", StringComparison.Ordinal)
+            ? null
+            : expanded;
+    }
+
+    private static bool TryEvaluatePropertyStringMethod(
+        string expr,
+        Dictionary<string, string> evalProps,
+        bool excludeTargetFrameworkProperty,
+        out bool result)
+    {
+        result = false;
+        var inner = expr[2..^1].Trim();
+        var dotIdx = inner.IndexOf('.', StringComparison.Ordinal);
+        var openParen = inner.IndexOf('(', StringComparison.Ordinal);
+        if (dotIdx <= 0 || openParen <= dotIdx + 1 || !inner.EndsWith(')'))
+        {
+            return false;
+        }
+
+        var propName = inner[..dotIdx].Trim();
+        if (excludeTargetFrameworkProperty && propName.Equals("TargetFramework", StringComparison.OrdinalIgnoreCase))
+        {
+            return false;
+        }
+
+        if (!evalProps.TryGetValue(propName, out var propVal))
+        {
+            return false;
+        }
+
+        var methodName = inner[(dotIdx + 1)..openParen].Trim();
+        var argRaw = inner[(openParen + 1)..^1].Trim();
+        var arg = UnquoteMsBuildToken(argRaw);
+        if (arg.Contains("$(", StringComparison.Ordinal))
+        {
+            return false;
+        }
+
+        if (methodName.Equals("StartsWith", StringComparison.OrdinalIgnoreCase))
+        {
+            result = propVal.StartsWith(arg, StringComparison.OrdinalIgnoreCase);
+            return true;
+        }
+
+        if (methodName.Equals("EndsWith", StringComparison.OrdinalIgnoreCase))
+        {
+            result = propVal.EndsWith(arg, StringComparison.OrdinalIgnoreCase);
+            return true;
+        }
+
+        if (methodName.Equals("Contains", StringComparison.OrdinalIgnoreCase))
+        {
+            result = propVal.Contains(arg, StringComparison.OrdinalIgnoreCase);
+            return true;
+        }
+
+        return false;
+    }
+
+    private static string ExpandConditionProperties(
+        string rawValue,
+        Dictionary<string, string> evalProps,
+        bool excludeTargetFrameworkProperty)
+    {
+        if (string.IsNullOrEmpty(rawValue) || !rawValue.Contains("$(", StringComparison.Ordinal))
+        {
+            return rawValue;
+        }
+
+        var result = rawValue;
+        for (var pass = 0; pass < 3 && result.Contains("$(", StringComparison.Ordinal); pass++)
+        {
+            var changed = false;
+            foreach (var (k, v) in evalProps)
+            {
+                if (excludeTargetFrameworkProperty && k.Equals("TargetFramework", StringComparison.OrdinalIgnoreCase))
+                {
+                    continue;
+                }
+
+                var token = $"$({k})";
+                if (result.Contains(token, StringComparison.OrdinalIgnoreCase))
+                {
+                    result = result.Replace(token, v, StringComparison.OrdinalIgnoreCase);
+                    changed = true;
+                }
+            }
+
+            if (!changed)
+            {
+                break;
+            }
+        }
+
+        return result;
+    }
+
+    private static List<string> SplitConditionByLogicalOperator(string expr, string logicalOp)
+    {
+        var parts = new List<string>();
+        var depth = 0;
+        var inSingleQuote = false;
+        var start = 0;
+
+        for (var i = 0; i < expr.Length; i++)
+        {
+            var ch = expr[i];
+            if (ch == '\'')
+            {
+                inSingleQuote = !inSingleQuote;
+                continue;
+            }
+
+            if (inSingleQuote)
+            {
+                continue;
+            }
+
+            if (ch == '(')
+            {
+                depth++;
+                continue;
+            }
+
+            if (ch == ')')
+            {
+                if (depth > 0)
+                {
+                    depth--;
+                }
+                continue;
+            }
+
+            if (depth == 0 &&
+                i > 0 &&
+                i + logicalOp.Length < expr.Length &&
+                IsLogicalOpBoundary(expr[i - 1]) &&
+                IsLogicalOpBoundary(expr[i + logicalOp.Length]) &&
+                expr.AsSpan(i, logicalOp.Length).Equals(logicalOp, StringComparison.OrdinalIgnoreCase))
+            {
+                parts.Add(expr[start..i].Trim());
+                i += logicalOp.Length - 1;
+                start = i + 1;
+            }
+        }
+
+        parts.Add(expr[start..].Trim());
+        return parts;
+    }
+
+    private static bool IsLogicalOpBoundary(char ch) =>
+        char.IsWhiteSpace(ch) || ch is '(' or ')';
+
+    private static bool TrySplitTopLevelComparison(string expr, out string op, out string lhs, out string rhs)
+    {
+        op = string.Empty;
+        lhs = string.Empty;
+        rhs = string.Empty;
+        var depth = 0;
+        var inSingleQuote = false;
+
+        for (var i = 0; i < expr.Length - 1; i++)
+        {
+            var ch = expr[i];
+            if (ch == '\'')
+            {
+                inSingleQuote = !inSingleQuote;
+                continue;
+            }
+
+            if (inSingleQuote)
+            {
+                continue;
+            }
+
+            if (ch == '(')
+            {
+                depth++;
+                continue;
+            }
+
+            if (ch == ')')
+            {
+                if (depth > 0)
+                {
+                    depth--;
+                }
+                continue;
+            }
+
+            if (depth == 0)
+            {
+                if (ch == '=' && expr[i + 1] == '=')
+                {
+                    op = "==";
+                    lhs = expr[..i];
+                    rhs = expr[(i + 2)..];
+                    return true;
+                }
+
+                if (ch == '!' && expr[i + 1] == '=')
+                {
+                    op = "!=";
+                    lhs = expr[..i];
+                    rhs = expr[(i + 2)..];
+                    return true;
+                }
+            }
+        }
+
+        return false;
+    }
+
+    private static string StripOuterParens(string expr)
+    {
+        while (expr.Length >= 2 && expr[0] == '(' && expr[^1] == ')')
+        {
+            var depth = 0;
+            var inSingleQuote = false;
+            var wrapsWhole = true;
+            for (var i = 0; i < expr.Length - 1; i++)
+            {
+                var ch = expr[i];
+                if (ch == '\'')
+                {
+                    inSingleQuote = !inSingleQuote;
+                    continue;
+                }
+
+                if (inSingleQuote)
+                {
+                    continue;
+                }
+
+                if (ch == '(')
+                {
+                    depth++;
+                }
+                else if (ch == ')')
+                {
+                    depth--;
+                    if (depth == 0)
+                    {
+                        wrapsWhole = false;
+                        break;
+                    }
+                }
+            }
+
+            if (!wrapsWhole)
+            {
+                break;
+            }
+
+            expr = expr[1..^1].Trim();
+        }
+
+        return expr;
+    }
+
+    private static string UnquoteMsBuildToken(string token) =>
+        token.Length >= 2 && token[0] == '\'' && token[^1] == '\''
+            ? token[1..^1]
+            : token;
+
+    private static bool TryExtractSimplePropertyName(string token, out string propName)
+    {
+        propName = string.Empty;
+        if (!token.StartsWith("$(", StringComparison.Ordinal) || !token.EndsWith(')') || token.Length <= 3)
+        {
+            return false;
+        }
+
+        var inner = token[2..^1].Trim();
+        if (inner.Length == 0 || inner.IndexOfAny(['$', '(', ')', '.', ' ']) >= 0)
+        {
+            return false;
+        }
+
+        propName = inner;
+        return true;
+    }
+
+    internal static Dictionary<string, string> CollectSimpleMsBuildProperties(
+        List<(string Path, XDocument Doc)> xmlChain,
+        Dictionary<string, string>? conditionEvalProps = null)
     {
         var props = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         var explicitProps = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
@@ -125,12 +703,29 @@ public static partial class ProjectHealthAnalyzer
                          e.Name.LocalName.Equals("PropertyGroup", StringComparison.OrdinalIgnoreCase) &&
                          !IsInsideMsBuildTarget(e)))
             {
+                var pgDefinesTfm = pg.Elements().Any(static e =>
+                    e.Name.LocalName.Equals("TargetFramework", StringComparison.OrdinalIgnoreCase) ||
+                    e.Name.LocalName.Equals("TargetFrameworks", StringComparison.OrdinalIgnoreCase));
+                if (conditionEvalProps is not null &&
+                    EvaluateElementConditionChain(pg, conditionEvalProps, excludeTargetFrameworkProperty: pgDefinesTfm) == MsBuildConditionResult.False)
+                {
+                    continue;
+                }
+
                 foreach (var prop in pg.Elements())
                 {
                     if (!prop.HasElements)
                     {
                         var propName = prop.Name.LocalName;
                         if (explicitProps.Contains(propName) && IsEmptyDefaultPropertyCondition(prop, propName))
+                        {
+                            continue;
+                        }
+
+                        var isTfmProp = propName.Equals("TargetFramework", StringComparison.OrdinalIgnoreCase) ||
+                                        propName.Equals("TargetFrameworks", StringComparison.OrdinalIgnoreCase);
+                        if (conditionEvalProps is not null &&
+                            EvaluateElementConditionChain(prop, conditionEvalProps, excludeTargetFrameworkProperty: isTfmProp) == MsBuildConditionResult.False)
                         {
                             continue;
                         }
@@ -177,7 +772,8 @@ public static partial class ProjectHealthAnalyzer
 
     internal static Dictionary<string, List<string>> CollectSimpleMsBuildItems(
         List<(string Path, XDocument Doc)> xmlChain,
-        Dictionary<string, string> msbuildProps)
+        Dictionary<string, string> msbuildProps,
+        Dictionary<string, string>? conditionEvalProps = null)
     {
         var items = new Dictionary<string, List<string>>(StringComparer.OrdinalIgnoreCase);
         foreach (var (_, doc) in xmlChain)
@@ -186,8 +782,20 @@ public static partial class ProjectHealthAnalyzer
                          e.Name.LocalName.Equals("ItemGroup", StringComparison.OrdinalIgnoreCase) &&
                          !IsInsideMsBuildTarget(e)))
             {
+                if (conditionEvalProps is not null &&
+                    EvaluateElementConditionChain(ig, conditionEvalProps) == MsBuildConditionResult.False)
+                {
+                    continue;
+                }
+
                 foreach (var el in ig.Elements())
                 {
+                    if (conditionEvalProps is not null &&
+                        EvaluateElementConditionChain(el, conditionEvalProps) == MsBuildConditionResult.False)
+                    {
+                        continue;
+                    }
+
                     var itemType = el.Name.LocalName;
                     if (itemType.Equals("Compile", StringComparison.OrdinalIgnoreCase) ||
                         itemType.Equals("None", StringComparison.OrdinalIgnoreCase) ||
@@ -251,8 +859,7 @@ public static partial class ProjectHealthAnalyzer
                 {
                     foreach (var itemVal in itemValues)
                     {
-                        var norm = MethodAddressDb.NormalizeShortAssemblyName(itemVal);
-                        if (!string.IsNullOrWhiteSpace(norm))
+                        if (TryExtractReferenceShortAssemblyName(itemVal, out var norm))
                         {
                             yield return norm;
                         }
@@ -261,17 +868,46 @@ public static partial class ProjectHealthAnalyzer
                 continue;
             }
 
-            if (!token.Contains("$(", StringComparison.Ordinal) &&
-                !token.Contains("@(", StringComparison.Ordinal))
+            if (TryExtractReferenceShortAssemblyName(token, out var singleNorm))
             {
-                var norm = MethodAddressDb.NormalizeShortAssemblyName(token);
-                if (!string.IsNullOrWhiteSpace(norm))
-                {
-                    yield return norm;
-                }
+                yield return singleNorm;
             }
         }
     }
+
+    internal static bool TryExtractReferenceShortAssemblyName(string rawToken, out string shortAssemblyName)
+    {
+        shortAssemblyName = string.Empty;
+        if (string.IsNullOrWhiteSpace(rawToken))
+        {
+            return false;
+        }
+
+        var trimmed = rawToken.Trim();
+        var lastSep = trimmed.LastIndexOfAny(['\\', '/']);
+        var leaf = lastSep >= 0 ? trimmed[(lastSep + 1)..] : trimmed;
+        if (string.IsNullOrWhiteSpace(leaf) ||
+            leaf.Contains("$(", StringComparison.Ordinal) ||
+            leaf.Contains("@(", StringComparison.Ordinal) ||
+            leaf.Contains("%(", StringComparison.Ordinal))
+        {
+            return false;
+        }
+
+        var norm = MethodAddressDb.NormalizeShortAssemblyName(leaf);
+        if (string.IsNullOrWhiteSpace(norm))
+        {
+            return false;
+        }
+
+        shortAssemblyName = norm;
+        return true;
+    }
+
+    internal static bool ContainsLegacyMonoManagedPath(string? expandedPath) =>
+        !string.IsNullOrWhiteSpace(expandedPath) &&
+        (expandedPath.Contains(@"EscapeFromTarkov_Data\Managed", StringComparison.OrdinalIgnoreCase) ||
+         expandedPath.Contains("EscapeFromTarkov_Data/Managed", StringComparison.OrdinalIgnoreCase));
 
     internal static bool IsInsideMsBuildTarget(XElement element)
     {

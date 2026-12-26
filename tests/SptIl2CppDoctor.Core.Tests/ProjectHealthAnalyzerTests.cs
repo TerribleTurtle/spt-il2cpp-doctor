@@ -741,7 +741,7 @@ public sealed class ProjectHealthAnalyzerTests
                 "  <PropertyGroup>\n" +                                                           // 2
                 "    <TargetFrameworks>netstandard2.1;net472</TargetFrameworks>\n" +              // 3
                 "    <Description>\n" +                                                           // 4
-                "      Multi-line XML note with com.spt.xmlguid inside\n" +                       // 5
+                "      Multi-line XML note with com.spt.singleplayer inside\n" +                  // 5
                 "    </Description>\n" +                                                          // 6
                 "  </PropertyGroup>\n" +                                                          // 7
                 "  <ItemGroup>\n" +                                                               // 8
@@ -1792,5 +1792,477 @@ public sealed class ProjectHealthAnalyzerTests
               </ItemGroup>
             </Project>
             """);
+    }
+
+    [Fact]
+    public void Analyze_DualTargetMsBuildConditions_PrefersActiveSpt50Net10BranchAndSkipsInactiveLegacyBranch()
+    {
+        var tempRoot = Path.Combine(Path.GetTempPath(), $"spt_bl119_dualcond_{Guid.NewGuid():N}");
+        try
+        {
+            var repo1 = Path.Combine(tempRoot, "cond_config");
+            var repo2 = Path.Combine(tempRoot, "multi_tfm");
+            Directory.CreateDirectory(repo1);
+            Directory.CreateDirectory(repo2);
+
+            const string cleanNuget = """
+                <configuration>
+                  <packageSources>
+                    <add key="SP-Tushonka" value="https://nuget.sp-tushonka.com/v3/index.json" />
+                    <add key="NuGet" value="https://api.nuget.org/v3/index.json" />
+                  </packageSources>
+                  <packageSourceMapping>
+                    <packageSource key="SP-Tushonka">
+                      <package pattern="BepInEx.*" />
+                      <package pattern="Il2CppInterop.*" />
+                      <package pattern="UnityEngine.Modules.IL2CPP" />
+                      <package pattern="EscapeFromTushonka.*" />
+                      <package pattern="SPTushonka.*" />
+                    </packageSource>
+                    <packageSource key="NuGet">
+                      <package pattern="*" />
+                    </packageSource>
+                  </packageSourceMapping>
+                </configuration>
+                """;
+            File.WriteAllText(Path.Combine(repo1, "nuget.config"), cleanNuget);
+            File.WriteAllText(Path.Combine(repo2, "nuget.config"), cleanNuget);
+
+            // Case 1: Dual-target via Condition on PropertyGroup/TargetFramework & ItemGroup
+            var csproj1 = Path.Combine(repo1, "DualConfigMod.csproj");
+            File.WriteAllText(
+                csproj1,
+                """
+                <Project Sdk="Microsoft.NET.Sdk">
+                  <PropertyGroup Condition="'$(Configuration)' == 'SPT5'">
+                    <TargetFramework>net10.0</TargetFramework>
+                    <DefineConstants>$(DefineConstants);SPT5</DefineConstants>
+                  </PropertyGroup>
+                  <PropertyGroup Condition="'$(Configuration)' != 'SPT5'">
+                    <TargetFramework>netstandard2.1</TargetFramework>
+                  </PropertyGroup>
+                  <ItemGroup Condition="'$(Configuration)' == 'SPT5'">
+                    <PackageReference Include="BepInEx.Unity.IL2CPP" Version="6.0.0-be.103" />
+                    <PackageReference Include="EscapeFromTushonka.GameLibs" Version="1.3.5.1-*" />
+                    <PackageReference Include="SPTushonka.Modules" Version="5.0.*" />
+                  </ItemGroup>
+                  <ItemGroup Condition="'$(Configuration)' != 'SPT5'">
+                    <PackageReference Include="BepInEx.Core" Version="5.*" />
+                    <PackageReference Include="UnityEngine.Modules" Version="2022.3.43" />
+                    <Reference Include="SPT.Common" />
+                  </ItemGroup>
+                </Project>
+                """);
+            File.WriteAllText(
+                Path.Combine(repo1, "Plugin.cs"),
+                """
+                namespace DualConfigMod;
+                public static class Constants
+                {
+                #if SPT5
+                    public const string Dep = "com.sptushonka.core";
+                #else
+                    public const string Dep = "com.spt.core";
+                #endif
+                }
+                """);
+
+            var report1 = ProjectHealthAnalyzer.Analyze(csproj1);
+            Assert.Empty(report1.Diagnostics);
+            Assert.True(ProjectHealthAnalyzer.TryDiscoverProjects(csproj1, out var projs1, out _, out _));
+            Assert.True(Assert.Single(projs1).IsNet10ClientProject);
+
+            // Case 2: Multi-target <TargetFrameworks>net10.0;netstandard2.1</TargetFrameworks> with Condition on ItemGroup & PackageReference
+            var csproj2 = Path.Combine(repo2, "DualMultiTfmMod.csproj");
+            File.WriteAllText(
+                csproj2,
+                """
+                <Project Sdk="Microsoft.NET.Sdk">
+                  <PropertyGroup>
+                    <TargetFrameworks>net10.0;netstandard2.1</TargetFrameworks>
+                  </PropertyGroup>
+                  <ItemGroup Condition="'$(TargetFramework)' == 'net10.0'">
+                    <PackageReference Include="BepInEx.Unity.IL2CPP" Version="6.0.0-be.103" />
+                    <PackageReference Include="EscapeFromTushonka.GameLibs" Version="1.3.5.1-*" />
+                    <PackageReference Include="SPTushonka.Modules" Version="5.0.*" />
+                  </ItemGroup>
+                  <ItemGroup Condition="'$(TargetFramework)' == 'netstandard2.1'">
+                    <PackageReference Include="BepInEx.Core" Version="5.*" />
+                    <Reference Include="spt-common" />
+                  </ItemGroup>
+                  <ItemGroup>
+                    <PackageReference Condition="'$(TargetFramework)' == 'netstandard2.1'" Include="UnityEngine.Modules" Version="2022.3.43" />
+                  </ItemGroup>
+                </Project>
+                """);
+
+            var report2 = ProjectHealthAnalyzer.Analyze(csproj2);
+            Assert.Empty(report2.Diagnostics);
+            Assert.True(ProjectHealthAnalyzer.TryDiscoverProjects(csproj2, out var projs2, out _, out _));
+            Assert.True(Assert.Single(projs2).IsNet10ClientProject);
+        }
+        finally
+        {
+            if (Directory.Exists(tempRoot))
+            {
+                Directory.Delete(tempRoot, recursive: true);
+            }
+        }
+    }
+
+    [Fact]
+    public void Analyze_LegacyFrameworkPrecision_CatchesWildcardBepInEx5_UnityEngineModules_DirectManagedPaths_AndExpandedHintPath()
+    {
+        var tempRoot = Path.Combine(Path.GetTempPath(), $"spt_bl119_legacy_{Guid.NewGuid():N}");
+        try
+        {
+            Directory.CreateDirectory(tempRoot);
+            var csproj = Path.Combine(tempRoot, "LegacyTraps.csproj");
+            File.WriteAllText(
+                csproj,
+                """
+                <Project Sdk="Microsoft.NET.Sdk">
+                  <PropertyGroup>
+                    <TargetFramework>netstandard2.1</TargetFramework>
+                    <EftManagedDir>C:\SPT4\EscapeFromTarkov_Data\Managed</EftManagedDir>
+                  </PropertyGroup>
+                  <ItemGroup>
+                    <PackageReference Include="BepInEx.Core" Version="5.*" />
+                    <PackageReference Include="UnityEngine.Modules" Version="2022.3.43" />
+                    <Reference Include="C:\SPT4\EscapeFromTarkov_Data\Managed\Assembly-CSharp.dll" />
+                    <Reference Include="$(EftManagedDir)\UnityEngine.*.dll" />
+                    <Reference Include="Comfort">
+                      <HintPath>$(EftManagedDir)\Comfort.dll</HintPath>
+                    </Reference>
+                  </ItemGroup>
+                </Project>
+                """);
+
+            var report = ProjectHealthAnalyzer.Analyze(csproj);
+            var legacyDiags = report.Diagnostics
+                .Where(static d => d.RuleId == RuleIds.LegacyFramework)
+                .ToArray();
+
+            Assert.Contains(legacyDiags, static d => d.SourceMember == "BepInEx.Core");
+            Assert.Contains(legacyDiags, static d => d.SourceMember == "UnityEngine.Modules");
+            Assert.Contains(legacyDiags, static d => d.Message.Contains("Assembly-CSharp", StringComparison.Ordinal) &&
+                                                     d.Message.Contains("EscapeFromTarkov_Data", StringComparison.Ordinal));
+            Assert.Contains(legacyDiags, static d => d.Message.Contains("UnityEngine.*", StringComparison.Ordinal) &&
+                                                     d.Message.Contains("EscapeFromTarkov_Data", StringComparison.Ordinal));
+            Assert.Contains(legacyDiags, static d => d.SourceMember == "Comfort" &&
+                                                     d.Message.Contains("EscapeFromTarkov_Data", StringComparison.Ordinal));
+        }
+        finally
+        {
+            if (Directory.Exists(tempRoot))
+            {
+                Directory.Delete(tempRoot, recursive: true);
+            }
+        }
+    }
+
+    [Fact]
+    public void Analyze_NuGetLocalRefSiblingConfig_DeduplicatesMissingConfig_AndSkipsUnexpandedPrePatchVersion()
+    {
+        var tempRoot = Path.Combine(Path.GetTempPath(), $"spt_bl121_nuget_{Guid.NewGuid():N}");
+        try
+        {
+            // Case 1: Direct 5.0 local HintPath client project with sibling server NuGet.Config (no sp-tushonka feed) -> 0 NUGET_SOURCE_MAPPING!
+            var localRefRepo = Path.Combine(tempRoot, "local_ref_with_server_nuget");
+            var clientDir = Path.Combine(localRefRepo, "Client");
+            Directory.CreateDirectory(clientDir);
+            File.WriteAllText(
+                Path.Combine(localRefRepo, "NuGet.Config"),
+                """
+                <configuration>
+                  <packageSources>
+                    <add key="nuget.org" value="https://api.nuget.org/v3/index.json" />
+                  </packageSources>
+                </configuration>
+                """);
+            var localClientCsproj = Path.Combine(clientDir, "LocalClient.csproj");
+            File.WriteAllText(
+                localClientCsproj,
+                """
+                <Project Sdk="Microsoft.NET.Sdk">
+                  <PropertyGroup><TargetFramework>net10.0</TargetFramework></PropertyGroup>
+                  <ItemGroup>
+                    <Reference Include="BepInEx.Unity.IL2CPP">
+                      <HintPath>$(Spt5Dir)\BepInEx\core\BepInEx.Unity.IL2CPP.dll</HintPath>
+                    </Reference>
+                    <Reference Include="Il2CppInterop.Runtime">
+                      <HintPath>$(Spt5Dir)\BepInEx\core\Il2CppInterop.Runtime.dll</HintPath>
+                    </Reference>
+                  </ItemGroup>
+                </Project>
+                """);
+
+            var localReport = ProjectHealthAnalyzer.Analyze(localClientCsproj);
+            Assert.DoesNotContain(localReport.Diagnostics, static d => d.RuleId == RuleIds.NuGetSourceMapping);
+
+            // Case 2: Multi-project repo with NO nuget.config -> deduplicate missing nuget.config to 1 warning per repo/solution!
+            var multiNoConfigRepo = Path.Combine(tempRoot, "multi_no_config");
+            var modADir = Path.Combine(multiNoConfigRepo, "ModA");
+            var modBDir = Path.Combine(multiNoConfigRepo, "ModB");
+            Directory.CreateDirectory(modADir);
+            Directory.CreateDirectory(modBDir);
+            WriteMinimal50Csproj(modADir);
+            File.Move(Path.Combine(modADir, "Sample50Mod.csproj"), Path.Combine(modADir, "ModA.csproj"));
+            WriteMinimal50Csproj(modBDir);
+            File.Move(Path.Combine(modBDir, "Sample50Mod.csproj"), Path.Combine(modBDir, "ModB.csproj"));
+
+            var multiReport = ProjectHealthAnalyzer.Analyze(multiNoConfigRepo);
+            Assert.Single(multiReport.Diagnostics, static d => d.RuleId == RuleIds.NuGetSourceMapping);
+
+            // Case 3: Unexpanded $(SptVersion) in SPTushonka.Modules PackageReference -> no false PREPATCH_VERSION_GATE Error!
+            var unexpandedVerRepo = Path.Combine(tempRoot, "unexpanded_prepatch");
+            Directory.CreateDirectory(unexpandedVerRepo);
+            File.WriteAllText(
+                Path.Combine(unexpandedVerRepo, "nuget.config"),
+                """
+                <configuration>
+                  <packageSources>
+                    <add key="SP-Tushonka" value="https://nuget.sp-tushonka.com/v3/index.json" />
+                    <add key="NuGet" value="https://api.nuget.org/v3/index.json" />
+                  </packageSources>
+                  <packageSourceMapping>
+                    <packageSource key="SP-Tushonka">
+                      <package pattern="BepInEx.*" />
+                      <package pattern="Il2CppInterop.*" />
+                      <package pattern="UnityEngine.Modules.IL2CPP" />
+                      <package pattern="EscapeFromTushonka.*" />
+                      <package pattern="SPTushonka.*" />
+                    </packageSource>
+                    <packageSource key="NuGet">
+                      <package pattern="*" />
+                    </packageSource>
+                  </packageSourceMapping>
+                </configuration>
+                """);
+            var unexpandedCsproj = Path.Combine(unexpandedVerRepo, "PropVersionMod.csproj");
+            File.WriteAllText(
+                unexpandedCsproj,
+                """
+                <Project Sdk="Microsoft.NET.Sdk">
+                  <PropertyGroup><TargetFramework>net10.0</TargetFramework></PropertyGroup>
+                  <ItemGroup>
+                    <PackageReference Include="BepInEx.Unity.IL2CPP" Version="6.0.0-be.103" />
+                    <PackageReference Include="SPTushonka.Modules" Version="$(ExternalSptVersion)" />
+                  </ItemGroup>
+                </Project>
+                """);
+
+            var propVerReport = ProjectHealthAnalyzer.Analyze(unexpandedCsproj);
+            Assert.DoesNotContain(propVerReport.Diagnostics, static d => d.RuleId == RuleIds.PrePatchVersionGate);
+        }
+        finally
+        {
+            if (Directory.Exists(tempRoot))
+            {
+                Directory.Delete(tempRoot, recursive: true);
+            }
+        }
+    }
+
+    [Fact]
+    public void TryDiscoverProjects_SkipsWildcardSptarkovServerMod_DesktopToolLibraries_AndUnityEditorHelpers()
+    {
+        var tempRoot = Path.Combine(Path.GetTempPath(), $"spt_bl121_skip_{Guid.NewGuid():N}");
+        try
+        {
+            var repoDir = Path.Combine(tempRoot, "mixed_ecosystem");
+            var clientDir = Path.Combine(repoDir, "RealClientMod");
+            var serverWildcardDir = Path.Combine(repoDir, "WildcardServerMod");
+            var wpfLibDir = Path.Combine(repoDir, "ModManager.WpfLib");
+            var avaloniaLibDir = Path.Combine(repoDir, "ModManager.AvaloniaLib");
+            var unityEditorDir = Path.Combine(repoDir, "UnityPreviewEditor");
+            Directory.CreateDirectory(clientDir);
+            Directory.CreateDirectory(serverWildcardDir);
+            Directory.CreateDirectory(wpfLibDir);
+            Directory.CreateDirectory(avaloniaLibDir);
+            Directory.CreateDirectory(unityEditorDir);
+
+            File.WriteAllText(
+                Path.Combine(repoDir, "nuget.config"),
+                """
+                <configuration>
+                  <packageSources>
+                    <add key="SP-Tushonka" value="https://nuget.sp-tushonka.com/v3/index.json" />
+                    <add key="NuGet" value="https://api.nuget.org/v3/index.json" />
+                  </packageSources>
+                  <packageSourceMapping>
+                    <packageSource key="SP-Tushonka">
+                      <package pattern="BepInEx.*" />
+                      <package pattern="Il2CppInterop.*" />
+                      <package pattern="UnityEngine.Modules.IL2CPP" />
+                      <package pattern="EscapeFromTushonka.*" />
+                      <package pattern="SPTushonka.*" />
+                    </packageSource>
+                    <packageSource key="NuGet">
+                      <package pattern="*" />
+                    </packageSource>
+                  </packageSourceMapping>
+                </configuration>
+                """);
+
+            WriteMinimal50Csproj(clientDir);
+            var clientCsproj = Path.Combine(clientDir, "RealClientMod.csproj");
+            File.Move(Path.Combine(clientDir, "Sample50Mod.csproj"), clientCsproj);
+
+            // 1. Wildcard SPTarkov.*.dll server mod
+            var serverCsproj = Path.Combine(serverWildcardDir, "WildcardServerMod.csproj");
+            File.WriteAllText(
+                serverCsproj,
+                """
+                <Project Sdk="Microsoft.NET.Sdk">
+                  <PropertyGroup><TargetFramework>net9.0</TargetFramework></PropertyGroup>
+                  <ItemGroup>
+                    <Reference Include="$(SptDir)\SPT\SPTarkov.*.dll" />
+                  </ItemGroup>
+                </Project>
+                """);
+
+            // 2. Non-mod WPF desktop class library (OutputType=Library)
+            File.WriteAllText(
+                Path.Combine(wpfLibDir, "ModManager.WpfLib.csproj"),
+                """
+                <Project Sdk="Microsoft.NET.Sdk">
+                  <PropertyGroup>
+                    <TargetFramework>net8.0-windows</TargetFramework>
+                    <UseWPF>true</UseWPF>
+                  </PropertyGroup>
+                </Project>
+                """);
+
+            // 3. Non-mod Avalonia desktop class library (OutputType=Library)
+            File.WriteAllText(
+                Path.Combine(avaloniaLibDir, "ModManager.AvaloniaLib.csproj"),
+                """
+                <Project Sdk="Microsoft.NET.Sdk">
+                  <PropertyGroup>
+                    <TargetFramework>net8.0</TargetFramework>
+                  </PropertyGroup>
+                  <ItemGroup>
+                    <PackageReference Include="Avalonia" Version="11.2.0" />
+                  </ItemGroup>
+                </Project>
+                """);
+
+            // 4. UNITY_EDITOR-only preview helper library (references UnityEditor/UnityEngine without BepInEx/SPT)
+            File.WriteAllText(
+                Path.Combine(unityEditorDir, "UnityPreviewEditor.csproj"),
+                """
+                <Project Sdk="Microsoft.NET.Sdk">
+                  <PropertyGroup>
+                    <TargetFramework>netstandard2.1</TargetFramework>
+                    <DefineConstants>UNITY_EDITOR</DefineConstants>
+                  </PropertyGroup>
+                  <ItemGroup>
+                    <Reference Include="UnityEditor" />
+                    <Reference Include="UnityEngine.CoreModule" />
+                  </ItemGroup>
+                </Project>
+                """);
+
+            var dirReport = ProjectHealthAnalyzer.Analyze(repoDir);
+            Assert.Empty(dirReport.Diagnostics);
+            Assert.Contains(Path.GetFullPath(clientCsproj), dirReport.ScannedAssemblies, StringComparer.OrdinalIgnoreCase);
+            Assert.DoesNotContain(dirReport.ScannedAssemblies, static p => p.Contains("WpfLib", StringComparison.OrdinalIgnoreCase));
+            Assert.DoesNotContain(dirReport.ScannedAssemblies, static p => p.Contains("AvaloniaLib", StringComparison.OrdinalIgnoreCase));
+            Assert.DoesNotContain(dirReport.ScannedAssemblies, static p => p.Contains("UnityPreviewEditor", StringComparison.OrdinalIgnoreCase));
+
+            // Wildcard server mod is also classified as dedicated server even when analyzed directly
+            var directServerReport = ProjectHealthAnalyzer.Analyze(serverCsproj);
+            Assert.Empty(directServerReport.Diagnostics);
+
+            // Web-SDK dedicated server mod referencing a CLI tool package (e.g. Spectre.Console) is classified as dedicated server, not dropped as a non-mod utility
+            var webServerOnlyDir = Path.Combine(tempRoot, "web_server_with_tool_pkg");
+            Directory.CreateDirectory(webServerOnlyDir);
+            File.WriteAllText(
+                Path.Combine(webServerOnlyDir, "WebServerMod.csproj"),
+                """
+                <Project Sdk="Microsoft.NET.Sdk.Web">
+                  <PropertyGroup><TargetFramework>net9.0</TargetFramework></PropertyGroup>
+                  <ItemGroup>
+                    <PackageReference Include="Spectre.Console" Version="0.49.1" />
+                  </ItemGroup>
+                </Project>
+                """);
+            Assert.True(ProjectHealthAnalyzer.TryDiscoverProjects(webServerOnlyDir, out var webServerProjs, out _, out _));
+            var webServerProj = Assert.Single(webServerProjs);
+            Assert.True(webServerProj.IsDedicatedServerMod);
+            Assert.False(webServerProj.IsStandaloneExecutableUtility);
+        }
+        finally
+        {
+            if (Directory.Exists(tempRoot))
+            {
+                Directory.Delete(tempRoot, recursive: true);
+            }
+        }
+    }
+
+    [Fact]
+    public void Analyze_LegacySptGuid_RestrictsToOfficialFirstPartyModules_AndTargetFrameworkMismatchReportsTargetFrameworksAndActualTfm()
+    {
+        var tempRoot = Path.Combine(Path.GetTempPath(), $"spt_bl129_guid_tfm_{Guid.NewGuid():N}");
+        try
+        {
+            Directory.CreateDirectory(tempRoot);
+            var csprojPath = Path.Combine(tempRoot, "GuidAndTfmMod.csproj");
+            File.WriteAllText(
+                csprojPath,
+                """
+                <Project Sdk="Microsoft.NET.Sdk">
+                  <PropertyGroup>
+                    <TargetFrameworks>net8.0;net9.0</TargetFrameworks>
+                  </PropertyGroup>
+                  <ItemGroup>
+                    <PackageReference Include="BepInEx.Unity.IL2CPP" Version="6.0.0-be.103" />
+                  </ItemGroup>
+                </Project>
+                """);
+            File.WriteAllText(
+                Path.Combine(tempRoot, "Plugin.cs"),
+                """
+                namespace GuidAndTfmMod;
+                public static class Guids
+                {
+                    public const string ThirdParty1 = "com.spt.batteriesrecharged";
+                    public const string ThirdParty2 = "com.spt.tasklistlocations";
+                    public const string ThirdParty3 = "com.spt.core.helper";
+                    public const string ThirdParty4 = "com.aki.gamesense";
+                    public const string Official1 = "com.spt.core";
+                    public const string Official2 = "com.spt.common";
+                    public const string Official3 = "com.aki.prepatch";
+                    public const string Official4 = "com.spt.reflection";
+                }
+                """);
+
+            var report = ProjectHealthAnalyzer.Analyze(csprojPath);
+
+            var guidTargets = report.Diagnostics
+                .Where(static d => d.RuleId == RuleIds.LegacySptGuid)
+                .Select(static d => d.TargetMember ?? string.Empty)
+                .OrderBy(static g => g, StringComparer.Ordinal)
+                .ToArray();
+            Assert.Equal(["com.aki.prepatch", "com.spt.common", "com.spt.core", "com.spt.reflection"], guidTargets);
+
+            var tfmDiag = Assert.Single(report.Diagnostics, static d => d.RuleId == RuleIds.TargetFrameworkMismatch);
+            Assert.Equal("TargetFrameworks", tfmDiag.SourceMember);
+            Assert.Contains("<TargetFrameworks>", tfmDiag.Message, StringComparison.Ordinal);
+            Assert.Contains("net8.0", tfmDiag.Message, StringComparison.Ordinal);
+            Assert.Contains("net9.0", tfmDiag.Message, StringComparison.Ordinal);
+            Assert.Contains("<TargetFrameworks>", tfmDiag.RecommendedFix!, StringComparison.Ordinal);
+            Assert.Contains("net8.0", tfmDiag.RecommendedFix!, StringComparison.Ordinal);
+            Assert.DoesNotContain("netstandard2.1/net472", tfmDiag.RecommendedFix!, StringComparison.Ordinal);
+        }
+        finally
+        {
+            if (Directory.Exists(tempRoot))
+            {
+                Directory.Delete(tempRoot, recursive: true);
+            }
+        }
     }
 }

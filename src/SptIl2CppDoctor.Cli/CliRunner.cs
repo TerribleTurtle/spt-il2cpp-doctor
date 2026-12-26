@@ -1110,10 +1110,7 @@ public static class CliRunner
 
         if (Directory.Exists(resolvedTargetPath))
         {
-            var allFound = Directory.EnumerateFiles(resolvedTargetPath, "*.dll", SearchOption.TopDirectoryOnly)
-                .Select(Path.GetFullPath)
-                .OrderBy(static p => p, StringComparer.OrdinalIgnoreCase)
-                .ToArray();
+            var allFound = UnifiedEngineScanner.EnumerateDeployedDirectoryDlls(resolvedTargetPath);
 
             if (allFound.Length == 0)
             {

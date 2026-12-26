@@ -749,4 +749,106 @@ public sealed class InteropShadowTests
             }
         }
     }
+
+    [Fact]
+    public void ProjectHealth_DirectBepInExInteropReferenceWithoutPrivateFalse_FlagsInteropAssemblyShadow_WhilePrivateFalseAndItemDefinitionGroupPass()
+    {
+        var tempRoot = Path.Combine(Path.GetTempPath(), $"spt_bl129_interop_private_{Guid.NewGuid():N}");
+        try
+        {
+            var badDir = Path.Combine(tempRoot, "missing_private_false");
+            var goodElemDir = Path.Combine(tempRoot, "private_false_element");
+            var goodDefGroupDir = Path.Combine(tempRoot, "item_def_group");
+            Directory.CreateDirectory(badDir);
+            Directory.CreateDirectory(goodElemDir);
+            Directory.CreateDirectory(goodDefGroupDir);
+
+            // Case 1: Direct BepInEx/interop <Reference> with <HintPath> and direct path Include WITHOUT <Private>false</Private> -> Warning INTEROP_ASSEMBLY_SHADOW
+            var badCsproj = Path.Combine(badDir, "MissingPrivate.csproj");
+            File.WriteAllText(
+                badCsproj,
+                """
+                <Project Sdk="Microsoft.NET.Sdk">
+                  <PropertyGroup><TargetFramework>net10.0</TargetFramework></PropertyGroup>
+                  <ItemGroup>
+                    <Reference Include="BepInEx.Unity.IL2CPP">
+                      <HintPath>$(Spt5Dir)\BepInEx\core\BepInEx.Unity.IL2CPP.dll</HintPath>
+                      <Private>false</Private>
+                    </Reference>
+                    <Reference Include="Assembly-CSharp">
+                      <HintPath>$(Spt5Dir)\BepInEx\interop\Assembly-CSharp.dll</HintPath>
+                    </Reference>
+                    <Reference Include="$(Spt5Dir)\BepInEx\interop\UnityEngine.CoreModule.dll" />
+                  </ItemGroup>
+                </Project>
+                """);
+
+            var badReport = ProjectHealthAnalyzer.Analyze(badCsproj);
+            var badShadows = badReport.Diagnostics
+                .Where(static d => d.RuleId == RuleIds.InteropAssemblyShadow)
+                .ToArray();
+            Assert.Equal(2, badShadows.Length);
+            Assert.All(badShadows, static d =>
+            {
+                Assert.Equal(DiagnosticSeverity.Warning, d.Severity);
+                Assert.Equal(DiagnosticCertainty.ConfirmedTrap, d.Certainty);
+                Assert.Contains("Private", d.RecommendedFix!, StringComparison.Ordinal);
+            });
+            Assert.Contains(badShadows, static d => d.SourceMember == "Assembly-CSharp");
+            Assert.Contains(badShadows, static d => d.SourceMember == "UnityEngine.CoreModule");
+
+            // Case 2: Explicit <Private>false</Private> and Private="false" attribute -> 0 INTEROP_ASSEMBLY_SHADOW
+            var goodElemCsproj = Path.Combine(goodElemDir, "HasPrivateFalse.csproj");
+            File.WriteAllText(
+                goodElemCsproj,
+                """
+                <Project Sdk="Microsoft.NET.Sdk">
+                  <PropertyGroup><TargetFramework>net10.0</TargetFramework></PropertyGroup>
+                  <ItemGroup>
+                    <Reference Include="BepInEx.Unity.IL2CPP">
+                      <HintPath>$(Spt5Dir)\BepInEx\core\BepInEx.Unity.IL2CPP.dll</HintPath>
+                      <Private>false</Private>
+                    </Reference>
+                    <Reference Include="Assembly-CSharp">
+                      <HintPath>$(Spt5Dir)\BepInEx\interop\Assembly-CSharp.dll</HintPath>
+                      <Private>false</Private>
+                    </Reference>
+                    <Reference Include="$(Spt5Dir)\BepInEx\interop\UnityEngine.CoreModule.dll" Private="false" />
+                  </ItemGroup>
+                </Project>
+                """);
+            Assert.DoesNotContain(ProjectHealthAnalyzer.Analyze(goodElemCsproj).Diagnostics, static d => d.RuleId == RuleIds.InteropAssemblyShadow);
+
+            // Case 3: <ItemDefinitionGroup><Reference><Private>false</Private></Reference></ItemDefinitionGroup> -> 0 INTEROP_ASSEMBLY_SHADOW
+            var goodDefCsproj = Path.Combine(goodDefGroupDir, "ItemDefPrivateFalse.csproj");
+            File.WriteAllText(
+                goodDefCsproj,
+                """
+                <Project Sdk="Microsoft.NET.Sdk">
+                  <PropertyGroup><TargetFramework>net10.0</TargetFramework></PropertyGroup>
+                  <ItemDefinitionGroup>
+                    <Reference>
+                      <Private>false</Private>
+                    </Reference>
+                  </ItemDefinitionGroup>
+                  <ItemGroup>
+                    <Reference Include="BepInEx.Unity.IL2CPP">
+                      <HintPath>$(Spt5Dir)\BepInEx\core\BepInEx.Unity.IL2CPP.dll</HintPath>
+                    </Reference>
+                    <Reference Include="Assembly-CSharp">
+                      <HintPath>$(Spt5Dir)\BepInEx\interop\Assembly-CSharp.dll</HintPath>
+                    </Reference>
+                  </ItemGroup>
+                </Project>
+                """);
+            Assert.DoesNotContain(ProjectHealthAnalyzer.Analyze(goodDefCsproj).Diagnostics, static d => d.RuleId == RuleIds.InteropAssemblyShadow);
+        }
+        finally
+        {
+            if (Directory.Exists(tempRoot))
+            {
+                Directory.Delete(tempRoot, recursive: true);
+            }
+        }
+    }
 }

@@ -198,6 +198,7 @@ public static class PatchSafetyAnalyzer
                         TargetAssembly: resolution.DefiningAssembly?.ShortAssemblyName,
                         TargetType: query.TargetType.FullName,
                         TargetMember: query.MemberName));
+                    EmitSptil005IfDeclaringTypeIsIl2Cpp(modAsm, unit, universe, query, diagnostics);
                     continue;
                 }
 
@@ -219,6 +220,7 @@ public static class PatchSafetyAnalyzer
                         TargetAssembly: query.TargetType.AssemblyName,
                         TargetType: query.TargetType.FullName,
                         TargetMember: query.MemberName));
+                    EmitSptil005IfDeclaringTypeIsIl2Cpp(modAsm, unit, universe, query, diagnostics);
                     continue;
                 }
 
@@ -660,6 +662,52 @@ public static class PatchSafetyAnalyzer
         }
 
         return string.Join('+', formatted);
+    }
+
+    private static void EmitSptil005IfDeclaringTypeIsIl2Cpp(
+        InteropAssemblyIndex modAsm,
+        DiscoveredPatchUnit unit,
+        InteropUniverse universe,
+        PatchTargetQuery query,
+        List<DoctorDiagnostic> diagnostics)
+    {
+        var declaringType = universe.ResolveType(query.TargetType.AssemblyName, query.TargetType.FullName, out var declAsm);
+        if (declaringType is null || declAsm is null)
+        {
+            return;
+        }
+
+        var isIl2CppDeclaringType =
+            universe.GetAssemblyTier(declAsm.ShortAssemblyName) == AssemblyOriginTier.Interop ||
+            universe.IsIl2CppObjectType(declaringType);
+        if (!isIl2CppDeclaringType)
+        {
+            return;
+        }
+
+        foreach (var handler in unit.Handlers)
+        {
+            foreach (var p in handler.Method.Parameters)
+            {
+                if (p.Name.Length > 3 && p.Name.StartsWith("___", StringComparison.Ordinal))
+                {
+                    var fieldName = p.Name[3..];
+                    diagnostics.Add(new DoctorDiagnostic(
+                        RuleId: RuleIds.Sptil005TripleUnderscoreField,
+                        Severity: DiagnosticSeverity.Error,
+                        Certainty: DiagnosticCertainty.ConfirmedTrap,
+                        Message: $"Patch method '{unit.PatchType.FullName}.{handler.Method.Name}' uses Harmony triple-underscore parameter '{p.Name}', which fails on IL2CPP wrapper types where fields are generated as properties.",
+                        RecommendedFix: $"Access '__instance.{fieldName}' property directly instead of '{p.Name}'.",
+                        AssemblyName: modAsm.ShortAssemblyName,
+                        AssemblyPath: modAsm.FilePath,
+                        SourceType: unit.PatchType.FullName,
+                        SourceMember: handler.Method.Name,
+                        TargetAssembly: declAsm.ShortAssemblyName,
+                        TargetType: declaringType.FullName,
+                        TargetMember: query.MemberName));
+                }
+            }
+        }
     }
 
     private static void CheckSelfContainedHandlerTrapsWhenTargetUnresolved(

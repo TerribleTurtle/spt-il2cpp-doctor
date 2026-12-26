@@ -17,7 +17,10 @@ public static partial class ProjectHealthAnalyzer
         bool IsNet10ClientProject = false,
         bool IsLegacy41Manifest = false,
         bool SuppressesBuildOutput = false,
-        bool IsStandaloneExecutableUtility = false);
+        bool IsStandaloneExecutableUtility = false,
+        bool HasClientReferences = false,
+        bool HasInvalidXml = false,
+        IReadOnlyList<string>? TargetFrameworks = null);
 
     public static DoctorReport Analyze(string targetPath, string? spt5Dir = null)
     {
@@ -91,15 +94,20 @@ public static partial class ProjectHealthAnalyzer
             throw new InvalidDataException($"Invalid XML in '{project.CsprojPath}': {ex.Message}", ex);
         }
 
-        var msbuildProps = CollectSimpleMsBuildProperties(xmlChain);
-        var customItems = CollectSimpleMsBuildItems(xmlChain, msbuildProps);
+        var branchCtx = BuildActiveBranchContext(xmlChain);
+        var msbuildProps = branchCtx.Properties;
+        var conditionEvalProps = branchCtx.ConditionEvalProperties;
+        var customItems = CollectSimpleMsBuildItems(xmlChain, msbuildProps, conditionEvalProps);
         var centralPackageVersions = LoadCentralPackageVersions(project.ProjectDirectory, workspaceBoundaryDir, msbuildProps);
 
-        var tfms = new List<(string Tfm, string FilePath, int? Line, int? Column)>();
+        var tfms = new List<(string Tfm, string ElementName, string FilePath, int? Line, int? Column)>();
         var packageRefs = new List<(string Id, string? Version, string FilePath, int? Line, int? Column)>();
         var packageRefDetails = new List<PackageReferenceInfo>();
         var outputCopyItems = new List<OutputCopyItemInfo>();
-        var assemblyRefs = new List<(string Name, string? HintPath, string FilePath, int? Line, int? Column, int? HintLine, int? HintColumn)>();
+        var assemblyRefs = new List<(string Name, string? HintPath, string? RawIncludePath, string FilePath, int? Line, int? Column, int? HintLine, int? HintColumn)>();
+        var interopDirectRefs = new List<DirectInteropReferenceInfo>();
+        var defaultReferencePrivateFalse = false;
+        var updatedPrivateFalseRefs = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         var compileDirectives = new List<(string? RawInclude, string? RawExclude, string? RawRemove, string XmlDirectory)>();
         var unconditionalDefines = new List<string> { "TRACE", "RELEASE" };
         var enableDefaultCompileItems = true;
@@ -124,15 +132,21 @@ public static partial class ProjectHealthAnalyzer
 
                 var (elLine, elCol) = GetXmlLocation(el);
                 var local = el.Name.LocalName;
-                if (local.Equals("TargetFramework", StringComparison.OrdinalIgnoreCase) ||
-                    local.Equals("TargetFrameworks", StringComparison.OrdinalIgnoreCase))
+                var isTfmElement = local.Equals("TargetFramework", StringComparison.OrdinalIgnoreCase) ||
+                                   local.Equals("TargetFrameworks", StringComparison.OrdinalIgnoreCase);
+                if (EvaluateElementConditionChain(el, conditionEvalProps, excludeTargetFrameworkProperty: isTfmElement) == MsBuildConditionResult.False)
+                {
+                    continue;
+                }
+
+                if (isTfmElement)
                 {
                     var expandedTfm = ExpandSimpleProperties(el.Value, msbuildProps);
                     foreach (var piece in expandedTfm.Split(';', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
                     {
                         if (!piece.Contains("$(", StringComparison.Ordinal))
                         {
-                            tfms.Add((piece, xmlPath, elLine, elCol));
+                            tfms.Add((piece, local, xmlPath, elLine, elCol));
                         }
                     }
                 }
@@ -144,7 +158,8 @@ public static partial class ProjectHealthAnalyzer
                         enableDefaultCompileItems = parsedDefault;
                     }
                 }
-                else if (local.Equals("DefineConstants", StringComparison.OrdinalIgnoreCase) && !HasMsBuildCondition(el))
+                else if (local.Equals("DefineConstants", StringComparison.OrdinalIgnoreCase) &&
+                         EvaluateElementConditionChain(el, conditionEvalProps) == MsBuildConditionResult.True)
                 {
                     AppendUnconditionalDefineConstants(el.Value, msbuildProps, unconditionalDefines);
                 }
@@ -235,14 +250,91 @@ public static partial class ProjectHealthAnalyzer
                 }
                 else if (local.Equals("Reference", StringComparison.OrdinalIgnoreCase))
                 {
+                    var privateAttr = GetAttributeOrdinalIgnoreCase(el, "Private")
+                                      ?? el.Elements().FirstOrDefault(static c => c.Name.LocalName.Equals("Private", StringComparison.OrdinalIgnoreCase))?.Value;
+                    var isPrivateFalse = !string.IsNullOrWhiteSpace(privateAttr) &&
+                                         string.Equals(ExpandSimpleProperties(privateAttr.Trim(), msbuildProps), "false", StringComparison.OrdinalIgnoreCase);
+
+                    if (el.Parent is { } parentEl &&
+                        parentEl.Name.LocalName.Equals("ItemDefinitionGroup", StringComparison.OrdinalIgnoreCase))
+                    {
+                        if (isPrivateFalse)
+                        {
+                            defaultReferencePrivateFalse = true;
+                        }
+                        continue;
+                    }
+
+                    var updateAttr = GetAttributeOrdinalIgnoreCase(el, "Update");
                     var inc = GetAttributeOrdinalIgnoreCase(el, "Include");
+                    if (string.IsNullOrWhiteSpace(inc) && !string.IsNullOrWhiteSpace(updateAttr))
+                    {
+                        if (isPrivateFalse)
+                        {
+                            if (updateAttr.Trim().Equals("@(Reference)", StringComparison.OrdinalIgnoreCase))
+                            {
+                                defaultReferencePrivateFalse = true;
+                            }
+                            else
+                            {
+                                foreach (var updatedAsm in ExpandReferenceIncludeNames(updateAttr, customItems, msbuildProps))
+                                {
+                                    updatedPrivateFalseRefs.Add(updatedAsm);
+                                }
+                            }
+                        }
+                        continue;
+                    }
+
+                    var expandedInc = inc is not null ? ExpandSimpleProperties(inc, msbuildProps) : null;
                     var hintEl = el.Elements()
                         .FirstOrDefault(static c => c.Name.LocalName.Equals("HintPath", StringComparison.OrdinalIgnoreCase));
-                    var hint = hintEl?.Value.Trim();
+                    var rawHint = hintEl?.Value.Trim();
+                    var hint = rawHint is not null ? ExpandSimpleProperties(rawHint, msbuildProps) : null;
                     var (hintLine, hintCol) = GetXmlLocation(hintEl);
-                    foreach (var shortAsm in ExpandReferenceIncludeNames(inc, customItems, msbuildProps))
+
+                    var shortNames = ExpandReferenceIncludeNames(inc, customItems, msbuildProps).ToList();
+                    foreach (var shortAsm in shortNames)
                     {
-                        assemblyRefs.Add((shortAsm, hint, xmlPath, elLine, elCol, hintLine, hintCol));
+                        assemblyRefs.Add((shortAsm, hint, expandedInc, xmlPath, elLine, elCol, hintLine, hintCol));
+                    }
+
+                    if (shortNames.Count == 0 && ContainsLegacyMonoManagedPath(expandedInc))
+                    {
+                        assemblyRefs.Add((expandedInc!.Trim(), hint, expandedInc, xmlPath, elLine, elCol, hintLine, hintCol));
+                    }
+
+                    if (ContainsBepInExInteropPath(hint))
+                    {
+                        var refLabel = shortNames.Count > 0 ? shortNames[0] : hint!.Trim();
+                        interopDirectRefs.Add(new DirectInteropReferenceInfo(
+                            refLabel,
+                            hint!,
+                            isPrivateFalse,
+                            xmlPath,
+                            hintLine ?? elLine,
+                            hintLine.HasValue ? hintCol : elCol));
+                    }
+                    else if (ContainsBepInExInteropPath(expandedInc))
+                    {
+                        foreach (var incPiece in expandedInc!.Split(';', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+                        {
+                            if (!ContainsBepInExInteropPath(incPiece))
+                            {
+                                continue;
+                            }
+
+                            var refLabel = TryExtractReferenceShortAssemblyName(incPiece, out var pieceShort)
+                                ? pieceShort
+                                : incPiece;
+                            interopDirectRefs.Add(new DirectInteropReferenceInfo(
+                                refLabel,
+                                incPiece,
+                                isPrivateFalse,
+                                xmlPath,
+                                elLine,
+                                elCol));
+                        }
                     }
                 }
                 else if (local.Equals("Compile", StringComparison.OrdinalIgnoreCase))
@@ -262,6 +354,12 @@ public static partial class ProjectHealthAnalyzer
             .FirstOrDefault(static e => e.Name.LocalName.Equals("PropertyGroup", StringComparison.OrdinalIgnoreCase) && !IsInsideMsBuildTarget(e));
         var (csprojFallbackLine, csprojFallbackCol) = GetXmlLocation(firstPropGroup ?? csprojDoc?.Root);
         var (csprojRootLine, csprojRootCol) = GetXmlLocation(csprojDoc?.Root);
+
+        // In dual-target projects that declare a net10.0 branch, prefer the active SPT 5.0 net10.0 target.
+        if (branchCtx.HasNet10Branch)
+        {
+            tfms = tfms.Where(static t => IsNet10TargetFramework(t.Tfm)).ToList();
+        }
 
         // 1. TargetFramework check (net10.0 required for SPT 5.0 CoreCLR 10)
         var hasInvalidTfm = false;
@@ -294,16 +392,21 @@ public static partial class ProjectHealthAnalyzer
             {
                 hasInvalidTfm = true;
                 var listed = string.Join(", ", badTfms.Select(static b => b.Tfm).Distinct(StringComparer.OrdinalIgnoreCase));
+                var isPlural = badTfms.Any(static b => b.ElementName.Equals("TargetFrameworks", StringComparison.OrdinalIgnoreCase));
+                var elementLabel = isPlural ? "TargetFrameworks" : "TargetFramework";
+                var recommendedFix = isPlural
+                    ? $"Update <TargetFrameworks> (currently '{listed}') to include 'net10.0' or replace with <TargetFramework>net10.0</TargetFramework>."
+                    : $"Replace <TargetFramework>{listed}</TargetFramework> with <TargetFramework>net10.0</TargetFramework>.";
                 diagnostics.Add(new DoctorDiagnostic(
                     RuleId: RuleIds.TargetFrameworkMismatch,
                     Severity: DiagnosticSeverity.Error,
                     Certainty: DiagnosticCertainty.ConfirmedTrap,
-                    Message: $"Project '{project.ProjectName}' targets '{listed}'; SPT 5.0 runs on CoreCLR 10 and requires 'net10.0'.",
-                    RecommendedFix: "Replace legacy netstandard2.1/net472 TargetFramework with <TargetFramework>net10.0</TargetFramework>.",
+                    Message: $"Project '{project.ProjectName}' targets '{listed}' via <{elementLabel}>; SPT 5.0 runs on CoreCLR 10 and requires 'net10.0'.",
+                    RecommendedFix: recommendedFix,
                     AssemblyName: project.ProjectName,
                     AssemblyPath: null,
                     SourceType: "PropertyGroup",
-                    SourceMember: "TargetFramework",
+                    SourceMember: elementLabel,
                     TargetAssembly: null,
                     TargetType: null,
                     TargetMember: null,
@@ -392,7 +495,7 @@ public static partial class ProjectHealthAnalyzer
             }
         }
 
-        foreach (var (refName, hintPath, refXmlPath, refLine, refCol, hintLine, hintCol) in assemblyRefs)
+        foreach (var (refName, hintPath, rawIncludePath, refXmlPath, refLine, refCol, hintLine, hintCol) in assemblyRefs)
         {
             if (refName.StartsWith("SPTarkov.", StringComparison.OrdinalIgnoreCase) && reportedLegacyItems.Add($"ref:{refName}"))
             {
@@ -435,16 +538,20 @@ public static partial class ProjectHealthAnalyzer
                     Column: refCol));
             }
 
-            if (!string.IsNullOrWhiteSpace(hintPath) &&
-                (hintPath.Contains(@"EscapeFromTarkov_Data\Managed", StringComparison.OrdinalIgnoreCase) ||
-                 hintPath.Contains("EscapeFromTarkov_Data/Managed", StringComparison.OrdinalIgnoreCase)) &&
+            var managedPathSource = ContainsLegacyMonoManagedPath(hintPath)
+                ? hintPath
+                : ContainsLegacyMonoManagedPath(rawIncludePath)
+                    ? rawIncludePath
+                    : null;
+            if (managedPathSource is not null &&
                 reportedLegacyItems.Add($"managed_hint:{refName}"))
             {
+                var useHintLocation = ContainsLegacyMonoManagedPath(hintPath) && hintLine.HasValue;
                 diagnostics.Add(new DoctorDiagnostic(
                     RuleId: RuleIds.LegacyFramework,
                     Severity: DiagnosticSeverity.Error,
                     Certainty: DiagnosticCertainty.ApiDiffHandoff,
-                    Message: $"Reference '{refName}' points to Mono 'EscapeFromTarkov_Data/Managed' ('{hintPath}'), which does not exist in SPT 5.0 IL2CPP.",
+                    Message: $"Reference '{refName}' points to Mono 'EscapeFromTarkov_Data/Managed' ('{managedPathSource}'), which does not exist in SPT 5.0 IL2CPP.",
                     RecommendedFix: "Reference 'EscapeFromTushonka.GameLibs' from nuget.sp-tushonka.com or 'BepInEx/interop' assemblies.",
                     AssemblyName: project.ProjectName,
                     AssemblyPath: null,
@@ -454,8 +561,8 @@ public static partial class ProjectHealthAnalyzer
                     TargetType: null,
                     TargetMember: null,
                     FilePath: refXmlPath,
-                    Line: hintLine ?? refLine,
-                    Column: hintLine.HasValue ? hintCol : refCol));
+                    Line: useHintLocation ? hintLine : refLine,
+                    Column: useHintLocation ? hintCol : refCol));
             }
         }
 
@@ -464,7 +571,6 @@ public static partial class ProjectHealthAnalyzer
             project,
             workspaceBoundaryDir,
             packageRefs,
-            assemblyRefs,
             hasInvalidTfm,
             reportedLegacyItems.Count > 0,
             isSelfBuildingSptushonkaModules,
@@ -473,13 +579,16 @@ public static partial class ProjectHealthAnalyzer
             auditedNuGetIssues,
             diagnostics);
 
-        // 3b. Interop assembly shadow audit (BepInEx/interop filename collisions via NuGet packages or CopyToOutputDirectory)
+        // 3b. Interop assembly shadow audit (BepInEx/interop filename collisions via NuGet packages, CopyToOutputDirectory, or direct interop <Reference> without <Private>false</Private>)
         AuditInteropAssemblyShadow(
             project,
             msbuildProps,
             tfms,
             packageRefDetails,
             outputCopyItems,
+            interopDirectRefs,
+            defaultReferencePrivateFalse,
+            updatedPrivateFalseRefs,
             copyLocalLockFileAssemblies,
             isTestProjectProperty,
             interopAssemblyNames,
@@ -526,6 +635,12 @@ public static partial class ProjectHealthAnalyzer
                 FilePath: xmlPath,
                 Line: xmlLine,
                 Column: xmlCol));
+            return;
+        }
+
+        if (versionExpr.Contains("$(", StringComparison.Ordinal))
+        {
+            // Skip unexpanded MSBuild property expressions (e.g. Version="$(SptVersion)" supplied via CLI/external props)
             return;
         }
 
@@ -643,6 +758,26 @@ public static partial class ProjectHealthAnalyzer
         }
 
         return true;
+    }
+
+    private static bool TryParseLeadingMajor(string token, out int major)
+    {
+        major = 0;
+        var trimmed = token.Trim().TrimStart('[', '(');
+        var commaIdx = trimmed.IndexOf(',', StringComparison.Ordinal);
+        if (commaIdx >= 0)
+        {
+            trimmed = trimmed[..commaIdx].Trim();
+        }
+
+        var core = trimmed.Split('-', '+')[0];
+        var segs = core.Split('.');
+        if (segs.Length == 0 || segs[0].Contains('*', StringComparison.Ordinal))
+        {
+            return false;
+        }
+
+        return int.TryParse(segs[0], out major);
     }
 
     private static bool TryParseLeadingMajorMinor(string token, out int major, out int minor)

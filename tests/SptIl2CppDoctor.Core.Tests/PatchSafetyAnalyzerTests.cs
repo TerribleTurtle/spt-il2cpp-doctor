@@ -1777,6 +1777,60 @@ public sealed class PatchSafetyAnalyzerTests
         }
     }
 
+    [Fact]
+    public void Analyze_EmitsSptil005OnIl2CppDeclaringType_EvenWhenTargetMethodIsMissing()
+    {
+        var tempRoot = Path.Combine(Path.GetTempPath(), $"spt_bl129_missing_sptil005_{Guid.NewGuid():N}");
+        try
+        {
+            var interopDir = Path.Combine(tempRoot, "BepInEx", "interop");
+            var pluginsDir = Path.Combine(tempRoot, "BepInEx", "plugins", "sptushonka");
+            var modDir = Path.Combine(tempRoot, "mod");
+            Directory.CreateDirectory(interopDir);
+            Directory.CreateDirectory(pluginsDir);
+            Directory.CreateDirectory(modDir);
+
+            var interopBytes = SyntheticAssemblyCompiler.CompileToBytes("Assembly-CSharp", SyntheticInteropSource);
+            File.WriteAllBytes(Path.Combine(interopDir, "Assembly-CSharp.dll"), interopBytes);
+
+            var frameworkBytes = SyntheticAssemblyCompiler.CompileToBytes("SPTushonka.Reflection", SyntheticPatchFrameworkSource);
+            File.WriteAllBytes(Path.Combine(pluginsDir, "SPTushonka.Reflection.dll"), frameworkBytes);
+
+            var modPath = SyntheticAssemblyCompiler.WriteAssembly(
+                modDir,
+                "MissingTargetTripleUnderscoreMod",
+                """
+                using System.Reflection;
+                using EFT;
+                using HarmonyLib;
+                using SPTushonka.Reflection.Patching;
+
+                namespace MissingTargetTripleUnderscoreMod;
+
+                public sealed class MissingMethodWithTripleUnderscorePatch : ModulePatch
+                {
+                    protected override MethodBase? GetTargetMethod() =>
+                        AccessTools.Method(typeof(GameWorld), "RenamedOrDeleted41Method");
+
+                    [PatchPrefix]
+                    public static void Prefix(int ___SomeField) { }
+                }
+                """,
+                [interopBytes, frameworkBytes]);
+
+            var report = PatchSafetyAnalyzer.Analyze([modPath], tempRoot);
+            AssertRuleForPatch(report, "MissingTargetTripleUnderscoreMod.MissingMethodWithTripleUnderscorePatch", RuleIds.MissingTarget, DiagnosticCertainty.ConfirmedTrap);
+            AssertRuleForPatch(report, "MissingTargetTripleUnderscoreMod.MissingMethodWithTripleUnderscorePatch", RuleIds.Sptil005TripleUnderscoreField, DiagnosticCertainty.ConfirmedTrap);
+        }
+        finally
+        {
+            if (Directory.Exists(tempRoot))
+            {
+                Directory.Delete(tempRoot, recursive: true);
+            }
+        }
+    }
+
     private static void AssertRuleForPatch(
         DoctorReport report,
         string sourceType,
