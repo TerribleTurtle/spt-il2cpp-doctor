@@ -205,7 +205,7 @@ public sealed class CoexistencePolicyTests
 
             private void LateUpdate() { }
 
-            private void Update(List<int> badManagedList) => _ = badManagedList;
+            private System.Threading.Tasks.Task Update() => System.Threading.Tasks.Task.CompletedTask;
         }
 
         // SPTIL011 + local SPTIL020 (both deferred)

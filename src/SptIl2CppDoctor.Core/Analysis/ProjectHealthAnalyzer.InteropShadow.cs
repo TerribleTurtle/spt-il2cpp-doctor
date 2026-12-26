@@ -148,7 +148,7 @@ public static partial class ProjectHealthAnalyzer
             effectiveInteropNames.Add(interopName);
         }
 
-        var assetsDllStemsByPkg = LoadProjectAssetsRuntimeAndCompileStems(
+        var assetsGraph = LoadProjectAssetsGraph(
             Path.Combine(project.ProjectDirectory, "obj", "project.assets.json"),
             effectiveInteropNames);
 
@@ -226,27 +226,39 @@ public static partial class ProjectHealthAnalyzer
         }
 
         var reportedPkgIds = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var reportedCollidingAssemblies = new HashSet<string>(reportedExplicitCopyStems, StringComparer.OrdinalIgnoreCase);
+        var activeDirectPkgIds = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var runtimeIncludedDirectPkgIds = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var excludedDirectPkgIds = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
         foreach (var pkg in packageRefs)
         {
             if (IsSptPlatformPackageId(pkg.Id))
             {
+                excludedDirectPkgIds.Add(pkg.Id);
                 continue;
             }
 
             var excludeTokens = ParseAssetTokenSet(pkg.ExcludeAssets);
-            if (excludeTokens.Contains("all") ||
-                (excludeTokens.Contains("compile") && excludeTokens.Contains("runtime")))
+            var includeTokens = ParseAssetTokenSet(pkg.IncludeAssets);
+            var isExcluded =
+                excludeTokens.Contains("all") ||
+                (excludeTokens.Contains("compile") && excludeTokens.Contains("runtime")) ||
+                (includeTokens.Count == 1 && includeTokens.Contains("none"));
+            if (isExcluded)
             {
+                excludedDirectPkgIds.Add(pkg.Id);
                 continue;
             }
 
-            var includeTokens = ParseAssetTokenSet(pkg.IncludeAssets);
-            if (includeTokens.Count == 1 && includeTokens.Contains("none"))
+            activeDirectPkgIds.Add(pkg.Id);
+            if (!excludeTokens.Contains("runtime"))
             {
-                continue;
+                runtimeIncludedDirectPkgIds.Add(pkg.Id);
             }
 
             string? collidingAssembly = null;
+            string? transitiveProviderPkg = null;
             if (TryGetDegradedCollidingAssemblyName(pkg.Id, out var degradedStem))
             {
                 collidingAssembly = degradedStem;
@@ -255,11 +267,15 @@ public static partial class ProjectHealthAnalyzer
             {
                 collidingAssembly = pkg.Id;
             }
-            else if (assetsDllStemsByPkg.TryGetValue(pkg.Id, out var pkgStems))
+            else if (assetsGraph.Nodes.TryGetValue(pkg.Id, out var pkgNode) &&
+                     pkgNode.Stems.OrderBy(static s => s, StringComparer.OrdinalIgnoreCase).FirstOrDefault(effectiveInteropNames.Contains) is { } directAssetStem)
             {
-                collidingAssembly = pkgStems
-                    .OrderBy(static s => s, StringComparer.OrdinalIgnoreCase)
-                    .FirstOrDefault(effectiveInteropNames.Contains);
+                collidingAssembly = directAssetStem;
+            }
+            else if (TryFindTransitiveCollidingStem(pkg.Id, assetsGraph, effectiveInteropNames, out var transPkg, out var transStem))
+            {
+                collidingAssembly = transStem;
+                transitiveProviderPkg = transPkg;
             }
 
             if (collidingAssembly is null ||
@@ -269,11 +285,14 @@ public static partial class ProjectHealthAnalyzer
                 continue;
             }
 
+            reportedCollidingAssemblies.Add(collidingAssembly);
+
             var isCopiedToOutput = copyLocalLockFileAssemblies && !excludeTokens.Contains("runtime");
             var severity = isCopiedToOutput ? DiagnosticSeverity.Error : DiagnosticSeverity.Warning;
+            var viaSuffix = transitiveProviderPkg is not null ? $" (transitively via '{transitiveProviderPkg}')" : string.Empty;
             var detail = isCopiedToOutput
-                ? $"copies managed '{collidingAssembly}.dll' to build output (CopyLocalLockFileAssemblies=true)"
-                : $"binds against managed NuGet '{collidingAssembly}'";
+                ? $"copies managed '{collidingAssembly}.dll' to build output{viaSuffix} (CopyLocalLockFileAssemblies=true)"
+                : $"binds against managed NuGet '{collidingAssembly}'{viaSuffix}";
 
             var alternativeHint = collidingAssembly.Equals("Newtonsoft.Json", StringComparison.OrdinalIgnoreCase)
                 ? "use System.Text.Json or EFT's native 'Newtonsoft.Json' interop wrapper from EscapeFromTushonka.GameLibs"
@@ -295,6 +314,92 @@ public static partial class ProjectHealthAnalyzer
                 FilePath: pkg.FilePath,
                 Line: pkg.Line,
                 Column: pkg.Column));
+        }
+
+        // 3. Audit remaining transitive packages in project.assets.json (e.g. pulled via <ProjectReference> chains),
+        // skipping packages exclusively reachable through excluded direct PackageReferences or SPT platform packages.
+        if (assetsGraph.Nodes.Count > 0)
+        {
+            var excludedRoots = new HashSet<string>(excludedDirectPkgIds, StringComparer.OrdinalIgnoreCase);
+            foreach (var nodeId in assetsGraph.Nodes.Keys)
+            {
+                if (IsSptPlatformPackageId(nodeId))
+                {
+                    excludedRoots.Add(nodeId);
+                }
+            }
+
+            var reachableFromExcluded = CollectReachableAssetPackages(excludedRoots, assetsGraph, stopAtSptPlatform: false);
+            var reachableFromNonExcludedRoots = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            var reachableFromRuntimeRoots = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach (var directId in activeDirectPkgIds)
+            {
+                CollectReachableInto(directId, assetsGraph, reachableFromNonExcludedRoots, stopAtSptPlatform: true);
+            }
+
+            foreach (var directId in runtimeIncludedDirectPkgIds)
+            {
+                CollectReachableInto(directId, assetsGraph, reachableFromRuntimeRoots, stopAtSptPlatform: true);
+            }
+
+            foreach (var (nodeId, node) in assetsGraph.Nodes)
+            {
+                if (node.IsProject)
+                {
+                    CollectReachableInto(nodeId, assetsGraph, reachableFromNonExcludedRoots, stopAtSptPlatform: true);
+                    CollectReachableInto(nodeId, assetsGraph, reachableFromRuntimeRoots, stopAtSptPlatform: true);
+                }
+            }
+
+            foreach (var (pkgId, node) in assetsGraph.Nodes.OrderBy(static kv => kv.Key, StringComparer.OrdinalIgnoreCase))
+            {
+                if (node.IsProject || IsSptPlatformPackageId(pkgId) || reportedPkgIds.Contains(pkgId))
+                {
+                    continue;
+                }
+
+                if (reachableFromExcluded.Contains(pkgId) && !reachableFromNonExcludedRoots.Contains(pkgId))
+                {
+                    continue;
+                }
+
+                var collidingAssembly = TryGetDegradedCollidingAssemblyName(pkgId, out var degradedStem)
+                    ? degradedStem
+                    : node.Stems
+                        .OrderBy(static s => s, StringComparer.OrdinalIgnoreCase)
+                        .FirstOrDefault(effectiveInteropNames.Contains);
+                if (collidingAssembly is null || !reportedCollidingAssemblies.Add(collidingAssembly))
+                {
+                    continue;
+                }
+
+                var isCopiedToOutput = copyLocalLockFileAssemblies &&
+                    (!reachableFromNonExcludedRoots.Contains(pkgId) || reachableFromRuntimeRoots.Contains(pkgId));
+                var severity = isCopiedToOutput ? DiagnosticSeverity.Error : DiagnosticSeverity.Warning;
+                var detail = isCopiedToOutput
+                    ? $"copies transitive managed '{collidingAssembly}.dll' to build output (CopyLocalLockFileAssemblies=true)"
+                    : $"pulls transitive managed NuGet '{collidingAssembly}'";
+                var alternativeHint = collidingAssembly.Equals("Newtonsoft.Json", StringComparison.OrdinalIgnoreCase)
+                    ? "use System.Text.Json or EFT's native 'Newtonsoft.Json' interop wrapper from EscapeFromTushonka.GameLibs"
+                    : $"use EFT's native '{collidingAssembly}' interop wrapper from EscapeFromTushonka.GameLibs";
+
+                diagnostics.Add(new DoctorDiagnostic(
+                    RuleId: RuleIds.InteropAssemblyShadow,
+                    Severity: severity,
+                    Certainty: DiagnosticCertainty.ConfirmedTrap,
+                    Message: $"Client project '{project.ProjectName}' restore graph (project.assets.json) {detail} via transitive package '{pkgId}', which collides with 'BepInEx/interop/{collidingAssembly}.dll'. In BepInXDX >= be.103, BepInEx/interop takes precedence and ignores matching plugin DLLs; in <= be.102, shipping it shadows interop and crashes other mods.",
+                    RecommendedFix: $"Remove the dependency bringing in '{pkgId}' ({alternativeHint}), or internalize it with ILRepack / load a renamed payload via AssemblyLoadContext.",
+                    AssemblyName: project.ProjectName,
+                    AssemblyPath: null,
+                    SourceType: "PackageAssets",
+                    SourceMember: pkgId,
+                    TargetAssembly: collidingAssembly,
+                    TargetType: null,
+                    TargetMember: null,
+                    FilePath: project.CsprojPath,
+                    Line: null,
+                    Column: null));
+            }
         }
     }
 
@@ -374,14 +479,143 @@ public static partial class ProjectHealthAnalyzer
         }
     }
 
-    private static Dictionary<string, HashSet<string>> LoadProjectAssetsRuntimeAndCompileStems(
+    private sealed record AssetPackageNode(
+        bool IsProject,
+        HashSet<string> Stems,
+        List<string> Dependencies);
+
+    private sealed record ProjectAssetsGraph(
+        Dictionary<string, AssetPackageNode> Nodes);
+
+    private static bool TryFindTransitiveCollidingStem(
+        string rootPackageId,
+        ProjectAssetsGraph graph,
+        HashSet<string> effectiveInteropNames,
+        out string transitivePackageId,
+        out string collidingStem)
+    {
+        transitivePackageId = string.Empty;
+        collidingStem = string.Empty;
+        if (!graph.Nodes.TryGetValue(rootPackageId, out var rootNode) || rootNode.Dependencies.Count == 0)
+        {
+            return false;
+        }
+
+        var visited = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { rootPackageId };
+        var queue = new Queue<string>();
+        foreach (var dep in rootNode.Dependencies)
+        {
+            if (visited.Add(dep))
+            {
+                queue.Enqueue(dep);
+            }
+        }
+
+        while (queue.Count > 0)
+        {
+            var curId = queue.Dequeue();
+            if (IsSptPlatformPackageId(curId))
+            {
+                continue;
+            }
+
+            if (TryGetDegradedCollidingAssemblyName(curId, out var degradedStem))
+            {
+                transitivePackageId = curId;
+                collidingStem = degradedStem;
+                return true;
+            }
+
+            if (graph.Nodes.TryGetValue(curId, out var curNode))
+            {
+                if (!curNode.IsProject)
+                {
+                    var hit = curNode.Stems
+                        .OrderBy(static s => s, StringComparer.OrdinalIgnoreCase)
+                        .FirstOrDefault(effectiveInteropNames.Contains);
+                    if (hit is not null)
+                    {
+                        transitivePackageId = curId;
+                        collidingStem = hit;
+                        return true;
+                    }
+                }
+
+                foreach (var nextDep in curNode.Dependencies)
+                {
+                    if (visited.Add(nextDep))
+                    {
+                        queue.Enqueue(nextDep);
+                    }
+                }
+            }
+        }
+
+        return false;
+    }
+
+    private static HashSet<string> CollectReachableAssetPackages(
+        IEnumerable<string> rootPackageIds,
+        ProjectAssetsGraph graph,
+        bool stopAtSptPlatform)
+    {
+        var visited = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var rootId in rootPackageIds)
+        {
+            CollectReachableInto(rootId, graph, visited, stopAtSptPlatform);
+        }
+
+        return visited;
+    }
+
+    private static void CollectReachableInto(
+        string rootPackageId,
+        ProjectAssetsGraph graph,
+        HashSet<string> visited,
+        bool stopAtSptPlatform)
+    {
+        var queue = new Queue<string>();
+        if (stopAtSptPlatform && IsSptPlatformPackageId(rootPackageId))
+        {
+            return;
+        }
+
+        if (visited.Add(rootPackageId))
+        {
+            queue.Enqueue(rootPackageId);
+        }
+
+        while (queue.Count > 0)
+        {
+            var cur = queue.Dequeue();
+            if (!graph.Nodes.TryGetValue(cur, out var node))
+            {
+                continue;
+            }
+
+            foreach (var dep in node.Dependencies)
+            {
+                if (stopAtSptPlatform && IsSptPlatformPackageId(dep))
+                {
+                    continue;
+                }
+
+                if (visited.Add(dep))
+                {
+                    queue.Enqueue(dep);
+                }
+            }
+        }
+    }
+
+    private static ProjectAssetsGraph LoadProjectAssetsGraph(
         string assetsJsonPath,
         HashSet<string> effectiveInteropNames)
     {
-        var result = new Dictionary<string, HashSet<string>>(StringComparer.OrdinalIgnoreCase);
+        var nodes = new Dictionary<string, AssetPackageNode>(StringComparer.OrdinalIgnoreCase);
         if (!File.Exists(assetsJsonPath))
         {
-            return result;
+            return new ProjectAssetsGraph(nodes);
         }
 
         try
@@ -391,7 +625,7 @@ public static partial class ProjectHealthAnalyzer
             var root = doc.RootElement;
             if (!root.TryGetProperty("targets", out var targetsObj) || targetsObj.ValueKind != JsonValueKind.Object)
             {
-                return result;
+                return new ProjectAssetsGraph(nodes);
             }
 
             JsonElement? net10Target = null;
@@ -407,7 +641,7 @@ public static partial class ProjectHealthAnalyzer
 
             if (net10Target is not { } selectedTarget)
             {
-                return result;
+                return new ProjectAssetsGraph(nodes);
             }
 
             foreach (var pkgProp in selectedTarget.EnumerateObject())
@@ -420,24 +654,41 @@ public static partial class ProjectHealthAnalyzer
 
                 var pkgId = pkgProp.Name[..slashIdx];
 
+                var isSptPlatform = IsSptPlatformPackageId(pkgId);
+
                 // EscapeFromTushonka.GameLibs ref/net10.0/*.dll stems also inform interop names when --spt-dir is omitted.
                 if (pkgId.Equals("EscapeFromTushonka.GameLibs", StringComparison.OrdinalIgnoreCase))
                 {
                     CollectAssetDllStems(pkgProp.Value, "compile", effectiveInteropNames);
-                    continue;
                 }
 
-                if (IsSptPlatformPackageId(pkgId))
-                {
-                    continue;
-                }
+                var isProject = pkgProp.Value.TryGetProperty("type", out var typeProp) &&
+                                typeProp.ValueKind == JsonValueKind.String &&
+                                string.Equals(typeProp.GetString(), "project", StringComparison.OrdinalIgnoreCase);
 
                 var stems = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-                CollectAssetDllStems(pkgProp.Value, "runtime", stems);
-                CollectAssetDllStems(pkgProp.Value, "compile", stems);
-                if (stems.Count > 0)
+                if (!isProject && !isSptPlatform)
                 {
-                    result[pkgId] = stems;
+                    CollectAssetDllStems(pkgProp.Value, "runtime", stems);
+                    CollectAssetDllStems(pkgProp.Value, "compile", stems);
+                }
+
+                var deps = new List<string>();
+                if (pkgProp.Value.TryGetProperty("dependencies", out var depsObj) &&
+                    depsObj.ValueKind == JsonValueKind.Object)
+                {
+                    foreach (var depProp in depsObj.EnumerateObject())
+                    {
+                        if (!string.IsNullOrWhiteSpace(depProp.Name))
+                        {
+                            deps.Add(depProp.Name);
+                        }
+                    }
+                }
+
+                if (stems.Count > 0 || deps.Count > 0)
+                {
+                    nodes[pkgId] = new AssetPackageNode(isProject, stems, deps);
                 }
             }
         }
@@ -446,7 +697,7 @@ public static partial class ProjectHealthAnalyzer
             // Optional restore cache enrichment only
         }
 
-        return result;
+        return new ProjectAssetsGraph(nodes);
     }
 
     private static void CollectAssetDllStems(JsonElement pkgObj, string groupName, HashSet<string> destination)

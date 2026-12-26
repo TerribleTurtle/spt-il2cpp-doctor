@@ -1790,4 +1790,308 @@ public sealed class CodeFixProviderTests
 
         Assert.Contains("typeof(global::UnityEngine.EventSystems.IEventSystemHandler)", fixedShadowed, StringComparison.Ordinal);
     }
+
+    [Fact]
+    public async Task Sptil024_CodeFix_DropsExplicitArrayLength_UnwrapsParenthesizedTypeOf_AndSkipsUnboundGenericInterfaces()
+    {
+        // 1. Explicit array length `new Type[1] { ... }` in both attribute and RegisterTypeOptions must drop the length (avoid CS0847)
+        const string explicitLengthSource = """
+            using System;
+            using Il2CppInterop.Runtime.Attributes;
+            using Il2CppInterop.Runtime.Injection;
+            using UnityEngine;
+            using UnityEngine.EventSystems;
+
+            namespace SampleMod;
+
+            [Il2CppImplements(new Type[1] { typeof(IPointerClickHandler) })]
+            public sealed class ExplicitLenAttrTrigger : MonoBehaviour
+            {
+                public ExplicitLenAttrTrigger(IntPtr p) : base(p) { }
+            }
+
+            public sealed class ExplicitLenOptionsTrigger : MonoBehaviour
+            {
+                public ExplicitLenOptionsTrigger(IntPtr p) : base(p) { }
+
+                public static void Register()
+                {
+                    ClassInjector.RegisterTypeInIl2Cpp<ExplicitLenOptionsTrigger>(new RegisterTypeOptions
+                    {
+                        Interfaces = new Type[1] { typeof(IPointerClickHandler) }
+                    });
+                    ClassInjector.RegisterTypeInIl2Cpp<ExplicitLenOptionsTrigger>(new RegisterTypeOptions
+                    {
+                        Interfaces = new Il2CppInterfaceCollection(new Type[1] { typeof(IBeginDragHandler) })
+                    });
+                }
+            }
+            """;
+
+        var fixedExplicitLen = await CodeFixTestHarness.ApplyBatchFixAllAsync(
+            explicitLengthSource,
+            new Il2CppInterfaceRegistrationAnalyzer(),
+            new Il2CppInterfaceClosureCodeFixProvider(),
+            extraReferences: [Il2CppInterfaceRegistrationAnalyzerTests.Il2CppInterfaceStubRef.Value],
+            expectedInitialDiagnostics: 3);
+
+        Assert.DoesNotContain("new Type[1]", fixedExplicitLen, StringComparison.Ordinal);
+        Assert.Contains("[Il2CppImplements(new Type[] { typeof(IPointerClickHandler), typeof(IEventSystemHandler) })]", fixedExplicitLen, StringComparison.Ordinal);
+        Assert.Contains("Interfaces = new Type[] { typeof(IPointerClickHandler), typeof(IEventSystemHandler) }", fixedExplicitLen, StringComparison.Ordinal);
+        Assert.Contains("new Il2CppInterfaceCollection(new Type[] { typeof(IBeginDragHandler), typeof(IEventSystemHandler) })", fixedExplicitLen, StringComparison.Ordinal);
+
+        // 2. Parenthesized/converted RegisterTypeInIl2Cpp((typeof(Sub)), ...) must unwrap to discover Sub.BaseType interfaces
+        const string extraIfacesStub = """
+            namespace CustomIl2Cpp
+            {
+                public interface ISubPointerHandler : UnityEngine.EventSystems.IPointerClickHandler { }
+
+                public class BaseWithEventSystem : UnityEngine.MonoBehaviour, UnityEngine.EventSystems.IEventSystemHandler
+                {
+                    public BaseWithEventSystem(System.IntPtr p) : base(p) { }
+                }
+
+                public interface IGenericBase<T> : Il2CppInterop.Runtime.InteropTypes.IIl2CppObjectBase { }
+                public interface IGenericDerived<T> : IGenericBase<T> { }
+            }
+            """;
+        var extraRef = AnalyzerTestHarness.CompileInteropStubReference(
+            "Sptil024EdgeStubs",
+            Il2CppInterfaceRegistrationAnalyzerTests.Il2CppInterfaceStubSource + "\n" + extraIfacesStub);
+
+        const string parenthesizedTargetSource = """
+            using System;
+            using CustomIl2Cpp;
+            using Il2CppInterop.Runtime.Injection;
+            using UnityEngine.EventSystems;
+
+            namespace SampleMod;
+
+            public sealed class DerivedTrigger : BaseWithEventSystem, ISubPointerHandler
+            {
+                public DerivedTrigger(IntPtr p) : base(p) { }
+
+                public static void Register()
+                {
+                    ClassInjector.RegisterTypeInIl2Cpp((typeof(DerivedTrigger)), new RegisterTypeOptions
+                    {
+                        Interfaces = new[] { typeof(ISubPointerHandler) }
+                    });
+                }
+            }
+            """;
+
+        var fixedParen = await CodeFixTestHarness.ApplySingleFixAsync(
+            parenthesizedTargetSource,
+            new Il2CppInterfaceRegistrationAnalyzer(),
+            new Il2CppInterfaceClosureCodeFixProvider(),
+            extraReferences: [extraRef]);
+
+        Assert.Contains("typeof(IPointerClickHandler)", fixedParen, StringComparison.Ordinal);
+        Assert.DoesNotContain("typeof(IEventSystemHandler)", fixedParen, StringComparison.Ordinal);
+
+        // 3. Closed generic interface fixes cleanly (even under shadowed root namespace), while unbound / out-of-scope generic interfaces are rejected (no CS0246)
+        const string closedGenericSource = """
+            using System;
+            using Il2CppInterop.Runtime.Injection;
+            using UnityEngine;
+
+            namespace SampleMod;
+
+            public sealed class ClosedGenericTrigger : MonoBehaviour
+            {
+                public ClosedGenericTrigger(IntPtr p) : base(p) { }
+
+                public static void Register()
+                {
+                    var CustomIl2Cpp = 0;
+                    _ = CustomIl2Cpp;
+                    ClassInjector.RegisterTypeInIl2Cpp<ClosedGenericTrigger>(new RegisterTypeOptions
+                    {
+                        Interfaces = new Type[1] { typeof(global::CustomIl2Cpp.IGenericDerived<int>) }
+                    });
+                }
+            }
+            """;
+
+        var fixedClosedGeneric = await CodeFixTestHarness.ApplySingleFixAsync(
+            closedGenericSource,
+            new Il2CppInterfaceRegistrationAnalyzer(),
+            new Il2CppInterfaceClosureCodeFixProvider(),
+            extraReferences: [extraRef]);
+
+        Assert.DoesNotContain("new Type[1]", fixedClosedGeneric, StringComparison.Ordinal);
+        Assert.Contains("typeof(global::CustomIl2Cpp.IGenericBase<int>)", fixedClosedGeneric, StringComparison.Ordinal);
+
+        const string unboundGenericSource = """
+            using System;
+            using CustomIl2Cpp;
+            using Il2CppInterop.Runtime.Attributes;
+            using UnityEngine;
+
+            namespace SampleMod;
+
+            [Il2CppImplements(typeof(IGenericDerived<>))]
+            public sealed class GenericInterfaceTrigger : MonoBehaviour
+            {
+                public GenericInterfaceTrigger(IntPtr p) : base(p) { }
+            }
+            """;
+
+        var unboundCompilation = AnalyzerTestHarness.CreateModCompilation(
+            unboundGenericSource,
+            includeBepInExIl2Cpp: true,
+            extraReferences: [extraRef]);
+        var unboundTree = unboundCompilation.SyntaxTrees[0];
+        var unboundModel = unboundCompilation.GetSemanticModel(unboundTree);
+        var genericDerivedOpen = unboundCompilation.GetTypeByMetadataName("CustomIl2Cpp.IGenericDerived`1")!;
+        var genericBaseOpen = unboundCompilation.GetTypeByMetadataName("CustomIl2Cpp.IGenericBase`1")!;
+        var genericBaseUnbound = genericBaseOpen.ConstructUnboundGenericType();
+        var genericBaseClosed = genericBaseOpen.Construct(unboundCompilation.GetSpecialType(SpecialType.System_Int32));
+        var pos = unboundTree.GetRoot().FullSpan.Start;
+
+        Assert.True(Il2CppInterfaceClosureCodeFixProvider.ContainsUnboundOrOutOfScopeTypeParameter(genericBaseUnbound, unboundModel, pos));
+        Assert.True(Il2CppInterfaceClosureCodeFixProvider.ContainsUnboundOrOutOfScopeTypeParameter(genericBaseOpen, unboundModel, pos));
+        Assert.True(Il2CppInterfaceClosureCodeFixProvider.ContainsUnboundOrOutOfScopeTypeParameter(genericDerivedOpen.AllInterfaces.First(static i => i.Name == "IGenericBase"), unboundModel, pos));
+        Assert.False(Il2CppInterfaceClosureCodeFixProvider.ContainsUnboundOrOutOfScopeTypeParameter(genericBaseClosed, unboundModel, pos));
+
+        var (_, unboundActions) = await CodeFixTestHarness.ProbeOfferedFixesAsync(
+            [unboundGenericSource],
+            new Il2CppInterfaceRegistrationAnalyzer(),
+            new Il2CppInterfaceClosureCodeFixProvider(),
+            extraReferences: [extraRef]);
+        Assert.Empty(unboundActions);
+    }
+
+    [Fact]
+    public async Task Sptil010_CodeFix_RepairsCSharp14PartialIntPtrConstructors_WithoutCs9279OrAccessibilityMismatch()
+    {
+        // Build C# 14 partial (IntPtr) constructor syntax nodes directly so tests exercise Roslyn 5.x partial
+        // constructor shapes even under the Roslyn 4.12 test host.
+        var definingDecl = Microsoft.CodeAnalysis.CSharp.SyntaxFactory.ConstructorDeclaration(
+                attributeLists: default,
+                modifiers: Microsoft.CodeAnalysis.CSharp.SyntaxFactory.TokenList(
+                    Microsoft.CodeAnalysis.CSharp.SyntaxFactory.Token(
+                        Microsoft.CodeAnalysis.CSharp.SyntaxFactory.TriviaList(Microsoft.CodeAnalysis.CSharp.SyntaxFactory.Whitespace("    ")),
+                        Microsoft.CodeAnalysis.CSharp.SyntaxKind.InternalKeyword,
+                        Microsoft.CodeAnalysis.CSharp.SyntaxFactory.TriviaList(Microsoft.CodeAnalysis.CSharp.SyntaxFactory.Space)),
+                    Microsoft.CodeAnalysis.CSharp.SyntaxFactory.Token(
+                        SyntaxTriviaList.Empty,
+                        Microsoft.CodeAnalysis.CSharp.SyntaxKind.PartialKeyword,
+                        Microsoft.CodeAnalysis.CSharp.SyntaxFactory.TriviaList(Microsoft.CodeAnalysis.CSharp.SyntaxFactory.Space))),
+                identifier: Microsoft.CodeAnalysis.CSharp.SyntaxFactory.Identifier("PartialHud"),
+                parameterList: Microsoft.CodeAnalysis.CSharp.SyntaxFactory.ParseParameterList("(IntPtr ptr)"),
+                initializer: null,
+                body: null,
+                expressionBody: null,
+                semicolonToken: Microsoft.CodeAnalysis.CSharp.SyntaxFactory.Token(Microsoft.CodeAnalysis.CSharp.SyntaxKind.SemicolonToken));
+
+        var implementingUnchained = Microsoft.CodeAnalysis.CSharp.SyntaxFactory.ConstructorDeclaration(
+                attributeLists: default,
+                modifiers: Microsoft.CodeAnalysis.CSharp.SyntaxFactory.TokenList(
+                    Microsoft.CodeAnalysis.CSharp.SyntaxFactory.Token(
+                        Microsoft.CodeAnalysis.CSharp.SyntaxFactory.TriviaList(Microsoft.CodeAnalysis.CSharp.SyntaxFactory.Whitespace("    ")),
+                        Microsoft.CodeAnalysis.CSharp.SyntaxKind.InternalKeyword,
+                        Microsoft.CodeAnalysis.CSharp.SyntaxFactory.TriviaList(Microsoft.CodeAnalysis.CSharp.SyntaxFactory.Space)),
+                    Microsoft.CodeAnalysis.CSharp.SyntaxFactory.Token(
+                        SyntaxTriviaList.Empty,
+                        Microsoft.CodeAnalysis.CSharp.SyntaxKind.PartialKeyword,
+                        Microsoft.CodeAnalysis.CSharp.SyntaxFactory.TriviaList(Microsoft.CodeAnalysis.CSharp.SyntaxFactory.Space))),
+                identifier: Microsoft.CodeAnalysis.CSharp.SyntaxFactory.Identifier("PartialHud"),
+                parameterList: Microsoft.CodeAnalysis.CSharp.SyntaxFactory.ParseParameterList("(IntPtr p)"),
+                initializer: null,
+                body: Microsoft.CodeAnalysis.CSharp.SyntaxFactory.Block()
+                    .WithOpenBraceToken(Microsoft.CodeAnalysis.CSharp.SyntaxFactory.Token(
+                        Microsoft.CodeAnalysis.CSharp.SyntaxFactory.TriviaList(Microsoft.CodeAnalysis.CSharp.SyntaxFactory.Space),
+                        Microsoft.CodeAnalysis.CSharp.SyntaxKind.OpenBraceToken,
+                        Microsoft.CodeAnalysis.CSharp.SyntaxFactory.TriviaList(Microsoft.CodeAnalysis.CSharp.SyntaxFactory.Space))),
+                expressionBody: null,
+                semicolonToken: default);
+
+        var implementingWrongChain = implementingUnchained.WithInitializer(
+            Microsoft.CodeAnalysis.CSharp.SyntaxFactory.ConstructorInitializer(
+                Microsoft.CodeAnalysis.CSharp.SyntaxKind.ThisConstructorInitializer,
+                Microsoft.CodeAnalysis.CSharp.SyntaxFactory.ParseArgumentList("()"))
+            .WithColonToken(Microsoft.CodeAnalysis.CSharp.SyntaxFactory.Token(
+                Microsoft.CodeAnalysis.CSharp.SyntaxFactory.TriviaList(Microsoft.CodeAnalysis.CSharp.SyntaxFactory.Space),
+                Microsoft.CodeAnalysis.CSharp.SyntaxKind.ColonToken,
+                Microsoft.CodeAnalysis.CSharp.SyntaxFactory.TriviaList(Microsoft.CodeAnalysis.CSharp.SyntaxFactory.Space))));
+
+        Assert.True(IntPtrConstructorCodeFixProvider.IsPartialDefiningDeclaration(definingDecl));
+        Assert.False(IntPtrConstructorCodeFixProvider.IsPartialDefiningDeclaration(implementingUnchained));
+
+        // 1. Defining declaration MUST become public and NEVER receive ': base(...)' (even if rewriteInitializerToBase=true)
+        var fixedDef = IntPtrConstructorCodeFixProvider.RepairConstructorDeclarationSyntax(definingDecl, rewriteInitializerToBase: true);
+        Assert.Equal("    public partial PartialHud(IntPtr ptr);", fixedDef.ToFullString());
+        Assert.Null(fixedDef.Initializer);
+
+        // 2. Implementing declaration without initializer becomes public AND appends ': base(p)'
+        var fixedImpl = IntPtrConstructorCodeFixProvider.RepairConstructorDeclarationSyntax(implementingUnchained, rewriteInitializerToBase: true);
+        Assert.Equal("    public partial PartialHud(IntPtr p) : base(p) { }", fixedImpl.ToFullString());
+
+        // 3. Implementing declaration chaining ': this()' becomes public AND rewrites initializer to ': base(p)'
+        var fixedWrongChain = IntPtrConstructorCodeFixProvider.RepairConstructorDeclarationSyntax(implementingWrongChain, rewriteInitializerToBase: true);
+        Assert.Equal("    public partial PartialHud(IntPtr p) : base(p) { }", fixedWrongChain.ToFullString());
+
+        // 4. Same-document and multi-document solution updates update BOTH defining and implementing parts with matching accessibility
+        using var workspace = new AdhocWorkspace();
+        var projectId = ProjectId.CreateNewId();
+        workspace.AddProject(ProjectInfo.Create(projectId, VersionStamp.Create(), "PartialTest", "PartialTest", LanguageNames.CSharp));
+        var class0 = Microsoft.CodeAnalysis.CSharp.SyntaxFactory.ClassDeclaration("PartialHud")
+            .AddMembers(definingDecl);
+        var class1 = Microsoft.CodeAnalysis.CSharp.SyntaxFactory.ClassDeclaration("PartialHud")
+            .AddMembers(implementingUnchained);
+        var doc0 = workspace.AddDocument(projectId, "Part0.cs", Microsoft.CodeAnalysis.Text.SourceText.From(string.Empty));
+        var doc1 = workspace.AddDocument(projectId, "Part1.cs", Microsoft.CodeAnalysis.Text.SourceText.From(string.Empty));
+        var solution = workspace.CurrentSolution
+            .WithDocumentSyntaxRoot(doc0.Id, Microsoft.CodeAnalysis.CSharp.SyntaxFactory.CompilationUnit().AddMembers(class0))
+            .WithDocumentSyntaxRoot(doc1.Id, Microsoft.CodeAnalysis.CSharp.SyntaxFactory.CompilationUnit().AddMembers(class1));
+
+        var root0 = (await solution.GetDocument(doc0.Id)!.GetSyntaxRootAsync())!;
+        var root1 = (await solution.GetDocument(doc1.Id)!.GetSyntaxRootAsync())!;
+        var defNode = root0.DescendantNodes().OfType<Microsoft.CodeAnalysis.CSharp.Syntax.ConstructorDeclarationSyntax>().Single();
+        var implNode = root1.DescendantNodes().OfType<Microsoft.CodeAnalysis.CSharp.Syntax.ConstructorDeclarationSyntax>().Single();
+
+        var existingInfo = IntPtrConstructorCodeFixProvider.ExistingIntPtrConstructorInfo.Partial(
+            implementingSymbol: null!,
+            definingSyntax: defNode,
+            definingDocumentId: doc0.Id,
+            implementingSyntax: implNode,
+            implementingDocumentId: doc1.Id);
+
+        var updatedSolution = await IntPtrConstructorCodeFixProvider.RepairExistingIntPtrConstructorSolutionAsync(
+            solution,
+            existingInfo,
+            rewriteInitializerToBase: true,
+            CancellationToken.None);
+
+        var text0 = (await updatedSolution.GetDocument(doc0.Id)!.GetTextAsync()).ToString();
+        var text1 = (await updatedSolution.GetDocument(doc1.Id)!.GetTextAsync()).ToString();
+        Assert.Contains("public partial PartialHud(IntPtr ptr);", text0, StringComparison.Ordinal);
+        Assert.DoesNotContain(": base(", text0, StringComparison.Ordinal);
+        Assert.Contains("public partial PartialHud(IntPtr p) : base(p)", text1, StringComparison.Ordinal);
+
+        // 5. Same-document partial constructor updates BOTH declarations in one ReplaceNodes pass
+        var singleClass = Microsoft.CodeAnalysis.CSharp.SyntaxFactory.ClassDeclaration("PartialHud")
+            .AddMembers(definingDecl, implementingUnchained);
+        var singleDoc = workspace.AddDocument(projectId, "SinglePart.cs", Microsoft.CodeAnalysis.Text.SourceText.From(string.Empty));
+        var singleSolution = workspace.CurrentSolution
+            .WithDocumentSyntaxRoot(singleDoc.Id, Microsoft.CodeAnalysis.CSharp.SyntaxFactory.CompilationUnit().AddMembers(singleClass));
+        var singleRoot = (await singleSolution.GetDocument(singleDoc.Id)!.GetSyntaxRootAsync())!;
+        var ctors = singleRoot.DescendantNodes().OfType<Microsoft.CodeAnalysis.CSharp.Syntax.ConstructorDeclarationSyntax>().ToArray();
+        var singleInfo = IntPtrConstructorCodeFixProvider.ExistingIntPtrConstructorInfo.Partial(
+            implementingSymbol: null!,
+            definingSyntax: ctors[0],
+            definingDocumentId: singleDoc.Id,
+            implementingSyntax: ctors[1],
+            implementingDocumentId: singleDoc.Id);
+        var singleUpdated = await IntPtrConstructorCodeFixProvider.RepairExistingIntPtrConstructorSolutionAsync(
+            singleSolution,
+            singleInfo,
+            rewriteInitializerToBase: true,
+            CancellationToken.None);
+        var singleText = (await singleUpdated.GetDocument(singleDoc.Id)!.GetTextAsync()).ToString();
+        Assert.Contains("public partial PartialHud(IntPtr ptr);", singleText, StringComparison.Ordinal);
+        Assert.Contains("public partial PartialHud(IntPtr p) : base(p)", singleText, StringComparison.Ordinal);
+    }
 }

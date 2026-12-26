@@ -1831,6 +1831,140 @@ public sealed class PatchSafetyAnalyzerTests
         }
     }
 
+    [Fact]
+    public void Sptil008_CountGreaterThanZeroWithZeroDirectCalls_DistinguishesVirtualAndUnityMessageDispatch()
+    {
+        var tempRoot = Path.Combine(Path.GetTempPath(), $"spt_patch_008_dispatch_{Guid.NewGuid():N}");
+        try
+        {
+            var interopDir = Path.Combine(tempRoot, "BepInEx", "interop");
+            var coreDir = Path.Combine(tempRoot, "BepInEx", "core");
+            var modDir = Path.Combine(tempRoot, "mod");
+            Directory.CreateDirectory(interopDir);
+            Directory.CreateDirectory(coreDir);
+            Directory.CreateDirectory(modDir);
+
+            var interopBytes = SyntheticAssemblyCompiler.CompileToBytes(
+                "Assembly-CSharp",
+                """
+                using System;
+                namespace Il2CppInterop.Common.Attributes
+                {
+                    [AttributeUsage(AttributeTargets.All)]
+                    public sealed class InlinedIntoAttribute : Attribute
+                    {
+                        public InlinedIntoAttribute(string[] callers, int count, int directCalls, string? forwardsTo) { }
+                    }
+                }
+                namespace Il2CppInterop.Runtime.InteropTypes
+                {
+                    public class Il2CppObjectBase { public Il2CppObjectBase(IntPtr p) { } }
+                }
+                namespace UnityEngine
+                {
+                    public class MonoBehaviour : Il2CppInterop.Runtime.InteropTypes.Il2CppObjectBase
+                    {
+                        public MonoBehaviour(IntPtr p) : base(p) { }
+                    }
+                }
+                namespace EFT
+                {
+                    public class DispatchHost : UnityEngine.MonoBehaviour
+                    {
+                        public DispatchHost(IntPtr p) : base(p) { }
+
+                        [Il2CppInterop.Common.Attributes.InlinedInto(new[] { "EFT.SubHost.Awake" }, 1, 0, null)]
+                        public void Awake() { }
+
+                        [Il2CppInterop.Common.Attributes.InlinedInto(new[] { "EFT.Manager.Tick" }, 1, 0, null)]
+                        public virtual void VirtualTick() { }
+
+                        [Il2CppInterop.Common.Attributes.InlinedInto(new[] { "EFT.Manager.Tick" }, 1, 0, null)]
+                        public void ConcreteTick() { }
+                    }
+                }
+                """);
+            File.WriteAllBytes(Path.Combine(interopDir, "Assembly-CSharp.dll"), interopBytes);
+
+            var frameworkBytes = SyntheticAssemblyCompiler.CompileToBytes(
+                "SPTushonka.Reflection",
+                """
+                using System;
+                using System.Reflection;
+                namespace HarmonyLib
+                {
+                    public static class AccessTools
+                    {
+                        public static MethodInfo? Method(Type t, string name) => t.GetMethod(name);
+                    }
+                }
+                namespace SPTushonka.Reflection.Patching
+                {
+                    public abstract class ModulePatch { protected abstract MethodBase? GetTargetMethod(); }
+                    [AttributeUsage(AttributeTargets.Method)]
+                    public sealed class PatchPostfixAttribute : Attribute { }
+                }
+                """);
+            File.WriteAllBytes(Path.Combine(coreDir, "SPTushonka.Reflection.dll"), frameworkBytes);
+
+            var modPath = SyntheticAssemblyCompiler.WriteAssembly(
+                modDir,
+                "DispatchPatchMod",
+                """
+                using System.Reflection;
+                using EFT;
+                using HarmonyLib;
+                using SPTushonka.Reflection.Patching;
+
+                namespace DispatchPatchMod;
+
+                public sealed class AwakePatch : ModulePatch
+                {
+                    protected override MethodBase? GetTargetMethod() => AccessTools.Method(typeof(DispatchHost), nameof(DispatchHost.Awake));
+                    [PatchPostfix]
+                    public static void Postfix() { }
+                }
+
+                public sealed class VirtualPatch : ModulePatch
+                {
+                    protected override MethodBase? GetTargetMethod() => AccessTools.Method(typeof(DispatchHost), nameof(DispatchHost.VirtualTick));
+                    [PatchPostfix]
+                    public static void Postfix() { }
+                }
+
+                public sealed class ConcretePatch : ModulePatch
+                {
+                    protected override MethodBase? GetTargetMethod() => AccessTools.Method(typeof(DispatchHost), nameof(DispatchHost.ConcreteTick));
+                    [PatchPostfix]
+                    public static void Postfix() { }
+                }
+                """,
+                [interopBytes, frameworkBytes]);
+
+            var report = PatchSafetyAnalyzer.Analyze([modPath], tempRoot);
+            var sptil008 = report.Diagnostics.Where(static d => d.RuleId == RuleIds.Sptil008InlinedTarget).ToArray();
+            Assert.Equal(3, sptil008.Length);
+
+            var awake = Assert.Single(sptil008, static d => d.SourceType == "DispatchPatchMod.AwakePatch");
+            Assert.Contains("Unity message dispatch", awake.Message, StringComparison.Ordinal);
+
+            var virt = Assert.Single(sptil008, static d => d.SourceType == "DispatchPatchMod.VirtualPatch");
+            Assert.Contains("virtual/interface dispatch", virt.Message, StringComparison.OrdinalIgnoreCase);
+
+            var concrete = Assert.Single(sptil008, static d => d.SourceType == "DispatchPatchMod.ConcretePatch");
+            Assert.Contains("(0 direct native calls)", concrete.Message, StringComparison.Ordinal);
+            Assert.DoesNotContain("virtual/interface dispatch", concrete.Message, StringComparison.OrdinalIgnoreCase);
+            Assert.DoesNotContain("Unity message dispatch", concrete.Message, StringComparison.Ordinal);
+        }
+        finally
+        {
+            if (Directory.Exists(tempRoot))
+            {
+                Directory.Delete(tempRoot, recursive: true);
+            }
+        }
+    }
+
     private static void AssertRuleForPatch(
         DoctorReport report,
         string sourceType,

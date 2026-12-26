@@ -823,9 +823,23 @@ public static class InteropInspector
         {
             if (inlined.Count > 0)
             {
-                var directMsg = inlined.DirectCalls > 0
-                    ? $"{inlined.DirectCalls} direct native call(s) remain"
-                    : "0 direct native calls";
+                string directMsg;
+                if (inlined.DirectCalls > 0)
+                {
+                    directMsg = $"{inlined.DirectCalls} direct native call(s) remain";
+                }
+                else if (!method.IsConstructor && PatchSafetyAnalyzer.IsUnityEngineMessage(method, universe))
+                {
+                    directMsg = "0 direct native calls; Unity message dispatch may still invoke it";
+                }
+                else if (method.IsVirtual)
+                {
+                    directMsg = "0 direct native calls; virtual/interface dispatch may still invoke it";
+                }
+                else
+                {
+                    directMsg = "0 direct native calls";
+                }
                 notes.Add($"AOT-inlined into {inlined.Count} native caller(s) ({directMsg}; SPTIL008). Inspect 1-hop callers below for safe detour targets.");
             }
             else if (core.IsInlined)

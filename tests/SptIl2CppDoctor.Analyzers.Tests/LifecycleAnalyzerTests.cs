@@ -463,4 +463,86 @@ public sealed class LifecycleAnalyzerTests
 
         Assert.Empty(diagnostics);
     }
+
+    [Fact]
+    public async Task Sptil002_SuppressesWhenInvokedByLoadOrRegisteredMonoBehaviour_AndFlagsUninvokedOrUnregistered()
+    {
+        const string source = """
+            using System;
+            using BepInEx;
+            using BepInEx.Unity.IL2CPP;
+            using UnityEngine;
+
+            namespace SampleMod;
+
+            [BepInPlugin("com.author.forwarded", "Forwarded", "1.0.0")]
+            public sealed class ForwardedPlugin : BasePlugin
+            {
+                public static ForwardedPlugin Instance { get; private set; } = null!;
+
+                public override void Load()
+                {
+                    Instance = this;
+                    Awake();
+                    AddComponent<RegisteredDriver>();
+                    IL2CPPChainloader.AddUnityComponent<ChainloaderDriver>();
+                }
+
+                // Suppressed: explicitly invoked from Load()
+                private void Awake() { }
+
+                // Suppressed: invoked by RegisteredDriver registered via AddComponent<T>()
+                internal void Update() { }
+
+                // Suppressed: invoked by ChainloaderDriver registered via AddUnityComponent<T>()
+                internal void OnGUI() { }
+
+                // Still flagged: invoked only by an unregistered MonoBehaviour
+                internal void OnDestroy() { }
+
+                // Still flagged: invoked only by a non-Load helper method
+                private void FixedUpdate() { }
+                public void RecoverOnError() => FixedUpdate();
+
+                // Still flagged: never invoked
+                private void LateUpdate() { }
+            }
+
+            public sealed class RegisteredDriver : MonoBehaviour
+            {
+                public RegisteredDriver(IntPtr ptr) : base(ptr) { }
+                private void Update() => ForwardedPlugin.Instance.Update();
+            }
+
+            public sealed class ChainloaderDriver : MonoBehaviour
+            {
+                public ChainloaderDriver(IntPtr ptr) : base(ptr) { }
+                private void OnGUI() => ForwardedPlugin.Instance.OnGUI();
+            }
+
+            public sealed class UnregisteredDriver : MonoBehaviour
+            {
+                public UnregisteredDriver(IntPtr ptr) : base(ptr) { }
+                private void OnDestroy() => ForwardedPlugin.Instance.OnDestroy();
+            }
+            """;
+
+        var compilation = AnalyzerTestHarness.CreateModCompilation(source, includeBepInExIl2Cpp: true);
+        var diagnostics = await AnalyzerTestHarness.RunAnalyzersAsync(
+            compilation,
+            [new PluginLifecycleAnalyzer()]);
+
+        var sptil002 = diagnostics
+            .Where(static d => d.Id == "SPTIL002")
+            .Select(static d => d.GetMessage(CultureInfo.InvariantCulture))
+            .ToArray();
+
+        Assert.Equal(3, sptil002.Length);
+        Assert.Contains(sptil002, static m => m.Contains("'OnDestroy()'", StringComparison.Ordinal));
+        Assert.Contains(sptil002, static m => m.Contains("'FixedUpdate()'", StringComparison.Ordinal));
+        Assert.Contains(sptil002, static m => m.Contains("'LateUpdate()'", StringComparison.Ordinal));
+        Assert.DoesNotContain(sptil002, static m => m.Contains("'Awake()'", StringComparison.Ordinal));
+        Assert.DoesNotContain(sptil002, static m => m.Contains("'Update()'", StringComparison.Ordinal));
+        Assert.DoesNotContain(sptil002, static m => m.Contains("'OnGUI()'", StringComparison.Ordinal));
+    }
 }

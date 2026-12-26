@@ -186,7 +186,7 @@ public static partial class UnifiedEngineScanner
             var capabilities = projectReport.Capabilities;
             var upstreamBaseline = projectReport.UpstreamBaseline;
             PatchResolutionSummary? patchSummary = null;
-            var engineAPatchFindings = new HashSet<(string AssemblyName, string RuleId, string SourceType)>();
+            var engineAPatchFindings = new HashSet<(string AssemblyName, string RuleId, string SourceType, string SourceMember)>();
             InteropUniverse? sharedUniverse = null;
 
             try
@@ -213,7 +213,11 @@ public static partial class UnifiedEngineScanner
                     {
                         if (IsSharedPatchRuleId(d.RuleId) && !string.IsNullOrWhiteSpace(d.SourceType))
                         {
-                            engineAPatchFindings.Add((d.AssemblyName, d.RuleId, d.SourceType!));
+                            engineAPatchFindings.Add((
+                                d.AssemblyName,
+                                d.RuleId,
+                                d.SourceType!,
+                                NormalizeSharedPatchSourceMember(d.SourceMember)));
                         }
                     }
 
@@ -802,7 +806,7 @@ public static partial class UnifiedEngineScanner
         string workspaceBoundaryDir,
         string? spt5Dir,
         IReadOnlyDictionary<string, string> builtDllByCsproj,
-        HashSet<(string AssemblyName, string RuleId, string SourceType)> engineAPatchFindings,
+        HashSet<(string AssemblyName, string RuleId, string SourceType, string SourceMember)> engineAPatchFindings,
         List<DoctorDiagnostic> existingDiagnostics,
         out bool roslynRan,
         out int suppressedInSourceCount)
@@ -1115,20 +1119,21 @@ public static partial class UnifiedEngineScanner
             .ToArray();
 
         var results = new List<DoctorDiagnostic>(orderedRaw.Length);
-        var suppressedSharedPatchKeys = new HashSet<(string AssemblyName, string RuleId, string SourceType)>();
-        var activeSharedPatchKeys = new HashSet<(string AssemblyName, string RuleId, string SourceType)>();
+        var suppressedSharedPatchKeys = new HashSet<(string AssemblyName, string RuleId, string SourceType, string SourceMember)>();
+        var activeSharedPatchKeys = new HashSet<(string AssemblyName, string RuleId, string SourceType, string SourceMember)>();
 
         foreach (var diag in orderedRaw)
         {
             var (filePath, line, column, endLine) = ExtractRoslynProvenance(diag.Location, project.CsprojPath);
             var (sourceType, sourceMember) = ResolveSourceSymbolContext(compilation, semanticModels, diag.Location);
+            var normalizedMember = NormalizeSharedPatchSourceMember(sourceMember);
 
             if (diag.IsSuppressed)
             {
                 suppressedInSourceCount++;
                 if (IsSharedPatchRuleId(diag.Id) && sourceType is not null)
                 {
-                    suppressedSharedPatchKeys.Add((project.AssemblyName, diag.Id, sourceType));
+                    suppressedSharedPatchKeys.Add((project.AssemblyName, diag.Id, sourceType, normalizedMember));
                 }
 
                 continue;
@@ -1136,12 +1141,12 @@ public static partial class UnifiedEngineScanner
 
             if (IsSharedPatchRuleId(diag.Id) && sourceType is not null)
             {
-                activeSharedPatchKeys.Add((project.AssemblyName, diag.Id, sourceType));
+                activeSharedPatchKeys.Add((project.AssemblyName, diag.Id, sourceType, normalizedMember));
             }
 
             if (IsSharedPatchRuleId(diag.Id) &&
                 sourceType is not null &&
-                engineAPatchFindings.Contains((project.AssemblyName, diag.Id, sourceType)))
+                engineAPatchFindings.Contains((project.AssemblyName, diag.Id, sourceType, normalizedMember)))
             {
                 TryEnrichEngineADiagnosticProvenance(
                     existingDiagnostics,
@@ -1158,9 +1163,12 @@ public static partial class UnifiedEngineScanner
 
             var severity = MapSeverity(diag.Severity);
             var descriptor = RuleCatalog.GetOrCreate(diag.Id, severity, DiagnosticCertainty.ConfirmedTrap);
-            var recommendedFix = string.IsNullOrWhiteSpace(descriptor.DefaultRecommendedFix)
-                ? null
-                : descriptor.DefaultRecommendedFix;
+            var recommendedFix =
+                diag.Properties.TryGetValue("RecommendedFix", out var customFix) && !string.IsNullOrWhiteSpace(customFix)
+                    ? customFix
+                    : string.IsNullOrWhiteSpace(descriptor.DefaultRecommendedFix)
+                        ? null
+                        : descriptor.DefaultRecommendedFix;
             var message = diag.GetMessage(CultureInfo.InvariantCulture);
 
             if (string.Equals(diag.Id, RuleIds.Sptil003BepInDependencyRangeOrLegacyGuid, StringComparison.Ordinal) &&
@@ -1231,7 +1239,7 @@ public static partial class UnifiedEngineScanner
 
     private static void RemoveSuppressedEngineAPatchTwins(
         List<DoctorDiagnostic> existingDiagnostics,
-        HashSet<(string AssemblyName, string RuleId, string SourceType)> suppressedSharedPatchKeys)
+        HashSet<(string AssemblyName, string RuleId, string SourceType, string SourceMember)> suppressedSharedPatchKeys)
     {
         for (var i = existingDiagnostics.Count - 1; i >= 0; i--)
         {
@@ -1243,12 +1251,22 @@ public static partial class UnifiedEngineScanner
                 continue;
             }
 
-            if (suppressedSharedPatchKeys.Contains((d.AssemblyName, d.RuleId, d.SourceType!)))
+            if (suppressedSharedPatchKeys.Contains((
+                    d.AssemblyName,
+                    d.RuleId,
+                    d.SourceType!,
+                    NormalizeSharedPatchSourceMember(d.SourceMember))))
             {
                 existingDiagnostics.RemoveAt(i);
             }
         }
     }
+
+    private static string NormalizeSharedPatchSourceMember(string? sourceMember) =>
+        string.IsNullOrWhiteSpace(sourceMember) ||
+        string.Equals(sourceMember, "[HarmonyPatch]", StringComparison.Ordinal)
+            ? string.Empty
+            : sourceMember;
 
     private static (string FilePath, int? Line, int? Column, int? EndLine) ExtractRoslynProvenance(
         Location location,
@@ -1283,6 +1301,7 @@ public static partial class UnifiedEngineScanner
         int? column,
         int? endLine)
     {
+        var normalizedTargetMember = NormalizeSharedPatchSourceMember(sourceMember);
         var fallbackIndex = -1;
         for (var i = 0; i < existingDiagnostics.Count; i++)
         {
@@ -1295,7 +1314,7 @@ public static partial class UnifiedEngineScanner
                 continue;
             }
 
-            if (sourceMember is not null && string.Equals(d.SourceMember, sourceMember, StringComparison.Ordinal))
+            if (string.Equals(NormalizeSharedPatchSourceMember(d.SourceMember), normalizedTargetMember, StringComparison.Ordinal))
             {
                 existingDiagnostics[i] = d with
                 {
@@ -1650,13 +1669,27 @@ public static partial class UnifiedEngineScanner
         }
 
         var hasValidSpt5Dir = !string.IsNullOrWhiteSpace(spt5Dir) && Directory.Exists(spt5Dir);
+        var trimmedSpt5Dir = hasValidSpt5Dir
+            ? Path.TrimEndingDirectorySeparator(Path.GetFullPath(spt5Dir!))
+            : null;
+        var spt5BepInExDir = trimmedSpt5Dir is not null ? Path.Combine(trimmedSpt5Dir, "BepInEx") : null;
+        var spt5ExplicitInteropDir = spt5BepInExDir is not null ? Path.Combine(spt5BepInExDir, "interop") : null;
+        var isDirectInteropDir = trimmedSpt5Dir is not null && !Directory.Exists(spt5BepInExDir!);
 
-        // Load full non-hollowed game interop DLLs first when --spt-dir is supplied so private game members
-        // and NativeFieldInfoPtr_* metadata remain available, while distinct AssemblyRefIdentity keys still allow
-        // managed NuGet assemblies (e.g. Newtonsoft.Json) from project.assets.json to load alongside IL2CPP interop.
+        // Load full non-hollowed game interop DLLs first when --spt-dir is supplied (including direct .../BepInEx/interop
+        // paths) so private game members and NativeFieldInfoPtr_* metadata remain available ahead of hollowed
+        // project.assets.json ref stubs, while distinct AssemblyRefIdentity keys still allow managed NuGet assemblies
+        // (e.g. Newtonsoft.Json) from project.assets.json to load alongside IL2CPP interop.
         if (hasValidSpt5Dir)
         {
-            AddDirectoryDlls(Path.Combine(spt5Dir!, "BepInEx", "interop"));
+            if (Directory.Exists(spt5ExplicitInteropDir!))
+            {
+                AddDirectoryDlls(spt5ExplicitInteropDir!);
+            }
+            else if (isDirectInteropDir)
+            {
+                AddDirectoryDlls(trimmedSpt5Dir!);
+            }
         }
 
         // Prefer restored NuGet compile assets (e.g. fresh SPTushonka.Modules / BepInEx.Unity.IL2CPP / managed Newtonsoft.Json)
@@ -1667,14 +1700,24 @@ public static partial class UnifiedEngineScanner
             TryAppendNuGetAssetsReferences(assetsJsonPath, TryAddDll, ref referencesGameClassAnalyzers);
         }
 
-        if (hasValidSpt5Dir)
+        if (hasValidSpt5Dir && trimmedSpt5Dir is not null)
         {
-            string[] fallbackSpt5Dirs =
-            [
-                Path.Combine(spt5Dir!, "BepInEx", "core"),
-                Path.Combine(spt5Dir!, "BepInEx", "plugins", "sptushonka"),
-                spt5Dir!,
-            ];
+            var fallbackSpt5Dirs = new List<string>
+            {
+                Path.Combine(trimmedSpt5Dir, "BepInEx", "core"),
+                Path.Combine(trimmedSpt5Dir, "BepInEx", "plugins", "sptushonka"),
+            };
+
+            if (isDirectInteropDir &&
+                Path.GetFileName(trimmedSpt5Dir).Equals("interop", StringComparison.OrdinalIgnoreCase) &&
+                Path.GetDirectoryName(trimmedSpt5Dir) is { } parentBepInExDir &&
+                Path.GetFileName(parentBepInExDir).Equals("BepInEx", StringComparison.OrdinalIgnoreCase))
+            {
+                fallbackSpt5Dirs.Add(Path.Combine(parentBepInExDir, "core"));
+                fallbackSpt5Dirs.Add(Path.Combine(parentBepInExDir, "plugins", "sptushonka"));
+            }
+
+            fallbackSpt5Dirs.Add(trimmedSpt5Dir);
 
             foreach (var dir in fallbackSpt5Dirs)
             {

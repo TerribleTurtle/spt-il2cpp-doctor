@@ -1905,6 +1905,89 @@ public sealed class HarmonyPatchSafetyAnalyzerTests
         Assert.Contains(diagnostics, static d => d.Id == "SPTIL006" && d.GetMessage(CultureInfo.InvariantCulture).Contains("HandleError", StringComparison.Ordinal));
     }
 
+    [Fact]
+    public async Task Sptil008_CountGreaterThanZeroWithZeroDirectCalls_DistinguishesVirtualAndUnityMessageDispatch()
+    {
+        const string stubSource = """
+            using System;
+            using Il2CppInterop.Common.Attributes;
+            using UnityEngine;
+
+            namespace EFT
+            {
+                public class InlinedDispatchHost : MonoBehaviour
+                {
+                    public InlinedDispatchHost(IntPtr ptr) : base(ptr) { }
+
+                    [InlinedInto(new[] { "EFT.DerivedHost.Awake" }, 1, 0, null)]
+                    public void Awake() { }
+
+                    [InlinedInto(new[] { "EFT.RaidManager.Tick" }, 1, 0, null)]
+                    public virtual void TickVirtual() { }
+
+                    [InlinedInto(new[] { "EFT.RaidManager.Tick" }, 1, 0, null)]
+                    public void TickNonVirtual() { }
+                }
+            }
+            """;
+
+        var stubRef = AnalyzerTestHarness.CompileInteropStubReference("InlinedDispatchHostStub", stubSource);
+
+        const string source = """
+            using System.Reflection;
+            using EFT;
+            using HarmonyLib;
+            using SPTushonka.Reflection.Patching;
+
+            namespace SampleMod;
+
+            public sealed class AwakePatch : ModulePatch
+            {
+                protected override MethodBase? GetTargetMethod() => AccessTools.Method(typeof(InlinedDispatchHost), nameof(InlinedDispatchHost.Awake));
+                [PatchPostfix]
+                private static void Postfix() { }
+            }
+
+            public sealed class VirtualPatch : ModulePatch
+            {
+                protected override MethodBase? GetTargetMethod() => AccessTools.Method(typeof(InlinedDispatchHost), nameof(InlinedDispatchHost.TickVirtual));
+                [PatchPostfix]
+                private static void Postfix() { }
+            }
+
+            public sealed class NonVirtualPatch : ModulePatch
+            {
+                protected override MethodBase? GetTargetMethod() => AccessTools.Method(typeof(InlinedDispatchHost), nameof(InlinedDispatchHost.TickNonVirtual));
+                [PatchPostfix]
+                private static void Postfix() { }
+            }
+            """;
+
+        var compilation = AnalyzerTestHarness.CreateModCompilation(
+            source,
+            includeBepInExIl2Cpp: true,
+            extraReferences: [stubRef]);
+
+        var diagnostics = (await AnalyzerTestHarness.RunAnalyzersAsync(
+            compilation,
+            [new HarmonyPatchSafetyAnalyzer()]))
+            .Where(static d => d.Id == "SPTIL008")
+            .Select(static d => d.GetMessage(CultureInfo.InvariantCulture))
+            .ToArray();
+
+        Assert.Equal(3, diagnostics.Length);
+        var awakeMsg = Assert.Single(diagnostics, static m => m.Contains("InlinedDispatchHost.Awake", StringComparison.Ordinal));
+        Assert.Contains("Unity message dispatch", awakeMsg, StringComparison.Ordinal);
+
+        var virtualMsg = Assert.Single(diagnostics, static m => m.Contains("InlinedDispatchHost.TickVirtual", StringComparison.Ordinal));
+        Assert.Contains("virtual/interface dispatch", virtualMsg, StringComparison.OrdinalIgnoreCase);
+
+        var nonVirtualMsg = Assert.Single(diagnostics, static m => m.Contains("InlinedDispatchHost.TickNonVirtual", StringComparison.Ordinal));
+        Assert.Contains("(0 direct native calls)", nonVirtualMsg, StringComparison.Ordinal);
+        Assert.DoesNotContain("virtual/interface dispatch", nonVirtualMsg, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain("Unity message dispatch", nonVirtualMsg, StringComparison.Ordinal);
+    }
+
     private static int ReplaceAsciiTokenInPlace(byte[] buffer, string search, string replacement)
     {
         var needle = Encoding.ASCII.GetBytes(search);

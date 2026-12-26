@@ -2265,4 +2265,157 @@ public sealed class ProjectHealthAnalyzerTests
             }
         }
     }
+
+    [Fact]
+    public void CheckProject_CentralPackageManagement_ExpandsLocalProps_FollowsImports_AndHonorsVersionOverride()
+    {
+        var tempRoot = Path.Combine(Path.GetTempPath(), $"spt_cpm_props_override_{Guid.NewGuid():N}");
+        try
+        {
+            var projADir = Path.Combine(tempRoot, "ModA");
+            var projBDir = Path.Combine(tempRoot, "ModB");
+            var projCDir = Path.Combine(tempRoot, "ModC");
+            Directory.CreateDirectory(projADir);
+            Directory.CreateDirectory(projBDir);
+            Directory.CreateDirectory(projCDir);
+
+            File.WriteAllText(
+                Path.Combine(tempRoot, "nuget.config"),
+                """
+                <configuration>
+                  <packageSources>
+                    <clear />
+                    <add key="NuGet" value="https://api.nuget.org/v3/index.json" />
+                    <add key="SP-Tushonka" value="https://nuget.sp-tushonka.com/v3/index.json" />
+                  </packageSources>
+                  <packageSourceMapping>
+                    <packageSource key="SP-Tushonka">
+                      <package pattern="BepInEx.*" />
+                      <package pattern="Il2CppInterop.*" />
+                      <package pattern="UnityEngine.Modules.IL2CPP" />
+                      <package pattern="EscapeFromTushonka.*" />
+                      <package pattern="SPTushonka.*" />
+                    </packageSource>
+                    <packageSource key="NuGet">
+                      <package pattern="*" />
+                    </packageSource>
+                  </packageSourceMapping>
+                </configuration>
+                """);
+
+            File.WriteAllText(
+                Path.Combine(tempRoot, "SharedVersions.props"),
+                """
+                <Project>
+                  <PropertyGroup>
+                    <SharedSptVersion>5.0.*</SharedSptVersion>
+                  </PropertyGroup>
+                  <ItemGroup>
+                    <PackageVersion Include="SPTushonka.Modules" Version="$(SharedSptVersion)" />
+                  </ItemGroup>
+                </Project>
+                """);
+
+            File.WriteAllText(
+                Path.Combine(tempRoot, "Directory.Packages.props"),
+                """
+                <Project>
+                  <Import Project="SharedVersions.props" />
+                  <PropertyGroup>
+                    <ManagePackageVersionsCentrally>true</ManagePackageVersionsCentrally>
+                    <LegacyBepVersion>5.4.23</LegacyBepVersion>
+                  </PropertyGroup>
+                  <ItemGroup>
+                    <PackageVersion Include="BepInEx.Unity.IL2CPP" Version="6.0.0-be.103" />
+                    <PackageVersion Include="BepInEx.Core" Version="$(LegacyBepVersion)" />
+                  </ItemGroup>
+                </Project>
+                """);
+
+            // ModA: inherits SPTushonka.Modules=5.0.* via <Import> + local prop -> 0 PREPATCH_VERSION_GATE
+            var csprojA = Path.Combine(projADir, "ModA.csproj");
+            File.WriteAllText(
+                csprojA,
+                """
+                <Project Sdk="Microsoft.NET.Sdk">
+                  <PropertyGroup><TargetFramework>net10.0</TargetFramework></PropertyGroup>
+                  <ItemGroup>
+                    <PackageReference Include="BepInEx.Unity.IL2CPP" />
+                    <PackageReference Include="SPTushonka.Modules" />
+                  </ItemGroup>
+                </Project>
+                """);
+            var reportA = ProjectHealthAnalyzer.Analyze(csprojA);
+            Assert.DoesNotContain(reportA.Diagnostics, static d => d.RuleId == RuleIds.PrePatchVersionGate);
+
+            // ModB: overrides central 5.0.* with VersionOverride="4.1.0" -> MUST trigger PREPATCH_VERSION_GATE
+            var csprojB = Path.Combine(projBDir, "ModB.csproj");
+            File.WriteAllText(
+                csprojB,
+                """
+                <Project Sdk="Microsoft.NET.Sdk">
+                  <PropertyGroup><TargetFramework>net10.0</TargetFramework></PropertyGroup>
+                  <ItemGroup>
+                    <PackageReference Include="BepInEx.Unity.IL2CPP" />
+                    <PackageReference Include="SPTushonka.Modules" VersionOverride="4.1.0" />
+                  </ItemGroup>
+                </Project>
+                """);
+            var reportB = ProjectHealthAnalyzer.Analyze(csprojB);
+            var gateHit = Assert.Single(reportB.Diagnostics, static d => d.RuleId == RuleIds.PrePatchVersionGate);
+            Assert.Contains("4.1.0", gateHit.Message, StringComparison.Ordinal);
+
+            // ModC: inherits BepInEx.Core=$(LegacyBepVersion) -> 5.4.23 -> MUST trigger LEGACY_FRAMEWORK
+            var csprojC = Path.Combine(projCDir, "ModC.csproj");
+            File.WriteAllText(
+                csprojC,
+                """
+                <Project Sdk="Microsoft.NET.Sdk">
+                  <PropertyGroup><TargetFramework>net10.0</TargetFramework></PropertyGroup>
+                  <ItemGroup>
+                    <PackageReference Include="BepInEx.Core" />
+                  </ItemGroup>
+                </Project>
+                """);
+            var reportC = ProjectHealthAnalyzer.Analyze(csprojC);
+            var legacyHit = Assert.Single(reportC.Diagnostics, static d => d.RuleId == RuleIds.LegacyFramework);
+            Assert.Contains("5.4.23", legacyHit.Message, StringComparison.Ordinal);
+        }
+        finally
+        {
+            if (Directory.Exists(tempRoot))
+            {
+                Directory.Delete(tempRoot, recursive: true);
+            }
+        }
+    }
+
+    [Fact]
+    public void FindWorkspaceBoundary_RecognizesGitWorktreeFile()
+    {
+        var tempRoot = Path.Combine(Path.GetTempPath(), $"spt_git_worktree_boundary_{Guid.NewGuid():N}");
+        try
+        {
+            var worktreeRoot = Path.Combine(tempRoot, "wt-branch");
+            var nestedProjDir = Path.Combine(worktreeRoot, "src", "MyMod");
+            Directory.CreateDirectory(nestedProjDir);
+
+            // Git worktrees place a .git FILE (not directory) at the worktree root
+            File.WriteAllText(Path.Combine(worktreeRoot, ".git"), "gitdir: /main/repo/.git/worktrees/wt-branch\n");
+            // Poison ancestor Directory.Build.props above worktree root must NOT be discovered across the .git file boundary
+            File.WriteAllText(
+                Path.Combine(tempRoot, "Directory.Build.props"),
+                "<Project><PropertyGroup><TargetFramework>net472</TargetFramework></PropertyGroup></Project>");
+
+            var boundary = ProjectHealthAnalyzer.FindWorkspaceBoundary(nestedProjDir);
+            Assert.Equal(Path.GetFullPath(worktreeRoot), Path.GetFullPath(boundary), ignoreCase: true);
+        }
+        finally
+        {
+            if (Directory.Exists(tempRoot))
+            {
+                Directory.Delete(tempRoot, recursive: true);
+            }
+        }
+    }
 }

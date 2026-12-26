@@ -851,4 +851,150 @@ public sealed class InteropShadowTests
             }
         }
     }
+
+    [Fact]
+    public void CheckProject_AuditsTransitiveProjectAssetsStems_WhileRespectingExcludeAssets()
+    {
+        var tempRoot = Path.Combine(Path.GetTempPath(), $"spt_shadow_transitive_{Guid.NewGuid():N}");
+        try
+        {
+            var projDir = Path.Combine(tempRoot, "TransitiveMod");
+            var objDir = Path.Combine(projDir, "obj");
+            Directory.CreateDirectory(objDir);
+
+            File.WriteAllText(
+                Path.Combine(projDir, "nuget.config"),
+                """
+                <configuration>
+                  <packageSources>
+                    <clear />
+                    <add key="NuGet" value="https://api.nuget.org/v3/index.json" />
+                    <add key="SP-Tushonka" value="https://nuget.sp-tushonka.com/v3/index.json" />
+                  </packageSources>
+                  <packageSourceMapping>
+                    <packageSource key="SP-Tushonka">
+                      <package pattern="BepInEx.*" />
+                      <package pattern="Il2CppInterop.*" />
+                      <package pattern="UnityEngine.Modules.IL2CPP" />
+                      <package pattern="EscapeFromTushonka.*" />
+                      <package pattern="SPTushonka.*" />
+                    </packageSource>
+                    <packageSource key="NuGet">
+                      <package pattern="*" />
+                    </packageSource>
+                  </packageSourceMapping>
+                </configuration>
+                """);
+
+            var csprojPath = Path.Combine(projDir, "TransitiveMod.csproj");
+            File.WriteAllText(
+                csprojPath,
+                """
+                <Project Sdk="Microsoft.NET.Sdk">
+                  <PropertyGroup>
+                    <TargetFramework>net10.0</TargetFramework>
+                    <CopyLocalLockFileAssemblies>true</CopyLocalLockFileAssemblies>
+                  </PropertyGroup>
+                  <ItemGroup>
+                    <PackageReference Include="BepInEx.Unity.IL2CPP" Version="6.0.0-be.103" />
+                    <PackageReference Include="ThirdPartyHttpLib" Version="1.0.0" />
+                    <PackageReference Include="ExcludedWrapper" Version="1.0.0" ExcludeAssets="all" />
+                  </ItemGroup>
+                </Project>
+                """);
+
+            File.WriteAllText(
+                Path.Combine(objDir, "project.assets.json"),
+                """
+                {
+                  "version": 3,
+                  "targets": {
+                    "net10.0": {
+                      "ThirdPartyHttpLib/1.0.0": {
+                        "type": "package",
+                        "dependencies": {
+                          "Newtonsoft.Json": "13.0.3"
+                        },
+                        "compile": { "lib/net10.0/ThirdPartyHttpLib.dll": {} },
+                        "runtime": { "lib/net10.0/ThirdPartyHttpLib.dll": {} }
+                      },
+                      "Newtonsoft.Json/13.0.3": {
+                        "type": "package",
+                        "compile": { "lib/net6.0/Newtonsoft.Json.dll": {} },
+                        "runtime": { "lib/net6.0/Newtonsoft.Json.dll": {} }
+                      },
+                      "ExcludedWrapper/1.0.0": {
+                        "type": "package",
+                        "dependencies": {
+                          "ZLogger": "2.5.0"
+                        },
+                        "compile": { "lib/net10.0/ExcludedWrapper.dll": {} },
+                        "runtime": { "lib/net10.0/ExcludedWrapper.dll": {} }
+                      },
+                      "ZLogger/2.5.0": {
+                        "type": "package",
+                        "compile": { "lib/net8.0/ZLogger.dll": {} },
+                        "runtime": { "lib/net8.0/ZLogger.dll": {} }
+                      },
+                      "HelperProject/1.0.0": {
+                        "type": "project",
+                        "dependencies": {
+                          "Utf8StringInterpolation": "1.3.2",
+                          "BepInEx.Unity.IL2CPP": "6.0.0-be.103"
+                        },
+                        "compile": { "bin/placeholder/HelperProject.dll": {} },
+                        "runtime": { "bin/placeholder/HelperProject.dll": {} }
+                      },
+                      "Utf8StringInterpolation/1.3.2": {
+                        "type": "package",
+                        "compile": { "lib/net8.0/Utf8StringInterpolation.dll": {} },
+                        "runtime": { "lib/net8.0/Utf8StringInterpolation.dll": {} }
+                      },
+                      "BepInEx.Unity.IL2CPP/6.0.0-be.103": {
+                        "type": "package",
+                        "dependencies": {
+                          "WebSocketSharp-netstandard": "1.0.1"
+                        },
+                        "compile": { "lib/net10.0/BepInEx.Unity.IL2CPP.dll": {} },
+                        "runtime": { "lib/net10.0/BepInEx.Unity.IL2CPP.dll": {} }
+                      },
+                      "WebSocketSharp-netstandard/1.0.1": {
+                        "type": "package",
+                        "compile": { "lib/netstandard2.0/websocket-sharp.dll": {} },
+                        "runtime": { "lib/netstandard2.0/websocket-sharp.dll": {} }
+                      }
+                    }
+                  }
+                }
+                """);
+
+            var report = ProjectHealthAnalyzer.Analyze(csprojPath);
+            var shadows = report.Diagnostics
+                .Where(static d => d.RuleId == RuleIds.InteropAssemblyShadow)
+                .ToArray();
+
+            // 1. ThirdPartyHttpLib -> transitive Newtonsoft.Json flagged as Error (CopyLocalLockFileAssemblies=true)
+            var newtonsoftHit = Assert.Single(shadows, static d => d.TargetAssembly == "Newtonsoft.Json");
+            Assert.Equal(DiagnosticSeverity.Error, newtonsoftHit.Severity);
+            Assert.Equal("ThirdPartyHttpLib", newtonsoftHit.SourceMember);
+            Assert.Contains("Newtonsoft.Json", newtonsoftHit.Message, StringComparison.Ordinal);
+
+            // 2. HelperProject (project dep) -> transitive Utf8StringInterpolation flagged
+            var utf8Hit = Assert.Single(shadows, static d => d.TargetAssembly == "Utf8StringInterpolation");
+            Assert.Equal(DiagnosticSeverity.Error, utf8Hit.Severity);
+
+            // 3. ExcludedWrapper (ExcludeAssets="all") -> transitive ZLogger must NOT be flagged
+            Assert.DoesNotContain(shadows, static d => d.TargetAssembly == "ZLogger");
+
+            // 4. Transitive dependency pulled exclusively by exempted SPT platform package (BepInEx.Unity.IL2CPP) must NOT be flagged
+            Assert.DoesNotContain(shadows, static d => d.TargetAssembly == "websocket-sharp");
+        }
+        finally
+        {
+            if (Directory.Exists(tempRoot))
+            {
+                Directory.Delete(tempRoot, recursive: true);
+            }
+        }
+    }
 }

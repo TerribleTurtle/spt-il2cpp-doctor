@@ -560,6 +560,7 @@ public static class CliOptionsParser
             or "--rule"
             or "--limit"
             or "--include-field-accessors"
+            or "--members"
             or "-h"
             or "--help"
             or "-v"

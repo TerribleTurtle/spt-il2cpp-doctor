@@ -971,19 +971,75 @@ public static partial class ProjectHealthAnalyzer
 
             try
             {
-                var doc = LoadXmlSafe(propsFile);
-                foreach (var el in doc.Descendants())
+                var visited = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                var xmlChain = new List<(string Path, XDocument Doc)>();
+                CollectXmlRecursive(propsFile, projectDirectory, workspaceBoundaryDir, visited, xmlChain);
+
+                var mergedProps = new Dictionary<string, string>(msbuildProps, StringComparer.OrdinalIgnoreCase);
+                foreach (var (k, v) in CollectSimpleMsBuildProperties(xmlChain))
                 {
-                    if (!el.Name.LocalName.Equals("PackageVersion", StringComparison.OrdinalIgnoreCase))
+                    mergedProps[k] = v;
+                }
+
+                // Second expansion pass so properties referencing both project and Directory.Packages.props values resolve cleanly.
+                for (var pass = 0; pass < 2; pass++)
+                {
+                    var changed = false;
+                    foreach (var key in mergedProps.Keys.ToArray())
                     {
-                        continue;
+                        var cur = mergedProps[key];
+                        if (!cur.Contains("$(", StringComparison.Ordinal) ||
+                            cur.Contains($"$({key})", StringComparison.OrdinalIgnoreCase))
+                        {
+                            continue;
+                        }
+
+                        var exp = ExpandSimpleProperties(cur, mergedProps);
+                        if (!string.Equals(exp, cur, StringComparison.Ordinal))
+                        {
+                            mergedProps[key] = exp;
+                            changed = true;
+                        }
                     }
 
-                    var id = GetAttributeOrdinalIgnoreCase(el, "Include") ?? GetAttributeOrdinalIgnoreCase(el, "Update");
-                    var ver = GetAttributeOrdinalIgnoreCase(el, "Version");
-                    if (!string.IsNullOrWhiteSpace(id) && !string.IsNullOrWhiteSpace(ver))
+                    if (!changed)
                     {
-                        versions.TryAdd(id.Trim(), ExpandSimpleProperties(ver.Trim(), msbuildProps));
+                        break;
+                    }
+                }
+
+                foreach (var (_, doc) in xmlChain)
+                {
+                    foreach (var el in doc.Descendants())
+                    {
+                        if (IsInsideMsBuildTarget(el) ||
+                            !el.Name.LocalName.Equals("PackageVersion", StringComparison.OrdinalIgnoreCase))
+                        {
+                            continue;
+                        }
+
+                        if (EvaluateElementConditionChain(el, mergedProps) == MsBuildConditionResult.False)
+                        {
+                            continue;
+                        }
+
+                        var updateId = GetAttributeOrdinalIgnoreCase(el, "Update");
+                        var includeId = GetAttributeOrdinalIgnoreCase(el, "Include");
+                        var id = includeId ?? updateId;
+                        var ver = GetAttributeOrdinalIgnoreCase(el, "Version")
+                                  ?? el.Elements().FirstOrDefault(static c => c.Name.LocalName.Equals("Version", StringComparison.OrdinalIgnoreCase))?.Value;
+                        if (!string.IsNullOrWhiteSpace(id) && !string.IsNullOrWhiteSpace(ver))
+                        {
+                            var expandedVer = ExpandSimpleProperties(ver.Trim(), mergedProps);
+                            if (updateId is not null)
+                            {
+                                versions[id.Trim()] = expandedVer;
+                            }
+                            else
+                            {
+                                versions.TryAdd(id.Trim(), expandedVer);
+                            }
+                        }
                     }
                 }
             }
@@ -1072,11 +1128,16 @@ public static partial class ProjectHealthAnalyzer
             .Replace("$(ProjectDir)", projectDir + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase)
             .Replace("$(SolutionDir)", workspaceBoundaryDir + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase);
 
-        if (expanded.Contains("GetPathOfFileAbove", StringComparison.OrdinalIgnoreCase) &&
-            expanded.Contains("Directory.Build.props", StringComparison.OrdinalIgnoreCase))
+        if (expanded.Contains("GetPathOfFileAbove", StringComparison.OrdinalIgnoreCase))
         {
-            var parent = Directory.GetParent(currentXmlDir)?.FullName;
-            return parent is not null ? FindNearestAncestorFile(parent, workspaceBoundaryDir, "Directory.Build.props") : null;
+            var aboveFileName = TryExtractGetPathOfFileAboveFileName(expanded);
+            if (!string.IsNullOrEmpty(aboveFileName))
+            {
+                var parent = Directory.GetParent(currentXmlDir)?.FullName;
+                return parent is not null ? FindNearestAncestorFile(parent, workspaceBoundaryDir, aboveFileName) : null;
+            }
+
+            return null;
         }
 
         if (expanded.Contains("$(", StringComparison.Ordinal))
@@ -1104,6 +1165,38 @@ public static partial class ProjectHealthAnalyzer
         return null;
     }
 
+    private static string? TryExtractGetPathOfFileAboveFileName(string expr)
+    {
+        var idx = expr.IndexOf("GetPathOfFileAbove", StringComparison.OrdinalIgnoreCase);
+        if (idx < 0)
+        {
+            return null;
+        }
+
+        var openParen = expr.IndexOf('(', idx);
+        if (openParen < 0)
+        {
+            return null;
+        }
+
+        var firstQuote = expr.IndexOf('\'', openParen + 1);
+        if (firstQuote < 0)
+        {
+            return null;
+        }
+
+        var secondQuote = expr.IndexOf('\'', firstQuote + 1);
+        if (secondQuote <= firstQuote + 1)
+        {
+            return null;
+        }
+
+        var fileName = expr[(firstQuote + 1)..secondQuote].Trim();
+        return string.IsNullOrWhiteSpace(fileName) || fileName.Contains("$(", StringComparison.Ordinal)
+            ? null
+            : fileName;
+    }
+
     internal static string FindWorkspaceBoundary(string startDir)
     {
         var fullStart = Path.TrimEndingDirectorySeparator(Path.GetFullPath(startDir));
@@ -1121,7 +1214,8 @@ public static partial class ProjectHealthAnalyzer
 
             highestAllowed = current;
 
-            if (Directory.Exists(Path.Combine(current, ".git")))
+            var dotGitPath = Path.Combine(current, ".git");
+            if (Directory.Exists(dotGitPath) || File.Exists(dotGitPath))
             {
                 return current;
             }

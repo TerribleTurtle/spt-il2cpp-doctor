@@ -434,9 +434,23 @@ public static class PatchSafetyAnalyzer
                 var callersList = callers.Count > 0
                     ? string.Join(", ", callers)
                     : $"{inlined.Count} native function(s)";
-                var directNote = inlined.DirectCalls > 0
-                    ? $"({inlined.DirectCalls} direct calls still reach it)"
-                    : "(0 direct native calls)";
+                string directNote;
+                if (inlined.DirectCalls > 0)
+                {
+                    directNote = $"({inlined.DirectCalls} direct calls still reach it)";
+                }
+                else if (!targetMethod.IsConstructor && IsUnityEngineMessage(targetMethod, universe))
+                {
+                    directNote = "(0 direct native calls; Unity message dispatch may still invoke it)";
+                }
+                else if (targetMethod.IsVirtual)
+                {
+                    directNote = "(0 direct native calls; virtual/interface dispatch may still invoke it)";
+                }
+                else
+                {
+                    directNote = "(0 direct native calls)";
+                }
 
                 var gameCallers = callers.Where(static c => !IsGlobalEngineOrBclMethodTarget(c)).ToList();
                 string recommendedFix;
@@ -865,7 +879,7 @@ public static class PatchSafetyAnalyzer
                normalized.StartsWith("Il2CppInterop.", StringComparison.Ordinal);
     }
 
-    private static bool IsUnityEngineMessage(IndexedMethod method, InteropUniverse universe)
+    internal static bool IsUnityEngineMessage(IndexedMethod method, InteropUniverse universe)
     {
         if (!UnityEngineMessageNames.Contains(method.Name) &&
             !method.Name.StartsWith("On", StringComparison.Ordinal))

@@ -346,7 +346,7 @@ public sealed class Il2CppInterfaceRegistrationAnalyzer : DiagnosticAnalyzer
         return current;
     }
 
-    private static INamedTypeSymbol? TryFindRegisteredTargetBaseType(IOperation operation)
+    internal static INamedTypeSymbol? TryFindRegisteredTargetBaseType(IOperation operation)
     {
         for (var current = operation.Parent; current is not null; current = current.Parent)
         {

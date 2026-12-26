@@ -297,7 +297,7 @@ internal static class Il2CppSymbols
                string.Equals(fieldName, "NativeClassPtr", StringComparison.Ordinal);
     }
 
-    private static bool IsExternalAsmResolverIl2CppAssembly(IAssemblySymbol? assembly, Compilation? compilation)
+    internal static bool IsExternalAsmResolverIl2CppAssembly(IAssemblySymbol? assembly, Compilation? compilation)
     {
         if (assembly is null)
         {

@@ -184,7 +184,9 @@ public static partial class ProjectHealthAnalyzer
                     var id = GetAttributeOrdinalIgnoreCase(el, "Include") ?? GetAttributeOrdinalIgnoreCase(el, "Update");
                     if (!string.IsNullOrWhiteSpace(id))
                     {
-                        var ver = GetAttributeOrdinalIgnoreCase(el, "Version")
+                        var ver = GetAttributeOrdinalIgnoreCase(el, "VersionOverride")
+                                  ?? el.Elements().FirstOrDefault(static c => c.Name.LocalName.Equals("VersionOverride", StringComparison.OrdinalIgnoreCase))?.Value
+                                  ?? GetAttributeOrdinalIgnoreCase(el, "Version")
                                   ?? el.Elements().FirstOrDefault(static c => c.Name.LocalName.Equals("Version", StringComparison.OrdinalIgnoreCase))?.Value;
                         if (!string.IsNullOrWhiteSpace(ver))
                         {

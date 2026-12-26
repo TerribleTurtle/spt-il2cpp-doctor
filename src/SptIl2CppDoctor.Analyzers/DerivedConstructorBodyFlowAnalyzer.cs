@@ -245,6 +245,23 @@ internal static class DerivedConstructorBodyFlowAnalyzer
         return false;
     }
 
+    private readonly struct StatementFlowResult
+    {
+        public StatementFlowResult(BodyFlowNode fallthrough, BodyFlowNode? earlyReturn, bool alwaysExits)
+        {
+            Fallthrough = fallthrough;
+            EarlyReturn = earlyReturn;
+            AlwaysExits = alwaysExits;
+        }
+
+        public BodyFlowNode Fallthrough { get; }
+        public BodyFlowNode? EarlyReturn { get; }
+        public bool AlwaysExits { get; }
+
+        public static readonly StatementFlowResult Empty = new(BodyFlowNode.AlwaysFalse, earlyReturn: null, alwaysExits: false);
+        public static readonly StatementFlowResult AlwaysSatisfiedFallthrough = new(BodyFlowNode.AlwaysTrue, earlyReturn: null, alwaysExits: false);
+    }
+
     private static BodyFlowNode BuildBodyFlowForBlocks(ImmutableArray<IOperation> blocks)
     {
         if (blocks.IsDefaultOrEmpty)
@@ -272,55 +289,68 @@ internal static class DerivedConstructorBodyFlowAnalyzer
 
     private static BodyFlowNode BuildBodyFlow(IOperation? operation)
     {
+        var result = AnalyzeStatementFlow(operation);
+        if (result.AlwaysExits)
+        {
+            return result.EarlyReturn ?? BodyFlowNode.AlwaysFalse;
+        }
+
+        return result.EarlyReturn is not null
+            ? CombineAll(result.Fallthrough, result.EarlyReturn)
+            : result.Fallthrough;
+    }
+
+    private static StatementFlowResult AnalyzeStatementFlow(IOperation? operation)
+    {
         switch (operation)
         {
             case null:
             case IAnonymousFunctionOperation:
             case ILocalFunctionOperation:
-                return BodyFlowNode.AlwaysFalse;
+                return StatementFlowResult.Empty;
 
             case IConstructorBodyOperation ctorBody:
-                return CombineAny(
-                    BuildBodyFlow(ctorBody.Initializer),
-                    BuildBodyFlow(ctorBody.BlockBody),
-                    BuildBodyFlow(ctorBody.ExpressionBody));
+            {
+                var initFlow = BuildBodyFlow(ctorBody.Initializer);
+                var bodyResult = ctorBody.BlockBody is not null
+                    ? AnalyzeStatementFlow(ctorBody.BlockBody)
+                    : AnalyzeStatementFlow(ctorBody.ExpressionBody);
+                return PrependGuaranteedFlow(initFlow, bodyResult);
+            }
 
             case IMethodBodyOperation methodBody:
-                return CombineAny(
-                    BuildBodyFlow(methodBody.BlockBody),
-                    BuildBodyFlow(methodBody.ExpressionBody));
+                return methodBody.BlockBody is not null
+                    ? AnalyzeStatementFlow(methodBody.BlockBody)
+                    : AnalyzeStatementFlow(methodBody.ExpressionBody);
 
             case IBlockOperation block:
-                var blockBuilder = ImmutableArray.CreateBuilder<BodyFlowNode>(block.Operations.Length);
-                foreach (var stmt in block.Operations)
-                {
-                    var flow = BuildBodyFlow(stmt);
-                    if (ReferenceEquals(flow, BodyFlowNode.AlwaysTrue))
-                    {
-                        return BodyFlowNode.AlwaysTrue;
-                    }
-
-                    if (!ReferenceEquals(flow, BodyFlowNode.AlwaysFalse))
-                    {
-                        blockBuilder.Add(flow);
-                    }
-                }
-
-                return SimplifyAny(blockBuilder);
+                return AnalyzeStatementSequence(block.Operations);
 
             case IExpressionStatementOperation exprStmt:
-                return BuildBodyFlow(exprStmt.Operation);
+                return AnalyzeStatementFlow(exprStmt.Operation);
+
+            case IThrowOperation:
+                return new StatementFlowResult(BodyFlowNode.AlwaysFalse, earlyReturn: null, alwaysExits: true);
+
+            case IReturnOperation returnOp:
+                return new StatementFlowResult(
+                    BodyFlowNode.AlwaysFalse,
+                    earlyReturn: BuildBodyFlow(returnOp.ReturnedValue),
+                    alwaysExits: true);
 
             case IInvocationOperation invocation:
                 if (IsDerivedConstructorBodyOnThis(invocation))
                 {
-                    return BodyFlowNode.AlwaysTrue;
+                    return StatementFlowResult.AlwaysSatisfiedFallthrough;
                 }
 
                 var target = invocation.TargetMethod;
                 if (target.MethodKind is MethodKind.Constructor or MethodKind.LocalFunction)
                 {
-                    return new BodyFlowNode.CallNode(ClassInjectionConstructorHelpers.NormalizeMethodSymbol(target));
+                    return new StatementFlowResult(
+                        new BodyFlowNode.CallNode(ClassInjectionConstructorHelpers.NormalizeMethodSymbol(target)),
+                        earlyReturn: null,
+                        alwaysExits: false);
                 }
 
                 if (target.MethodKind == MethodKind.Ordinary &&
@@ -328,42 +358,59 @@ internal static class DerivedConstructorBodyFlowAnalyzer
                     IsThisInstanceReference(invocation.Instance) &&
                     (!target.OriginalDefinition.DeclaringSyntaxReferences.IsEmpty || target.PartialImplementationPart is not null))
                 {
-                    return new BodyFlowNode.CallNode(ClassInjectionConstructorHelpers.NormalizeMethodSymbol(target));
+                    return new StatementFlowResult(
+                        new BodyFlowNode.CallNode(ClassInjectionConstructorHelpers.NormalizeMethodSymbol(target)),
+                        earlyReturn: null,
+                        alwaysExits: false);
                 }
 
-                return BodyFlowNode.AlwaysFalse;
+                return StatementFlowResult.Empty;
 
             case IConditionalOperation conditional:
-                if (conditional.WhenTrue is null || conditional.WhenFalse is null)
+            {
+                var trueResult = AnalyzeStatementFlow(conditional.WhenTrue);
+                if (conditional.WhenFalse is null)
                 {
-                    return BodyFlowNode.AlwaysFalse;
+                    // Single-branch if: fallthrough can skip WhenTrue (so fallthrough flow is AlwaysFalse),
+                    // but any early `return` inside WhenTrue MUST still be tracked!
+                    return new StatementFlowResult(
+                        BodyFlowNode.AlwaysFalse,
+                        earlyReturn: trueResult.EarlyReturn,
+                        alwaysExits: false);
                 }
 
-                var trueFlow = BuildBodyFlow(conditional.WhenTrue);
-                var falseFlow = BuildBodyFlow(conditional.WhenFalse);
-                var trueThrows = AlwaysThrows(conditional.WhenTrue);
-                var falseThrows = AlwaysThrows(conditional.WhenFalse);
+                var falseResult = AnalyzeStatementFlow(conditional.WhenFalse);
+                var mergedEarlyReturn = MergeOptionalAll(trueResult.EarlyReturn, falseResult.EarlyReturn);
 
-                if (trueThrows && falseThrows)
+                if (trueResult.AlwaysExits && falseResult.AlwaysExits)
                 {
-                    return BodyFlowNode.AlwaysFalse;
+                    return new StatementFlowResult(BodyFlowNode.AlwaysFalse, mergedEarlyReturn, alwaysExits: true);
                 }
 
-                if (trueThrows)
+                if (trueResult.AlwaysExits)
                 {
-                    return falseFlow;
+                    return new StatementFlowResult(falseResult.Fallthrough, mergedEarlyReturn, alwaysExits: false);
                 }
 
-                if (falseThrows)
+                if (falseResult.AlwaysExits)
                 {
-                    return trueFlow;
+                    return new StatementFlowResult(trueResult.Fallthrough, mergedEarlyReturn, alwaysExits: false);
                 }
 
-                return CombineAll(trueFlow, falseFlow);
+                return new StatementFlowResult(
+                    CombineAll(trueResult.Fallthrough, falseResult.Fallthrough),
+                    mergedEarlyReturn,
+                    alwaysExits: false);
+            }
 
             case ISwitchOperation switchOp:
+            {
                 var hasDefault = false;
+                var anyCaseFallsThrough = false;
+                BodyFlowNode? mergedEarlyReturn = null;
                 var requiredArms = ImmutableArray.CreateBuilder<BodyFlowNode>(switchOp.Cases.Length);
+                var allFallthroughArmsSatisfied = true;
+
                 foreach (var switchCase in switchOp.Cases)
                 {
                     foreach (var clause in switchCase.Clauses)
@@ -374,68 +421,156 @@ internal static class DerivedConstructorBodyFlowAnalyzer
                         }
                     }
 
-                    var caseThrows = false;
-                    var caseBuilder = ImmutableArray.CreateBuilder<BodyFlowNode>(switchCase.Body.Length);
-                    foreach (var stmt in switchCase.Body)
-                    {
-                        var stmtFlow = BuildBodyFlow(stmt);
-                        if (ReferenceEquals(stmtFlow, BodyFlowNode.AlwaysTrue))
-                        {
-                            caseBuilder.Clear();
-                            caseBuilder.Add(BodyFlowNode.AlwaysTrue);
-                            break;
-                        }
+                    var caseResult = AnalyzeStatementSequence(switchCase.Body);
+                    mergedEarlyReturn = MergeOptionalAll(mergedEarlyReturn, caseResult.EarlyReturn);
 
-                        if (!ReferenceEquals(stmtFlow, BodyFlowNode.AlwaysFalse))
-                        {
-                            caseBuilder.Add(stmtFlow);
-                        }
-
-                        if (AlwaysThrows(stmt))
-                        {
-                            caseThrows = true;
-                        }
-                    }
-
-                    var caseFlow = SimplifyAny(caseBuilder);
-                    if (caseThrows && ReferenceEquals(caseFlow, BodyFlowNode.AlwaysFalse))
+                    if (caseResult.AlwaysExits)
                     {
                         continue;
                     }
 
-                    if (ReferenceEquals(caseFlow, BodyFlowNode.AlwaysFalse))
+                    anyCaseFallsThrough = true;
+                    if (ReferenceEquals(caseResult.Fallthrough, BodyFlowNode.AlwaysFalse))
                     {
-                        return BodyFlowNode.AlwaysFalse;
+                        allFallthroughArmsSatisfied = false;
                     }
-
-                    requiredArms.Add(caseFlow);
+                    else
+                    {
+                        requiredArms.Add(caseResult.Fallthrough);
+                    }
                 }
 
-                return hasDefault && requiredArms.Count > 0
+                if (hasDefault && !anyCaseFallsThrough)
+                {
+                    return new StatementFlowResult(BodyFlowNode.AlwaysFalse, mergedEarlyReturn, alwaysExits: true);
+                }
+
+                var switchFallthrough = hasDefault && allFallthroughArmsSatisfied && requiredArms.Count > 0
                     ? SimplifyAll(requiredArms)
                     : BodyFlowNode.AlwaysFalse;
 
+                return new StatementFlowResult(switchFallthrough, mergedEarlyReturn, alwaysExits: false);
+            }
+
             case ITryOperation tryOp:
-                return CombineAny(BuildBodyFlow(tryOp.Body), BuildBodyFlow(tryOp.Finally));
+            {
+                var bodyResult = AnalyzeStatementFlow(tryOp.Body);
+                var finallyResult = AnalyzeStatementFlow(tryOp.Finally);
+
+                // A finally block runs on BOTH normal completion and early returns from the try body.
+                var combinedFallthrough = CombineAny(bodyResult.Fallthrough, finallyResult.Fallthrough);
+                BodyFlowNode? combinedEarlyReturn = finallyResult.EarlyReturn;
+                if (bodyResult.EarlyReturn is not null)
+                {
+                    var bodyReturnAfterFinally = CombineAny(bodyResult.EarlyReturn, finallyResult.Fallthrough);
+                    combinedEarlyReturn = MergeOptionalAll(combinedEarlyReturn, bodyReturnAfterFinally);
+                }
+
+                var allCatchesAlwaysExit = true;
+                foreach (var catchClause in tryOp.Catches)
+                {
+                    var catchResult = AnalyzeStatementFlow(catchClause.Handler);
+                    if (!catchResult.AlwaysExits)
+                    {
+                        allCatchesAlwaysExit = false;
+                    }
+
+                    if (catchResult.EarlyReturn is not null)
+                    {
+                        var catchReturnAfterFinally = CombineAny(catchResult.EarlyReturn, finallyResult.Fallthrough);
+                        combinedEarlyReturn = MergeOptionalAll(combinedEarlyReturn, catchReturnAfterFinally);
+                    }
+                }
+
+                var alwaysExits = finallyResult.AlwaysExits || (bodyResult.AlwaysExits && allCatchesAlwaysExit);
+                return new StatementFlowResult(combinedFallthrough, combinedEarlyReturn, alwaysExits);
+            }
 
             case IUsingOperation usingOp:
-                return BuildBodyFlow(usingOp.Body);
+                return AnalyzeStatementFlow(usingOp.Body);
 
             case ILockOperation lockOp:
-                return BuildBodyFlow(lockOp.Body);
+                return AnalyzeStatementFlow(lockOp.Body);
 
             case ILabeledOperation labeledOp:
-                return BuildBodyFlow(labeledOp.Operation);
+                return AnalyzeStatementFlow(labeledOp.Operation);
 
             case IWhileLoopOperation { ConditionIsTop: false } doWhileLoop:
-                return BuildBodyFlow(doWhileLoop.Body);
+                return AnalyzeStatementFlow(doWhileLoop.Body);
 
-            case IReturnOperation returnOp:
-                return BuildBodyFlow(returnOp.ReturnedValue);
+            case ILoopOperation loopOp:
+            {
+                // Top-tested loops may execute 0 times (fallthrough is AlwaysFalse),
+                // but an early `return` inside the loop body still exits the constructor.
+                var bodyResult = AnalyzeStatementFlow(loopOp.Body);
+                return new StatementFlowResult(BodyFlowNode.AlwaysFalse, bodyResult.EarlyReturn, alwaysExits: false);
+            }
 
             default:
-                return BodyFlowNode.AlwaysFalse;
+                return StatementFlowResult.Empty;
         }
+    }
+
+    private static StatementFlowResult AnalyzeStatementSequence(ImmutableArray<IOperation> statements)
+    {
+        var fallthrough = BodyFlowNode.AlwaysFalse;
+        BodyFlowNode? earlyReturn = null;
+
+        foreach (var stmt in statements)
+        {
+            var stmtResult = AnalyzeStatementFlow(stmt);
+            if (stmtResult.EarlyReturn is not null)
+            {
+                var returnPathFlow = CombineAny(fallthrough, stmtResult.EarlyReturn);
+                earlyReturn = MergeOptionalAll(earlyReturn, returnPathFlow);
+            }
+
+            if (stmtResult.AlwaysExits)
+            {
+                return new StatementFlowResult(BodyFlowNode.AlwaysFalse, earlyReturn, alwaysExits: true);
+            }
+
+            fallthrough = CombineAny(fallthrough, stmtResult.Fallthrough);
+            if (ReferenceEquals(fallthrough, BodyFlowNode.AlwaysTrue) && earlyReturn is null)
+            {
+                return StatementFlowResult.AlwaysSatisfiedFallthrough;
+            }
+        }
+
+        return new StatementFlowResult(fallthrough, earlyReturn, alwaysExits: false);
+    }
+
+    private static StatementFlowResult PrependGuaranteedFlow(BodyFlowNode prefixFlow, StatementFlowResult suffix)
+    {
+        if (ReferenceEquals(prefixFlow, BodyFlowNode.AlwaysTrue))
+        {
+            return StatementFlowResult.AlwaysSatisfiedFallthrough;
+        }
+
+        if (ReferenceEquals(prefixFlow, BodyFlowNode.AlwaysFalse))
+        {
+            return suffix;
+        }
+
+        return new StatementFlowResult(
+            CombineAny(prefixFlow, suffix.Fallthrough),
+            suffix.EarlyReturn is not null ? CombineAny(prefixFlow, suffix.EarlyReturn) : null,
+            suffix.AlwaysExits);
+    }
+
+    private static BodyFlowNode? MergeOptionalAll(BodyFlowNode? first, BodyFlowNode? second)
+    {
+        if (first is null)
+        {
+            return second;
+        }
+
+        if (second is null)
+        {
+            return first;
+        }
+
+        return CombineAll(first, second);
     }
 
     private static BodyFlowNode CombineAny(params BodyFlowNode[] nodes)
@@ -783,34 +918,5 @@ internal static class DerivedConstructorBodyFlowAnalyzer
         }
 
         return current is IInstanceReferenceOperation { ReferenceKind: InstanceReferenceKind.ContainingTypeInstance };
-    }
-
-    private static bool AlwaysThrows(IOperation? operation)
-    {
-        switch (operation)
-        {
-            case null:
-                return false;
-            case IThrowOperation:
-                return true;
-            case IExpressionStatementOperation exprStmt:
-                return exprStmt.Operation is IThrowOperation;
-            case IBlockOperation block:
-                foreach (var stmt in block.Operations)
-                {
-                    if (AlwaysThrows(stmt))
-                    {
-                        return true;
-                    }
-                }
-
-                return false;
-            case IConditionalOperation cond:
-                return cond.WhenFalse is not null &&
-                       AlwaysThrows(cond.WhenTrue) &&
-                       AlwaysThrows(cond.WhenFalse);
-            default:
-                return false;
-        }
     }
 }

@@ -13,9 +13,16 @@ public static class CompiledIlTrapAnalyzer
     private const string Il2CppGenericTaskFullName = "Il2CppSystem.Threading.Tasks.Task`1";
     private const string Il2CppConfiguredAwaitableFullName = "Il2CppSystem.Runtime.CompilerServices.ConfiguredTaskAwaitable";
     private const string Il2CppGenericConfiguredAwaitableFullName = "Il2CppSystem.Runtime.CompilerServices.ConfiguredTaskAwaitable`1";
+    private const string Il2CppTaskAwaiterFullName = "Il2CppSystem.Runtime.CompilerServices.TaskAwaiter";
+    private const string Il2CppGenericTaskAwaiterFullName = "Il2CppSystem.Runtime.CompilerServices.TaskAwaiter`1";
+    private const string Il2CppConfiguredTaskAwaiterFullName = "Il2CppSystem.Runtime.CompilerServices.ConfiguredTaskAwaitable+ConfiguredTaskAwaiter";
+    private const string Il2CppGenericConfiguredTaskAwaiterFullName = "Il2CppSystem.Runtime.CompilerServices.ConfiguredTaskAwaitable`1+ConfiguredTaskAwaiter";
     private const string SptReflectionAssemblyName = "SPTushonka.Reflection";
     private const string Il2CppTaskExtensionsFullName = "SPTushonka.Reflection.Il2Cpp.Il2CppTaskExtensions";
     private const string Il2CppImplementsAttrFullName = "Il2CppInterop.Runtime.Attributes.Il2CppImplementsAttribute";
+    private const string Il2CppInterfaceCollectionFullName = "Il2CppInterop.Runtime.Injection.Il2CppInterfaceCollection";
+    private const string RegisterTypeOptionsFullName = "Il2CppInterop.Runtime.Injection.RegisterTypeOptions";
+    private const string ClassInjectorFullName = "Il2CppInterop.Runtime.Injection.ClassInjector";
     private const string Il2CppObjectBaseInterfaceFullName = "Il2CppInterop.Runtime.InteropTypes.IIl2CppObjectBase";
     private const string Il2CppStructArrayFullName = "Il2CppInterop.Runtime.InteropTypes.Arrays.Il2CppStructArray`1";
     private const string Il2CppReferenceArrayFullName = "Il2CppInterop.Runtime.InteropTypes.Arrays.Il2CppReferenceArray`1";
@@ -155,20 +162,43 @@ public static class CompiledIlTrapAnalyzer
                         instructions,
                         diagnostics);
 
+                    // 1b. SPTIL024: RegisterTypeOptions.Interfaces / Il2CppInterfaceCollection missing transitive base IL2CPP interfaces
+                    if (universe is not null)
+                    {
+                        AnalyzeInterfaceRegistrationCalls(
+                            mr,
+                            sigProvider,
+                            assemblyName,
+                            fullPath,
+                            sourceType,
+                            sourceMember,
+                            genericContext,
+                            instructions,
+                            universe,
+                            diagnostics);
+                    }
+
                     // 2. SPTIL023: Bare await on Il2CppSystem.Threading.Tasks.Task / ConfiguredTaskAwaitable
                     if (!isAsyncStateMachine || IsExcludedTaskExtensionsType(sourceType))
                     {
                         continue;
                     }
 
-                    if (!ContainsAwaitContinuationCall(mr, instructions))
+                    var awaitedIl2CppKinds = CollectAwaitedIl2CppAwaiterKinds(
+                        mr,
+                        sigProvider,
+                        assemblyName,
+                        genericContext,
+                        instructions);
+                    if (awaitedIl2CppKinds.Count == 0)
                     {
                         continue;
                     }
 
                     Dictionary<(string TargetDisplay, bool IsConfigured, string? TargetAssembly), int>? hits = null;
-                    foreach (var inst in instructions)
+                    for (var idx = 0; idx < instructions.Count; idx++)
                     {
+                        var inst = instructions[idx];
                         if (inst.OpCode != OpCodes.Call && inst.OpCode != OpCodes.Callvirt)
                         {
                             continue;
@@ -181,7 +211,14 @@ public static class CompiledIlTrapAnalyzer
                                 inst.OperandToken,
                                 genericContext,
                                 out var targetSig,
+                                out var isGeneric,
                                 out var isConfigured))
+                        {
+                            continue;
+                        }
+
+                        if (!awaitedIl2CppKinds.Contains((isGeneric, isConfigured)) ||
+                            IsImmediateSyncGetResultCall(mr, instructions, idx))
                         {
                             continue;
                         }
@@ -237,9 +274,11 @@ public static class CompiledIlTrapAnalyzer
         int metadataToken,
         GenericSigContext genericContext,
         out TypeSig targetTypeSig,
+        out bool isGenericTask,
         out bool isConfiguredAwaitable)
     {
         targetTypeSig = default!;
+        isGenericTask = false;
         isConfiguredAwaitable = false;
 
         EntityHandle handle;
@@ -285,7 +324,7 @@ public static class CompiledIlTrapAnalyzer
                 return false;
             }
 
-            return TryClassifyIl2CppAwaitableType(parentSig, out targetTypeSig, out isConfiguredAwaitable);
+            return TryClassifyIl2CppAwaitableType(parentSig, out targetTypeSig, out isGenericTask, out isConfiguredAwaitable);
         }
 
         if (handle.Kind == HandleKind.MethodDefinition)
@@ -303,7 +342,7 @@ public static class CompiledIlTrapAnalyzer
             }
 
             var parentSig = sigProvider.GetTypeFromDefinition(mr, declaringType, 0);
-            return TryClassifyIl2CppAwaitableType(parentSig, out targetTypeSig, out isConfiguredAwaitable);
+            return TryClassifyIl2CppAwaitableType(parentSig, out targetTypeSig, out isGenericTask, out isConfiguredAwaitable);
         }
 
         return false;
@@ -312,35 +351,59 @@ public static class CompiledIlTrapAnalyzer
     private static bool TryClassifyIl2CppAwaitableType(
         TypeSig typeSig,
         out TypeSig matchedSig,
+        out bool isGenericTask,
         out bool isConfiguredAwaitable)
     {
         var fullName = typeSig.Kind == TypeSigKind.GenericInstantiation && typeSig.ElementType is not null
             ? typeSig.ElementType.FullName
             : typeSig.FullName;
 
-        if (string.Equals(fullName, Il2CppTaskFullName, StringComparison.Ordinal) ||
-            string.Equals(fullName, Il2CppGenericTaskFullName, StringComparison.Ordinal))
+        if (string.Equals(fullName, Il2CppTaskFullName, StringComparison.Ordinal))
         {
             matchedSig = typeSig;
+            isGenericTask = false;
             isConfiguredAwaitable = false;
             return true;
         }
 
-        if (string.Equals(fullName, Il2CppConfiguredAwaitableFullName, StringComparison.Ordinal) ||
-            string.Equals(fullName, Il2CppGenericConfiguredAwaitableFullName, StringComparison.Ordinal))
+        if (string.Equals(fullName, Il2CppGenericTaskFullName, StringComparison.Ordinal))
         {
             matchedSig = typeSig;
+            isGenericTask = true;
+            isConfiguredAwaitable = false;
+            return true;
+        }
+
+        if (string.Equals(fullName, Il2CppConfiguredAwaitableFullName, StringComparison.Ordinal))
+        {
+            matchedSig = typeSig;
+            isGenericTask = false;
+            isConfiguredAwaitable = true;
+            return true;
+        }
+
+        if (string.Equals(fullName, Il2CppGenericConfiguredAwaitableFullName, StringComparison.Ordinal))
+        {
+            matchedSig = typeSig;
+            isGenericTask = true;
             isConfiguredAwaitable = true;
             return true;
         }
 
         matchedSig = default!;
+        isGenericTask = false;
         isConfiguredAwaitable = false;
         return false;
     }
 
-    private static bool ContainsAwaitContinuationCall(MetadataReader mr, List<IlInstruction> instructions)
+    private static HashSet<(bool IsGeneric, bool IsConfigured)> CollectAwaitedIl2CppAwaiterKinds(
+        MetadataReader mr,
+        EcmaTypeSigProvider sigProvider,
+        string currentAssemblyName,
+        GenericSigContext genericContext,
+        List<IlInstruction> instructions)
     {
+        var result = new HashSet<(bool IsGeneric, bool IsConfigured)>();
         foreach (var inst in instructions)
         {
             if (inst.OpCode != OpCodes.Call && inst.OpCode != OpCodes.Callvirt)
@@ -358,26 +421,122 @@ public static class CompiledIlTrapAnalyzer
                 continue;
             }
 
-            if (handle.Kind == HandleKind.MethodSpecification)
+            if (handle.Kind != HandleKind.MethodSpecification)
             {
-                handle = mr.GetMethodSpecification((MethodSpecificationHandle)handle).Method;
+                continue;
             }
 
-            string? name = handle.Kind switch
+            var methodSpec = mr.GetMethodSpecification((MethodSpecificationHandle)handle);
+            var baseHandle = methodSpec.Method;
+            string? name = baseHandle.Kind switch
             {
-                HandleKind.MemberReference => mr.GetString(mr.GetMemberReference((MemberReferenceHandle)handle).Name),
-                HandleKind.MethodDefinition => mr.GetString(mr.GetMethodDefinition((MethodDefinitionHandle)handle).Name),
+                HandleKind.MemberReference => mr.GetString(mr.GetMemberReference((MemberReferenceHandle)baseHandle).Name),
+                HandleKind.MethodDefinition => mr.GetString(mr.GetMethodDefinition((MethodDefinitionHandle)baseHandle).Name),
                 _ => null,
             };
 
-            if (string.Equals(name, "AwaitUnsafeOnCompleted", StringComparison.Ordinal) ||
-                string.Equals(name, "AwaitOnCompleted", StringComparison.Ordinal))
+            if (!string.Equals(name, "AwaitUnsafeOnCompleted", StringComparison.Ordinal) &&
+                !string.Equals(name, "AwaitOnCompleted", StringComparison.Ordinal))
             {
-                return true;
+                continue;
+            }
+
+            System.Collections.Immutable.ImmutableArray<TypeSig> typeArgs;
+            try
+            {
+                typeArgs = methodSpec.DecodeSignature(sigProvider, genericContext);
+            }
+            catch (BadImageFormatException)
+            {
+                continue;
+            }
+
+            if (typeArgs.IsDefaultOrEmpty)
+            {
+                continue;
+            }
+
+            var awaiterSig = typeArgs[0];
+            var awaiterFullName = GetUninstantiatedFullName(awaiterSig);
+            if (string.Equals(awaiterFullName, Il2CppTaskAwaiterFullName, StringComparison.Ordinal))
+            {
+                result.Add((IsGeneric: false, IsConfigured: false));
+            }
+            else if (string.Equals(awaiterFullName, Il2CppGenericTaskAwaiterFullName, StringComparison.Ordinal))
+            {
+                result.Add((IsGeneric: true, IsConfigured: false));
+            }
+            else if (string.Equals(awaiterFullName, Il2CppConfiguredTaskAwaiterFullName, StringComparison.Ordinal))
+            {
+                result.Add((IsGeneric: false, IsConfigured: true));
+            }
+            else if (string.Equals(awaiterFullName, Il2CppGenericConfiguredTaskAwaiterFullName, StringComparison.Ordinal))
+            {
+                result.Add((IsGeneric: true, IsConfigured: true));
             }
         }
 
+        return result;
+    }
+
+    private static bool IsImmediateSyncGetResultCall(
+        MetadataReader mr,
+        List<IlInstruction> instructions,
+        int getAwaiterIndex)
+    {
+        var maxLookahead = Math.Min(instructions.Count, getAwaiterIndex + 6);
+        for (var i = getAwaiterIndex + 1; i < maxLookahead; i++)
+        {
+            var op = instructions[i].OpCode;
+            if (op == OpCodes.Nop ||
+                op == OpCodes.Dup ||
+                op == OpCodes.Stloc_0 || op == OpCodes.Stloc_1 || op == OpCodes.Stloc_2 || op == OpCodes.Stloc_3 ||
+                op == OpCodes.Stloc_S || op == OpCodes.Stloc ||
+                op == OpCodes.Ldloc_0 || op == OpCodes.Ldloc_1 || op == OpCodes.Ldloc_2 || op == OpCodes.Ldloc_3 ||
+                op == OpCodes.Ldloc_S || op == OpCodes.Ldloc ||
+                op == OpCodes.Ldloca_S || op == OpCodes.Ldloca)
+            {
+                continue;
+            }
+
+            if (op == OpCodes.Call || op == OpCodes.Callvirt)
+            {
+                var methodName = TryGetCallMethodName(mr, instructions[i].OperandToken);
+                if (string.Equals(methodName, "GetResult", StringComparison.Ordinal))
+                {
+                    return true;
+                }
+            }
+
+            return false;
+        }
+
         return false;
+    }
+
+    private static string? TryGetCallMethodName(MetadataReader mr, int metadataToken)
+    {
+        EntityHandle handle;
+        try
+        {
+            handle = MetadataTokens.EntityHandle(metadataToken);
+        }
+        catch (ArgumentException)
+        {
+            return null;
+        }
+
+        if (handle.Kind == HandleKind.MethodSpecification)
+        {
+            handle = mr.GetMethodSpecification((MethodSpecificationHandle)handle).Method;
+        }
+
+        return handle.Kind switch
+        {
+            HandleKind.MemberReference => mr.GetString(mr.GetMemberReference((MemberReferenceHandle)handle).Name),
+            HandleKind.MethodDefinition => mr.GetString(mr.GetMethodDefinition((MethodDefinitionHandle)handle).Name),
+            _ => null,
+        };
     }
 
     internal static (string SourceType, string SourceMember, bool IsAsyncStateMachine) NormalizeAsyncStateMachineOwner(
@@ -910,6 +1069,493 @@ public static class CompiledIlTrapAnalyzer
         return names;
     }
 
+    private abstract class InterfaceRegStackValue;
+
+    private sealed class TypeSigStackValue(TypeSig typeSig) : InterfaceRegStackValue
+    {
+        public TypeSig TypeSig { get; } = typeSig;
+    }
+
+    private sealed class TypeArrayStackValue : InterfaceRegStackValue
+    {
+        public List<TypeSig> Elements { get; } = [];
+        public bool IsComplete { get; set; } = true;
+    }
+
+    private sealed class InterfaceCollectionStackValue(List<TypeSig> elements, string surfaceLabel) : InterfaceRegStackValue
+    {
+        public List<TypeSig> Elements { get; } = elements;
+        public string SurfaceLabel { get; } = surfaceLabel;
+        public TypeSig? RegisteredTargetType { get; set; }
+    }
+
+    private sealed class RegisterOptionsStackValue : InterfaceRegStackValue
+    {
+        public InterfaceCollectionStackValue? Interfaces { get; set; }
+    }
+
+    private static void AnalyzeInterfaceRegistrationCalls(
+        MetadataReader mr,
+        EcmaTypeSigProvider sigProvider,
+        string currentAssemblyName,
+        string fullPath,
+        string sourceType,
+        string sourceMember,
+        GenericSigContext genericContext,
+        List<IlInstruction> instructions,
+        InteropUniverse universe,
+        List<DoctorDiagnostic> diagnostics)
+    {
+        // Fast path: skip methods that never construct or implicitly convert to Il2CppInterfaceCollection
+        var referencesInterfaceCollection = false;
+        foreach (var inst in instructions)
+        {
+            if (inst.OpCode != OpCodes.Call && inst.OpCode != OpCodes.Callvirt && inst.OpCode != OpCodes.Newobj)
+            {
+                continue;
+            }
+
+            if (TryDecodeCallTarget(
+                    mr,
+                    sigProvider,
+                    currentAssemblyName,
+                    inst.OperandToken,
+                    genericContext,
+                    out var targetTypeSig,
+                    out _,
+                    out _) &&
+                string.Equals(GetUninstantiatedFullName(targetTypeSig), Il2CppInterfaceCollectionFullName, StringComparison.Ordinal))
+            {
+                referencesInterfaceCollection = true;
+                break;
+            }
+        }
+
+        if (!referencesInterfaceCollection)
+        {
+            return;
+        }
+
+        var stack = new List<InterfaceRegStackValue?>();
+        var locals = new Dictionary<int, InterfaceRegStackValue?>();
+        var createdCollections = new List<InterfaceCollectionStackValue>();
+
+        foreach (var inst in instructions)
+        {
+            var op = inst.OpCode;
+
+            if (op == OpCodes.Dup)
+            {
+                stack.Add(stack.Count > 0 ? stack[^1] : null);
+                continue;
+            }
+
+            if (op == OpCodes.Ldtoken)
+            {
+                TypeSig? tokenType = null;
+                try
+                {
+                    var tokenHandle = MetadataTokens.EntityHandle(inst.OperandToken);
+                    if (tokenHandle.Kind is HandleKind.TypeDefinition or HandleKind.TypeReference or HandleKind.TypeSpecification)
+                    {
+                        tokenType = MetadataNameHelper.ResolveEntityToTypeSig(
+                            mr,
+                            sigProvider,
+                            currentAssemblyName,
+                            tokenHandle,
+                            genericContext);
+                    }
+                }
+                catch (Exception ex) when (ex is ArgumentException or BadImageFormatException)
+                {
+                    tokenType = null;
+                }
+
+                stack.Add(tokenType is not null ? new TypeSigStackValue(tokenType) : null);
+                continue;
+            }
+
+            if (op == OpCodes.Newarr)
+            {
+                PopGenericStackSlots(stack, 1);
+                var isSystemTypeArray = false;
+                try
+                {
+                    var elemHandle = MetadataTokens.EntityHandle(inst.OperandToken);
+                    if (elemHandle.Kind is HandleKind.TypeDefinition or HandleKind.TypeReference or HandleKind.TypeSpecification)
+                    {
+                        var elemSig = MetadataNameHelper.ResolveEntityToTypeSig(
+                            mr,
+                            sigProvider,
+                            currentAssemblyName,
+                            elemHandle,
+                            genericContext);
+                        isSystemTypeArray = string.Equals(elemSig.FullName, "System.Type", StringComparison.Ordinal);
+                    }
+                }
+                catch (Exception ex) when (ex is ArgumentException or BadImageFormatException)
+                {
+                    isSystemTypeArray = false;
+                }
+
+                stack.Add(isSystemTypeArray ? new TypeArrayStackValue() : null);
+                continue;
+            }
+
+            if (op == OpCodes.Stelem_Ref || op == OpCodes.Stelem)
+            {
+                var popped = PopGenericStackSlots(stack, 3);
+                if (popped[0] is TypeArrayStackValue arrVal)
+                {
+                    if (popped[2] is TypeSigStackValue typeVal)
+                    {
+                        arrVal.Elements.Add(typeVal.TypeSig);
+                    }
+                    else
+                    {
+                        arrVal.IsComplete = false;
+                    }
+                }
+
+                continue;
+            }
+
+            if (TryGetStoreLocalIndex(inst, out var stLocIdx))
+            {
+                var popped = PopGenericStackSlots(stack, 1);
+                locals[stLocIdx] = popped[0];
+                continue;
+            }
+
+            if (TryGetLoadLocalIndex(inst, out var ldLocIdx))
+            {
+                stack.Add(locals.TryGetValue(ldLocIdx, out var locVal) ? locVal : null);
+                continue;
+            }
+
+            if (op == OpCodes.Call || op == OpCodes.Callvirt || op == OpCodes.Newobj)
+            {
+                if (!TryDecodeCallTarget(
+                        mr,
+                        sigProvider,
+                        currentAssemblyName,
+                        inst.OperandToken,
+                        genericContext,
+                        out var targetTypeSig,
+                        out var targetMethodName,
+                        out var methodSig))
+                {
+                    stack.Clear();
+                    continue;
+                }
+
+                var paramCount = methodSig.ParameterTypes.Length;
+                var hasThisArg = op != OpCodes.Newobj && methodSig.Header.IsInstance;
+                var poppedArgs = PopGenericStackSlots(stack, paramCount + (hasThisArg ? 1 : 0));
+                var firstParamIdx = hasThisArg ? 1 : 0;
+                var targetFullName = GetUninstantiatedFullName(targetTypeSig);
+
+                // Type.GetTypeFromHandle(RuntimeTypeHandle) preserves TypeSigStackValue
+                if (op != OpCodes.Newobj &&
+                    string.Equals(targetFullName, "System.Type", StringComparison.Ordinal) &&
+                    string.Equals(targetMethodName, "GetTypeFromHandle", StringComparison.Ordinal) &&
+                    paramCount == 1)
+                {
+                    stack.Add(poppedArgs[firstParamIdx] as TypeSigStackValue);
+                    continue;
+                }
+
+                // new Il2CppInterfaceCollection(Type[]/IEnumerable<Type>) or implicit Type[] -> Il2CppInterfaceCollection
+                if (string.Equals(targetFullName, Il2CppInterfaceCollectionFullName, StringComparison.Ordinal) &&
+                    ((op == OpCodes.Newobj && string.Equals(targetMethodName, ".ctor", StringComparison.Ordinal)) ||
+                     (op != OpCodes.Newobj && string.Equals(targetMethodName, "op_Implicit", StringComparison.Ordinal))) &&
+                    paramCount == 1)
+                {
+                    InterfaceCollectionStackValue? collVal = null;
+                    if (poppedArgs[firstParamIdx] is TypeArrayStackValue { IsComplete: true, Elements.Count: > 0 } arr)
+                    {
+                        var label = op == OpCodes.Newobj ? "Il2CppInterfaceCollection" : "RegisterTypeOptions.Interfaces";
+                        collVal = new InterfaceCollectionStackValue([.. arr.Elements], label);
+                        createdCollections.Add(collVal);
+                    }
+
+                    stack.Add(collVal);
+                    continue;
+                }
+
+                // new RegisterTypeOptions()
+                if (op == OpCodes.Newobj &&
+                    string.Equals(targetFullName, RegisterTypeOptionsFullName, StringComparison.Ordinal) &&
+                    string.Equals(targetMethodName, ".ctor", StringComparison.Ordinal))
+                {
+                    stack.Add(new RegisterOptionsStackValue());
+                    continue;
+                }
+
+                // RegisterTypeOptions.set_Interfaces(Il2CppInterfaceCollection)
+                if (op != OpCodes.Newobj &&
+                    hasThisArg &&
+                    string.Equals(targetFullName, RegisterTypeOptionsFullName, StringComparison.Ordinal) &&
+                    string.Equals(targetMethodName, "set_Interfaces", StringComparison.Ordinal) &&
+                    paramCount == 1)
+                {
+                    if (poppedArgs[0] is RegisterOptionsStackValue opts &&
+                        poppedArgs[firstParamIdx] is InterfaceCollectionStackValue coll)
+                    {
+                        opts.Interfaces = coll;
+                    }
+
+                    continue;
+                }
+
+                // ClassInjector.RegisterTypeInIl2Cpp<T>(options) or ClassInjector.RegisterTypeInIl2Cpp(typeof(T), options)
+                if (op != OpCodes.Newobj &&
+                    string.Equals(targetFullName, ClassInjectorFullName, StringComparison.Ordinal) &&
+                    string.Equals(targetMethodName, "RegisterTypeInIl2Cpp", StringComparison.Ordinal))
+                {
+                    TypeSig? registeredType = TryDecodeFirstMethodSpecTypeArg(mr, sigProvider, genericContext, inst.OperandToken);
+                    if (registeredType is null && paramCount >= 1 && poppedArgs[firstParamIdx] is TypeSigStackValue typeofArg)
+                    {
+                        registeredType = typeofArg.TypeSig;
+                    }
+
+                    if (registeredType is not null)
+                    {
+                        for (var p = 0; p < paramCount; p++)
+                        {
+                            if (poppedArgs[firstParamIdx + p] is RegisterOptionsStackValue { Interfaces: { } coll })
+                            {
+                                coll.RegisteredTargetType = registeredType;
+                            }
+                        }
+                    }
+                }
+
+                if (op == OpCodes.Newobj || !string.Equals(methodSig.ReturnType.FullName, "System.Void", StringComparison.Ordinal))
+                {
+                    stack.Add(null);
+                }
+
+                continue;
+            }
+
+            if (op == OpCodes.Calli)
+            {
+                stack.Clear();
+                continue;
+            }
+
+            var popCount = GetFixedPopCount(op.StackBehaviourPop);
+            if (popCount < 0)
+            {
+                stack.Clear();
+            }
+            else if (popCount > 0)
+            {
+                PopGenericStackSlots(stack, popCount);
+            }
+
+            var pushCount = GetFixedPushCount(op.StackBehaviourPush);
+            for (var i = 0; i < pushCount; i++)
+            {
+                stack.Add(null);
+            }
+        }
+
+        if (createdCollections.Count == 0)
+        {
+            return;
+        }
+
+        var emittedKeys = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var coll in createdCollections)
+        {
+            var listed = coll.Elements
+                .Select(static sig => (AssemblyHint: sig.AssemblyName, FullName: GetUninstantiatedFullName(sig)))
+                .Where(static x => !string.IsNullOrWhiteSpace(x.FullName))
+                .ToList();
+            if (listed.Count == 0)
+            {
+                continue;
+            }
+
+            var inheritedNames = new HashSet<string>(StringComparer.Ordinal);
+            if (coll.RegisteredTargetType is { } targetSig)
+            {
+                CollectRegisteredTypeBaseInterfaces(mr, sigProvider, currentAssemblyName, targetSig, universe, inheritedNames);
+            }
+
+            var missing = FindMissingTransitiveIl2CppInterfaces(listed, inheritedNames, universe);
+            if (missing.Count == 0)
+            {
+                continue;
+            }
+
+            var targetList = string.Join(", ", missing);
+            if (!emittedKeys.Add($"{coll.SurfaceLabel}|{targetList}"))
+            {
+                continue;
+            }
+
+            var missingFormatted = string.Join(", ", missing.Select(static m => $"'{m}'"));
+            diagnostics.Add(new DoctorDiagnostic(
+                RuleId: RuleIds.Sptil024IncompleteIl2CppInterfaceRegistration,
+                Severity: DiagnosticSeverity.Warning,
+                Certainty: DiagnosticCertainty.ConfirmedTrap,
+                Message: $"Explicit {coll.SurfaceLabel} list in '{sourceType}.{sourceMember}' omits transitive base IL2CPP interface(s) {missingFormatted}; Il2CppInterfaceCollection does not expand base interfaces automatically, which breaks native interface queries (such as Unity ExecuteEvents).",
+                RecommendedFix: "Add the missing transitive base IL2CPP interface(s) to RegisterTypeOptions.Interfaces / Il2CppInterfaceCollection, or omit explicit Interfaces so ClassInjector.RegisterTypeInIl2Cpp<T>() discovers them automatically.",
+                AssemblyName: currentAssemblyName,
+                AssemblyPath: fullPath,
+                SourceType: sourceType,
+                SourceMember: sourceMember,
+                TargetAssembly: null,
+                TargetType: targetList,
+                TargetMember: null));
+        }
+    }
+
+    private static void CollectRegisteredTypeBaseInterfaces(
+        MetadataReader mr,
+        EcmaTypeSigProvider sigProvider,
+        string currentAssemblyName,
+        TypeSig targetTypeSig,
+        InteropUniverse universe,
+        HashSet<string> inheritedNames)
+    {
+        var targetFullName = GetUninstantiatedFullName(targetTypeSig);
+
+        // First try resolving the target class inside the scanned mod assembly to read its BaseType
+        foreach (var tdHandle in mr.TypeDefinitions)
+        {
+            var tdFullName = MetadataNameHelper.GetTypeDefinitionFullName(mr, tdHandle);
+            if (!string.Equals(tdFullName, targetFullName, StringComparison.Ordinal))
+            {
+                continue;
+            }
+
+            var td = mr.GetTypeDefinition(tdHandle);
+            if (!td.BaseType.IsNil)
+            {
+                try
+                {
+                    var baseSig = MetadataNameHelper.ResolveEntityToTypeSig(mr, sigProvider, currentAssemblyName, td.BaseType);
+                    CollectTransitiveInterfaces(baseSig.AssemblyName, GetUninstantiatedFullName(baseSig), universe, inheritedNames, requireRootInteropTier: false);
+                }
+                catch (BadImageFormatException)
+                {
+                    // Ignore unresolvable base types.
+                }
+            }
+
+            return;
+        }
+
+        // Fallback: resolve target in InteropUniverse and walk its BaseType
+        var resolvedTarget = universe.ResolveType(targetTypeSig.AssemblyName, targetFullName, out _);
+        if (resolvedTarget?.BaseType is { } baseType && !string.IsNullOrEmpty(baseType.FullName))
+        {
+            CollectTransitiveInterfaces(baseType.AssemblyName, GetUninstantiatedFullName(baseType), universe, inheritedNames, requireRootInteropTier: false);
+        }
+    }
+
+    private static TypeSig? TryDecodeFirstMethodSpecTypeArg(
+        MetadataReader mr,
+        EcmaTypeSigProvider sigProvider,
+        GenericSigContext genericContext,
+        int metadataToken)
+    {
+        try
+        {
+            var handle = MetadataTokens.EntityHandle(metadataToken);
+            if (handle.Kind != HandleKind.MethodSpecification)
+            {
+                return null;
+            }
+
+            var spec = mr.GetMethodSpecification((MethodSpecificationHandle)handle);
+            var typeArgs = spec.DecodeSignature(sigProvider, genericContext);
+            return typeArgs.IsDefaultOrEmpty ? null : typeArgs[0];
+        }
+        catch (Exception ex) when (ex is ArgumentException or BadImageFormatException)
+        {
+            return null;
+        }
+    }
+
+    private static InterfaceRegStackValue?[] PopGenericStackSlots(List<InterfaceRegStackValue?> stack, int count)
+    {
+        if (count <= 0)
+        {
+            return [];
+        }
+
+        var popped = new InterfaceRegStackValue?[count];
+        for (var i = count - 1; i >= 0; i--)
+        {
+            if (stack.Count > 0)
+            {
+                popped[i] = stack[^1];
+                stack.RemoveAt(stack.Count - 1);
+            }
+        }
+
+        return popped;
+    }
+
+    private static bool TryGetStoreLocalIndex(IlInstruction inst, out int localIndex)
+    {
+        var op = inst.OpCode;
+        if (op == OpCodes.Stloc_0) { localIndex = 0; return true; }
+        if (op == OpCodes.Stloc_1) { localIndex = 1; return true; }
+        if (op == OpCodes.Stloc_2) { localIndex = 2; return true; }
+        if (op == OpCodes.Stloc_3) { localIndex = 3; return true; }
+        if (op == OpCodes.Stloc_S || op == OpCodes.Stloc) { localIndex = inst.OperandInt32; return true; }
+        localIndex = -1;
+        return false;
+    }
+
+    private static bool TryGetLoadLocalIndex(IlInstruction inst, out int localIndex)
+    {
+        var op = inst.OpCode;
+        if (op == OpCodes.Ldloc_0) { localIndex = 0; return true; }
+        if (op == OpCodes.Ldloc_1) { localIndex = 1; return true; }
+        if (op == OpCodes.Ldloc_2) { localIndex = 2; return true; }
+        if (op == OpCodes.Ldloc_3) { localIndex = 3; return true; }
+        if (op == OpCodes.Ldloc_S || op == OpCodes.Ldloc) { localIndex = inst.OperandInt32; return true; }
+        localIndex = -1;
+        return false;
+    }
+
+    private static SortedSet<string> FindMissingTransitiveIl2CppInterfaces(
+        List<(string? AssemblyHint, string FullName)> listed,
+        HashSet<string> inheritedNames,
+        InteropUniverse universe)
+    {
+        var explicitNames = new HashSet<string>(listed.Select(static x => x.FullName), StringComparer.Ordinal);
+        var missing = new SortedSet<string>(StringComparer.Ordinal);
+
+        foreach (var (asmHint, ifaceName) in listed)
+        {
+            var bases = new HashSet<string>(StringComparer.Ordinal);
+            CollectTransitiveInterfaces(asmHint, ifaceName, universe, bases, requireRootInteropTier: true);
+            bases.Remove(ifaceName);
+
+            foreach (var baseIface in bases)
+            {
+                if (string.Equals(baseIface, Il2CppObjectBaseInterfaceFullName, StringComparison.Ordinal) ||
+                    explicitNames.Contains(baseIface) ||
+                    inheritedNames.Contains(baseIface))
+                {
+                    continue;
+                }
+
+                missing.Add(baseIface);
+            }
+        }
+
+        return missing;
+    }
+
     private static void AnalyzeIl2CppImplementsAttributes(
         MetadataReader mr,
         EcmaTypeSigProvider sigProvider,
@@ -944,14 +1590,13 @@ public static class CompiledIlTrapAnalyzer
                 continue;
             }
 
-            var explicitNames = new HashSet<string>(listed.Select(static x => x.FullName), StringComparer.Ordinal);
             var inheritedNames = new HashSet<string>(StringComparer.Ordinal);
             if (!typeDef.BaseType.IsNil)
             {
                 try
                 {
                     var baseSig = MetadataNameHelper.ResolveEntityToTypeSig(mr, sigProvider, assemblyName, typeDef.BaseType);
-                    CollectTransitiveInterfaces(baseSig.AssemblyName, baseSig.FullName, universe, inheritedNames);
+                    CollectTransitiveInterfaces(baseSig.AssemblyName, GetUninstantiatedFullName(baseSig), universe, inheritedNames, requireRootInteropTier: false);
                 }
                 catch (BadImageFormatException)
                 {
@@ -959,26 +1604,7 @@ public static class CompiledIlTrapAnalyzer
                 }
             }
 
-            var missing = new SortedSet<string>(StringComparer.Ordinal);
-            foreach (var (asmHint, ifaceName) in listed)
-            {
-                var bases = new HashSet<string>(StringComparer.Ordinal);
-                CollectTransitiveInterfaces(asmHint, ifaceName, universe, bases);
-                bases.Remove(ifaceName);
-
-                foreach (var baseIface in bases)
-                {
-                    if (string.Equals(baseIface, Il2CppObjectBaseInterfaceFullName, StringComparison.Ordinal) ||
-                        explicitNames.Contains(baseIface) ||
-                        inheritedNames.Contains(baseIface))
-                    {
-                        continue;
-                    }
-
-                    missing.Add(baseIface);
-                }
-            }
-
+            var missing = FindMissingTransitiveIl2CppInterfaces(listed, inheritedNames, universe);
             if (missing.Count == 0)
             {
                 continue;
@@ -1059,7 +1685,7 @@ public static class CompiledIlTrapAnalyzer
         return result;
     }
 
-    private static bool TryParseSerializedTypeName(
+    internal static bool TryParseSerializedTypeName(
         string raw,
         out (string? AssemblyHint, string FullName) parsed)
     {
@@ -1069,18 +1695,57 @@ public static class CompiledIlTrapAnalyzer
             return false;
         }
 
-        var commaIdx = raw.IndexOf(',', StringComparison.Ordinal);
-        if (commaIdx < 0)
+        // Split on the first top-level comma outside generic argument brackets `[[...],[...]]`.
+        var topLevelComma = -1;
+        var bracketDepth = 0;
+        var escaped = false;
+        for (var i = 0; i < raw.Length; i++)
         {
-            parsed = (null, raw.Trim());
-            return true;
+            var ch = raw[i];
+            if (escaped)
+            {
+                escaped = false;
+                continue;
+            }
+
+            if (ch == '\\')
+            {
+                escaped = true;
+                continue;
+            }
+
+            if (ch == '[')
+            {
+                bracketDepth++;
+            }
+            else if (ch == ']' && bracketDepth > 0)
+            {
+                bracketDepth--;
+            }
+            else if (ch == ',' && bracketDepth == 0)
+            {
+                topLevelComma = i;
+                break;
+            }
         }
 
-        var fullName = raw[..commaIdx].Trim();
-        var rest = raw[(commaIdx + 1)..].Trim();
-        var nextComma = rest.IndexOf(',', StringComparison.Ordinal);
-        var asmName = (nextComma >= 0 ? rest[..nextComma] : rest).Trim();
-        parsed = (string.IsNullOrEmpty(asmName) ? null : asmName, fullName);
+        var rawTypePart = (topLevelComma < 0 ? raw : raw[..topLevelComma]).Trim();
+        var genericArgsIdx = rawTypePart.IndexOf("[[", StringComparison.Ordinal);
+        var fullName = (genericArgsIdx > 0 ? rawTypePart[..genericArgsIdx] : rawTypePart).Trim();
+
+        string? asmName = null;
+        if (topLevelComma >= 0)
+        {
+            var rest = raw[(topLevelComma + 1)..].Trim();
+            var nextComma = rest.IndexOf(',', StringComparison.Ordinal);
+            var candidateAsm = (nextComma >= 0 ? rest[..nextComma] : rest).Trim();
+            if (!string.IsNullOrEmpty(candidateAsm))
+            {
+                asmName = candidateAsm;
+            }
+        }
+
+        parsed = (asmName, fullName);
         return !string.IsNullOrEmpty(fullName);
     }
 
@@ -1088,43 +1753,57 @@ public static class CompiledIlTrapAnalyzer
         string? assemblyHint,
         string typeFullName,
         InteropUniverse universe,
-        HashSet<string> collected)
+        HashSet<string> collected,
+        bool requireRootInteropTier)
     {
         var visited = new HashSet<string>(StringComparer.Ordinal);
-        var queue = new Queue<(string? AssemblyHint, string FullName)>();
-        queue.Enqueue((assemblyHint, typeFullName));
+        var queue = new Queue<(string? AssemblyHint, string FullName, bool IsRoot)>();
+        queue.Enqueue((assemblyHint, typeFullName, true));
 
         while (queue.Count > 0)
         {
-            var (hint, currentName) = queue.Dequeue();
+            var (hint, currentName, isRoot) = queue.Dequeue();
             if (!visited.Add(currentName))
             {
                 continue;
             }
 
-            var resolved = universe.ResolveType(hint, currentName, out _);
+            var resolved = universe.ResolveType(hint, currentName, out var defAsm);
             if (resolved is null)
+            {
+                continue;
+            }
+
+            if (isRoot && requireRootInteropTier &&
+                (!resolved.IsInterface ||
+                 defAsm is null ||
+                 universe.GetAssemblyTier(defAsm.ShortAssemblyName) != AssemblyOriginTier.Interop))
             {
                 continue;
             }
 
             if (resolved.BaseType is not null && !string.IsNullOrEmpty(resolved.BaseType.FullName))
             {
-                queue.Enqueue((resolved.BaseType.AssemblyName, resolved.BaseType.FullName));
+                queue.Enqueue((resolved.BaseType.AssemblyName, GetUninstantiatedFullName(resolved.BaseType), false));
             }
 
             foreach (var iface in resolved.Interfaces)
             {
-                if (string.IsNullOrEmpty(iface.FullName))
+                var ifaceFullName = GetUninstantiatedFullName(iface);
+                if (string.IsNullOrEmpty(ifaceFullName))
                 {
                     continue;
                 }
 
-                // Only include interfaces resolvable inside the IL2CPP interop universe (excludes pure CLR interfaces like System.IDisposable)
-                if (universe.ResolveType(iface.AssemblyName, iface.FullName, out _) is not null)
+                // Only include interfaces defined in Interop-tier assemblies (excludes pure CLR and managed mod/plugin interfaces)
+                var resolvedIface = universe.ResolveType(iface.AssemblyName, ifaceFullName, out var ifaceDefAsm);
+                if (resolvedIface is not null &&
+                    resolvedIface.IsInterface &&
+                    ifaceDefAsm is not null &&
+                    universe.GetAssemblyTier(ifaceDefAsm.ShortAssemblyName) == AssemblyOriginTier.Interop)
                 {
-                    collected.Add(iface.FullName);
-                    queue.Enqueue((iface.AssemblyName, iface.FullName));
+                    collected.Add(ifaceFullName);
+                    queue.Enqueue((iface.AssemblyName, ifaceFullName, false));
                 }
             }
         }

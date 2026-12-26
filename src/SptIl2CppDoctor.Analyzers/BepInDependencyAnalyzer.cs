@@ -7,6 +7,8 @@ namespace SptIl2CppDoctor.Analyzers;
 [DiagnosticAnalyzer(LanguageNames.CSharp)]
 public sealed class BepInDependencyAnalyzer : DiagnosticAnalyzer
 {
+    internal const string RecommendedFixPropertyKey = "RecommendedFix";
+
     private static readonly char[] PreReleaseOrBuildSeparators = ['-', '+'];
     private static readonly string[] OrRangeSeparators = ["||"];
     private static readonly string[] HyphenRangeSeparators = [" - "];
@@ -75,12 +77,36 @@ public sealed class BepInDependencyAnalyzer : DiagnosticAnalyzer
                 : Il2CppSymbols.GetPrimaryLocation(namedType);
 
             var message = BuildDiagnosticMessage(rawGuid, replacementGuid, hasLegacyGuid, rawVersion, hasBadVersionRange);
+            var recommendedFix = BuildRecommendedFix(rawGuid, replacementGuid, hasLegacyGuid, rawVersion, hasBadVersionRange);
+            var properties = ImmutableDictionary<string, string?>.Empty.Add(RecommendedFixPropertyKey, recommendedFix);
             context.ReportDiagnostic(
                 Diagnostic.Create(
                     DiagnosticDescriptors.Sptil003BepInDependencyRangeOrLegacyGuid,
                     location,
+                    properties,
                     message));
         }
+    }
+
+    private static string BuildRecommendedFix(
+        string? rawGuid,
+        string replacementGuid,
+        bool hasLegacyGuid,
+        string? rawVersion,
+        bool hasBadVersionRange)
+    {
+        var suggestedRange = BuildSuggestedRange(rawVersion);
+        if (hasLegacyGuid && hasBadVersionRange)
+        {
+            return $"Migrate [BepInDependency] GUID '{rawGuid}' to '{replacementGuid}' and use an explicit 3-part SemVer range such as '{suggestedRange}'.";
+        }
+
+        if (hasLegacyGuid)
+        {
+            return $"Migrate legacy [BepInDependency] GUID '{rawGuid}' to '{replacementGuid}'.";
+        }
+
+        return $"Use an explicit 3-part SemVer range (e.g. '{suggestedRange}') in [BepInDependency].";
     }
 
     private static string BuildDiagnosticMessage(

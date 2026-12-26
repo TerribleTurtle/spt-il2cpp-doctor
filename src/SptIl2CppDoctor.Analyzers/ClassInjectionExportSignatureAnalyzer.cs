@@ -6,7 +6,7 @@ namespace SptIl2CppDoctor.Analyzers;
 
 internal static class ClassInjectionExportSignatureAnalyzer
 {
-    private static readonly ImmutableHashSet<string> UnityCallbackMethodNames =
+    private static readonly ImmutableHashSet<string> ZeroArgUnityCallbackNames =
         ImmutableHashSet.Create(
             StringComparer.Ordinal,
             "Awake",
@@ -20,8 +20,6 @@ internal static class ClassInjectionExportSignatureAnalyzer
             "OnDisable",
             "Reset",
             "OnApplicationQuit",
-            "OnApplicationFocus",
-            "OnApplicationPause",
             "OnBecameVisible",
             "OnBecameInvisible",
             "OnBeforeTransformParentChanged",
@@ -45,6 +43,13 @@ internal static class ClassInjectionExportSignatureAnalyzer
             "OnMouseUp",
             "OnMouseUpAsButton",
             "OnParticleSystemStopped",
+            "OnAnimatorMove");
+
+    private static readonly ImmutableHashSet<string> OneArgUnityCallbackNames =
+        ImmutableHashSet.Create(
+            StringComparer.Ordinal,
+            "OnApplicationFocus",
+            "OnApplicationPause",
             "OnParticleCollision",
             "OnTriggerEnter",
             "OnTriggerExit",
@@ -59,10 +64,29 @@ internal static class ClassInjectionExportSignatureAnalyzer
             "OnCollisionExit2D",
             "OnCollisionStay2D",
             "OnControllerColliderHit",
-            "OnAnimatorIK",
-            "OnAnimatorMove",
+            "OnAnimatorIK");
+
+    private static readonly ImmutableHashSet<string> TwoArgUnityCallbackNames =
+        ImmutableHashSet.Create(
+            StringComparer.Ordinal,
             "OnAudioFilterRead",
             "OnRenderImage");
+
+    private static bool MatchesUnityCallbackArity(IMethodSymbol method)
+    {
+        var paramCount = method.Parameters.Length;
+        if (paramCount == 0 && ZeroArgUnityCallbackNames.Contains(method.Name))
+        {
+            return true;
+        }
+
+        if (paramCount is 0 or 1 && OneArgUnityCallbackNames.Contains(method.Name))
+        {
+            return true;
+        }
+
+        return paramCount == 2 && TwoArgUnityCallbackNames.Contains(method.Name);
+    }
 
     internal static void AnalyzeExportedInstanceMethods(SymbolAnalysisContext context, INamedTypeSymbol namedType)
     {
@@ -134,7 +158,7 @@ internal static class ClassInjectionExportSignatureAnalyzer
             var isUnboundNamedIl2CppOrUnitySlot =
                 !boundCleanMethodNames.Contains(method.Name) &&
                 (il2CppSlotNames.Contains(method.Name) ||
-                 (isUnityScript && UnityCallbackMethodNames.Contains(method.Name)));
+                 (isUnityScript && MatchesUnityCallbackArity(method)));
 
             if (!crashesOrExportsNullTrampoline &&
                 !isDirectIl2CppOverrideOrExplicitImpl &&

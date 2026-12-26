@@ -1607,7 +1607,7 @@ public sealed class UnifiedScanAndWave3CliTests
                 public partial class CustomBehaviour : MonoBehaviour
                 {
                     public void HandleItem(CustomItem item) { }
-                    private void Update(List<int> badArg) { }
+                    private System.Threading.Tasks.Task Update() => System.Threading.Tasks.Task.CompletedTask;
                 }
 
                 public sealed class ManualChild : CustomItem
@@ -4289,6 +4289,728 @@ public sealed class UnifiedScanAndWave3CliTests
             // Standalone literal com.spt.singleplayer still fires LEGACY_SPT_GUID, while com.spt.mycustommod does NOT
             var remainingGuid = Assert.Single(report.Diagnostics, static d => d.RuleId == RuleIds.LegacySptGuid);
             Assert.Equal("com.spt.singleplayer", remainingGuid.TargetMember);
+        }
+        finally
+        {
+            if (Directory.Exists(tempRoot))
+            {
+                Directory.Delete(tempRoot, recursive: true);
+            }
+        }
+    }
+
+    [Fact]
+    public void UnifiedScan_Sptil003_EmitsTailoredGuidOnlyOrVersionOnlyRecommendedFix()
+    {
+        var tempRoot = Path.Combine(Path.GetTempPath(), $"spt_sptil003_fixtext_{Guid.NewGuid():N}");
+        try
+        {
+            var spt5Root = Path.Combine(tempRoot, "spt5");
+            var spt5Core = Path.Combine(spt5Root, "BepInEx", "core");
+            var projDir = Path.Combine(tempRoot, "mod");
+            Directory.CreateDirectory(spt5Core);
+            Directory.CreateDirectory(projDir);
+
+            var bepCoreBytes = SyntheticAssemblyCompiler.CompileToBytes(
+                "BepInEx.Core",
+                """
+                using System;
+                namespace BepInEx
+                {
+                    [AttributeUsage(AttributeTargets.Class, AllowMultiple = true)]
+                    public sealed class BepInDependency : Attribute
+                    {
+                        public BepInDependency(string guid, string version = "") { }
+                    }
+                }
+                """);
+            var bepIl2CppBytes = SyntheticAssemblyCompiler.CompileToBytes(
+                "BepInEx.Unity.IL2CPP",
+                """
+                namespace BepInEx.Unity.IL2CPP
+                {
+                    public abstract class BasePlugin { public abstract void Load(); }
+                }
+                """,
+                [bepCoreBytes]);
+            File.WriteAllBytes(Path.Combine(spt5Core, "BepInEx.Core.dll"), bepCoreBytes);
+            File.WriteAllBytes(Path.Combine(spt5Core, "BepInEx.Unity.IL2CPP.dll"), bepIl2CppBytes);
+
+            File.WriteAllText(
+                Path.Combine(projDir, "nuget.config"),
+                """
+                <configuration>
+                  <packageSources>
+                    <clear />
+                    <add key="NuGet" value="https://api.nuget.org/v3/index.json" />
+                    <add key="SP-Tushonka" value="https://nuget.sp-tushonka.com/v3/index.json" />
+                  </packageSources>
+                  <packageSourceMapping>
+                    <packageSource key="SP-Tushonka">
+                      <package pattern="BepInEx.*" />
+                    </packageSource>
+                    <packageSource key="NuGet">
+                      <package pattern="*" />
+                    </packageSource>
+                  </packageSourceMapping>
+                </configuration>
+                """);
+
+            var csprojPath = Path.Combine(projDir, "FixTextMod.csproj");
+            File.WriteAllText(
+                csprojPath,
+                """
+                <Project Sdk="Microsoft.NET.Sdk">
+                  <PropertyGroup><TargetFramework>net10.0</TargetFramework></PropertyGroup>
+                  <ItemGroup>
+                    <PackageReference Include="BepInEx.Unity.IL2CPP" Version="6.0.0-be.103" />
+                  </ItemGroup>
+                </Project>
+                """);
+            File.WriteAllText(
+                Path.Combine(projDir, "Plugin.cs"),
+                """
+                using BepInEx;
+                using BepInEx.Unity.IL2CPP;
+                namespace FixTextMod;
+
+                [BepInDependency("com.spt.core", ">=5.0.0")]
+                [BepInDependency("com.other.mod", "1.2.3")]
+                [BepInDependency("com.spt.custom", "4.1.0")]
+                public sealed class Plugin : BasePlugin
+                {
+                    public override void Load() { }
+                }
+                """);
+
+            var report = SptIl2CppDoctor.Core.Analysis.UnifiedEngineScanner.Scan(csprojPath, spt5Dir: spt5Root);
+            var sptil003 = report.Diagnostics.Where(static d => d.RuleId == RuleIds.Sptil003BepInDependencyRangeOrLegacyGuid).ToArray();
+            Assert.Equal(3, sptil003.Length);
+
+            var guidOnly = Assert.Single(sptil003, static d => d.Message.Contains("com.spt.core", StringComparison.Ordinal));
+            Assert.NotNull(guidOnly.RecommendedFix);
+            Assert.Contains("com.sptushonka.core", guidOnly.RecommendedFix, StringComparison.Ordinal);
+            Assert.DoesNotContain("SemVer", guidOnly.RecommendedFix, StringComparison.OrdinalIgnoreCase);
+
+            var versionOnly = Assert.Single(sptil003, static d => d.Message.Contains("1.2.3", StringComparison.Ordinal));
+            Assert.NotNull(versionOnly.RecommendedFix);
+            Assert.Contains(">=1.2.3", versionOnly.RecommendedFix, StringComparison.Ordinal);
+            Assert.DoesNotContain("com.sptushonka", versionOnly.RecommendedFix, StringComparison.OrdinalIgnoreCase);
+
+            var both = Assert.Single(sptil003, static d => d.Message.Contains("com.spt.custom", StringComparison.Ordinal));
+            Assert.NotNull(both.RecommendedFix);
+            Assert.Contains("com.sptushonka.custom", both.RecommendedFix, StringComparison.Ordinal);
+            Assert.Contains(">=4.1.0", both.RecommendedFix, StringComparison.Ordinal);
+        }
+        finally
+        {
+            if (Directory.Exists(tempRoot))
+            {
+                Directory.Delete(tempRoot, recursive: true);
+            }
+        }
+    }
+
+    [Fact]
+    public void CompiledIlTrapAnalyzer_Sptil023_IgnoresSyncGetAwaiterGetResultInsideAsyncMethods()
+    {
+        var tempRoot = Path.Combine(Path.GetTempPath(), $"spt_sptil023_sync_async_{Guid.NewGuid():N}");
+        try
+        {
+            Directory.CreateDirectory(tempRoot);
+
+            var il2cppTaskBytes = SyntheticAssemblyCompiler.CompileToBytes(
+                "Il2Cppmscorlib",
+                """
+                using System;
+                using System.Runtime.CompilerServices;
+                namespace Il2CppSystem.Runtime.CompilerServices
+                {
+                    public struct TaskAwaiter : INotifyCompletion
+                    {
+                        public bool IsCompleted => true;
+                        public void OnCompleted(Action c) => c();
+                        public void GetResult() { }
+                    }
+                    public struct TaskAwaiter<T> : INotifyCompletion
+                    {
+                        public bool IsCompleted => true;
+                        public void OnCompleted(Action c) => c();
+                        public T GetResult() => default!;
+                    }
+                }
+                namespace Il2CppSystem.Threading.Tasks
+                {
+                    public class Task
+                    {
+                        public Il2CppSystem.Runtime.CompilerServices.TaskAwaiter GetAwaiter() => default;
+                    }
+                    public class Task<T> : Task
+                    {
+                        public new Il2CppSystem.Runtime.CompilerServices.TaskAwaiter<T> GetAwaiter() => default;
+                    }
+                }
+                """);
+
+            var modDllPath = Path.Combine(tempRoot, "AsyncSyncMixMod.dll");
+            var modBytes = SyntheticAssemblyCompiler.CompileToBytes(
+                "AsyncSyncMixMod",
+                """
+                using System.Threading.Tasks;
+
+                namespace AsyncSyncMixMod;
+
+                public static class Worker
+                {
+                    // Must NOT fire SPTIL023: awaits managed Task, then calls sync GetAwaiter().GetResult() on IL2CPP Task
+                    public static async Task<int> ManagedAwaitPlusSyncIl2CppGetResult(
+                        Il2CppSystem.Threading.Tasks.Task untypedTask,
+                        Il2CppSystem.Threading.Tasks.Task<int> typedTask)
+                    {
+                        await Task.Yield();
+                        untypedTask.GetAwaiter().GetResult();
+                        return typedTask.GetAwaiter().GetResult();
+                    }
+
+                    // Must fire ONLY for the real bare await (untypedTask), NOT the sync typedTask.GetAwaiter().GetResult()
+                    public static async Task<int> RealBareAwaitPlusSyncGetResult(
+                        Il2CppSystem.Threading.Tasks.Task untypedTask,
+                        Il2CppSystem.Threading.Tasks.Task<int> typedTask)
+                    {
+                        await untypedTask;
+                        return typedTask.GetAwaiter().GetResult();
+                    }
+                }
+                """,
+                [il2cppTaskBytes]);
+            File.WriteAllBytes(modDllPath, modBytes);
+
+            var hits = SptIl2CppDoctor.Core.Analysis.CompiledIlTrapAnalyzer.Analyze([modDllPath]);
+            var sptil023 = hits.Where(static d => d.RuleId == RuleIds.Sptil023BareAwaitOnIl2CppTask).ToArray();
+
+            Assert.DoesNotContain(sptil023, static d => d.SourceMember == "ManagedAwaitPlusSyncIl2CppGetResult");
+            var realHit = Assert.Single(sptil023);
+            Assert.Equal("RealBareAwaitPlusSyncGetResult", realHit.SourceMember);
+            Assert.Equal("Il2CppSystem.Threading.Tasks.Task", realHit.TargetType);
+        }
+        finally
+        {
+            if (Directory.Exists(tempRoot))
+            {
+                Directory.Delete(tempRoot, recursive: true);
+            }
+        }
+    }
+
+    [Fact]
+    public void CompiledIlTrapAnalyzer_Sptil024_SupportsRegisterTypeOptionsGenericCommaSplitAndInteropTierCheck()
+    {
+        var tempRoot = Path.Combine(Path.GetTempPath(), $"spt_sptil024_enginea_{Guid.NewGuid():N}");
+        try
+        {
+            var spt5Root = Path.Combine(tempRoot, "spt5");
+            var spt5Core = Path.Combine(spt5Root, "BepInEx", "core");
+            var spt5Interop = Path.Combine(spt5Root, "BepInEx", "interop");
+            var modDir = Path.Combine(tempRoot, "mod");
+            Directory.CreateDirectory(spt5Core);
+            Directory.CreateDirectory(spt5Interop);
+            Directory.CreateDirectory(modDir);
+
+            var il2cppRuntimeBytes = SyntheticAssemblyCompiler.CompileToBytes(
+                "Il2CppInterop.Runtime",
+                """
+                using System;
+                using System.Collections.Generic;
+                namespace Il2CppInterop.Runtime.InteropTypes
+                {
+                    public interface IIl2CppObjectBase { }
+                    public class Il2CppObjectBase : IIl2CppObjectBase
+                    {
+                        public Il2CppObjectBase(IntPtr p) { }
+                    }
+                }
+                namespace Il2CppInterop.Runtime.Attributes
+                {
+                    [AttributeUsage(AttributeTargets.Class)]
+                    public sealed class Il2CppImplementsAttribute : Attribute
+                    {
+                        public Il2CppImplementsAttribute(params Type[] interfaces) => Interfaces = interfaces;
+                        public Type[] Interfaces { get; }
+                    }
+                }
+                namespace Il2CppInterop.Runtime.Injection
+                {
+                    public sealed class Il2CppInterfaceCollection
+                    {
+                        public Il2CppInterfaceCollection(IEnumerable<Type> interfaces) { }
+                        public static implicit operator Il2CppInterfaceCollection(Type[] interfaces) => new(interfaces);
+                    }
+                    public sealed class RegisterTypeOptions
+                    {
+                        public Il2CppInterfaceCollection? Interfaces { get; set; }
+                    }
+                    public static class ClassInjector
+                    {
+                        public static void RegisterTypeInIl2Cpp<T>(RegisterTypeOptions? options = null) { }
+                        public static void RegisterTypeInIl2Cpp(Type t, RegisterTypeOptions? options = null) { }
+                    }
+                }
+                """);
+            File.WriteAllBytes(Path.Combine(spt5Core, "Il2CppInterop.Runtime.dll"), il2cppRuntimeBytes);
+
+            var unityUiBytes = SyntheticAssemblyCompiler.CompileToBytes(
+                "UnityEngine.UI",
+                """
+                using System;
+                using Il2CppInterop.Runtime.InteropTypes;
+                namespace UnityEngine.EventSystems
+                {
+                    public interface IEventSystemHandler : IIl2CppObjectBase { }
+                    public interface IPointerClickHandler : IEventSystemHandler { }
+                    public interface IBeginDragHandler : IEventSystemHandler { }
+                    public interface IGenericBase<T1, T2> : IIl2CppObjectBase { }
+                    public interface IGenericDerived<T1, T2> : IGenericBase<T1, T2> { }
+
+                    public class BaseWithEventSystem : Il2CppObjectBase, IEventSystemHandler
+                    {
+                        public BaseWithEventSystem(IntPtr p) : base(p) { }
+                    }
+                }
+                """,
+                [il2cppRuntimeBytes]);
+            File.WriteAllBytes(Path.Combine(spt5Interop, "UnityEngine.UI.dll"), unityUiBytes);
+
+            var modDllPath = Path.Combine(modDir, "InterfaceParityMod.dll");
+            var modBytes = SyntheticAssemblyCompiler.CompileToBytes(
+                "InterfaceParityMod",
+                """
+                using System;
+                using Il2CppInterop.Runtime.Attributes;
+                using Il2CppInterop.Runtime.Injection;
+                using Il2CppInterop.Runtime.InteropTypes;
+                using UnityEngine.EventSystems;
+
+                namespace InterfaceParityMod;
+
+                // Non-Interop-tier managed interfaces defined in the mod DLL itself: must NOT trigger SPTIL024
+                public interface ILocalManagedBase { }
+                public interface ILocalManagedDerived : ILocalManagedBase { }
+
+                [Il2CppImplements(typeof(ILocalManagedDerived))]
+                public sealed class ManagedOnlyAttr : Il2CppObjectBase
+                {
+                    public ManagedOnlyAttr(IntPtr p) : base(p) { }
+                }
+
+                // Multi-arg generic attribute: comma inside [[System.Int32,...],[System.String,...]] must NOT break parsing
+                [Il2CppImplements(typeof(IGenericDerived<int, string>))]
+                public sealed class GenericMissingBaseAttr : Il2CppObjectBase
+                {
+                    public GenericMissingBaseAttr(IntPtr p) : base(p) { }
+                }
+
+                public sealed class OptionsTrigger : Il2CppObjectBase
+                {
+                    public OptionsTrigger(IntPtr p) : base(p) { }
+
+                    public static void RegisterImplicit()
+                    {
+                        ClassInjector.RegisterTypeInIl2Cpp<OptionsTrigger>(new RegisterTypeOptions
+                        {
+                            Interfaces = new[] { typeof(IPointerClickHandler) }
+                        });
+                    }
+
+                    public static void RegisterExplicitCtor()
+                    {
+                        ClassInjector.RegisterTypeInIl2Cpp(typeof(OptionsTrigger), new RegisterTypeOptions
+                        {
+                            Interfaces = new Il2CppInterfaceCollection(new[] { typeof(IBeginDragHandler) })
+                        });
+                    }
+
+                    public static void RegisterComplete()
+                    {
+                        ClassInjector.RegisterTypeInIl2Cpp<OptionsTrigger>(new RegisterTypeOptions
+                        {
+                            Interfaces = new[] { typeof(IPointerClickHandler), typeof(IEventSystemHandler) }
+                        });
+                    }
+                }
+
+                public sealed class InheritedBaseTrigger : BaseWithEventSystem
+                {
+                    public InheritedBaseTrigger(IntPtr p) : base(p) { }
+
+                    // IEventSystemHandler is already inherited by BaseWithEventSystem -> must NOT trigger SPTIL024!
+                    public static void RegisterInherited()
+                    {
+                        ClassInjector.RegisterTypeInIl2Cpp<InheritedBaseTrigger>(new RegisterTypeOptions
+                        {
+                            Interfaces = new[] { typeof(IPointerClickHandler) }
+                        });
+                    }
+                }
+                """,
+                [il2cppRuntimeBytes, unityUiBytes]);
+            File.WriteAllBytes(modDllPath, modBytes);
+
+            var report = SptIl2CppDoctor.Core.Analysis.UnifiedEngineScanner.Scan(modDllPath, spt5Dir: spt5Root);
+            var sptil024 = report.Diagnostics.Where(static d => d.RuleId == RuleIds.Sptil024IncompleteIl2CppInterfaceRegistration).ToArray();
+
+            // Expected 3 hits: GenericMissingBaseAttr, RegisterImplicit, RegisterExplicitCtor
+            // Expected 0 FPs on: ManagedOnlyAttr (non-Interop tier), RegisterComplete, RegisterInherited
+            Assert.Equal(3, sptil024.Length);
+            Assert.Contains(sptil024, static d => d.SourceType == "InterfaceParityMod.GenericMissingBaseAttr" && d.Message.Contains("IGenericBase`2", StringComparison.Ordinal));
+            Assert.Contains(sptil024, static d => d.SourceType == "InterfaceParityMod.OptionsTrigger" && d.SourceMember == "RegisterImplicit" && d.Message.Contains("IEventSystemHandler", StringComparison.Ordinal));
+            Assert.Contains(sptil024, static d => d.SourceType == "InterfaceParityMod.OptionsTrigger" && d.SourceMember == "RegisterExplicitCtor" && d.Message.Contains("IEventSystemHandler", StringComparison.Ordinal));
+            Assert.DoesNotContain(sptil024, static d => d.SourceType == "InterfaceParityMod.ManagedOnlyAttr");
+            Assert.DoesNotContain(sptil024, static d => d.SourceMember == "RegisterComplete");
+            Assert.DoesNotContain(sptil024, static d => d.SourceMember == "RegisterInherited");
+        }
+        finally
+        {
+            if (Directory.Exists(tempRoot))
+            {
+                Directory.Delete(tempRoot, recursive: true);
+            }
+        }
+    }
+
+    [Fact]
+    public void UnifiedScan_SharedPatchDedupAndPragmaSuppression_KeysBySourceMember_WithoutDroppingSiblingMethods()
+    {
+        var tempRoot = Path.Combine(Path.GetTempPath(), $"spt_member_key_dedup_{Guid.NewGuid():N}");
+        try
+        {
+            var spt5Root = Path.Combine(tempRoot, "spt5");
+            var spt5Core = Path.Combine(spt5Root, "BepInEx", "core");
+            var spt5Interop = Path.Combine(spt5Root, "BepInEx", "interop");
+            var projDir = Path.Combine(tempRoot, "mod");
+            var binDir = Path.Combine(projDir, "bin", "Debug", "net10.0");
+            Directory.CreateDirectory(spt5Core);
+            Directory.CreateDirectory(spt5Interop);
+            Directory.CreateDirectory(binDir);
+
+            var bepCoreBytes = SyntheticAssemblyCompiler.CompileToBytes("BepInEx.Core", "namespace BepInEx { public class Dummy { } }");
+            var bepIl2CppBytes = SyntheticAssemblyCompiler.CompileToBytes("BepInEx.Unity.IL2CPP", "namespace BepInEx.Unity.IL2CPP { public abstract class BasePlugin { public abstract void Load(); } }", [bepCoreBytes]);
+            var harmonyBytes = SyntheticAssemblyCompiler.CompileToBytes(
+                "0Harmony",
+                """
+                using System;
+                namespace HarmonyLib
+                {
+                    [AttributeUsage(AttributeTargets.Class | AttributeTargets.Method, AllowMultiple = true)]
+                    public sealed class HarmonyPatch : Attribute
+                    {
+                        public HarmonyPatch(Type t, string m) { }
+                    }
+                    [AttributeUsage(AttributeTargets.Method)]
+                    public sealed class HarmonyPrefix : Attribute { }
+                }
+                """);
+            var interopBytes = SyntheticAssemblyCompiler.CompileToBytes(
+                "Assembly-CSharp",
+                """
+                using System;
+                namespace Il2CppInterop.Common.Attributes
+                {
+                    [AttributeUsage(AttributeTargets.All)]
+                    public sealed class InlinedIntoAttribute : Attribute
+                    {
+                        public InlinedIntoAttribute(string[] callers, int count, int directCalls, string? forwardsTo) { }
+                    }
+                }
+                namespace Il2CppInterop.Runtime.InteropTypes
+                {
+                    public class Il2CppObjectBase { public Il2CppObjectBase(IntPtr p) { } }
+                }
+                namespace EFT
+                {
+                    public class TargetHost : Il2CppInterop.Runtime.InteropTypes.Il2CppObjectBase
+                    {
+                        public TargetHost(IntPtr p) : base(p) { }
+
+                        [Il2CppInterop.Common.Attributes.InlinedInto(new[] { "EFT.Caller.Run" }, 1, 0, null)]
+                        public void InlinedA() { }
+
+                        [Il2CppInterop.Common.Attributes.InlinedInto(new[] { "EFT.Caller.Run" }, 1, 0, null)]
+                        public void InlinedB() { }
+                    }
+                }
+                """);
+
+            File.WriteAllBytes(Path.Combine(spt5Core, "BepInEx.Core.dll"), bepCoreBytes);
+            File.WriteAllBytes(Path.Combine(spt5Core, "BepInEx.Unity.IL2CPP.dll"), bepIl2CppBytes);
+            File.WriteAllBytes(Path.Combine(spt5Core, "0Harmony.dll"), harmonyBytes);
+            File.WriteAllBytes(Path.Combine(spt5Interop, "Assembly-CSharp.dll"), interopBytes);
+
+            File.WriteAllText(
+                Path.Combine(projDir, "nuget.config"),
+                """
+                <configuration>
+                  <packageSources>
+                    <clear />
+                    <add key="NuGet" value="https://api.nuget.org/v3/index.json" />
+                    <add key="SP-Tushonka" value="https://nuget.sp-tushonka.com/v3/index.json" />
+                  </packageSources>
+                  <packageSourceMapping>
+                    <packageSource key="SP-Tushonka">
+                      <package pattern="BepInEx.*" />
+                    </packageSource>
+                    <packageSource key="NuGet">
+                      <package pattern="*" />
+                    </packageSource>
+                  </packageSourceMapping>
+                </configuration>
+                """);
+
+            var csprojPath = Path.Combine(projDir, "MemberKeyMod.csproj");
+            File.WriteAllText(
+                csprojPath,
+                """
+                <Project Sdk="Microsoft.NET.Sdk">
+                  <PropertyGroup><TargetFramework>net10.0</TargetFramework></PropertyGroup>
+                  <ItemGroup>
+                    <PackageReference Include="BepInEx.Unity.IL2CPP" Version="6.0.0-be.103" />
+                  </ItemGroup>
+                </Project>
+                """);
+
+            const string modSource = """
+                using EFT;
+                using HarmonyLib;
+
+                namespace MemberKeyMod;
+
+                public static class MultiMethodPatches
+                {
+                #pragma warning disable SPTIL008
+                    [HarmonyPatch(typeof(TargetHost), nameof(TargetHost.InlinedA))]
+                    [HarmonyPrefix]
+                    public static bool PatchA() => true;
+                #pragma warning restore SPTIL008
+
+                    [HarmonyPatch(typeof(TargetHost), nameof(TargetHost.InlinedB))]
+                    [HarmonyPrefix]
+                    public static bool PatchB() => true;
+                }
+                """;
+
+            File.WriteAllText(Path.Combine(projDir, "MultiMethodPatches.cs"), modSource);
+            var modDllBytes = SyntheticAssemblyCompiler.CompileToBytes(
+                "MemberKeyMod",
+                modSource,
+                [bepCoreBytes, bepIl2CppBytes, harmonyBytes, interopBytes]);
+            File.WriteAllBytes(Path.Combine(binDir, "MemberKeyMod.dll"), modDllBytes);
+
+            var report = SptIl2CppDoctor.Core.Analysis.UnifiedEngineScanner.Scan(csprojPath, spt5Dir: spt5Root);
+            var sptil008 = report.Diagnostics.Where(static d => d.RuleId == RuleIds.Sptil008InlinedTarget).ToArray();
+
+            // PatchA was suppressed via #pragma, while PatchB was NOT suppressed -> PatchB MUST remain reported!
+            var remaining = Assert.Single(sptil008);
+            Assert.Equal("PatchB", remaining.SourceMember);
+            Assert.Equal(1, report.SuppressedInSourceCount);
+        }
+        finally
+        {
+            if (Directory.Exists(tempRoot))
+            {
+                Directory.Delete(tempRoot, recursive: true);
+            }
+        }
+    }
+
+    [Fact]
+    public void SptDirPointingDirectlyToBepInExInterop_ResolvesTwoLevelPdataAndPrefersFullInteropOverRefStubs()
+    {
+        var tempRoot = Path.Combine(Path.GetTempPath(), $"spt_interop_dir_2level_{Guid.NewGuid():N}");
+        try
+        {
+            var spt5Root = Path.Combine(tempRoot, "spt5");
+            var spt5Core = Path.Combine(spt5Root, "BepInEx", "core");
+            var spt5Interop = Path.Combine(spt5Root, "BepInEx", "interop");
+            var nugetCacheDir = Path.Combine(tempRoot, "nuget_pkgs", "escapefromtushonka.gamelibs", "1.3.5.1", "ref", "net10.0");
+            var projDir = Path.Combine(tempRoot, "mod");
+            var objDir = Path.Combine(projDir, "obj");
+            Directory.CreateDirectory(spt5Core);
+            Directory.CreateDirectory(spt5Interop);
+            Directory.CreateDirectory(nugetCacheDir);
+            Directory.CreateDirectory(objDir);
+
+            // 1. Place GameAssembly.dll with .pdata TWO levels above BepInEx/interop
+            File.WriteAllBytes(
+                Path.Combine(spt5Root, "GameAssembly.dll"),
+                MetadataBinaryIndexesTests.BuildSyntheticPe64WithPdata([(0x1000u, 0x1040u, 0x3000u)]));
+
+            var bepCoreBytes = SyntheticAssemblyCompiler.CompileToBytes("BepInEx.Core", "namespace BepInEx { public class Dummy { } }");
+            var bepIl2CppBytes = SyntheticAssemblyCompiler.CompileToBytes("BepInEx.Unity.IL2CPP", "namespace BepInEx.Unity.IL2CPP { public abstract class BasePlugin { public abstract void Load(); } }", [bepCoreBytes]);
+            var harmonyBytes = SyntheticAssemblyCompiler.CompileToBytes(
+                "0Harmony",
+                """
+                using System;
+                using System.Reflection;
+                namespace HarmonyLib
+                {
+                    public static class AccessTools
+                    {
+                        public static MethodInfo? PropertyGetter(Type t, string name) => t.GetProperty(name)?.GetGetMethod();
+                    }
+                }
+                """);
+            var reflectionBytes = SyntheticAssemblyCompiler.CompileToBytes(
+                "SPTushonka.Reflection",
+                """
+                using System;
+                using System.Reflection;
+                namespace SPTushonka.Reflection.Patching
+                {
+                    public abstract class ModulePatch { protected abstract MethodBase? GetTargetMethod(); }
+                    [AttributeUsage(AttributeTargets.Method)]
+                    public sealed class PatchPostfixAttribute : Attribute { }
+                }
+                """);
+
+            // Full interop Assembly-CSharp (in BepInEx/interop): has NativeFieldInfoPtr_Health -> SPTIL007 detects field accessor!
+            var fullInteropBytes = SyntheticAssemblyCompiler.CompileToBytes(
+                "Assembly-CSharp",
+                """
+                using System;
+                namespace Il2CppInterop.Runtime.InteropTypes
+                {
+                    public class Il2CppObjectBase { public Il2CppObjectBase(IntPtr p) { } }
+                }
+                namespace EFT
+                {
+                    public class Player : Il2CppInterop.Runtime.InteropTypes.Il2CppObjectBase
+                    {
+                        private static readonly IntPtr NativeFieldInfoPtr_Health = new IntPtr(1);
+                        public Player(IntPtr p) : base(p) { _ = NativeFieldInfoPtr_Health; }
+                        public float Health => 100f;
+                    }
+                }
+                """);
+
+            // Hollowed GameLibs ref stub Assembly-CSharp (in project.assets.json): lacks NativeFieldInfoPtr_Health!
+            var hollowedRefBytes = SyntheticAssemblyCompiler.CompileToBytes(
+                "Assembly-CSharp",
+                """
+                using System;
+                namespace Il2CppInterop.Runtime.InteropTypes
+                {
+                    public class Il2CppObjectBase { public Il2CppObjectBase(IntPtr p) { } }
+                }
+                namespace EFT
+                {
+                    public class Player : Il2CppInterop.Runtime.InteropTypes.Il2CppObjectBase
+                    {
+                        public Player(IntPtr p) : base(p) { }
+                        public float Health => 100f;
+                    }
+                }
+                """);
+
+            File.WriteAllBytes(Path.Combine(spt5Core, "BepInEx.Core.dll"), bepCoreBytes);
+            File.WriteAllBytes(Path.Combine(spt5Core, "BepInEx.Unity.IL2CPP.dll"), bepIl2CppBytes);
+            File.WriteAllBytes(Path.Combine(spt5Core, "0Harmony.dll"), harmonyBytes);
+            File.WriteAllBytes(Path.Combine(spt5Core, "SPTushonka.Reflection.dll"), reflectionBytes);
+            File.WriteAllBytes(Path.Combine(spt5Interop, "Assembly-CSharp.dll"), fullInteropBytes);
+            File.WriteAllBytes(Path.Combine(nugetCacheDir, "Assembly-CSharp.dll"), hollowedRefBytes);
+
+            // Check 1: InteropUniverse.Open on .../BepInEx/interop/ (even with trailing separator) loads 2-level-up GameAssembly.dll .pdata
+            using (var universe = SptIl2CppDoctor.Core.Metadata.InteropUniverse.Open(spt5Interop + Path.DirectorySeparatorChar))
+            {
+                Assert.True(universe.Capabilities.InteropAssembliesLoaded);
+                Assert.True(universe.Capabilities.PdataLoaded);
+                Assert.True(universe.PdataIndex.Contains(0x1010));
+            }
+
+            // Check 2: UnifiedEngineScanner.Scan with --spt-dir .../BepInEx/interop loads full interop DLLs BEFORE hollowed project.assets.json ref stubs
+            File.WriteAllText(
+                Path.Combine(projDir, "nuget.config"),
+                """
+                <configuration>
+                  <packageSources>
+                    <clear />
+                    <add key="NuGet" value="https://api.nuget.org/v3/index.json" />
+                    <add key="SP-Tushonka" value="https://nuget.sp-tushonka.com/v3/index.json" />
+                  </packageSources>
+                  <packageSourceMapping>
+                    <packageSource key="SP-Tushonka">
+                      <package pattern="BepInEx.*" />
+                      <package pattern="EscapeFromTushonka.*" />
+                    </packageSource>
+                    <packageSource key="NuGet">
+                      <package pattern="*" />
+                    </packageSource>
+                  </packageSourceMapping>
+                </configuration>
+                """);
+
+            var csprojPath = Path.Combine(projDir, "InteropPrecedenceMod.csproj");
+            File.WriteAllText(
+                csprojPath,
+                """
+                <Project Sdk="Microsoft.NET.Sdk">
+                  <PropertyGroup><TargetFramework>net10.0</TargetFramework></PropertyGroup>
+                  <ItemGroup>
+                    <PackageReference Include="BepInEx.Unity.IL2CPP" Version="6.0.0-be.103" />
+                    <PackageReference Include="EscapeFromTushonka.GameLibs" Version="1.3.5.1-48982.8" />
+                  </ItemGroup>
+                </Project>
+                """);
+
+            var escapedNugetRoot = Path.Combine(tempRoot, "nuget_pkgs").Replace("\\", "\\\\", StringComparison.Ordinal);
+            File.WriteAllText(
+                Path.Combine(objDir, "project.assets.json"),
+                $$"""
+                {
+                  "version": 3,
+                  "targets": {
+                    "net10.0": {
+                      "EscapeFromTushonka.GameLibs/1.3.5.1": {
+                        "type": "package",
+                        "compile": {
+                          "ref/net10.0/Assembly-CSharp.dll": {}
+                        }
+                      }
+                    }
+                  },
+                  "libraries": {
+                    "EscapeFromTushonka.GameLibs/1.3.5.1": {
+                      "type": "package",
+                      "path": "escapefromtushonka.gamelibs/1.3.5.1"
+                    }
+                  },
+                  "packageFolders": {
+                    "{{escapedNugetRoot}}": {}
+                  }
+                }
+                """);
+
+            File.WriteAllText(
+                Path.Combine(projDir, "FieldPatch.cs"),
+                """
+                using System.Reflection;
+                using EFT;
+                using HarmonyLib;
+                using SPTushonka.Reflection.Patching;
+
+                namespace InteropPrecedenceMod;
+
+                public sealed class HealthFieldPatch : ModulePatch
+                {
+                    protected override MethodBase? GetTargetMethod() =>
+                        AccessTools.PropertyGetter(typeof(Player), nameof(Player.Health));
+
+                    [PatchPostfix]
+                    private static void Postfix() { }
+                }
+                """);
+
+            var report = SptIl2CppDoctor.Core.Analysis.UnifiedEngineScanner.Scan(csprojPath, spt5Dir: spt5Interop);
+            var sptil007 = Assert.Single(report.Diagnostics, static d => d.RuleId == RuleIds.Sptil007SyntheticOrFieldAccessorTarget);
+            Assert.Contains("Health", sptil007.Message, StringComparison.Ordinal);
         }
         finally
         {

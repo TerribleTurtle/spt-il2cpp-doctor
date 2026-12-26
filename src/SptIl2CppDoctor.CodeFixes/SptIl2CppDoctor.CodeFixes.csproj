@@ -26,6 +26,10 @@
   </ItemGroup>
 
   <ItemGroup>
+    <InternalsVisibleTo Include="SptIl2CppDoctor.Analyzers.Tests" />
+  </ItemGroup>
+
+  <ItemGroup>
     <None Include="$(OutputPath)SptIl2CppDoctor.Analyzers.dll" Pack="true" PackagePath="analyzers/dotnet/cs" Visible="false" />
     <None Include="$(OutputPath)$(AssemblyName).dll" Pack="true" PackagePath="analyzers/dotnet/cs" Visible="false" />
     <None Remove="buildTransitive/SptIl2CppDoctor.Analyzers.targets" />

@@ -1536,9 +1536,24 @@ public sealed class HarmonyPatchSafetyAnalyzer : DiagnosticAnalyzer
                 ? $" and {count - callers.Count} more"
                 : string.Empty;
             var callersList = callers.Count > 0 ? string.Join(", ", callers) : $"{count} native function(s)";
-            var directNote = directCalls > 0
-                ? $"({directCalls} direct calls still reach it)"
-                : "(0 direct native calls)";
+            string directNote;
+            if (directCalls > 0)
+            {
+                directNote = $"({directCalls} direct calls still reach it)";
+            }
+            else if (targetMethod.MethodKind is not (MethodKind.Constructor or MethodKind.StaticConstructor) &&
+                     IsUnityEngineMessage(targetMethod))
+            {
+                directNote = "(0 direct native calls; Unity message dispatch may still invoke it)";
+            }
+            else if (targetMethod.IsVirtual || targetMethod.IsOverride)
+            {
+                directNote = "(0 direct native calls; virtual/interface dispatch may still invoke it)";
+            }
+            else
+            {
+                directNote = "(0 direct native calls)";
+            }
 
             var gameCallers = callers.Where(static item => !IsGlobalEngineOrBclMethodTarget(item)).ToList();
             string fixSuffix;

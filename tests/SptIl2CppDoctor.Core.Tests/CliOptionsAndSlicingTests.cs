@@ -2029,6 +2029,7 @@ public sealed class CliOptionsAndSlicingTests
                  {
                      new[] { "scan", "./MyMod41.dll", "--spt4-dir", "--format", "json" },
                      new[] { "inspect", "EFT.Player", "--spt-dir", "--format", "json" },
+                     new[] { "inspect", "EFT.Player", "--spt-dir", "--members" },
                      new[] { "scan", "./MyMod.sln", "-o", "--sarif", "../out.sarif" },
                  })
         {

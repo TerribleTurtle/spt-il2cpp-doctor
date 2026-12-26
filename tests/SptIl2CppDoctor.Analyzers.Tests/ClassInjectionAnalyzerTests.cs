@@ -1796,8 +1796,8 @@ public sealed class ClassInjectionAnalyzerTests
                     // Valid callback referencing a [GameClass] type must satisfy SPTIL012 HasPublicIntPtrConstructor
                     public void OnItemReceived(MyGameItem item) { }
 
-                    // Unsupported managed List<int> on Unity callback must STILL trigger SPTIL012 on [GameClass] types
-                    private void Update(List<int> unsupported) { }
+                    // Unsupported managed Task return on 0-arg Unity callback must STILL trigger SPTIL012 on [GameClass] types
+                    private System.Threading.Tasks.Task Update() => System.Threading.Tasks.Task.CompletedTask;
                 }
 
                 // Manual subclass of [GameClass] without GameClassGenerator having emitted Base(IntPtr)
@@ -2245,5 +2245,177 @@ public sealed class ClassInjectionAnalyzerTests
             Assert.Equal(2, sptil020.Length);
             Assert.Contains(sptil020, static m => m.Contains("SingleCtorStillDeferred()", StringComparison.Ordinal));
         }
+    }
+
+    [Fact]
+    public async Task Sptil012_ChecksUnityCallbackArity_SuppressingNonUnityArityOverloads()
+    {
+        const string source = """
+            using System;
+            using System.Collections.Generic;
+            using System.Threading.Tasks;
+            using UnityEngine;
+
+            namespace SampleMod;
+
+            public sealed class ArityCheckedBehaviour : MonoBehaviour
+            {
+                public ArityCheckedBehaviour(IntPtr ptr) : base(ptr) { }
+
+                // Non-Unity arity overloads with managed types: ClassInjector skips them safely, never bound as Unity callbacks
+                private void Reset(List<int> items) { }
+                private void Update(List<int> items) { }
+                private void OnTriggerEnter(List<int> a, List<int> b) { }
+                private void OnAudioFilterRead(List<int> onlyOneArg) { }
+
+                // True Unity callback arities with unsupported managed signatures MUST still trigger SPTIL012
+                private Task Start() => Task.CompletedTask;
+                private void OnTriggerEnter(List<int> badCollider) { }
+                private void OnAudioFilterRead(float[] data, int channels) { }
+            }
+            """;
+
+        var compilation = AnalyzerTestHarness.CreateModCompilation(
+            source,
+            includeBepInExIl2Cpp: true);
+
+        var sptil012 = (await AnalyzerTestHarness.RunAnalyzersAsync(
+            compilation,
+            [new ClassInjectionAnalyzer()]))
+            .Where(static d => d.Id == "SPTIL012")
+            .Select(static d => d.GetMessage(CultureInfo.InvariantCulture))
+            .ToArray();
+
+        Assert.Equal(3, sptil012.Length);
+        Assert.Contains(sptil012, static m => m.Contains("ArityCheckedBehaviour.Start", StringComparison.Ordinal));
+        Assert.Contains(sptil012, static m => m.Contains("ArityCheckedBehaviour.OnTriggerEnter", StringComparison.Ordinal));
+        Assert.Contains(sptil012, static m => m.Contains("ArityCheckedBehaviour.OnAudioFilterRead", StringComparison.Ordinal));
+        Assert.DoesNotContain(sptil012, static m => m.Contains("ArityCheckedBehaviour.Reset", StringComparison.Ordinal));
+        Assert.DoesNotContain(sptil012, static m => m.Contains("ArityCheckedBehaviour.Update", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task Sptil020_EarlyReturnBypassingDerivedConstructorBody_ReportsError_WhileThrowAndPostBodyReturnStayClean()
+    {
+        const string source = """
+            using System;
+            using Il2CppInterop.Runtime.Injection;
+
+            namespace SampleMod;
+
+            // 1. Early `if (skip) return;` bypasses DerivedConstructorBody(this) -> MUST report SPTIL020
+            public sealed class EarlyIfReturnBypass : Il2CppSystem.Object
+            {
+                public EarlyIfReturnBypass(IntPtr ptr) : base(ptr) { }
+
+                public EarlyIfReturnBypass(bool skip)
+                    : base(ClassInjector.DerivedConstructorPointer<EarlyIfReturnBypass>())
+                {
+                    if (skip)
+                    {
+                        return;
+                    }
+
+                    ClassInjector.DerivedConstructorBody(this);
+                }
+            }
+
+            // 2. Early return inside switch case bypasses DerivedConstructorBody(this) -> MUST report SPTIL020
+            public sealed class EarlySwitchReturnBypass : Il2CppSystem.Object
+            {
+                public EarlySwitchReturnBypass(IntPtr ptr) : base(ptr) { }
+
+                public EarlySwitchReturnBypass(int mode)
+                    : base(ClassInjector.DerivedConstructorPointer<EarlySwitchReturnBypass>())
+                {
+                    switch (mode)
+                    {
+                        case 0:
+                            return;
+                        default:
+                            break;
+                    }
+
+                    ClassInjector.DerivedConstructorBody(this);
+                }
+            }
+
+            // 3. Valid cases: return after DerivedConstructorBody, throw guard before body, body in early-return branch, lambda return
+            public sealed class SafeEarlyExits : Il2CppSystem.Object
+            {
+                public SafeEarlyExits(IntPtr ptr) : base(ptr) { }
+
+                public SafeEarlyExits(bool skip)
+                    : base(ClassInjector.DerivedConstructorPointer<SafeEarlyExits>())
+                {
+                    ClassInjector.DerivedConstructorBody(this);
+                    if (skip)
+                    {
+                        return;
+                    }
+                }
+
+                public SafeEarlyExits(string? arg)
+                    : base(ClassInjector.DerivedConstructorPointer<SafeEarlyExits>())
+                {
+                    if (arg is null)
+                    {
+                        throw new ArgumentNullException(nameof(arg));
+                    }
+
+                    ClassInjector.DerivedConstructorBody(this);
+                }
+
+                public SafeEarlyExits(int mode, bool flag)
+                    : base(ClassInjector.DerivedConstructorPointer<SafeEarlyExits>())
+                {
+                    Action cb = () => { return; };
+                    _ = cb;
+                    if (flag)
+                    {
+                        ClassInjector.DerivedConstructorBody(this);
+                        return;
+                    }
+
+                    ClassInjector.DerivedConstructorBody(this);
+                }
+
+                // Recovering try/catch whose catch clause falls through into DerivedConstructorBody(this)
+                public SafeEarlyExits(double value)
+                    : base(ClassInjector.DerivedConstructorPointer<SafeEarlyExits>())
+                {
+                    try
+                    {
+                        throw new InvalidOperationException();
+                    }
+                    catch
+                    {
+                        _ = value;
+                    }
+
+                    ClassInjector.DerivedConstructorBody(this);
+                }
+            }
+            """;
+
+        var compilation = AnalyzerTestHarness.CreateModCompilation(
+            source,
+            includeBepInExIl2Cpp: true,
+            extraReferences: [SyntheticIl2CppBasesReference.Value]);
+
+        Assert.Empty(compilation.GetDiagnostics().Where(static d => d.Severity == DiagnosticSeverity.Error));
+
+        var sptil020 = (await AnalyzerTestHarness.RunAnalyzersAsync(
+            compilation,
+            [new ClassInjectionAnalyzer()],
+            globalOptions: AnalyzerTestHarness.CreateCoexistenceGlobalOptions("full")))
+            .Where(static d => d.Id == "SPTIL020")
+            .Select(static d => d.GetMessage(CultureInfo.InvariantCulture))
+            .ToArray();
+
+        Assert.Equal(2, sptil020.Length);
+        Assert.Contains(sptil020, static m => m.Contains("EarlyIfReturnBypass(bool)", StringComparison.Ordinal));
+        Assert.Contains(sptil020, static m => m.Contains("EarlySwitchReturnBypass(int)", StringComparison.Ordinal));
+        Assert.DoesNotContain(sptil020, static m => m.Contains("SafeEarlyExits", StringComparison.Ordinal));
     }
 }

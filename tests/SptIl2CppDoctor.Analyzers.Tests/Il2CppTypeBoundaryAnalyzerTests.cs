@@ -999,4 +999,79 @@ public sealed class Il2CppTypeBoundaryAnalyzerTests
             Assert.Contains(messages, static m => m.Contains("GeneratedList<ModLocalFlag>", StringComparison.Ordinal));
         }
     }
+
+    [Fact]
+    public async Task Sptil013_ScansReferencedAssembliesForManagedIl2CppSubclassesImplementingManagedInterfaces()
+    {
+        const string referencedModSource = """
+            using System;
+            using UnityEngine;
+
+            namespace SharedModLib
+            {
+                public interface ISharedFeature { }
+                public interface ISecondaryFeature { }
+                public interface IUnimplementedFeature { }
+
+                public sealed class SharedFeatureBehaviour : MonoBehaviour, ISharedFeature, ISecondaryFeature
+                {
+                    public SharedFeatureBehaviour(IntPtr ptr) : base(ptr) { }
+                }
+
+                // Generated IL2CPP wrapper implementing System.ICloneable MUST NOT be treated as a managed subclass
+                [Il2CppInterop.Common.Attributes.OriginalName("Assembly-CSharp.dll", "SharedModLib", "GeneratedCloneableWrapper")]
+                public class GeneratedCloneableWrapper : Il2CppSystem.Object, System.ICloneable
+                {
+                    private static readonly IntPtr NativeClassPtr = new IntPtr(1);
+                    public GeneratedCloneableWrapper(IntPtr ptr) : base(ptr) => _ = NativeClassPtr;
+                    public object Clone() => this;
+                }
+            }
+            """;
+
+        var referencedModRef = AnalyzerTestHarness.CompileInteropStubReference("SharedModLib", referencedModSource);
+
+        const string consumerSource = """
+            using System;
+            using SharedModLib;
+            using UnityEngine;
+
+            namespace ConsumerMod;
+
+            public static class FeatureChecks
+            {
+                public static void Check(MonoBehaviour mb, ISharedFeature feature)
+                {
+                    // Valid: SharedModLib.SharedFeatureBehaviour is a referenced-assembly managed Il2CppObjectBase implementing both interfaces
+                    if (mb is ISharedFeature) { }
+                    if (feature is ISecondaryFeature) { }
+
+                    // Invalid: no managed Il2CppObjectBase subtype implements IUnimplementedFeature or ICloneable
+                    // (GeneratedCloneableWrapper is a generated IL2CPP interop wrapper, not a managed subclass)
+                    if (mb is IUnimplementedFeature) { }
+                    if (mb is ICloneable) { }
+                }
+            }
+            """;
+
+        var compilation = AnalyzerTestHarness.CreateModCompilation(
+            consumerSource,
+            includeBepInExIl2Cpp: true,
+            extraReferences: [referencedModRef]);
+
+        Assert.Empty(compilation.GetDiagnostics().Where(static d => d.Severity == DiagnosticSeverity.Error));
+
+        var diagnostics = (await AnalyzerTestHarness.RunAnalyzersAsync(
+            compilation,
+            [new Il2CppTypeBoundaryAnalyzer()]))
+            .Where(static d => d.Id == "SPTIL013")
+            .Select(static d => d.GetMessage(CultureInfo.InvariantCulture))
+            .ToArray();
+
+        Assert.Equal(2, diagnostics.Length);
+        Assert.Contains(diagnostics, static m => m.Contains("IUnimplementedFeature", StringComparison.Ordinal));
+        Assert.Contains(diagnostics, static m => m.Contains("ICloneable", StringComparison.Ordinal));
+        Assert.DoesNotContain(diagnostics, static m => m.Contains("ISharedFeature", StringComparison.Ordinal));
+        Assert.DoesNotContain(diagnostics, static m => m.Contains("ISecondaryFeature", StringComparison.Ordinal));
+    }
 }

@@ -24,7 +24,8 @@ internal static class DiagnosticDescriptors
         defaultSeverity: DiagnosticSeverity.Error,
         isEnabledByDefault: true,
         description: "BepInEx.Unity.IL2CPP.BasePlugin inherits System.Object rather than UnityEngine.MonoBehaviour, so Unity never invokes Awake, Start, Update, or other MonoBehaviour callbacks declared on it.",
-        helpLinkUri: RulesDocBaseUri + "#sptil002");
+        helpLinkUri: RulesDocBaseUri + "#sptil002",
+        customTags: [WellKnownDiagnosticTags.CompilationEnd]);
 
     public static readonly DiagnosticDescriptor Sptil003BepInDependencyRangeOrLegacyGuid = new(
         id: "SPTIL003",

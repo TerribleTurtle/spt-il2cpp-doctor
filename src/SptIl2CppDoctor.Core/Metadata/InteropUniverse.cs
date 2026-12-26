@@ -50,11 +50,10 @@ public sealed class InteropUniverse : IDisposable
             _interopPathsByShortName.TryAdd(item.ShortName, item);
         }
 
-        // Preserve Interop and BepInExCore entries so ExtraOrPlugin DLLs never overwrite them,
+        // Preserve Interop > BepInExCore > ExtraOrPlugin precedence so plugin/core DLLs never shadow Interop entries,
         // while keeping _priorityPaths ordered by Tier for fast non-colliding plugin/core lookup.
         foreach (var item in priorityPaths
-                     .OrderBy(static p => p.Tier == AssemblyOriginTier.ExtraOrPlugin ? 1 : 0)
-                     .ThenBy(static p => p.Tier)
+                     .OrderByDescending(static p => p.Tier)
                      .ThenBy(static p => p.ShortName, StringComparer.OrdinalIgnoreCase))
         {
             if (_pathsByShortName.TryAdd(item.ShortName, item))
@@ -120,9 +119,20 @@ public sealed class InteropUniverse : IDisposable
                 throw new DirectoryNotFoundException($"SPT 5.0 directory does not exist: '{spt5Dir}'.");
             }
 
-            upstreamBaseline = UpstreamBaselineChecker.CheckDirectory(spt5Dir);
+            var trimmedSptDir = Path.TrimEndingDirectorySeparator(Path.GetFullPath(spt5Dir));
+            var parent1 = Path.GetDirectoryName(trimmedSptDir);
+            var parent2 = parent1 is not null ? Path.GetDirectoryName(parent1) : null;
+            var isDirectBepInExInteropDir =
+                Path.GetFileName(trimmedSptDir).Equals("interop", StringComparison.OrdinalIgnoreCase) &&
+                parent1 is not null &&
+                Path.GetFileName(parent1).Equals("BepInEx", StringComparison.OrdinalIgnoreCase);
 
-            var bepInExDir = Path.Combine(spt5Dir, "BepInEx");
+            upstreamBaseline = UpstreamBaselineChecker.CheckDirectory(trimmedSptDir)
+                               ?? (isDirectBepInExInteropDir && parent2 is not null
+                                   ? UpstreamBaselineChecker.CheckDirectory(parent2)
+                                   : null);
+
+            var bepInExDir = Path.Combine(trimmedSptDir, "BepInEx");
             var pluginsDir = Path.Combine(bepInExDir, "plugins");
             var coreDir = Path.Combine(bepInExDir, "core");
             var interopDir = Path.Combine(bepInExDir, "interop");
@@ -145,14 +155,23 @@ public sealed class InteropUniverse : IDisposable
             {
                 // Supports pointing --spt-dir directly at an interop folder or NuGet GameLibs ref/net10.0 directory,
                 // while never mistaking an unlaunched SPT root (which has BepInEx/ without BepInEx/interop/) for interop DLLs.
-                CollectDlls(spt5Dir, SearchOption.TopDirectoryOnly, AssemblyOriginTier.Interop, discovered);
+                CollectDlls(trimmedSptDir, SearchOption.TopDirectoryOnly, AssemblyOriginTier.Interop, discovered);
+
+                if (isDirectBepInExInteropDir && parent1 is not null)
+                {
+                    var siblingCore = Path.Combine(parent1, "core");
+                    if (Directory.Exists(siblingCore))
+                    {
+                        CollectDlls(siblingCore, SearchOption.TopDirectoryOnly, AssemblyOriginTier.BepInExCore, discovered);
+                    }
+                }
             }
 
             if (loadNativeMaps)
             {
                 var dbPath = File.Exists(Path.Combine(interopDir, "MethodAddressToToken.db"))
                     ? Path.Combine(interopDir, "MethodAddressToToken.db")
-                    : Path.Combine(spt5Dir, "MethodAddressToToken.db");
+                    : Path.Combine(trimmedSptDir, "MethodAddressToToken.db");
                 if (File.Exists(dbPath))
                 {
                     try
@@ -165,10 +184,21 @@ public sealed class InteropUniverse : IDisposable
                     }
                 }
 
-                var gameAssemblyPath = File.Exists(Path.Combine(spt5Dir, "GameAssembly.dll"))
-                    ? Path.Combine(spt5Dir, "GameAssembly.dll")
-                    : Path.Combine(Path.GetDirectoryName(spt5Dir) ?? spt5Dir, "GameAssembly.dll");
-                if (File.Exists(gameAssemblyPath))
+                string? gameAssemblyPath = null;
+                if (File.Exists(Path.Combine(trimmedSptDir, "GameAssembly.dll")))
+                {
+                    gameAssemblyPath = Path.Combine(trimmedSptDir, "GameAssembly.dll");
+                }
+                else if (parent1 is not null && File.Exists(Path.Combine(parent1, "GameAssembly.dll")))
+                {
+                    gameAssemblyPath = Path.Combine(parent1, "GameAssembly.dll");
+                }
+                else if (parent2 is not null && File.Exists(Path.Combine(parent2, "GameAssembly.dll")))
+                {
+                    gameAssemblyPath = Path.Combine(parent2, "GameAssembly.dll");
+                }
+
+                if (gameAssemblyPath is not null)
                 {
                     try
                     {
