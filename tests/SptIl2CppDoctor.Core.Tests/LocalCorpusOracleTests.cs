@@ -310,16 +310,16 @@ public sealed class LocalCorpusOracleTests
                 Assert.Empty(projReport.Diagnostics);
             }
 
-            // Unified scan on Fika-Plugin.slnx chains check-project + check-patches (13 warnings, 0 errors) + diff-api (0 FPs) + Engine B Roslyn (1 SPTIL010 + 6 SPTIL012, 0 false errors, 0 duplicate SPTIL008/009 warnings)
+            // Unified scan on Fika-Plugin.slnx chains check-project + check-patches (13 warnings, 0 errors) + diff-api (0 FPs) + Engine B Roslyn (1 SPTIL010 + 1 SPTIL012 on virtual FikaPlayer.Proceed<T>, 0 false errors, 0 duplicate SPTIL008/009 warnings)
             var fikaScan = UnifiedEngineScanner.Scan(fikaSlnxPath, spt5Dir);
             foreach (var d in fikaScan.Diagnostics.Where(static x => x.Severity != DiagnosticSeverity.Info))
             {
                 _output.WriteLine($"Fika unified scan: [{d.Severity}][{d.Certainty}] {d.RuleId} {d.SourceType}.{d.SourceMember}: {d.Message}");
             }
 
-            Assert.Equal(7, fikaScan.ErrorCount);
+            Assert.Equal(2, fikaScan.ErrorCount);
             Assert.Equal(1, fikaScan.Diagnostics.Count(static d => d.RuleId == RuleIds.Sptil010MissingIntPtrConstructor));
-            Assert.Equal(6, fikaScan.Diagnostics.Count(static d => d.RuleId == RuleIds.Sptil012UnsupportedIl2CppExportSignature));
+            Assert.Equal(1, fikaScan.Diagnostics.Count(static d => d.RuleId == RuleIds.Sptil012UnsupportedIl2CppExportSignature));
             Assert.DoesNotContain(
                 fikaScan.Diagnostics,
                 static d => d.Severity == DiagnosticSeverity.Error &&

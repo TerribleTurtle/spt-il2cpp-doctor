@@ -306,6 +306,7 @@ public static partial class ProjectHealthAnalyzer
             var hasUnityEditorDefine = false;
             var hasSptOrBepInExOrHarmonyRef = false;
             var hasServerRef = false;
+            var hasDedicatedServerFrameworkRef = false;
             var hasLegacy41Refs = false;
             var hasModEcosystemRef = false;
             var hasExplicitAssemblyName = false;
@@ -472,7 +473,12 @@ public static partial class ProjectHealthAnalyzer
                             hasUnityEditorRef = true;
                         }
 
-                        if (IsServerPackageOrReference(id) || IsServerOnlySptushonkaPackage(id))
+                        if (IsServerPackageOrReference(id))
+                        {
+                            hasServerRef = true;
+                            hasDedicatedServerFrameworkRef = true;
+                        }
+                        else if (IsServerOnlySptushonkaPackage(id))
                         {
                             hasServerRef = true;
                         }
@@ -533,6 +539,7 @@ public static partial class ProjectHealthAnalyzer
                             if (IsServerPackageOrReference(refName))
                             {
                                 hasServerRef = true;
+                                hasDedicatedServerFrameworkRef = true;
                             }
 
                             if (IsDefiniteClientAssemblyReference(refName))
@@ -558,6 +565,20 @@ public static partial class ProjectHealthAnalyzer
                     }
                     else if (local.Equals("ProjectReference", StringComparison.OrdinalIgnoreCase))
                     {
+                        var refOutputAsm = GetAttributeOrdinalIgnoreCase(el, "ReferenceOutputAssembly")
+                                           ?? el.Elements().FirstOrDefault(static c => c.Name.LocalName.Equals("ReferenceOutputAssembly", StringComparison.OrdinalIgnoreCase))?.Value;
+                        if (!string.IsNullOrWhiteSpace(refOutputAsm))
+                        {
+                            refOutputAsm = ExpandSimpleProperties(refOutputAsm.Trim(), msbuildProps);
+                        }
+
+                        // Build-order-only ProjectReferences (e.g. Microsoft.NET.Sdk.Web server projects building a sibling client mod)
+                        // do not reference the client assembly and must not flip isDedicatedServer to false.
+                        if (string.Equals(refOutputAsm, "false", StringComparison.OrdinalIgnoreCase))
+                        {
+                            continue;
+                        }
+
                         var inc = GetAttributeOrdinalIgnoreCase(el, "Include");
                         if (!string.IsNullOrWhiteSpace(inc))
                         {
@@ -592,8 +613,9 @@ public static partial class ProjectHealthAnalyzer
                 tfms = tfms.Where(IsNet10TargetFramework).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
             }
 
-            // Check obj/project.assets.json for restored IL2CPP client packages (covers transitive NuGet/ProjectReference restore graphs).
-            if (!hasClientRef && HasIl2CppClientPackagesInProjectAssets(projDir))
+            // Check obj/project.assets.json for restored IL2CPP client packages (covers transitive NuGet/ProjectReference restore graphs),
+            // skipping dedicated server projects whose build-order ProjectReferences can still appear in restore graphs.
+            if (!hasClientRef && !isWebSdk && !hasDedicatedServerFrameworkRef && HasIl2CppClientPackagesInProjectAssets(projDir))
             {
                 hasClientRef = true;
                 hasModEcosystemRef = true;

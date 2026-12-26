@@ -114,13 +114,31 @@ public static class InspectReportRenderer
         }
 
         writer.WriteLine();
+        var summaryBuckets = new List<string>(7)
+        {
+            $"Patchable={report.PatchableCount.ToString(CultureInfo.InvariantCulture)}",
+            $"Inlined={report.InlinedCount.ToString(CultureInfo.InvariantCulture)}",
+            report.SharedNativeBodyCount != report.ExclusiveSharedRvaCount
+                ? $"SharedRva={report.ExclusiveSharedRvaCount.ToString(CultureInfo.InvariantCulture)} ({report.SharedNativeBodyCount.ToString(CultureInfo.InvariantCulture)} total)"
+                : $"SharedRva={report.ExclusiveSharedRvaCount.ToString(CultureInfo.InvariantCulture)}",
+            report.GenericSharedBodyCount != report.ExclusiveGenericSharedCount
+                ? $"GenericShared={report.ExclusiveGenericSharedCount.ToString(CultureInfo.InvariantCulture)} ({report.GenericSharedBodyCount.ToString(CultureInfo.InvariantCulture)} total)"
+                : $"GenericShared={report.ExclusiveGenericSharedCount.ToString(CultureInfo.InvariantCulture)}",
+            $"Unpatchable={report.UnpatchableCount.ToString(CultureInfo.InvariantCulture)}",
+        };
+        if (report.ManagedWrapperCount > 0)
+        {
+            summaryBuckets.Add($"Managed={report.ManagedWrapperCount.ToString(CultureInfo.InvariantCulture)}");
+        }
+
+        if (report.ReferenceStubUnknownCount > 0)
+        {
+            summaryBuckets.Add($"RefStub={report.ReferenceStubUnknownCount.ToString(CultureInfo.InvariantCulture)}");
+        }
+
         writer.WriteLine(
             $"Summary: methods={report.TotalMethods.ToString(CultureInfo.InvariantCulture)} | " +
-            $"Patchable={report.PatchableCount.ToString(CultureInfo.InvariantCulture)}, " +
-            $"Inlined={report.InlinedCount.ToString(CultureInfo.InvariantCulture)}, " +
-            $"SharedRva={report.SharedNativeBodyCount.ToString(CultureInfo.InvariantCulture)}, " +
-            $"GenericShared={report.GenericSharedBodyCount.ToString(CultureInfo.InvariantCulture)}, " +
-            $"Unpatchable={report.UnpatchableCount.ToString(CultureInfo.InvariantCulture)} | " +
+            $"{string.Join(", ", summaryBuckets)} | " +
             $"1-hop callers={report.OneHopCallerCount.ToString(CultureInfo.InvariantCulture)} " +
             $"(ambiguous={report.AmbiguousCallerCount.ToString(CultureInfo.InvariantCulture)})");
 
@@ -141,27 +159,58 @@ public static class InspectReportRenderer
         }
 
         writer.WriteLine();
-        foreach (var m in report.Methods)
+        for (var methodIndex = 0; methodIndex < report.Methods.Count; methodIndex++)
         {
+            if (methodIndex > 0)
+            {
+                writer.WriteLine();
+            }
+
+            var m = report.Methods[methodIndex];
             var obfTag = !string.IsNullOrWhiteSpace(m.ObfuscatedName) ? $" [ObfuscatedName(\"{m.ObfuscatedName}\")]" : string.Empty;
             var prioTag = m.HasNegativeOverloadPriority ? " [OverloadResolutionPriority(-1)]" : string.Empty;
             var verdictTag = Style($"[{m.Verdict}]", GetVerdictAnsiColor(m.Verdict), ansi);
             writer.WriteLine($"{verdictTag} {m.Signature} (token={m.MetadataToken}, backing={m.BackingKind}){obfTag}{prioTag}");
 
-            var rvaLabel = m.NativeBody.Rva ?? "<unmapped>";
-            var pdataLabel = m.NativeBody.HasPdataUnwindEntry switch
+            var nativeParts = new List<string>(5);
+            if (m.NativeBody.Rva is not null)
             {
-                true => "present",
-                false => m.NativeBody.IsPdataInlinedLeaf ? "absent (inlined leaf!)" : "absent",
-                null => "n/a",
-            };
-            var callerCountLabel = m.CallerCount.HasValue
-                ? m.CallerCount.Value.ToString(CultureInfo.InvariantCulture)
-                : "n/a";
+                nativeParts.Add($"rva={m.NativeBody.Rva}");
+            }
+            else if (m.BackingKind is Metadata.Il2CppBackingKind.NativeMethod or Metadata.Il2CppBackingKind.NativeInterfaceMethod)
+            {
+                nativeParts.Add("rva=<unmapped>");
+            }
 
-            writer.WriteLine(
-                $"  Native: rva={rvaLabel}, sharedCount={m.NativeBody.SharedRvaCount.ToString(CultureInfo.InvariantCulture)}, " +
-                $"sharedBodyGuard={m.NativeBody.SharedBodyGuard}, pdata={pdataLabel}, callerCount={callerCountLabel}");
+            if (m.NativeBody.SharedRvaCount > 1)
+            {
+                nativeParts.Add($"sharedCount={m.NativeBody.SharedRvaCount.ToString(CultureInfo.InvariantCulture)}");
+            }
+
+            if (m.NativeBody.SharedBodyGuard is not (SharedBodyGuardStatus.NotApplicable or SharedBodyGuardStatus.NotShared))
+            {
+                nativeParts.Add($"sharedBodyGuard={m.NativeBody.SharedBodyGuard}");
+            }
+
+            if (m.NativeBody.HasPdataUnwindEntry.HasValue)
+            {
+                var pdataLabel = m.NativeBody.HasPdataUnwindEntry.Value
+                    ? "present"
+                    : m.NativeBody.IsPdataInlinedLeaf
+                        ? "absent (inlined leaf!)"
+                        : "absent";
+                nativeParts.Add($"pdata={pdataLabel}");
+            }
+
+            if (m.CallerCount.HasValue)
+            {
+                nativeParts.Add($"callerCount={m.CallerCount.Value.ToString(CultureInfo.InvariantCulture)}");
+            }
+
+            if (nativeParts.Count > 0)
+            {
+                writer.WriteLine($"  Native: {string.Join(", ", nativeParts)}");
+            }
 
             if (m.NativeBody.Sharers.Count > 0)
             {

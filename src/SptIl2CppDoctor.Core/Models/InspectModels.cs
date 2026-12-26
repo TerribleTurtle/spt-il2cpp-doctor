@@ -188,9 +188,28 @@ public sealed class InspectReport
 
         foreach (var method in Methods)
         {
-            if (method.Verdict == PatchabilityVerdict.Patchable)
+            switch (method.Verdict)
             {
-                PatchableCount++;
+                case PatchabilityVerdict.Patchable:
+                    PatchableCount++;
+                    break;
+                case PatchabilityVerdict.SharedNativeBody:
+                    ExclusiveSharedRvaCount++;
+                    break;
+                case PatchabilityVerdict.GenericSharedBody:
+                    ExclusiveGenericSharedCount++;
+                    break;
+                case PatchabilityVerdict.UnpatchableFieldAccessor:
+                case PatchabilityVerdict.UnpatchableSyntheticOverload:
+                case PatchabilityVerdict.UnpatchableAbstractOrNoBody:
+                    UnpatchableCount++;
+                    break;
+                case PatchabilityVerdict.ManagedWrapperOrUnstripped:
+                    ManagedWrapperCount++;
+                    break;
+                case PatchabilityVerdict.ReferenceStubUnknown:
+                    ReferenceStubUnknownCount++;
+                    break;
             }
 
             if (method.IsInlined)
@@ -206,13 +225,6 @@ public sealed class InspectReport
             if (method.IsGenericSharedBody)
             {
                 GenericSharedBodyCount++;
-            }
-
-            if (method.Verdict is PatchabilityVerdict.UnpatchableFieldAccessor
-                or PatchabilityVerdict.UnpatchableSyntheticOverload
-                or PatchabilityVerdict.UnpatchableAbstractOrNoBody)
-            {
-                UnpatchableCount++;
             }
 
             OneHopCallerCount += method.OneHopCallers.Count;
@@ -244,6 +256,10 @@ public sealed class InspectReport
         int sharedNativeBodyCount,
         int genericSharedBodyCount,
         int unpatchableCount,
+        int exclusiveSharedRvaCount,
+        int exclusiveGenericSharedCount,
+        int managedWrapperCount,
+        int referenceStubUnknownCount,
         int oneHopCallerCount,
         int ambiguousCallerCount,
         UpstreamBaselineDrift? upstreamBaseline,
@@ -269,6 +285,10 @@ public sealed class InspectReport
         SharedNativeBodyCount = sharedNativeBodyCount;
         GenericSharedBodyCount = genericSharedBodyCount;
         UnpatchableCount = unpatchableCount;
+        ExclusiveSharedRvaCount = exclusiveSharedRvaCount;
+        ExclusiveGenericSharedCount = exclusiveGenericSharedCount;
+        ManagedWrapperCount = managedWrapperCount;
+        ReferenceStubUnknownCount = referenceStubUnknownCount;
         OneHopCallerCount = oneHopCallerCount;
         AmbiguousCallerCount = ambiguousCallerCount;
         UpstreamBaseline = upstreamBaseline;
@@ -298,6 +318,14 @@ public sealed class InspectReport
     public int SharedNativeBodyCount { get; }
     public int GenericSharedBodyCount { get; }
     public int UnpatchableCount { get; }
+    [JsonIgnore]
+    public int ExclusiveSharedRvaCount { get; }
+    [JsonIgnore]
+    public int ExclusiveGenericSharedCount { get; }
+    [JsonIgnore]
+    public int ManagedWrapperCount { get; }
+    [JsonIgnore]
+    public int ReferenceStubUnknownCount { get; }
     public int OneHopCallerCount { get; }
     public int AmbiguousCallerCount { get; }
 
@@ -341,6 +369,10 @@ public sealed class InspectReport
             sharedNativeBodyCount: SharedNativeBodyCount,
             genericSharedBodyCount: GenericSharedBodyCount,
             unpatchableCount: UnpatchableCount,
+            exclusiveSharedRvaCount: ExclusiveSharedRvaCount,
+            exclusiveGenericSharedCount: ExclusiveGenericSharedCount,
+            managedWrapperCount: ManagedWrapperCount,
+            referenceStubUnknownCount: ReferenceStubUnknownCount,
             oneHopCallerCount: OneHopCallerCount,
             ambiguousCallerCount: AmbiguousCallerCount,
             upstreamBaseline: UpstreamBaseline,

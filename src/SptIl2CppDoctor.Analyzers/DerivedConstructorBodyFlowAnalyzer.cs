@@ -52,23 +52,26 @@ internal static class DerivedConstructorBodyFlowAnalyzer
         IMethodSymbol originalMethod,
         ImmutableArray<IOperation> operationBlocks,
         TypeAnalysisState state,
-        ClassInjectionCompilationState compilationState,
-        bool trackBodyFlows)
+        ClassInjectionCompilationState compilationState)
     {
         compilationState.DerivedBodyFlows[originalMethod] = BuildBodyFlowForBlocks(operationBlocks);
 
         foreach (var block in operationBlocks)
         {
-            foreach (var localFunc in block.Descendants().OfType<ILocalFunctionOperation>())
+            foreach (var op in block.DescendantsAndSelf())
             {
-                compilationState.DerivedBodyFlows[ClassInjectionConstructorHelpers.NormalizeMethodSymbol(localFunc.Symbol)] =
-                    BuildBodyFlow(localFunc.Body);
+                if (op is ILocalFunctionOperation localFunc)
+                {
+                    compilationState.DerivedBodyFlows[ClassInjectionConstructorHelpers.NormalizeMethodSymbol(localFunc.Symbol)] =
+                        BuildBodyFlow(localFunc.Body);
+                }
+                else if (op is IInvocationOperation inv &&
+                         string.Equals(inv.TargetMethod.Name, "DerivedConstructorBody", StringComparison.Ordinal) &&
+                         Il2CppSymbols.IsExactType(inv.TargetMethod.ContainingType, "Il2CppInterop.Runtime.Injection", "ClassInjector"))
+                {
+                    state.MarkHasDerivedConstructorBodyCallToken();
+                }
             }
-        }
-
-        if (!trackBodyFlows)
-        {
-            return;
         }
 
         if (!namedType.IsGenericType &&
@@ -103,12 +106,18 @@ internal static class DerivedConstructorBodyFlowAnalyzer
         Action<Diagnostic> reportDiagnostic,
         Compilation compilation,
         INamedTypeSymbol namedType,
-        ConcurrentBag<IMethodSymbol> localSptil020Candidates,
+        TypeAnalysisState state,
         ClassInjectionCompilationState compilationState)
     {
+        var localSptil020Candidates = state.LocalSptil020Candidates;
         var deferOverlapping = compilationState.DeferOverlapping;
+        // Upstream SPT0305 checks token presence only (and only per-type), so it is fooled both when a sibling ctor
+        // calls DerivedConstructorBody AND when a single ctor has a conditional/early-return DerivedConstructorBody call.
+        var upstreamFooledByTokenPresence = state.HasDerivedConstructorBodyCallToken;
         if (localSptil020Candidates.IsEmpty ||
-            (deferOverlapping && !ClassInjectionConstructorHelpers.HasMultipleNonIntPtrConstructors(namedType)))
+            (deferOverlapping &&
+             !upstreamFooledByTokenPresence &&
+             !ClassInjectionConstructorHelpers.HasMultipleNonIntPtrConstructors(namedType)))
         {
             return;
         }
@@ -116,9 +125,9 @@ internal static class DerivedConstructorBodyFlowAnalyzer
         var derivedBodyFlows = compilationState.DerivedBodyFlows;
         var lazyPrivateProbe = compilationState.LazyPrivateProbe;
 
-        var anyOtherCtorSatisfiedLocally = false;
+        var anyOtherCtorSatisfiedLocally = upstreamFooledByTokenPresence;
         var anyOtherCtorDeferred = false;
-        if (deferOverlapping)
+        if (deferOverlapping && !anyOtherCtorSatisfiedLocally)
         {
             foreach (var ctor in namedType.InstanceConstructors)
             {
@@ -184,7 +193,7 @@ internal static class DerivedConstructorBodyFlowAnalyzer
             }
             else if (outcome == LocalBodyFlowOutcome.NeedsCrossTypeResolution)
             {
-                compilationState.DeferredSptil020Candidates.Add((namedType, canonicalCtor, RequireSiblingBodyCall: deferOverlapping));
+                compilationState.DeferredSptil020Candidates.Add((namedType, canonicalCtor, RequireSiblingBodyCall: deferOverlapping && !upstreamFooledByTokenPresence));
             }
         }
     }

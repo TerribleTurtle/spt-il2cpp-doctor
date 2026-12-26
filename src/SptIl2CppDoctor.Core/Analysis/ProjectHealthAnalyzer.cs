@@ -187,20 +187,20 @@ public static partial class ProjectHealthAnalyzer
                 }
                 else if (local.Equals("PackageReference", StringComparison.OrdinalIgnoreCase))
                 {
-                    var id = GetAttributeOrdinalIgnoreCase(el, "Include") ?? GetAttributeOrdinalIgnoreCase(el, "Update");
-                    if (!string.IsNullOrWhiteSpace(id))
+                    var includeAttr = GetAttributeOrdinalIgnoreCase(el, "Include");
+                    var updateAttr = GetAttributeOrdinalIgnoreCase(el, "Update");
+                    var isUpdateOnly = string.IsNullOrWhiteSpace(includeAttr) && !string.IsNullOrWhiteSpace(updateAttr);
+                    var rawIds = isUpdateOnly ? updateAttr : includeAttr;
+
+                    if (!string.IsNullOrWhiteSpace(rawIds))
                     {
-                        var ver = GetAttributeOrdinalIgnoreCase(el, "VersionOverride")
-                                  ?? el.Elements().FirstOrDefault(static c => c.Name.LocalName.Equals("VersionOverride", StringComparison.OrdinalIgnoreCase))?.Value
-                                  ?? GetAttributeOrdinalIgnoreCase(el, "Version")
-                                  ?? el.Elements().FirstOrDefault(static c => c.Name.LocalName.Equals("Version", StringComparison.OrdinalIgnoreCase))?.Value;
-                        if (!string.IsNullOrWhiteSpace(ver))
+                        var explicitVer = GetAttributeOrdinalIgnoreCase(el, "VersionOverride")
+                                          ?? el.Elements().FirstOrDefault(static c => c.Name.LocalName.Equals("VersionOverride", StringComparison.OrdinalIgnoreCase))?.Value
+                                          ?? GetAttributeOrdinalIgnoreCase(el, "Version")
+                                          ?? el.Elements().FirstOrDefault(static c => c.Name.LocalName.Equals("Version", StringComparison.OrdinalIgnoreCase))?.Value;
+                        if (!string.IsNullOrWhiteSpace(explicitVer))
                         {
-                            ver = ExpandSimpleProperties(ver, msbuildProps);
-                        }
-                        if (string.IsNullOrWhiteSpace(ver))
-                        {
-                            centralPackageVersions.TryGetValue(id.Trim(), out ver);
+                            explicitVer = ExpandSimpleProperties(explicitVer, msbuildProps);
                         }
 
                         var excludeAssets = GetAttributeOrdinalIgnoreCase(el, "ExcludeAssets")
@@ -217,16 +217,67 @@ public static partial class ProjectHealthAnalyzer
                             includeAssets = ExpandSimpleProperties(includeAssets, msbuildProps);
                         }
 
-                        var trimmedId = id.Trim();
-                        var trimmedVer = ver?.Trim();
-                        packageRefs.Add((trimmedId, trimmedVer, xmlPath, elLine, elCol));
-                        packageRefDetails.Add(new PackageReferenceInfo(
-                            trimmedId,
-                            excludeAssets?.Trim(),
-                            includeAssets?.Trim(),
-                            xmlPath,
-                            elLine,
-                            elCol));
+                        foreach (var rawId in rawIds.Split(';', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+                        {
+                            var trimmedId = rawId.Trim();
+                            if (trimmedId.Length == 0)
+                            {
+                                continue;
+                            }
+
+                            var trimmedVer = explicitVer?.Trim();
+                            var trimmedExclude = excludeAssets?.Trim();
+                            var trimmedInclude = includeAssets?.Trim();
+
+                            if (isUpdateOnly)
+                            {
+                                // Merge MSBuild <PackageReference Update="..."> metadata onto existing Include entries
+                                // instead of inventing a duplicate versionless entry (fixes PREPATCH_VERSION_GATE & INTEROP_ASSEMBLY_SHADOW FPs).
+                                for (var i = 0; i < packageRefs.Count; i++)
+                                {
+                                    if (packageRefs[i].Id.Equals(trimmedId, StringComparison.OrdinalIgnoreCase))
+                                    {
+                                        var existing = packageRefs[i];
+                                        packageRefs[i] = (
+                                            existing.Id,
+                                            !string.IsNullOrWhiteSpace(trimmedVer) ? trimmedVer : existing.Version,
+                                            existing.FilePath,
+                                            existing.Line,
+                                            existing.Column);
+                                    }
+                                }
+
+                                for (var i = 0; i < packageRefDetails.Count; i++)
+                                {
+                                    if (packageRefDetails[i].Id.Equals(trimmedId, StringComparison.OrdinalIgnoreCase))
+                                    {
+                                        var existing = packageRefDetails[i];
+                                        packageRefDetails[i] = existing with
+                                        {
+                                            ExcludeAssets = !string.IsNullOrWhiteSpace(trimmedExclude) ? trimmedExclude : existing.ExcludeAssets,
+                                            IncludeAssets = !string.IsNullOrWhiteSpace(trimmedInclude) ? trimmedInclude : existing.IncludeAssets,
+                                        };
+                                    }
+                                }
+
+                                continue;
+                            }
+
+                            if (string.IsNullOrWhiteSpace(trimmedVer) &&
+                                centralPackageVersions.TryGetValue(trimmedId, out var centralVer))
+                            {
+                                trimmedVer = centralVer?.Trim();
+                            }
+
+                            packageRefs.Add((trimmedId, trimmedVer, xmlPath, elLine, elCol));
+                            packageRefDetails.Add(new PackageReferenceInfo(
+                                trimmedId,
+                                trimmedExclude,
+                                trimmedInclude,
+                                xmlPath,
+                                elLine,
+                                elCol));
+                        }
                     }
                 }
                 else if (local.Equals("None", StringComparison.OrdinalIgnoreCase) ||
@@ -863,6 +914,75 @@ public static partial class ProjectHealthAnalyzer
         }
 
         return (5, 0);
+    }
+
+    internal static List<DoctorDiagnostic> ScanCompiledAssembliesForPrePatchVersionGate(
+        IReadOnlyList<string> dllPaths,
+        string? spt5Dir)
+    {
+        var diagnostics = new List<DoctorDiagnostic>();
+        if (dllPaths.Count == 0)
+        {
+            return diagnostics;
+        }
+
+        var expected = ResolveExpectedSptMajorMinor(spt5Dir);
+
+        foreach (var dllPath in dllPaths)
+        {
+            InteropAssemblyIndex modAsm;
+            try
+            {
+                modAsm = InteropAssemblyIndex.Load(dllPath);
+            }
+            catch (Exception ex) when (ex is IOException or BadImageFormatException or InvalidDataException)
+            {
+                continue;
+            }
+
+            using (modAsm)
+            {
+                var mr = modAsm.MetadataReader;
+                var reported = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+                foreach (var asmRefHandle in mr.AssemblyReferences)
+                {
+                    var asmRef = mr.GetAssemblyReference(asmRefHandle);
+                    var refName = MethodAddressDb.NormalizeShortAssemblyName(mr.GetString(asmRef.Name));
+                    if (!refName.StartsWith("SPTushonka.", StringComparison.OrdinalIgnoreCase) ||
+                        refName.StartsWith("SPTushonka.Analyzers.", StringComparison.OrdinalIgnoreCase) ||
+                        IsServerPackageOrReference(refName))
+                    {
+                        continue;
+                    }
+
+                    var ver = asmRef.Version;
+                    if (ver.Major <= 0)
+                    {
+                        continue;
+                    }
+
+                    if ((ver.Major != expected.Major || ver.Minor != expected.Minor) && reported.Add(refName))
+                    {
+                        diagnostics.Add(new DoctorDiagnostic(
+                            RuleId: RuleIds.PrePatchVersionGate,
+                            Severity: DiagnosticSeverity.Error,
+                            Certainty: DiagnosticCertainty.ConfirmedTrap,
+                            Message: $"Compiled assembly '{modAsm.ShortAssemblyName}' references '{refName}' v{ver.Major}.{ver.Minor}.{ver.Build}.{ver.Revision}, which mismatches SPT {expected.Major}.{expected.Minor}; SPTushonka.PrePatch calls Environment.Exit(1) when Major.Minor != {expected.Major}.{expected.Minor}.",
+                            RecommendedFix: $"Rebuild '{modAsm.ShortAssemblyName}' against SPTushonka.Modules {expected.Major}.{expected.Minor}.* (matching SPT {expected.Major}.{expected.Minor}).",
+                            AssemblyName: modAsm.ShortAssemblyName,
+                            AssemblyPath: modAsm.FilePath,
+                            SourceType: "AssemblyReference",
+                            SourceMember: refName,
+                            TargetAssembly: refName,
+                            TargetType: null,
+                            TargetMember: null));
+                    }
+                }
+            }
+        }
+
+        return diagnostics;
     }
 
     private static (ScanCapabilities Capabilities, UpstreamBaselineDrift? UpstreamBaseline, IReadOnlySet<string> InteropAssemblyShortNames) ResolveSpt5Context(string? spt5Dir)

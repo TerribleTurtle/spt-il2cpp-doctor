@@ -553,15 +553,10 @@ public sealed class LocalCorpusAnalyzerTests
         Assert.Empty(fikaSptil011);
         Assert.Empty(fikaSptil017);
 
-        // Real SPTIL012 findings only: generic override FikaPlayer.Proceed<T> + 5 generic methods whose types pass IsTypeSupported and export null MethodPointer entries (0 false errors across Fika's 170 managed-only methods)
-        Assert.Equal(6, fikaSptil012.Length);
-        Assert.Contains(fikaSptil012, static d => d.GetMessage(CultureInfo.InvariantCulture).Contains("FikaPlayer.Proceed", StringComparison.Ordinal));
-        Assert.Contains(fikaSptil012, static d => d.GetMessage(CultureInfo.InvariantCulture).Contains("ServerPacketSender.SendPacket", StringComparison.Ordinal));
-        Assert.Contains(fikaSptil012, static d => d.GetMessage(CultureInfo.InvariantCulture).Contains("FikaClient.UnregisterPacket", StringComparison.Ordinal));
-        Assert.Contains(fikaSptil012, static d => d.GetMessage(CultureInfo.InvariantCulture).Contains("FikaServer.UnregisterPacket", StringComparison.Ordinal));
-        Assert.All(
-            fikaSptil012,
-            static d => Assert.Contains("declares generic type parameters", d.GetMessage(CultureInfo.InvariantCulture), StringComparison.Ordinal));
+        // Real SPTIL012 finding only: virtual generic override FikaPlayer.Proceed<T> (non-virtual bare-T helpers like SendPacket<T>/UnregisterPacket<T> are handled cleanly by ClassInjector without crashing)
+        var proceed012 = Assert.Single(fikaSptil012);
+        Assert.Contains("FikaPlayer.Proceed", proceed012.GetMessage(CultureInfo.InvariantCulture), StringComparison.Ordinal);
+        Assert.Contains("declares generic type parameters", proceed012.GetMessage(CultureInfo.InvariantCulture), StringComparison.Ordinal);
 
         // Zero false-positive SPTIL013 errors across all 288 valid Il2CppObjectPool / BridgeSystemInterfaces casts in Fika.Core
         Assert.Empty(fikaSptil013);

@@ -180,6 +180,8 @@ public static partial class ProjectHealthAnalyzer
             if (pkgId.Equals("BepInEx.Unity.IL2CPP", StringComparison.OrdinalIgnoreCase))
             {
                 AddProbe("BepInEx.Unity.IL2CPP");
+                AddProbe("BepInEx.Core");
+                AddProbe("BepInEx.Unity.Common");
                 AddProbe("Il2CppInterop.Runtime");
                 AddProbe("Il2CppInterop.HarmonySupport");
                 AddProbe("Il2CppInterop.Common");
@@ -196,11 +198,14 @@ public static partial class ProjectHealthAnalyzer
             {
                 AddProbe("SPTushonka.Modules");
                 AddProbe("BepInEx.Unity.IL2CPP");
+                AddProbe("BepInEx.Core");
+                AddProbe("BepInEx.Unity.Common");
                 AddProbe("Il2CppInterop.Runtime");
                 AddProbe("Il2CppInterop.HarmonySupport");
                 AddProbe("Il2CppInterop.Common");
                 AddProbe("UnityEngine.Modules.IL2CPP");
                 AddProbe("EscapeFromTushonka.GameLibs");
+                AddProbe("SPTushonka.Analyzers.IL2CPP");
             }
             else if (pkgId.Equals("UnityEngine.Modules.IL2CPP", StringComparison.OrdinalIgnoreCase))
             {

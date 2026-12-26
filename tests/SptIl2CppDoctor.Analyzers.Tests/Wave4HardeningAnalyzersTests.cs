@@ -86,7 +86,8 @@ public sealed class Wave4HardeningAnalyzersTests
             [new ClassInjectionAnalyzer()]);
 
         Assert.DoesNotContain(diagnostics, static d => d.Id == "SPTIL020");
-        Assert.DoesNotContain(diagnostics, static d => d.Id == "SPTIL030");
+        // Both abstract generic base and concrete subclass of closed generic base now trigger SPTIL030 (ClassInjector rejects Type.IsGenericType on bases).
+        Assert.Equal(2, diagnostics.Count(static d => d.Id == "SPTIL030"));
     }
 
     [Fact]

@@ -181,9 +181,12 @@ public sealed class BepInDependencyAnalyzerTests
             [BepInDependency("com.spt.tasklistlocations")]
             [BepInDependency("com.spt.core.mymod", ">=1.0.0")]
             [BepInDependency("com.aki.thirdpartyhelper", ">=2.0.0")]
-            // Official first-party SPT modules MUST trigger SPTIL003!
+            // Non-plugin library GUIDs (common/reflection are not BepInEx plugins) must NOT trigger SPTIL003
             [BepInDependency("com.spt.common", ">=5.0.0")]
             [BepInDependency("com.spt.reflection", ">=5.0.0")]
+            // Official first-party SPT plugin GUIDs MUST trigger SPTIL003!
+            [BepInDependency("com.spt.custom", ">=5.0.0")]
+            [BepInDependency("com.spt.singleplayer", ">=5.0.0")]
             [BepInDependency("com.aki.prepatch", ">=5.0.0")]
             public sealed class SamplePlugin : BasePlugin
             {
@@ -198,8 +201,8 @@ public sealed class BepInDependencyAnalyzerTests
 
         Assert.Equal(3, diagnostics.Length);
         var messages = diagnostics.Select(static d => d.GetMessage(CultureInfo.InvariantCulture)).ToArray();
-        Assert.Contains(messages, static m => m.Contains("com.spt.common", StringComparison.Ordinal) && m.Contains("com.sptushonka.common", StringComparison.Ordinal));
-        Assert.Contains(messages, static m => m.Contains("com.spt.reflection", StringComparison.Ordinal) && m.Contains("com.sptushonka.reflection", StringComparison.Ordinal));
+        Assert.Contains(messages, static m => m.Contains("com.spt.custom", StringComparison.Ordinal) && m.Contains("com.sptushonka.custom", StringComparison.Ordinal));
+        Assert.Contains(messages, static m => m.Contains("com.spt.singleplayer", StringComparison.Ordinal) && m.Contains("com.sptushonka.singleplayer", StringComparison.Ordinal));
         Assert.Contains(messages, static m => m.Contains("com.aki.prepatch", StringComparison.Ordinal) && m.Contains("com.sptushonka.prepatch", StringComparison.Ordinal));
     }
 }

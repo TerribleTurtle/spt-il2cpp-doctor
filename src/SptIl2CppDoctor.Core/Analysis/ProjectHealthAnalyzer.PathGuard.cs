@@ -37,9 +37,18 @@ public static partial class ProjectHealthAnalyzer
             }
         }
 
-        if (astNode is not null && IsLeadingPathSegmentAt(text, matchIndex))
+        if (astNode is not null)
         {
-            return IsPrecededBySptRuntimeInPathExpression(astNode, hasLeadingSeparator: matchIndex > 0);
+            if (IsLeadingPathSegmentAt(text, matchIndex) &&
+                IsPrecededBySptRuntimeInPathExpression(astNode, hasLeadingSeparator: matchIndex > 0))
+            {
+                return true;
+            }
+
+            if (IsLegacyFallbackAfterSptRuntimeInCollection(astNode))
+            {
+                return true;
+            }
         }
 
         return false;
@@ -447,6 +456,116 @@ public static partial class ProjectHealthAnalyzer
             {
                 initializer = fieldInit;
                 return true;
+            }
+        }
+
+        return false;
+    }
+
+    private static bool IsLegacyFallbackAfterSptRuntimeInCollection(ExpressionSyntax node)
+    {
+        // Exempt fallback legacy "SPT_Data" entries inside an array/collection initializer whose earlier
+        // entry already probes SPT 5.0's "SPT_Runtime" + "SPT_Data" path (e.g. multi-version fallback arrays).
+        SyntaxNode? current = node;
+        while (current is not null)
+        {
+            if (current is StatementSyntax or BaseMethodDeclarationSyntax or AnonymousFunctionExpressionSyntax)
+            {
+                return false;
+            }
+
+            var parent = current.Parent;
+            if (parent is InitializerExpressionSyntax init &&
+                init.Kind() is SyntaxKind.ArrayInitializerExpression or SyntaxKind.CollectionInitializerExpression)
+            {
+                // Skip arrays passed directly as a single Path.Combine(new[] { ... }) segment list.
+                if (IsPathCombineArrayArgument(init))
+                {
+                    current = init;
+                    continue;
+                }
+
+                var exprIndex = init.Expressions.IndexOf((ExpressionSyntax)current);
+                if (exprIndex > 0)
+                {
+                    for (var i = 0; i < exprIndex; i++)
+                    {
+                        if (ExpressionContainsSptRuntimeDataProbe(init.Expressions[i]))
+                        {
+                            return true;
+                        }
+                    }
+                }
+            }
+            else if (parent is ExpressionElementSyntax exprElem &&
+                     exprElem.Parent is CollectionExpressionSyntax coll)
+            {
+                if (coll.Parent is ArgumentSyntax collArg &&
+                    collArg.Parent is ArgumentListSyntax { Arguments.Count: 1 } collArgList &&
+                    collArgList.Parent is InvocationExpressionSyntax collInv &&
+                    IsPathCombineOrJoinInvocation(collInv))
+                {
+                    current = coll;
+                    continue;
+                }
+
+                var elemIndex = coll.Elements.IndexOf(exprElem);
+                if (elemIndex > 0)
+                {
+                    for (var i = 0; i < elemIndex; i++)
+                    {
+                        if (coll.Elements[i] is ExpressionElementSyntax priorElem &&
+                            ExpressionContainsSptRuntimeDataProbe(priorElem.Expression))
+                        {
+                            return true;
+                        }
+                    }
+                }
+            }
+
+            current = parent;
+        }
+
+        return false;
+    }
+
+    private static bool IsPathCombineArrayArgument(InitializerExpressionSyntax init) =>
+        init.Parent is ArrayCreationExpressionSyntax or ImplicitArrayCreationExpressionSyntax &&
+        init.Parent.Parent is ArgumentSyntax arrArg &&
+        arrArg.Parent is ArgumentListSyntax { Arguments.Count: 1 } arrArgList &&
+        arrArgList.Parent is InvocationExpressionSyntax arrInv &&
+        IsPathCombineOrJoinInvocation(arrInv);
+
+    private static bool ExpressionContainsSptRuntimeDataProbe(ExpressionSyntax expression)
+    {
+        var hasSptRuntime = false;
+        var hasSptData = false;
+
+        foreach (var token in expression.DescendantTokens())
+        {
+            if (token.IsKind(SyntaxKind.StringLiteralToken) ||
+                token.IsKind(SyntaxKind.Utf8StringLiteralToken) ||
+                token.IsKind(SyntaxKind.SingleLineRawStringLiteralToken) ||
+                token.IsKind(SyntaxKind.MultiLineRawStringLiteralToken) ||
+                token.IsKind(SyntaxKind.Utf8SingleLineRawStringLiteralToken) ||
+                token.IsKind(SyntaxKind.Utf8MultiLineRawStringLiteralToken) ||
+                token.IsKind(SyntaxKind.InterpolatedStringTextToken))
+            {
+                var value = token.ValueText;
+                if (value.Contains("SPT_Runtime", StringComparison.OrdinalIgnoreCase))
+                {
+                    hasSptRuntime = true;
+                }
+
+                if (value.Contains("SPT_Data", StringComparison.OrdinalIgnoreCase))
+                {
+                    hasSptData = true;
+                }
+
+                if (hasSptRuntime && hasSptData)
+                {
+                    return true;
+                }
             }
         }
 

@@ -5181,14 +5181,15 @@ public sealed class UnifiedScanAndWave3CliTests
                     public BadGenericBehaviour(IntPtr ptr) : base(ptr) { }
                 }
 
-                // Safe abstract generic base + concrete child (0 SPTIL030)
-                public abstract class SafeGenericBase<T> : MonoBehaviour
+                // Safe composition helper + non-generic MonoBehaviour (0 SPTIL030)
+                public sealed class SafeGenericHelper<T>
                 {
-                    protected SafeGenericBase(IntPtr ptr) : base(ptr) { }
+                    public T? Value { get; set; }
                 }
 
-                public sealed class SafeConcreteChild : SafeGenericBase<int>
+                public sealed class SafeConcreteChild : MonoBehaviour
                 {
+                    private readonly SafeGenericHelper<int> _helper = new();
                     public SafeConcreteChild(IntPtr ptr) : base(ptr) { }
                 }
 

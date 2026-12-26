@@ -727,10 +727,23 @@ public sealed class InteropUniverse : IDisposable
                 expected.GenericArguments is { } eArgs &&
                 dArgs.Count == eArgs.Count)
             {
+                var isCovariantInterface = declared.FullName is
+                    "System.Collections.Generic.IEnumerable`1" or
+                    "System.Collections.Generic.IEnumerator`1" or
+                    "System.Collections.Generic.IReadOnlyCollection`1" or
+                    "System.Collections.Generic.IReadOnlyList`1" or
+                    "Il2CppSystem.Collections.Generic.IEnumerable`1" or
+                    "Il2CppSystem.Collections.Generic.IEnumerator`1" or
+                    "Il2CppSystem.Collections.Generic.IReadOnlyCollection`1" or
+                    "Il2CppSystem.Collections.Generic.IReadOnlyList`1";
+
                 var allMatch = true;
                 for (var i = 0; i < dArgs.Count; i++)
                 {
-                    if (!AreTypesAssignableOrCompatibleForPatch(dArgs[i], eArgs[i]))
+                    var argOk = isCovariantInterface
+                        ? AreTypesAssignableOrCompatibleForPatch(dArgs[i], eArgs[i])
+                        : AreInvariantGenericTypeArgumentsCompatible(dArgs[i], eArgs[i]);
+                    if (!argOk)
                     {
                         allMatch = false;
                         break;
@@ -741,6 +754,10 @@ public sealed class InteropUniverse : IDisposable
                     return true;
                 }
             }
+
+            // Same invariant generic type definition with incompatible type arguments (e.g. List<object> vs List<Item>)
+            // is NEVER assignable in CLR — do not fall through to IsSubtypeOrImplements which checks raw type name!
+            return false;
         }
 
         // Two CLR value types (e.g., enum / blittable struct stand-in) read identical bytes (PatchSignatureCheck.cs:91)
@@ -758,6 +775,51 @@ public sealed class InteropUniverse : IDisposable
 
         // Check inheritance / interface assignability in either direction (PatchSignatureCheck.cs:89)
         return IsSubtypeOrImplements(declared, expected) || IsSubtypeOrImplements(expected, declared);
+    }
+
+    private static bool AreInvariantGenericTypeArgumentsCompatible(TypeSig declaredArg, TypeSig expectedArg)
+    {
+        declaredArg = declaredArg.UnwrapByRef();
+        expectedArg = expectedArg.UnwrapByRef();
+
+        if (declaredArg.Kind is TypeSigKind.TypeParameter or TypeSigKind.MethodParameter ||
+            expectedArg.Kind is TypeSigKind.TypeParameter or TypeSigKind.MethodParameter)
+        {
+            return true;
+        }
+
+        if (!string.Equals(declaredArg.FullName, expectedArg.FullName, StringComparison.Ordinal) ||
+            IsMismatchBetweenBclAndIl2Cpp(declaredArg, expectedArg))
+        {
+            return false;
+        }
+
+        if (declaredArg.Kind == TypeSigKind.Array && expectedArg.Kind == TypeSigKind.Array &&
+            declaredArg.ElementType is not null && expectedArg.ElementType is not null)
+        {
+            return AreInvariantGenericTypeArgumentsCompatible(declaredArg.ElementType, expectedArg.ElementType);
+        }
+
+        if (declaredArg.Kind == TypeSigKind.GenericInstantiation &&
+            expectedArg.Kind == TypeSigKind.GenericInstantiation &&
+            declaredArg.GenericArguments is { } dArgs &&
+            expectedArg.GenericArguments is { } eArgs)
+        {
+            if (dArgs.Count != eArgs.Count)
+            {
+                return false;
+            }
+
+            for (var i = 0; i < dArgs.Count; i++)
+            {
+                if (!AreInvariantGenericTypeArgumentsCompatible(dArgs[i], eArgs[i]))
+                {
+                    return false;
+                }
+            }
+        }
+
+        return true;
     }
 
     public string FormatSharerDescription(MethodAddressEntry entry)

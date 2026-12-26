@@ -211,8 +211,6 @@ public sealed class BepInDependencyAnalyzer : DiagnosticAnalyzer
         "custom",
         "singleplayer",
         "debugging",
-        "common",
-        "reflection",
         "prepatch",
     };
 
@@ -449,7 +447,8 @@ public sealed class BepInDependencyAnalyzer : DiagnosticAnalyzer
         var plusIdx = core.IndexOf('+');
         if (plusIdx >= 0)
         {
-            if (plusIdx == core.Length - 1)
+            var buildMeta = core.Substring(plusIdx + 1);
+            if (!IsValidSemVerMetadataIdentifiers(buildMeta, forbidNumericLeadingZeros: false))
             {
                 return false;
             }
@@ -460,7 +459,8 @@ public sealed class BepInDependencyAnalyzer : DiagnosticAnalyzer
         var dashIdx = core.IndexOf('-');
         if (dashIdx >= 0)
         {
-            if (dashIdx == core.Length - 1)
+            var preRelease = core.Substring(dashIdx + 1);
+            if (!IsValidSemVerMetadataIdentifiers(preRelease, forbidNumericLeadingZeros: true))
             {
                 return false;
             }
@@ -482,6 +482,46 @@ public sealed class BepInDependencyAnalyzer : DiagnosticAnalyzer
         foreach (var part in parts)
         {
             if (!IsAllAsciiDigits(part))
+            {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
+    private static bool IsValidSemVerMetadataIdentifiers(string text, bool forbidNumericLeadingZeros)
+    {
+        if (text.Length == 0)
+        {
+            return false;
+        }
+
+        var identifiers = text.Split('.');
+        foreach (var id in identifiers)
+        {
+            if (id.Length == 0)
+            {
+                return false;
+            }
+
+            var allDigits = true;
+            foreach (var ch in id)
+            {
+                var isDigit = ch is >= '0' and <= '9';
+                var isAsciiLetterOrHyphen = ch is (>= 'A' and <= 'Z') or (>= 'a' and <= 'z') or '-';
+                if (!isDigit && !isAsciiLetterOrHyphen)
+                {
+                    return false;
+                }
+
+                if (!isDigit)
+                {
+                    allDigits = false;
+                }
+            }
+
+            if (forbidNumericLeadingZeros && allDigits && id.Length > 1 && id[0] == '0')
             {
                 return false;
             }

@@ -289,7 +289,8 @@ public static partial class ProjectHealthAnalyzer
             return;
         }
 
-        if (!reportedGuids.Add($"{filePath}|{guid}"))
+        var lineKey = matchLine.HasValue ? $"line:{matchLine.Value}" : contextLabel;
+        if (!reportedGuids.Add($"{filePath}|{lineKey}|{guid}"))
         {
             return;
         }

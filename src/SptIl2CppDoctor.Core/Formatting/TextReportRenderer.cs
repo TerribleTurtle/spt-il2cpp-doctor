@@ -60,7 +60,7 @@ public static class TextReportRenderer
         var rootDir = ReportFormatter.ResolveEffectiveRootDirectory(report, baseDirectory);
 
         writer.WriteLine(Style($"spt-il2cpp-doctor v{report.ToolVersion} :: {report.Command}", AnsiBold, ansi));
-        writer.WriteLine($"Scanned assemblies: {report.ScannedAssemblies.Count}");
+        writer.WriteLine($"Scanned targets: {report.ScannedAssemblies.Count}");
         var (checkScope, isDegradedScope) = ReportFormatter.BuildCheckScopeSummary(report);
         writer.WriteLine($"Check scope: {Style(checkScope, AnsiYellow, ansi && isDegradedScope)}");
 
@@ -130,6 +130,11 @@ public static class TextReportRenderer
 
                 for (var i = 0; i < visibleCount; i++)
                 {
+                    if (i > 0)
+                    {
+                        writer.WriteLine();
+                    }
+
                     var d = group[i];
                     var source = ReportFormatter.FormatSymbol(d.SourceType, d.SourceMember);
                     var target = ReportFormatter.FormatSymbol(d.TargetType, d.TargetMember, d.TargetAssembly);

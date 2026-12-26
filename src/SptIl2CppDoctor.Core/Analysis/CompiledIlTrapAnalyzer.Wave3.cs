@@ -162,7 +162,7 @@ public static partial class CompiledIlTrapAnalyzer
     }
 
     // =========================================================================
-    // SPTIL030: Non-abstract generic managed subclass of Il2CppObjectBase
+    // SPTIL030: Generic managed subclass of Il2CppObjectBase (or concrete subclass inheriting one)
     // =========================================================================
 
     private static void AnalyzeGenericManagedIl2CppSubclass(
@@ -174,9 +174,7 @@ public static partial class CompiledIlTrapAnalyzer
         InteropUniverse? universe,
         List<DoctorDiagnostic> diagnostics)
     {
-        if (typeDef.GetGenericParameters().Count == 0 ||
-            (typeDef.Attributes & TypeAttributes.ClassSemanticsMask) == TypeAttributes.Interface ||
-            (typeDef.Attributes & TypeAttributes.Abstract) != 0 ||
+        if ((typeDef.Attributes & TypeAttributes.ClassSemanticsMask) == TypeAttributes.Interface ||
             rawTypeName.Contains('<', StringComparison.Ordinal))
         {
             return;
@@ -195,19 +193,76 @@ public static partial class CompiledIlTrapAnalyzer
             return;
         }
 
-        diagnostics.Add(new DoctorDiagnostic(
-            RuleId: RuleIds.Sptil030GenericManagedIl2CppSubclass,
-            Severity: DiagnosticSeverity.Error,
-            Certainty: DiagnosticCertainty.ConfirmedTrap,
-            Message: $"Non-abstract generic managed Il2CppObjectBase subclass '{rawTypeName}' cannot be registered in IL2CPP because ClassInjector rejects generic types (Type.IsGenericType); make the generic base abstract with non-generic concrete subclasses or remove type parameters.",
-            RecommendedFix: "Move shared generic logic onto an abstract base class with non-generic concrete subclasses, or remove the generic type parameters (including enclosing generic outer types).",
-            AssemblyName: assemblyName,
-            AssemblyPath: fullPath,
-            SourceType: rawTypeName,
-            SourceMember: null,
-            TargetAssembly: null,
-            TargetType: rawTypeName,
-            TargetMember: null));
+        if (typeDef.GetGenericParameters().Count > 0)
+        {
+            var msg = info.IsAbstract
+                ? $"Abstract generic managed Il2CppObjectBase base '{rawTypeName}' cannot be registered in IL2CPP because ClassInjector recursively registers managed base types and rejects generic types (Type.IsGenericType); extract shared generic logic into a separate non-IL2CPP helper class (composition) or remove generic type parameters."
+                : $"Generic managed Il2CppObjectBase subclass '{rawTypeName}' cannot be registered in IL2CPP because ClassInjector rejects generic types (Type.IsGenericType); extract shared generic logic into a separate non-IL2CPP helper class (composition) or remove generic type parameters.";
+
+            diagnostics.Add(new DoctorDiagnostic(
+                RuleId: RuleIds.Sptil030GenericManagedIl2CppSubclass,
+                Severity: DiagnosticSeverity.Error,
+                Certainty: DiagnosticCertainty.ConfirmedTrap,
+                Message: msg,
+                RecommendedFix: "Extract shared generic logic into a separate non-IL2CPP helper class (composition) or remove generic type parameters (including enclosing generic outer types).",
+                AssemblyName: assemblyName,
+                AssemblyPath: fullPath,
+                SourceType: rawTypeName,
+                SourceMember: null,
+                TargetAssembly: null,
+                TargetType: rawTypeName,
+                TargetMember: null));
+            return;
+        }
+
+        if (!info.IsAbstract &&
+            TryFindGenericManagedBaseInLocalHierarchy(info.BaseType, localTypeMap, out var genericBaseDisplay))
+        {
+            diagnostics.Add(new DoctorDiagnostic(
+                RuleId: RuleIds.Sptil030GenericManagedIl2CppSubclass,
+                Severity: DiagnosticSeverity.Error,
+                Certainty: DiagnosticCertainty.ConfirmedTrap,
+                Message: $"Concrete managed Il2CppObjectBase subclass '{rawTypeName}' inherits closed managed generic base '{genericBaseDisplay}', which throws ArgumentException during ClassInjector registration because ClassInjector recursively registers managed base types and rejects generic types (Type.IsGenericType); extract shared generic logic into a separate non-IL2CPP helper class (composition) instead.",
+                RecommendedFix: "Extract shared generic logic into a separate non-IL2CPP helper class (composition) instead of inheriting a generic managed base class.",
+                AssemblyName: assemblyName,
+                AssemblyPath: fullPath,
+                SourceType: rawTypeName,
+                SourceMember: null,
+                TargetAssembly: null,
+                TargetType: rawTypeName,
+                TargetMember: null));
+        }
+    }
+
+    private static bool TryFindGenericManagedBaseInLocalHierarchy(
+        TypeSig? baseSig,
+        Dictionary<string, LocalTypeInfo> localTypeMap,
+        out string genericBaseDisplay)
+    {
+        var current = baseSig;
+        var depth = 0;
+        while (current is not null && depth++ < 24)
+        {
+            var baseFullName = GetUninstantiatedFullName(current);
+            if (!localTypeMap.TryGetValue(baseFullName, out var baseLocal) ||
+                baseLocal.IsGeneratedWrapper ||
+                baseLocal.IsInterface ||
+                baseLocal.IsValueType)
+            {
+                break;
+            }
+
+            if (current.Kind == TypeSigKind.GenericInstantiation)
+            {
+                genericBaseDisplay = current.ToDisplayString();
+                return true;
+            }
+
+            current = baseLocal.BaseType;
+        }
+
+        genericBaseDisplay = string.Empty;
+        return false;
     }
 
     // =========================================================================

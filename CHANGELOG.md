@@ -4,6 +4,34 @@ All notable changes to `spt-il2cpp-doctor` are documented in this file.
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.3.1] - 2026-12-26
+
+### Fixed
+- **False-positive hardening from 34-repo corpus & upstream audits:**
+  - `ProjectHealthAnalyzer.Discovery`: ignore build-order-only `<ProjectReference ReferenceOutputAssembly="false" />` entries and skip `obj/project.assets.json` client promotion on dedicated server projects (`Microsoft.NET.Sdk.Web` or `SPTarkov.*` / `SPTushonka.Server.*` / `SPTushonka.DI`), eliminating `SERVER_PACKAGE_TRAP` and `NUGET_SOURCE_MAPPING` false positives on dual server/client solutions.
+  - `SPTIL012` (`ClassInjectionExportSignatureAnalyzer`): restrict generic-method errors to virtual/abstract/override/interface/Unity-slot generics, by-ref returns, and constructed-`T` IL2CPP signatures (stopping false positives on bare-`T` non-virtual helpers), and reject external managed mod helper structs when classifying IL2CPP-backed value types.
+  - `SPTIL030` (`ClassInjectionAnalyzer` & `CompiledIlTrapAnalyzer`): stop exempting `abstract` generic managed `Il2CppObjectBase` bases, flag concrete subclasses inheriting closed managed generic bases, replace broken abstract-base guidance with composition, and defer `[GameClass]` generics to upstream `SPT0401` in `auto`/`defer` modes.
+  - `SPTIL013` (`Il2CppTypeBoundaryAnalyzer`): skip managed generic `Il2CppObjectBase` subclasses on generic target cast checks.
+  - `LEGACY_SPT_DATA_PATH`: exempt fallback `SPT_Data` literals inside array/collection initializers when an earlier sibling already probes `SPT_Runtime/SPT_Data`.
+- **Upstream `SPTushonka.Analyzers.IL2CPP` coexistence & Engine A/B parity:**
+  - `SPTIL021`: unwrap single-assigned `typeof(...)` locals (1-hop) in the `auto`/`defer` deferral guard to eliminate duplicate IDE squiggles with upstream `SPT0008`.
+  - `SPTIL010` & `SPTIL020`: keep unchained `public T(IntPtr)` constructors on `UnityEngine.Object` subclasses (`SPTIL010`) and single-constructor early-return/branch flow failures where a `DerivedConstructorBody` call fools upstream `SPT0305` (`SPTIL020`) active in `auto`/`defer` modes.
+  - `SPTIL005`–`SPTIL009`, `SHARED_NATIVE_BODY`, & `InteropAssemblyIndex`: parse `[FieldAccessorAttribute]` and `[SharedBodyAttribute]` directly from interop metadata (enabling `.db`-absent shared-body detection), exempt reverse-only `[PatchReverse]`/`[HarmonyReversePatch]` methods from detour warnings, exempt `___0` digit prefixes and blittable struct CLR fields in `SPTIL005`, treat `.ctor` `__result` as `void` in `SPTIL006`, and add Engine A `[HarmonyArgument]` decoding and invariant-generic assignability checks.
+  - `PREPATCH_VERSION_GATE`, `INTEROP_ASSEMBLY_SHADOW`, `NUGET_SOURCE_MAPPING`, `LEGACY_FRAMEWORK`, `SPTIL003`, & `LEGACY_SPT_GUID`: merge `<PackageReference Update>` metadata onto matching `Include` entries; add compiled-DLL `SPTushonka.*` Major.Minor mismatch detection (covering client `SPTushonka.Reflection` and `SPTushonka.Common` DLLs); probe transitive `BepInEx.Core`, `BepInEx.Unity.Common`, and `SPTushonka.Analyzers.IL2CPP` mappings; align compiled-DLL `LEGACY_FRAMEWORK` detection (`BepInEx.Unity.Mono`, `BepInEx.BaseLib`, `BepInEx.Core < 6`, `SPT.PrePatch`, `SPT.*`); drop non-plugin `common`/`reflection` legacy GUIDs; validate SemVer prerelease/build charsets; and key `LEGACY_SPT_GUID` deduplication by line.
+- **CLI `inspect` accuracy & report readability:**
+  - `InteropAssemblyIndex`: classify static constructors (`.cctor`) as `ManagedOrUnstripped` instead of falsely reporting `[Patchable]`.
+  - `InspectReportRenderer` & `InspectModels`: make `Summary:` bucket totals additive using `[JsonIgnore]` helpers (keeping `schemas/inspect.v1.schema.json` unchanged), trim no-op `Native:` flags, and add blank-line separation between entries in `inspect`, `scan`, and `map-symbols`.
+
+### Added
+- Automated **Rule Snippet Proof Tests** (`RuleSnippetProofTests`) verifying `RuleCatalog` `Before` triggers and `After` clears across Roslyn and manifest rules.
+- Opt-in local-cache **Real-DLL Coexistence Tests** (`RealUpstreamCoexistenceTests`) loading cached `SPTushonka.Analyzers.IL2CPP` (`1.3.5.1-48982.8`) side-by-side in `auto` mode (skipping cleanly when absent).
+
+### Changed
+- Tighten `RuleCatalog`, [docs/RULES.md](https://github.com/TerribleTurtle/spt-il2cpp-doctor/blob/main/docs/RULES.md), and [README.md](https://github.com/TerribleTurtle/spt-il2cpp-doctor/blob/main/README.md) prose and stale fix snippets (`SPTIL008`, `SPTIL012`, `SPTIL030`, `LEGACY_SPT_DATA_PATH`, and `SPTIL009` coexistence mapping), and bump package and CLI versions to `1.3.1`.
+
+### Verification
+- `540/540` unit tests passing (`dotnet build -c Release -warnaserror`, `dotnet test -c Release --no-build`, `dotnet pack -c Release --no-build`), `0` breaking edits to `schemas/*.v1.schema.json`, and 34-repo corpus scorecard (`0` crashes, `855/901` / `94.89%` patch-target resolution, `SERVER_PACKAGE_TRAP 9->0`, `SPTIL012 9->1`, `LEGACY_SPT_DATA_PATH 3->0`).
+
 ## [1.3.0] - 2026-12-26
 
 ### Added

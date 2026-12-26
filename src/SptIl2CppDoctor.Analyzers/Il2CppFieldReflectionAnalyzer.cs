@@ -287,11 +287,11 @@ public sealed class Il2CppFieldReflectionAnalyzer : DiagnosticAnalyzer
                 // AccessTools.Field(Type, string) / DeclaredField(Type, string) / DeclaredField(Type, int)
                 if (parameters.Length >= 2 && IsSystemType(parameters[0].Type))
                 {
-                    // Upstream SPT0008 covers only direct typeof(...) + constant string name;
-                    // keep dynamic field names, non-typeof Type expressions, and DeclaredField(Type, int) active.
+                    // Upstream SPT0008 covers direct typeof(...) (including single-assigned typeof locals via PatchTargetResolver.TypeOf)
+                    // + constant string name; keep dynamic field names, non-typeof Type expressions, and DeclaredField(Type, int) active.
                     if (deferOverlapping &&
                         parameters[1].Type.SpecialType == SpecialType.System_String &&
-                        IsDirectTypeOfOperation(orderedArgs[0]) &&
+                        IsDirectOrLocalTypeOfOperation(orderedArgs[0], invocation) &&
                         IsDirectConstantNonEmptyString(orderedArgs[1]))
                     {
                         return false;
@@ -379,7 +379,7 @@ public sealed class Il2CppFieldReflectionAnalyzer : DiagnosticAnalyzer
                         parameters[1].Type.SpecialType == SpecialType.System_String)
                     {
                         if (deferOverlapping &&
-                            IsDirectTypeOfOperation(orderedArgs[0]) &&
+                            IsDirectOrLocalTypeOfOperation(orderedArgs[0], invocation) &&
                             IsDirectConstantNonEmptyString(orderedArgs[1]))
                         {
                             return false;
@@ -506,14 +506,14 @@ public sealed class Il2CppFieldReflectionAnalyzer : DiagnosticAnalyzer
             }
         }
 
-        // In deferred mode, skip System.Type.GetField ONLY when receiver is direct typeof(...) and name is a constant string
+        // In deferred mode, skip System.Type.GetField ONLY when receiver is direct/single-assigned-local typeof(...) and name is a constant string
         // (covered by upstream SPT0008), keeping dynamic field names, non-typeof Type lookups (e.g. Type.GetType(...)),
         // Type.GetFields, TypeInfo.* (even inherited GetField on TypeInfo receiver), and IReflect.* active.
         if (deferOverlapping &&
             isGetField &&
             Il2CppSymbols.IsExactType(containingType, "System", "Type") &&
             !Il2CppSymbols.IsExactType(invocation.Instance.Type, "System.Reflection", "TypeInfo") &&
-            IsDirectTypeOfOperation(invocation.Instance) &&
+            IsDirectOrLocalTypeOfOperation(invocation.Instance, invocation) &&
             IsDirectConstantNonEmptyString(stringArgOp))
         {
             return false;
@@ -588,9 +588,27 @@ public sealed class Il2CppFieldReflectionAnalyzer : DiagnosticAnalyzer
         return true;
     }
 
-    private static bool IsDirectTypeOfOperation(IOperation? operation)
+    private static bool IsDirectOrLocalTypeOfOperation(IOperation? operation, IOperation contextOperation, int depth = 0)
     {
-        return operation is not null && UnwrapTrivialConversions(operation) is ITypeOfOperation;
+        if (operation is null)
+        {
+            return false;
+        }
+
+        var unwrapped = UnwrapTrivialConversions(operation);
+        if (unwrapped is ITypeOfOperation)
+        {
+            return true;
+        }
+
+        // Upstream SPT0008 resolves at most a single local initialized from typeof(...); keep deeper chains active.
+        if (depth == 0 && unwrapped is ILocalReferenceOperation localRef)
+        {
+            var initExpr = TryResolveSingleBlockLocalValue(localRef.Local, contextOperation);
+            return initExpr is not null && IsDirectOrLocalTypeOfOperation(initExpr, initExpr, depth + 1);
+        }
+
+        return false;
     }
 
     private static bool IsDirectConstantNonEmptyString(IOperation? operation)
