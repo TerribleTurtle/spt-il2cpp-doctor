@@ -258,6 +258,16 @@ internal static class DiagnosticDescriptors
         helpLinkUri: RulesDocBaseUri + "#sptil025",
         customTags: WellKnownDiagnosticTags.CompilationEnd);
 
+    public static readonly DiagnosticDescriptor Sptil026ManagedArrayOutBuffer = new(
+        id: "SPTIL026",
+        title: "Managed T[] implicitly converts to a throwaway IL2CPP array on mutating out-buffer API",
+        messageFormat: "{0}",
+        category: "RuntimeFootgun",
+        defaultSeverity: DiagnosticSeverity.Warning,
+        isEnabledByDefault: true,
+        description: "Passing a managed T[] to a mutating IL2CPP out-buffer method (such as *NonAlloc*, AudioClip.GetData, RectTransform.GetWorldCorners, or GeometryUtility.CalculateFrustumPlanes) invokes op_Implicit(T[]) to allocate a temporary native Il2CppStructArray<T>/Il2CppReferenceArray<T>/Il2CppStringArray with zero copy-back, leaving the managed T[] silently zero-filled; allocate and pass an Il2CppStructArray<T>/Il2CppReferenceArray<T>/Il2CppStringArray directly instead.",
+        helpLinkUri: RulesDocBaseUri + "#sptil026");
+
     public static readonly SuppressionDescriptor Sptsup01SuppressBepInEx002OnBasePlugin = new(
         id: "SPTSUP01",
         suppressedDiagnosticId: "BepInEx002",

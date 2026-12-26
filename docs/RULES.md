@@ -1,6 +1,6 @@
 # Diagnostic Rule Reference (`spt-il2cpp-doctor`)
 
-Reference for all **41 diagnostic rules** (`SPTIL001`–`SPTIL025` plus 16 compiled-DLL, API-diff, and manifest rules), **9 IDE CodeFixes**, and **2 IDE suppressors** (`SPTSUP01`–`SPTSUP02`) used for porting SPT 4.1 client mods to SPT 5.0 (`BepInXDX`, Unity 6 IL2CPP) and auditing SPT 5.0 client mods.
+Reference for all **42 diagnostic rules** (`SPTIL001`–`SPTIL026` plus 16 compiled-DLL, API-diff, and manifest rules), **9 IDE CodeFixes**, and **2 IDE suppressors** (`SPTSUP01`–`SPTSUP02`) used for porting SPT 4.1 client mods to SPT 5.0 (`BepInXDX`, Unity 6 IL2CPP) and auditing SPT 5.0 client mods.
 
 Every diagnostic carries a **Severity** (`Error`, `Warning`, `Info`) and a **Certainty Tier**:
 - **`ConfirmedTrap`**: Deterministic compile-time, load-time, or silent in-raid IL2CPP bug. Fix these first.
@@ -15,7 +15,7 @@ CLI exit gating defaults to `--fail-on error`; pass `--fail-on warn` in CI to al
 
 ## Quick Index
 
-### IL2CPP Semantic & Patch Rules (`SPTIL001`–`SPTIL025`)
+### IL2CPP Semantic & Patch Rules (`SPTIL001`–`SPTIL026`)
 
 | Rule ID | Category | Severity | Certainty | Engine | Summary |
 | :--- | :--- | :--- | :--- | :--- | :--- |
@@ -44,6 +44,7 @@ CLI exit gating defaults to `--fail-on error`; pass `--fail-on warn` in CI to al
 | [`SPTIL023`](#sptil023) | `Threading` | `Warning` | `ConfirmedTrap` | Engine A + B | Bare `await` on `Il2CppSystem.Threading.Tasks.Task` / `ConfiguredTaskAwaitable` bypasses `MainThread.Context` and loses managed cancellation; call `.AsManaged()`. |
 | [`SPTIL024`](#sptil024) | `ClassInjection` | `Warning` | `ConfirmedTrap` | Engine A + B | Explicit `RegisterTypeOptions.Interfaces` / `[Il2CppImplements]` list omits transitive base IL2CPP interface(s) such as `IEventSystemHandler`. |
 | [`SPTIL025`](#sptil025) | `ClassInjection` | `Warning` | `ConfirmedTrap` | Engine B | Custom managed enum passed as a generic type argument to a generated IL2CPP generic without supported `EnumInjector.RegisterEnumInIl2Cpp` registration (`1.6.30+` exempts registered enums). |
+| [`SPTIL026`](#sptil026) | `RuntimeFootgun` | `Warning` | `ConfirmedTrap` | Engine A + B | Managed `T[]` implicitly converts to a throwaway IL2CPP array on a mutating out-buffer API, leaving the managed array silently zero-filled. |
 
 ### Binary Metadata, API Diff, & Project Manifest Rules
 
@@ -80,7 +81,7 @@ CLI exit gating defaults to `--fail-on error`; pass `--fail-on warn` in CI to al
 When `SptIl2CppDoctor.Analyzers` runs inside an IDE or `dotnet build` alongside official `SPTushonka.Analyzers.IL2CPP` (pulled transitively by `EscapeFromTushonka.GameLibs`), the MSBuild property `<SptIl2CppDoctorCoexistenceMode>` controls overlap handling:
 
 - **`auto` (default):** Defers overlapping rules automatically when `SPTushonka.GameClasses.GameClassAttribute` is present in the compilation (emitted unconditionally by `SPTushonka.Analyzers.IL2CPP`). Empty or unknown values resolve to `auto`.
-- **`full`:** Runs all 25 Roslyn rules at full fidelity even when `SPTushonka.Analyzers.IL2CPP` is installed (also used automatically by `spt-il2cpp-doctor scan` so offline CLI reports never self-defer).
+- **`full`:** Runs all 26 Roslyn rules at full fidelity even when `SPTushonka.Analyzers.IL2CPP` is installed (also used automatically by `spt-il2cpp-doctor scan` so offline CLI reports never self-defer).
 - **`defer`:** Forces deferred/narrowed coexistence mode even without `SPTushonka.Analyzers.IL2CPP` detected.
 
 | Rule ID | Doctor Severity | `auto` (detected) / `defer` | Upstream ID(s) | Upstream Severity | Retained Gap-Filling Coverage |
@@ -826,6 +827,28 @@ public sealed class InsuranceInteractions : ContextInteractions<EItemInfoButton>
 
 ---
 
+### SPTIL026
+**Managed `T[]` implicitly converts to a throwaway IL2CPP array on a mutating out-buffer API**
+- **Category:** `RuntimeFootgun` · **Severity:** `Warning` · **Certainty:** `ConfirmedTrap` · **Engine:** `Engine A (Compiled IL) + Engine B (Roslyn)`
+- **Trigger:** A managed CLR array (`T[]`) is passed as an argument to a mutating out-buffer IL2CPP method (any `*NonAlloc*` method or curated Unity out-buffer methods including `GeometryUtility.CalculateFrustumPlanes`, `RectTransform.GetWorldCorners` / `GetLocalCorners`, `AudioClip.GetData`, `LineRenderer.GetPositions`, `TrailRenderer.GetPositions`, `ParticleSystem.GetParticles`, `Collision`/`Collision2D`/`Collider2D`/`Rigidbody2D.GetContacts`, `AudioSource`/`AudioListener.GetOutputData` & `GetSpectrumData`, and `Camera.CalculateFrustumCorners`) whose parameter type is `Il2CppStructArray<T>`, `Il2CppReferenceArray<T>`, `Il2CppStringArray`, or `Il2CppArrayBase<T>`.
+  - Passing `Il2CppStructArray<T>` / `Il2CppReferenceArray<T>` / `Il2CppStringArray` directly, passing `Il2CppSystem.Collections.Generic.List<T>`, `*NonAlloc*` methods whose out-buffer is a mutable `List<T>` / `IList<T>` / `ICollection<T>` / `HashSet<T>` parameter (such as `InventoryController.GetAcceptableItemsNonAlloc(EquipmentSlot[], IList<T>)`), and read-only IN-buffer calls (`GeometryUtility.TestPlanesAABB`, `AudioClip.SetData`, `LineRenderer.SetPositions`, `ParticleSystem.SetParticles`) are never flagged.
+  - Always active in `auto` and `defer` coexistence modes (`0/37` overlap with `SPTushonka.Analyzers.IL2CPP`); self-gates off on non-IL2CPP compilations.
+- **Why it breaks in SPT 5.0 IL2CPP:** `Il2CppStructArray<T>.op_Implicit(T[])`, `Il2CppReferenceArray<T>.op_Implicit(T[])`, and `Il2CppStringArray.op_Implicit(string[])` allocate a brand-new native IL2CPP array, copy the managed elements in, pass that temporary native buffer to Unity/EFT, and discard it with **zero copy-back**. The call compiles and runs without throwing, while the caller's managed `T[]` remains silently zero-filled (for example, `AudioClip.GetData(float[], 0)` returning all zeros or `RectTransform.GetWorldCorners(Vector3[])` leaving every corner at `(0, 0, 0)`).
+
+**Before:**
+```csharp
+var corners = new Vector3[4];
+rectTransform.GetWorldCorners(corners); // Writes into throwaway Il2CppStructArray<Vector3>; corners stays all zeros
+```
+
+**After:**
+```csharp
+var corners = new Il2CppStructArray<Vector3>(4);
+rectTransform.GetWorldCorners(corners);
+```
+
+---
+
 ## Binary Metadata, API Diff, & Project Manifest Rules
 
 ### SHARED_NATIVE_BODY
@@ -895,7 +918,7 @@ protected override MethodBase GetTargetMethod() =>
 **Optional SPT 5.0 binary artifacts were omitted; binary-only checks were skipped**
 - **Category:** `Environment` · **Severity:** `Info` · **Certainty:** `ManualCheck` · **Engine:** `Engine A`
 - **Trigger:** `check-patches` or `scan` ran without `--spt-dir` (or against `EscapeFromTushonka.GameLibs` NuGet reference stubs that omit `MethodAddressToToken.db` and `GameAssembly.dll`).
-- **Why it matters in SPT 5.0 IL2CPP:** Offline CI runs still enforce manifest, Roslyn semantic (`SPTIL001`–`SPTIL025`), and self-contained IL rules, while `SHARED_NATIVE_BODY` (`MethodAddressToToken.db`), `.pdata` leaf-size inlining, and interop signature checks require a full SPT 5.0 install directory.
+- **Why it matters in SPT 5.0 IL2CPP:** Offline CI runs still enforce manifest, Roslyn semantic (`SPTIL001`–`SPTIL026`), and self-contained IL rules, while `SHARED_NATIVE_BODY` (`MethodAddressToToken.db`), `.pdata` leaf-size inlining, and interop signature checks require a full SPT 5.0 install directory.
 
 **Before:**
 ```powershell
@@ -1150,7 +1173,7 @@ var runtimeDir = Path.Combine(Environment.CurrentDirectory, "SPT_Runtime");
 ### UNBUILT_PROJECT_ASSEMBLY
 **No compiled output assembly was found on disk for project; binary checks were skipped**
 - **Category:** `Environment` · **Severity:** `Info` · **Certainty:** `ManualCheck` · **Engine:** `Engine A (scan)`
-- **Trigger:** `spt-il2cpp-doctor scan` discovered a client `.csproj`, ran XML manifest checks (`check-project`) and in-memory Roslyn semantic checks (`SPTIL001`–`SPTIL025`), and found no compiled `<AssemblyName>.dll` under `bin/`.
+- **Trigger:** `spt-il2cpp-doctor scan` discovered a client `.csproj`, ran XML manifest checks (`check-project`) and in-memory Roslyn semantic checks (`SPTIL001`–`SPTIL026`), and found no compiled `<AssemblyName>.dll` under `bin/`.
 - **Why it matters in SPT 5.0 IL2CPP:** In-memory Roslyn analysis catches C# source traps even before your first build, while compiled-binary checks (`SHARED_NATIVE_BODY` in `MethodAddressToToken.db`, `.pdata` leaf inlining, `IlTargetResolver` IL body evaluation, and `diff-api`) inspect the compiled `.dll`. Build the project once and re-run `scan` before shipping.
 
 **Before:**

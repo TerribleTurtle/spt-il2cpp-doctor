@@ -17,6 +17,30 @@ public static class CompiledIlTrapAnalyzer
     private const string Il2CppTaskExtensionsFullName = "SPTushonka.Reflection.Il2Cpp.Il2CppTaskExtensions";
     private const string Il2CppImplementsAttrFullName = "Il2CppInterop.Runtime.Attributes.Il2CppImplementsAttribute";
     private const string Il2CppObjectBaseInterfaceFullName = "Il2CppInterop.Runtime.InteropTypes.IIl2CppObjectBase";
+    private const string Il2CppStructArrayFullName = "Il2CppInterop.Runtime.InteropTypes.Arrays.Il2CppStructArray`1";
+    private const string Il2CppReferenceArrayFullName = "Il2CppInterop.Runtime.InteropTypes.Arrays.Il2CppReferenceArray`1";
+    private const string Il2CppStringArrayFullName = "Il2CppInterop.Runtime.InteropTypes.Arrays.Il2CppStringArray";
+    private const string Il2CppArrayBaseFullName = "Il2CppInterop.Runtime.InteropTypes.Arrays.Il2CppArrayBase`1";
+
+    private static readonly HashSet<(string DeclaringType, string MethodName)> CuratedUnityOutBufferMethods =
+    [
+        ("UnityEngine.GeometryUtility", "CalculateFrustumPlanes"),
+        ("UnityEngine.RectTransform", "GetWorldCorners"),
+        ("UnityEngine.RectTransform", "GetLocalCorners"),
+        ("UnityEngine.AudioClip", "GetData"),
+        ("UnityEngine.LineRenderer", "GetPositions"),
+        ("UnityEngine.TrailRenderer", "GetPositions"),
+        ("UnityEngine.ParticleSystem", "GetParticles"),
+        ("UnityEngine.Collision", "GetContacts"),
+        ("UnityEngine.Collision2D", "GetContacts"),
+        ("UnityEngine.Collider2D", "GetContacts"),
+        ("UnityEngine.Rigidbody2D", "GetContacts"),
+        ("UnityEngine.AudioSource", "GetOutputData"),
+        ("UnityEngine.AudioSource", "GetSpectrumData"),
+        ("UnityEngine.AudioListener", "GetOutputData"),
+        ("UnityEngine.AudioListener", "GetSpectrumData"),
+        ("UnityEngine.Camera", "CalculateFrustumCorners"),
+    ];
 
     public static List<DoctorDiagnostic> Analyze(
         IReadOnlyList<string> assemblyPaths,
@@ -117,12 +141,26 @@ public static class CompiledIlTrapAnalyzer
                     var genericContext = new GenericSigContext(typeParamNames, methodParamNames);
 
                     var (sourceType, sourceMember, isAsyncStateMachine) = NormalizeAsyncStateMachineOwner(rawTypeName, rawMethodName);
+                    var instructions = IlInstructionReader.Decode(ilBytes.AsSpan());
+
+                    // 1. SPTIL026: Managed T[] implicitly converted via op_Implicit into mutating-out-buffer IL2CPP APIs
+                    AnalyzeOutBufferManagedArrayCalls(
+                        mr,
+                        sigProvider,
+                        assemblyName,
+                        fullPath,
+                        sourceType,
+                        sourceMember,
+                        genericContext,
+                        instructions,
+                        diagnostics);
+
+                    // 2. SPTIL023: Bare await on Il2CppSystem.Threading.Tasks.Task / ConfiguredTaskAwaitable
                     if (!isAsyncStateMachine || IsExcludedTaskExtensionsType(sourceType))
                     {
                         continue;
                     }
 
-                    var instructions = IlInstructionReader.Decode(ilBytes.AsSpan());
                     if (!ContainsAwaitContinuationCall(mr, instructions))
                     {
                         continue;
@@ -404,6 +442,452 @@ public static class CompiledIlTrapAnalyzer
 
         return span.Length > 0;
     }
+
+    private sealed record ImplicitManagedArrayValue(
+        string SourceArrayDisplay,
+        string TargetIl2CppArrayDisplay);
+
+    private static void AnalyzeOutBufferManagedArrayCalls(
+        MetadataReader mr,
+        EcmaTypeSigProvider sigProvider,
+        string currentAssemblyName,
+        string fullPath,
+        string sourceType,
+        string sourceMember,
+        GenericSigContext genericContext,
+        List<IlInstruction> instructions,
+        List<DoctorDiagnostic> diagnostics)
+    {
+        // Fast path: skip methods that never call op_Implicit (eliminates work on >99% of methods).
+        var hasPotentialImplicitOp = false;
+        foreach (var inst in instructions)
+        {
+            if (inst.OpCode != OpCodes.Call && inst.OpCode != OpCodes.Callvirt)
+            {
+                continue;
+            }
+
+            if (IsOpImplicitCallToken(mr, inst.OperandToken))
+            {
+                hasPotentialImplicitOp = true;
+                break;
+            }
+        }
+
+        if (!hasPotentialImplicitOp)
+        {
+            return;
+        }
+
+        var stack = new List<ImplicitManagedArrayValue?>();
+        var branchTargetStacks = new Dictionary<int, List<ImplicitManagedArrayValue?>>();
+        var prevWasUnconditionalFlow = false;
+        Dictionary<(string SourceArray, string TargetArray, string TargetType, string TargetMethod, string? TargetAssembly), int>? hits = null;
+
+        foreach (var inst in instructions)
+        {
+            if (prevWasUnconditionalFlow)
+            {
+                stack.Clear();
+                if (branchTargetStacks.TryGetValue(inst.Offset, out var restored))
+                {
+                    stack.AddRange(restored);
+                }
+
+                prevWasUnconditionalFlow = false;
+            }
+            else if (branchTargetStacks.TryGetValue(inst.Offset, out var incoming) &&
+                     incoming.Count == stack.Count)
+            {
+                for (var i = 0; i < stack.Count; i++)
+                {
+                    stack[i] ??= incoming[i];
+                }
+            }
+
+            var op = inst.OpCode;
+
+            if (op == OpCodes.Dup)
+            {
+                var top = stack.Count > 0 ? stack[^1] : null;
+                stack.Add(top);
+                continue;
+            }
+
+            if (op == OpCodes.Call || op == OpCodes.Callvirt || op == OpCodes.Newobj)
+            {
+                if (!TryDecodeCallTarget(
+                        mr,
+                        sigProvider,
+                        currentAssemblyName,
+                        inst.OperandToken,
+                        genericContext,
+                        out var targetTypeSig,
+                        out var targetMethodName,
+                        out var methodSig))
+                {
+                    stack.Clear();
+                    continue;
+                }
+
+                var paramCount = methodSig.ParameterTypes.Length;
+                var hasThisArg = op != OpCodes.Newobj && methodSig.Header.IsInstance;
+                var totalPop = paramCount + (hasThisArg ? 1 : 0);
+
+                var poppedArgs = PopStackSlots(stack, totalPop);
+                var firstParamIdx = hasThisArg ? 1 : 0;
+
+                if (op != OpCodes.Newobj &&
+                    TryMatchIl2CppArrayImplicitFromManagedArray(targetTypeSig, targetMethodName, methodSig, out var implicitVal))
+                {
+                    stack.Add(implicitVal);
+                    continue;
+                }
+
+                if (op != OpCodes.Newobj &&
+                    IsMutatingOutBufferMethod(targetTypeSig, targetMethodName, methodSig))
+                {
+                    for (var p = 0; p < paramCount; p++)
+                    {
+                        if (!IsIl2CppArrayParameterType(methodSig.ParameterTypes[p]))
+                        {
+                            continue;
+                        }
+
+                        var slotIdx = firstParamIdx + p;
+                        if (slotIdx < poppedArgs.Length && poppedArgs[slotIdx] is { } tainted)
+                        {
+                            hits ??= new Dictionary<(string, string, string, string, string?), int>();
+                            var key = (
+                                tainted.SourceArrayDisplay,
+                                tainted.TargetIl2CppArrayDisplay,
+                                targetTypeSig.FullName,
+                                targetMethodName,
+                                targetTypeSig.AssemblyName);
+                            hits[key] = hits.TryGetValue(key, out var existingCount) ? existingCount + 1 : 1;
+                        }
+                    }
+                }
+
+                if (op == OpCodes.Newobj || !string.Equals(methodSig.ReturnType.FullName, "System.Void", StringComparison.Ordinal))
+                {
+                    stack.Add(null);
+                }
+
+                continue;
+            }
+
+            if (op == OpCodes.Calli)
+            {
+                stack.Clear();
+                continue;
+            }
+
+            var popCount = GetFixedPopCount(op.StackBehaviourPop);
+            if (popCount < 0)
+            {
+                stack.Clear();
+            }
+            else if (popCount > 0)
+            {
+                PopStackSlots(stack, popCount);
+            }
+
+            var pushCount = GetFixedPushCount(op.StackBehaviourPush);
+            for (var i = 0; i < pushCount; i++)
+            {
+                stack.Add(null);
+            }
+
+            if (op.OperandType is OperandType.ShortInlineBrTarget or OperandType.InlineBrTarget)
+            {
+                RecordBranchStack(branchTargetStacks, inst.OperandInt32, stack);
+            }
+            else if (op.OperandType == OperandType.InlineSwitch && inst.SwitchTargets is not null)
+            {
+                foreach (var target in inst.SwitchTargets)
+                {
+                    RecordBranchStack(branchTargetStacks, target, stack);
+                }
+            }
+
+            if (op.FlowControl is FlowControl.Branch or FlowControl.Return or FlowControl.Throw)
+            {
+                prevWasUnconditionalFlow = true;
+            }
+        }
+
+        if (hits is null)
+        {
+            return;
+        }
+
+        foreach (var ((sourceArr, targetArr, targetType, targetMethod, targetAssembly), count) in hits)
+        {
+            var siteSuffix = count > 1 ? $" ({count} sites in method)" : string.Empty;
+            var shortTypeName = targetType.LastIndexOf('.') is var dotIdx and >= 0
+                ? targetType[(dotIdx + 1)..]
+                : targetType;
+
+            diagnostics.Add(new DoctorDiagnostic(
+                RuleId: RuleIds.Sptil026ManagedArrayOutBuffer,
+                Severity: DiagnosticSeverity.Warning,
+                Certainty: DiagnosticCertainty.ConfirmedTrap,
+                Message: $"Passing managed '{sourceArr}' to '{shortTypeName}.{targetMethod}'{siteSuffix} implicitly allocates a throwaway '{targetArr}' with zero copy-back, leaving the managed array silently zero-filled; allocate and pass '{targetArr}' directly instead.",
+                RecommendedFix: $"Allocate and pass '{targetArr}' directly instead of a managed '{sourceArr}' (or copy results out of the IL2CPP array after the call).",
+                AssemblyName: currentAssemblyName,
+                AssemblyPath: fullPath,
+                SourceType: sourceType,
+                SourceMember: sourceMember,
+                TargetAssembly: targetAssembly,
+                TargetType: targetType,
+                TargetMember: targetMethod));
+        }
+    }
+
+    private static bool IsOpImplicitCallToken(MetadataReader mr, int metadataToken)
+    {
+        EntityHandle handle;
+        try
+        {
+            handle = MetadataTokens.EntityHandle(metadataToken);
+        }
+        catch (ArgumentException)
+        {
+            return false;
+        }
+
+        if (handle.Kind == HandleKind.MethodSpecification)
+        {
+            handle = mr.GetMethodSpecification((MethodSpecificationHandle)handle).Method;
+        }
+
+        string? name = handle.Kind switch
+        {
+            HandleKind.MemberReference => mr.GetString(mr.GetMemberReference((MemberReferenceHandle)handle).Name),
+            HandleKind.MethodDefinition => mr.GetString(mr.GetMethodDefinition((MethodDefinitionHandle)handle).Name),
+            _ => null,
+        };
+
+        return string.Equals(name, "op_Implicit", StringComparison.Ordinal);
+    }
+
+    private static bool TryDecodeCallTarget(
+        MetadataReader mr,
+        EcmaTypeSigProvider sigProvider,
+        string currentAssemblyName,
+        int metadataToken,
+        GenericSigContext genericContext,
+        out TypeSig declaringTypeSig,
+        out string methodName,
+        out MethodSignature<TypeSig> methodSignature)
+    {
+        declaringTypeSig = default!;
+        methodName = string.Empty;
+        methodSignature = default;
+
+        EntityHandle handle;
+        try
+        {
+            handle = MetadataTokens.EntityHandle(metadataToken);
+        }
+        catch (ArgumentException)
+        {
+            return false;
+        }
+
+        if (handle.Kind == HandleKind.MethodSpecification)
+        {
+            handle = mr.GetMethodSpecification((MethodSpecificationHandle)handle).Method;
+        }
+
+        try
+        {
+            if (handle.Kind == HandleKind.MemberReference)
+            {
+                var memberRef = mr.GetMemberReference((MemberReferenceHandle)handle);
+                if (memberRef.Parent.Kind is not (HandleKind.TypeReference or HandleKind.TypeSpecification or HandleKind.TypeDefinition))
+                {
+                    return false;
+                }
+
+                methodName = mr.GetString(memberRef.Name);
+                declaringTypeSig = MetadataNameHelper.ResolveEntityToTypeSig(
+                    mr,
+                    sigProvider,
+                    currentAssemblyName,
+                    memberRef.Parent,
+                    genericContext);
+                methodSignature = memberRef.DecodeMethodSignature(sigProvider, genericContext);
+                return true;
+            }
+
+            if (handle.Kind == HandleKind.MethodDefinition)
+            {
+                var methodDef = mr.GetMethodDefinition((MethodDefinitionHandle)handle);
+                var declaringType = methodDef.GetDeclaringType();
+                if (declaringType.IsNil)
+                {
+                    return false;
+                }
+
+                methodName = mr.GetString(methodDef.Name);
+                declaringTypeSig = sigProvider.GetTypeFromDefinition(mr, declaringType, 0);
+                methodSignature = methodDef.DecodeSignature(sigProvider, genericContext);
+                return true;
+            }
+        }
+        catch (BadImageFormatException)
+        {
+            return false;
+        }
+
+        return false;
+    }
+
+    private static bool TryMatchIl2CppArrayImplicitFromManagedArray(
+        TypeSig declaringTypeSig,
+        string methodName,
+        MethodSignature<TypeSig> methodSignature,
+        out ImplicitManagedArrayValue? result)
+    {
+        result = null;
+        if (!string.Equals(methodName, "op_Implicit", StringComparison.Ordinal) ||
+            methodSignature.ParameterTypes.Length != 1 ||
+            methodSignature.ParameterTypes[0].Kind != TypeSigKind.Array)
+        {
+            return false;
+        }
+
+        var baseName = GetUninstantiatedFullName(declaringTypeSig);
+        if (!string.Equals(baseName, Il2CppStructArrayFullName, StringComparison.Ordinal) &&
+            !string.Equals(baseName, Il2CppReferenceArrayFullName, StringComparison.Ordinal) &&
+            !string.Equals(baseName, Il2CppStringArrayFullName, StringComparison.Ordinal))
+        {
+            return false;
+        }
+
+        var substitutedParam = methodSignature.ParameterTypes[0].Substitute(declaringTypeSig.GenericArguments, null);
+        result = new ImplicitManagedArrayValue(
+            substitutedParam.ToDisplayString(),
+            declaringTypeSig.ToDisplayString());
+        return true;
+    }
+
+    private static bool IsMutatingOutBufferMethod(
+        TypeSig declaringTypeSig,
+        string methodName,
+        MethodSignature<TypeSig> methodSignature)
+    {
+        if (methodName.Contains("NonAlloc", StringComparison.Ordinal))
+        {
+            return !HasMutableCollectionOutBufferParameter(methodSignature);
+        }
+
+        var baseName = GetUninstantiatedFullName(declaringTypeSig);
+        return CuratedUnityOutBufferMethods.Contains((baseName, methodName));
+    }
+
+    private static bool HasMutableCollectionOutBufferParameter(MethodSignature<TypeSig> methodSignature)
+    {
+        foreach (var paramSig in methodSignature.ParameterTypes)
+        {
+            var baseName = GetUninstantiatedFullName(paramSig);
+            if (baseName is
+                "Il2CppSystem.Collections.Generic.List`1" or
+                "Il2CppSystem.Collections.Generic.IList`1" or
+                "Il2CppSystem.Collections.Generic.ICollection`1" or
+                "Il2CppSystem.Collections.Generic.HashSet`1" or
+                "Il2CppSystem.Collections.IList" or
+                "System.Collections.Generic.List`1" or
+                "System.Collections.Generic.IList`1" or
+                "System.Collections.Generic.ICollection`1" or
+                "System.Collections.Generic.HashSet`1" or
+                "System.Collections.IList")
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    private static bool IsIl2CppArrayParameterType(TypeSig paramSig)
+    {
+        var baseName = GetUninstantiatedFullName(paramSig);
+        return string.Equals(baseName, Il2CppStructArrayFullName, StringComparison.Ordinal) ||
+               string.Equals(baseName, Il2CppReferenceArrayFullName, StringComparison.Ordinal) ||
+               string.Equals(baseName, Il2CppStringArrayFullName, StringComparison.Ordinal) ||
+               string.Equals(baseName, Il2CppArrayBaseFullName, StringComparison.Ordinal);
+    }
+
+    private static string GetUninstantiatedFullName(TypeSig typeSig) =>
+        typeSig.Kind == TypeSigKind.GenericInstantiation && typeSig.ElementType is not null
+            ? typeSig.ElementType.FullName
+            : typeSig.FullName;
+
+    private static ImplicitManagedArrayValue?[] PopStackSlots(List<ImplicitManagedArrayValue?> stack, int count)
+    {
+        if (count <= 0)
+        {
+            return [];
+        }
+
+        var popped = new ImplicitManagedArrayValue?[count];
+        for (var i = count - 1; i >= 0; i--)
+        {
+            if (stack.Count > 0)
+            {
+                popped[i] = stack[^1];
+                stack.RemoveAt(stack.Count - 1);
+            }
+        }
+
+        return popped;
+    }
+
+    private static void RecordBranchStack(
+        Dictionary<int, List<ImplicitManagedArrayValue?>> branchTargetStacks,
+        int targetOffset,
+        List<ImplicitManagedArrayValue?> stack)
+    {
+        if (!branchTargetStacks.TryGetValue(targetOffset, out var existing))
+        {
+            branchTargetStacks[targetOffset] = [.. stack];
+            return;
+        }
+
+        if (existing.Count == stack.Count)
+        {
+            for (var i = 0; i < existing.Count; i++)
+            {
+                existing[i] ??= stack[i];
+            }
+        }
+    }
+
+    private static int GetFixedPopCount(StackBehaviour behaviour) =>
+        behaviour switch
+        {
+            StackBehaviour.Pop0 => 0,
+            StackBehaviour.Pop1 or StackBehaviour.Popi or StackBehaviour.Popref => 1,
+            StackBehaviour.Pop1_pop1 or StackBehaviour.Popi_pop1 or StackBehaviour.Popi_popi or
+            StackBehaviour.Popi_popi8 or StackBehaviour.Popi_popr4 or StackBehaviour.Popi_popr8 or
+            StackBehaviour.Popref_pop1 or StackBehaviour.Popref_popi => 2,
+            StackBehaviour.Popi_popi_popi or StackBehaviour.Popref_popi_popi or StackBehaviour.Popref_popi_popi8 or
+            StackBehaviour.Popref_popi_popr4 or StackBehaviour.Popref_popi_popr8 or StackBehaviour.Popref_popi_popref or
+            StackBehaviour.Popref_popi_pop1 => 3,
+            _ => -1,
+        };
+
+    private static int GetFixedPushCount(StackBehaviour behaviour) =>
+        behaviour switch
+        {
+            StackBehaviour.Push0 => 0,
+            StackBehaviour.Push1 or StackBehaviour.Pushi or StackBehaviour.Pushi8 or
+            StackBehaviour.Pushr4 or StackBehaviour.Pushr8 or StackBehaviour.Pushref => 1,
+            _ => 0,
+        };
 
     private static bool IsExcludedTaskExtensionsType(string typeFullName) =>
         string.Equals(typeFullName, Il2CppTaskExtensionsFullName, StringComparison.Ordinal) ||

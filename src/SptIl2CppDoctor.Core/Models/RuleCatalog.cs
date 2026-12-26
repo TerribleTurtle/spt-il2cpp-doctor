@@ -29,6 +29,7 @@ public static class RuleIds
     public const string Sptil023BareAwaitOnIl2CppTask = "SPTIL023";
     public const string Sptil024IncompleteIl2CppInterfaceRegistration = "SPTIL024";
     public const string Sptil025CustomEnumInIl2CppGeneric = "SPTIL025";
+    public const string Sptil026ManagedArrayOutBuffer = "SPTIL026";
 
     public const string SharedNativeBody = "SHARED_NATIVE_BODY";
     public const string MissingTarget = "MISSING_TARGET";
@@ -303,6 +304,16 @@ public static class RuleCatalog
             "On Il2CppInterop.Runtime 1.6.30+, call EnumInjector.RegisterEnumInIl2Cpp<T>() before registering or using the generic type (Il2CppInjection.RegisterAll skips enums); on <= 1.6.29, use a built-in IL2CPP enum (optionally extended via EnumInjector.InjectEnumValues<T>) or inherit a non-generic/dynamic IL2CPP base such as EmptyContextInteractions or DynamicContextInteractions.",
             "public sealed class InsuranceInteractions : ContextInteractions<InsuranceInteractions.EInsuranceAction>\n{\n    public enum EInsuranceAction { Insure }\n}",
             "// On Il2CppInterop.Runtime 1.6.30+, call EnumInjector.RegisterEnumInIl2Cpp<EInsuranceAction>() before ClassInjector.RegisterTypeInIl2Cpp<InsuranceInteractions>().\n// On <= 1.6.29, use a built-in IL2CPP enum or a non-generic/dynamic base such as EmptyContextInteractions:\npublic sealed class InsuranceInteractions : ContextInteractions<EItemInfoButton>\n{\n}"),
+
+        Create(
+            RuleIds.Sptil026ManagedArrayOutBuffer,
+            "RuntimeFootgun",
+            "Managed T[] implicitly converts to a throwaway IL2CPP array on a mutating out-buffer API, leaving the managed array silently zero-filled.",
+            DiagnosticSeverity.Warning,
+            DiagnosticCertainty.ConfirmedTrap,
+            "Allocate and pass an Il2CppStructArray<T>, Il2CppReferenceArray<T>, or Il2CppStringArray directly instead of a managed T[] (or copy results out of the IL2CPP array after the call).",
+            "var corners = new Vector3[4];\nrectTransform.GetWorldCorners(corners);",
+            "var corners = new Il2CppStructArray<Vector3>(4);\nrectTransform.GetWorldCorners(corners);"),
 
         Create(
             RuleIds.SharedNativeBody,

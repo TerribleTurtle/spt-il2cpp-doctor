@@ -3333,4 +3333,224 @@ public sealed class UnifiedScanAndWave3CliTests
             }
         }
     }
+
+    [Fact]
+    public void CompiledIlTrapAnalyzer_DetectsSptil026OnStandaloneDll_IgnoresSafeUsage_AndSkipsDuplicatesWhenRoslynRuns()
+    {
+        var tempRoot = Path.Combine(Path.GetTempPath(), $"spt_sptil026_parity_{Guid.NewGuid():N}");
+        try
+        {
+            var spt5Root = Path.Combine(tempRoot, "spt5");
+            var spt5Core = Path.Combine(spt5Root, "BepInEx", "core");
+            var spt5Interop = Path.Combine(spt5Root, "BepInEx", "interop");
+            var modRepo = Path.Combine(tempRoot, "mod_repo");
+            var projDir = Path.Combine(modRepo, "OutBufferMod");
+            var binDir = Path.Combine(projDir, "bin", "Release", "net10.0");
+            Directory.CreateDirectory(spt5Core);
+            Directory.CreateDirectory(spt5Interop);
+            Directory.CreateDirectory(binDir);
+
+            var bepIl2CppBytes = SyntheticAssemblyCompiler.CompileToBytes(
+                "BepInEx.Unity.IL2CPP",
+                "namespace BepInEx.Unity.IL2CPP { public abstract class BasePlugin { public abstract void Load(); } }");
+            File.WriteAllBytes(Path.Combine(spt5Core, "BepInEx.Unity.IL2CPP.dll"), bepIl2CppBytes);
+
+            var il2cppRtBytes = SyntheticAssemblyCompiler.CompileToBytes(
+                "Il2CppInterop.Runtime",
+                """
+                using System;
+                namespace Il2CppInterop.Runtime.InteropTypes
+                {
+                    public class Il2CppObjectBase { public Il2CppObjectBase(IntPtr ptr) { } }
+                }
+                namespace Il2CppInterop.Runtime.InteropTypes.Arrays
+                {
+                    using Il2CppInterop.Runtime.InteropTypes;
+                    public class Il2CppArrayBase<T> : Il2CppObjectBase { public Il2CppArrayBase(IntPtr ptr) : base(ptr) { } }
+                    public class Il2CppStructArray<T> : Il2CppArrayBase<T> where T : unmanaged
+                    {
+                        public Il2CppStructArray(IntPtr ptr) : base(ptr) { }
+                        public Il2CppStructArray(long size) : base(IntPtr.Zero) { }
+                        public static implicit operator Il2CppStructArray<T>(T[] arr) => new Il2CppStructArray<T>(IntPtr.Zero);
+                        public static implicit operator T[](Il2CppStructArray<T> arr) => Array.Empty<T>();
+                    }
+                    public class Il2CppReferenceArray<T> : Il2CppArrayBase<T>
+                    {
+                        public Il2CppReferenceArray(IntPtr ptr) : base(ptr) { }
+                        public Il2CppReferenceArray(long size) : base(IntPtr.Zero) { }
+                        public static implicit operator Il2CppReferenceArray<T>(T[] arr) => new Il2CppReferenceArray<T>(IntPtr.Zero);
+                        public static implicit operator T[](Il2CppReferenceArray<T> arr) => Array.Empty<T>();
+                    }
+                    public class Il2CppStringArray : Il2CppArrayBase<string>
+                    {
+                        public Il2CppStringArray(IntPtr ptr) : base(ptr) { }
+                        public Il2CppStringArray(long size) : base(IntPtr.Zero) { }
+                        public static implicit operator Il2CppStringArray(string[] arr) => new Il2CppStringArray(IntPtr.Zero);
+                        public static implicit operator string[](Il2CppStringArray arr) => Array.Empty<string>();
+                    }
+                }
+                """);
+            File.WriteAllBytes(Path.Combine(spt5Core, "Il2CppInterop.Runtime.dll"), il2cppRtBytes);
+
+            var il2cppMscorlibBytes = SyntheticAssemblyCompiler.CompileToBytes(
+                "Il2Cppmscorlib",
+                """
+                using System;
+                using Il2CppInterop.Runtime.InteropTypes;
+                namespace Il2CppSystem { public class Object : Il2CppObjectBase { public Object(IntPtr p) : base(p) { } } }
+                namespace Il2CppSystem.Collections.Generic { public interface IList<T> { } }
+                namespace Il2CppSystem.Threading.Tasks { public class Task : Il2CppSystem.Object { public Task(IntPtr p) : base(p) { } } }
+                """,
+                [il2cppRtBytes]);
+            File.WriteAllBytes(Path.Combine(spt5Interop, "Il2Cppmscorlib.dll"), il2cppMscorlibBytes);
+
+            var unityBytes = SyntheticAssemblyCompiler.CompileToBytes(
+                "UnityEngine.CoreModule",
+                """
+                using System;
+                using Il2CppInterop.Runtime.InteropTypes;
+                using Il2CppInterop.Runtime.InteropTypes.Arrays;
+                namespace UnityEngine
+                {
+                    public struct Vector3 { public float x, y, z; }
+                    public struct Plane { public float d; }
+                    public struct Bounds { public Vector3 c; }
+                    public struct Ray { public Vector3 o; }
+                    public struct RaycastHit { public float d; }
+                    public class Camera : Il2CppObjectBase { public Camera(IntPtr p) : base(p) { } }
+                    public class RectTransform : Il2CppObjectBase
+                    {
+                        public RectTransform(IntPtr p) : base(p) { }
+                        public void GetWorldCorners(Il2CppStructArray<Vector3> corners) { }
+                    }
+                    public class AudioClip : Il2CppObjectBase
+                    {
+                        public AudioClip(IntPtr p) : base(p) { }
+                        public bool GetData(Il2CppStructArray<float> data, int offset) => true;
+                        public bool SetData(Il2CppStructArray<float> data, int offset) => true;
+                    }
+                    public static class GeometryUtility
+                    {
+                        public static void CalculateFrustumPlanes(Camera cam, Il2CppStructArray<Plane> planes) { }
+                        public static bool TestPlanesAABB(Il2CppStructArray<Plane> planes, Bounds b) => true;
+                    }
+                    public static class Physics
+                    {
+                        public static int RaycastNonAlloc(Ray ray, Il2CppStructArray<RaycastHit> hits, float maxDistance) => 0;
+                        public static void GetAcceptableItemsNonAlloc<T>(Il2CppStructArray<int> slotFilter, Il2CppSystem.Collections.Generic.IList<T> outputList) { }
+                    }
+                }
+                """,
+                [il2cppRtBytes, il2cppMscorlibBytes]);
+            File.WriteAllBytes(Path.Combine(spt5Interop, "UnityEngine.CoreModule.dll"), unityBytes);
+
+            const string modSource = """
+                using Il2CppInterop.Runtime.InteropTypes.Arrays;
+                using UnityEngine;
+
+                namespace OutBufferMod;
+
+                public static class Buffers
+                {
+                    public static void BadAudio(AudioClip clip)
+                    {
+                        var data = new float[512];
+                        clip.GetData(data, 0);
+                    }
+
+                    public static void BadCorners(RectTransform rt)
+                    {
+                        var corners = new Vector3[4];
+                        rt.GetWorldCorners(corners);
+                    }
+
+                    public static int BadRaycast(Ray ray)
+                    {
+                        var hits = new RaycastHit[8];
+                        return Physics.RaycastNonAlloc(ray, hits, 50f);
+                    }
+
+                    public static void SafeCalls(AudioClip clip, Camera cam, Ray ray)
+                    {
+                        var il2cppData = new Il2CppStructArray<float>(512);
+                        clip.GetData(il2cppData, 0);
+
+                        var il2cppHits = new Il2CppStructArray<RaycastHit>(8);
+                        _ = Physics.RaycastNonAlloc(ray, il2cppHits, 50f);
+
+                        // Read-only filter T[] alongside a mutable IList<T> out-buffer (SAIN pattern) must NOT trigger SPTIL026
+                        var filterSlots = new[] { 1, 2 };
+                        Physics.GetAcceptableItemsNonAlloc<int>(filterSlots, null!);
+
+                        // Read-only IN-buffer calls must NOT trigger SPTIL026
+                        var planes = new Plane[6];
+                        _ = GeometryUtility.TestPlanesAABB(planes, default);
+                        var upload = new float[64];
+                        clip.SetData(upload, 0);
+                    }
+                }
+                """;
+
+            var modDllPath = Path.Combine(binDir, "OutBufferMod.dll");
+            var modBytes = SyntheticAssemblyCompiler.CompileToBytes(
+                "OutBufferMod",
+                modSource,
+                [bepIl2CppBytes, il2cppRtBytes, il2cppMscorlibBytes, unityBytes]);
+            File.WriteAllBytes(modDllPath, modBytes);
+
+            // 1. Standalone .dll scan detects all 3 out-buffer traps and emits 0 FPs on SafeCalls
+            var dllReport = SptIl2CppDoctor.Core.Analysis.UnifiedEngineScanner.Scan(modDllPath, spt5Dir: null);
+            var dllHits = dllReport.Diagnostics.Where(static d => d.RuleId == RuleIds.Sptil026ManagedArrayOutBuffer).ToArray();
+            Assert.Equal(3, dllHits.Length);
+            Assert.Contains(dllHits, static d => d.SourceMember == "BadAudio" && d.TargetMember == "GetData");
+            Assert.Contains(dllHits, static d => d.SourceMember == "BadCorners" && d.TargetMember == "GetWorldCorners");
+            Assert.Contains(dllHits, static d => d.SourceMember == "BadRaycast" && d.TargetMember == "RaycastNonAlloc");
+            Assert.DoesNotContain(dllHits, static d => d.SourceMember == "SafeCalls");
+            Assert.All(dllHits, static d =>
+            {
+                Assert.Equal(DiagnosticSeverity.Warning, d.Severity);
+                Assert.Equal(DiagnosticCertainty.ConfirmedTrap, d.Certainty);
+                Assert.NotNull(d.AssemblyPath);
+                Assert.Null(d.FilePath);
+            });
+
+            // 2. .csproj scan with --spt5-dir runs Engine B Roslyn and skips Engine A duplicates
+            var csprojPath = Path.Combine(projDir, "OutBufferMod.csproj");
+            File.WriteAllText(
+                csprojPath,
+                """
+                <Project Sdk="Microsoft.NET.Sdk">
+                  <PropertyGroup>
+                    <TargetFramework>net10.0</TargetFramework>
+                  </PropertyGroup>
+                  <ItemGroup>
+                    <PackageReference Include="BepInEx.Unity.IL2CPP" Version="6.0.0-be.103" />
+                  </ItemGroup>
+                </Project>
+                """);
+            File.WriteAllText(Path.Combine(projDir, "Buffers.cs"), modSource);
+
+            var csprojReport = SptIl2CppDoctor.Core.Analysis.UnifiedEngineScanner.Scan(csprojPath, spt5Dir: spt5Root);
+            var csprojHits = csprojReport.Diagnostics.Where(static d => d.RuleId == RuleIds.Sptil026ManagedArrayOutBuffer).ToArray();
+            Assert.Equal(3, csprojHits.Length);
+            Assert.All(csprojHits, static d =>
+            {
+                Assert.NotNull(d.FilePath);
+                Assert.True(d.Line > 0);
+            });
+
+            // 3. Degraded .csproj scan (no --spt5-dir) falls back to Engine A on the built .dll
+            var degradedReport = SptIl2CppDoctor.Core.Analysis.UnifiedEngineScanner.Scan(csprojPath, spt5Dir: null);
+            var degradedHits = degradedReport.Diagnostics.Where(static d => d.RuleId == RuleIds.Sptil026ManagedArrayOutBuffer).ToArray();
+            Assert.Equal(3, degradedHits.Length);
+            Assert.All(degradedHits, static d => Assert.NotNull(d.AssemblyPath));
+        }
+        finally
+        {
+            if (Directory.Exists(tempRoot))
+            {
+                Directory.Delete(tempRoot, recursive: true);
+            }
+        }
+    }
 }

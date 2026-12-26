@@ -226,7 +226,7 @@ public static class UnifiedEngineScanner
                     }
                 }
 
-                // Engine B: In-memory Roslyn semantic analysis (SPTIL001-SPTIL025) for SPT 5.0 net10.0 client projects
+                // Engine B: In-memory Roslyn semantic analysis (SPTIL001-SPTIL026) for SPT 5.0 net10.0 client projects
                 var roslynAnalyzedDlls = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
                 var suppressedInSourceCount = 0;
                 foreach (var proj in projects)
@@ -254,7 +254,7 @@ public static class UnifiedEngineScanner
                     AppendUniqueDiagnostics(combinedDiagnostics, roslynDiagnostics);
                 }
 
-                // Engine A compiled-IL trap parity (SPTIL023, SPTIL024): run only on built DLLs where Roslyn Engine B did not run
+                // Engine A compiled-IL trap parity (SPTIL023, SPTIL024, SPTIL026): run only on built DLLs where Roslyn Engine B did not run
                 var unanalyzedBuiltDlls = builtDlls
                     .Where(dll => !roslynAnalyzedDlls.Contains(dll))
                     .ToArray();
@@ -1224,6 +1224,7 @@ public static class UnifiedEngineScanner
         new Il2CppTaskAwaitAnalyzer(),
         new Il2CppInterfaceRegistrationAnalyzer(),
         new Il2CppGenericCustomEnumAnalyzer(),
+        new Il2CppOutBufferArrayAnalyzer(),
     ];
 
     private const string GameClassAttributeStubSource = """
