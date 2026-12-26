@@ -29,14 +29,14 @@ public sealed class RuleDocumentationAndSchemaParityTests
             .Where(static f => f.IsLiteral && !f.IsInitOnly && f.FieldType == typeof(string))
             .ToArray();
 
-        Assert.Equal(40, ruleIdFields.Length);
+        Assert.Equal(41, ruleIdFields.Length);
         var reflectedRuleIds = ruleIdFields
             .Select(static f => (string)f.GetRawConstantValue()!)
             .ToArray();
-        Assert.Equal(40, reflectedRuleIds.Distinct(StringComparer.Ordinal).Count());
+        Assert.Equal(41, reflectedRuleIds.Distinct(StringComparer.Ordinal).Count());
 
         // 2. Verify 100% set equality and metadata completeness in RuleCatalog.All
-        Assert.Equal(40, RuleCatalog.All.Count);
+        Assert.Equal(41, RuleCatalog.All.Count);
         var catalogIds = RuleCatalog.All.Select(static r => r.Id).ToArray();
         Assert.Equal(
             reflectedRuleIds.OrderBy(static x => x, StringComparer.Ordinal),

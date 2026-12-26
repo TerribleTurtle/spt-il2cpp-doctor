@@ -37,7 +37,7 @@ public static partial class ProjectHealthAnalyzer
         string? spt5Dir)
     {
         var expectedSptVersion = ResolveExpectedSptMajorMinor(spt5Dir);
-        var (capabilities, upstreamBaseline) = ResolveSpt5Context(spt5Dir);
+        var (capabilities, upstreamBaseline, interopAssemblyNames) = ResolveSpt5Context(spt5Dir);
         var diagnostics = new List<DoctorDiagnostic>();
 
         var isSelfBuildingSptushonkaModules = projects.Any(
@@ -53,6 +53,7 @@ public static partial class ProjectHealthAnalyzer
                 workspaceBoundaryDir,
                 expectedSptVersion,
                 isSelfBuildingSptushonkaModules,
+                interopAssemblyNames,
                 auditedNuGetIssues,
                 diagnostics);
         }
@@ -71,6 +72,7 @@ public static partial class ProjectHealthAnalyzer
         string workspaceBoundaryDir,
         (int Major, int Minor) expectedSptVersion,
         bool isSelfBuildingSptushonkaModules,
+        IReadOnlySet<string> interopAssemblyNames,
         HashSet<string> auditedNuGetIssues,
         List<DoctorDiagnostic> diagnostics)
     {
@@ -95,10 +97,14 @@ public static partial class ProjectHealthAnalyzer
 
         var tfms = new List<(string Tfm, string FilePath, int? Line, int? Column)>();
         var packageRefs = new List<(string Id, string? Version, string FilePath, int? Line, int? Column)>();
+        var packageRefDetails = new List<PackageReferenceInfo>();
+        var outputCopyItems = new List<OutputCopyItemInfo>();
         var assemblyRefs = new List<(string Name, string? HintPath, string FilePath, int? Line, int? Column, int? HintLine, int? HintColumn)>();
         var compileDirectives = new List<(string? RawInclude, string? RawExclude, string? RawRemove, string XmlDirectory)>();
         var unconditionalDefines = new List<string> { "TRACE", "RELEASE" };
         var enableDefaultCompileItems = true;
+        var copyLocalLockFileAssemblies = false;
+        var isTestProjectProperty = false;
         XDocument? csprojDoc = null;
 
         foreach (var (xmlPath, doc) in xmlChain)
@@ -142,6 +148,22 @@ public static partial class ProjectHealthAnalyzer
                 {
                     AppendUnconditionalDefineConstants(el.Value, msbuildProps, unconditionalDefines);
                 }
+                else if (local.Equals("CopyLocalLockFileAssemblies", StringComparison.OrdinalIgnoreCase))
+                {
+                    var val = ExpandSimpleProperties(el.Value.Trim(), msbuildProps);
+                    if (bool.TryParse(val, out var parsedCopyLocal))
+                    {
+                        copyLocalLockFileAssemblies = parsedCopyLocal;
+                    }
+                }
+                else if (local.Equals("IsTestProject", StringComparison.OrdinalIgnoreCase))
+                {
+                    var val = ExpandSimpleProperties(el.Value.Trim(), msbuildProps);
+                    if (bool.TryParse(val, out var parsedIsTest))
+                    {
+                        isTestProjectProperty = parsedIsTest;
+                    }
+                }
                 else if (local.Equals("PackageReference", StringComparison.OrdinalIgnoreCase))
                 {
                     var id = GetAttributeOrdinalIgnoreCase(el, "Include") ?? GetAttributeOrdinalIgnoreCase(el, "Update");
@@ -157,7 +179,58 @@ public static partial class ProjectHealthAnalyzer
                         {
                             centralPackageVersions.TryGetValue(id.Trim(), out ver);
                         }
-                        packageRefs.Add((id.Trim(), ver?.Trim(), xmlPath, elLine, elCol));
+
+                        var excludeAssets = GetAttributeOrdinalIgnoreCase(el, "ExcludeAssets")
+                                            ?? el.Elements().FirstOrDefault(static c => c.Name.LocalName.Equals("ExcludeAssets", StringComparison.OrdinalIgnoreCase))?.Value;
+                        if (!string.IsNullOrWhiteSpace(excludeAssets))
+                        {
+                            excludeAssets = ExpandSimpleProperties(excludeAssets, msbuildProps);
+                        }
+
+                        var includeAssets = GetAttributeOrdinalIgnoreCase(el, "IncludeAssets")
+                                            ?? el.Elements().FirstOrDefault(static c => c.Name.LocalName.Equals("IncludeAssets", StringComparison.OrdinalIgnoreCase))?.Value;
+                        if (!string.IsNullOrWhiteSpace(includeAssets))
+                        {
+                            includeAssets = ExpandSimpleProperties(includeAssets, msbuildProps);
+                        }
+
+                        var trimmedId = id.Trim();
+                        var trimmedVer = ver?.Trim();
+                        packageRefs.Add((trimmedId, trimmedVer, xmlPath, elLine, elCol));
+                        packageRefDetails.Add(new PackageReferenceInfo(
+                            trimmedId,
+                            excludeAssets?.Trim(),
+                            includeAssets?.Trim(),
+                            xmlPath,
+                            elLine,
+                            elCol));
+                    }
+                }
+                else if (local.Equals("None", StringComparison.OrdinalIgnoreCase) ||
+                         local.Equals("Content", StringComparison.OrdinalIgnoreCase))
+                {
+                    var inc = GetAttributeOrdinalIgnoreCase(el, "Include") ?? GetAttributeOrdinalIgnoreCase(el, "Update");
+                    var copyToOutput = GetAttributeOrdinalIgnoreCase(el, "CopyToOutputDirectory")
+                                       ?? el.Elements().FirstOrDefault(static c => c.Name.LocalName.Equals("CopyToOutputDirectory", StringComparison.OrdinalIgnoreCase))?.Value;
+                    if (!string.IsNullOrWhiteSpace(copyToOutput))
+                    {
+                        copyToOutput = ExpandSimpleProperties(copyToOutput.Trim(), msbuildProps);
+                    }
+
+                    if (!string.IsNullOrWhiteSpace(inc) && IsCopyToOutputDirectoryActive(copyToOutput))
+                    {
+                        var targetPath = GetAttributeOrdinalIgnoreCase(el, "TargetPath")
+                                         ?? el.Elements().FirstOrDefault(static c => c.Name.LocalName.Equals("TargetPath", StringComparison.OrdinalIgnoreCase))?.Value
+                                         ?? GetAttributeOrdinalIgnoreCase(el, "Link")
+                                         ?? el.Elements().FirstOrDefault(static c => c.Name.LocalName.Equals("Link", StringComparison.OrdinalIgnoreCase))?.Value;
+                        outputCopyItems.Add(new OutputCopyItemInfo(
+                            local,
+                            inc.Trim(),
+                            targetPath?.Trim(),
+                            xmlDir,
+                            xmlPath,
+                            elLine,
+                            elCol));
                     }
                 }
                 else if (local.Equals("Reference", StringComparison.OrdinalIgnoreCase))
@@ -400,6 +473,18 @@ public static partial class ProjectHealthAnalyzer
             auditedNuGetIssues,
             diagnostics);
 
+        // 3b. Interop assembly shadow audit (BepInEx/interop filename collisions via NuGet packages or CopyToOutputDirectory)
+        AuditInteropAssemblyShadow(
+            project,
+            msbuildProps,
+            tfms,
+            packageRefDetails,
+            outputCopyItems,
+            copyLocalLockFileAssemblies,
+            isTestProjectProperty,
+            interopAssemblyNames,
+            diagnostics);
+
         // 4. Scan XML values & active C# string literals (respecting DefineConstants, ignoring comments and child-.csproj folders!)
         var csFiles = CollectProjectCSharpFiles(
             project.ProjectDirectory,
@@ -626,14 +711,15 @@ public static partial class ProjectHealthAnalyzer
         return (5, 0);
     }
 
-    private static (ScanCapabilities Capabilities, UpstreamBaselineDrift? UpstreamBaseline) ResolveSpt5Context(string? spt5Dir)
+    private static (ScanCapabilities Capabilities, UpstreamBaselineDrift? UpstreamBaseline, IReadOnlySet<string> InteropAssemblyShortNames) ResolveSpt5Context(string? spt5Dir)
     {
         if (string.IsNullOrWhiteSpace(spt5Dir) || !Directory.Exists(spt5Dir))
         {
-            return (new ScanCapabilities(false, false, false, false), null);
+            return (new ScanCapabilities(false, false, false, false), null, new HashSet<string>(StringComparer.OrdinalIgnoreCase));
         }
 
         using var universe = InteropUniverse.Open(spt5Dir, loadNativeMaps: false);
-        return (universe.Capabilities, universe.UpstreamBaseline);
+        var interopNames = new HashSet<string>(universe.InteropAssemblyShortNames, StringComparer.OrdinalIgnoreCase);
+        return (universe.Capabilities, universe.UpstreamBaseline, interopNames);
     }
 }

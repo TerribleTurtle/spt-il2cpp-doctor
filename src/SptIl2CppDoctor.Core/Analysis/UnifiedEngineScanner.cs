@@ -130,7 +130,7 @@ public static class UnifiedEngineScanner
         // 1. Direct .dll file scan
         if (File.Exists(targetPath) && targetPath.EndsWith(".dll", StringComparison.OrdinalIgnoreCase))
         {
-            return ScanCompiledAssembliesOnly([Path.GetFullPath(targetPath)], spt5Dir, spt4Dir);
+            return ScanCompiledAssembliesOnly([Path.GetFullPath(targetPath)], spt5Dir, spt4Dir, directoryScanRoot: null);
         }
 
         // 2. Project/solution manifest or directory containing manifests
@@ -198,6 +198,13 @@ public static class UnifiedEngineScanner
                     upstreamBaseline = sharedUniverse.UpstreamBaseline ?? upstreamBaseline;
                     patchSummary = patchReport.PatchResolution;
                     AppendUniqueDiagnostics(combinedDiagnostics, patchReport.Diagnostics);
+
+                    AppendUniqueDiagnostics(
+                        combinedDiagnostics,
+                        ScanProjectBinSiblingsForInteropShadows(projects, builtDllByCsproj, sharedUniverse));
+                    AppendUniqueDiagnostics(
+                        combinedDiagnostics,
+                        ScanCompiledAssemblyRefInteropShadows(builtDlls, sharedUniverse));
 
                     foreach (var d in patchReport.Diagnostics)
                     {
@@ -275,24 +282,37 @@ public static class UnifiedEngineScanner
         // 3. Directory containing only compiled .dll assemblies (e.g. BepInEx/plugins/mymod)
         if (Directory.Exists(targetPath))
         {
-            var allDlls = Directory.EnumerateFiles(targetPath, "*.dll", SearchOption.TopDirectoryOnly)
+            var fullDir = Path.GetFullPath(targetPath);
+            var allDlls = Directory.EnumerateFiles(fullDir, "*.dll", SearchOption.TopDirectoryOnly)
                 .Select(Path.GetFullPath)
                 .OrderBy(static p => p, StringComparer.OrdinalIgnoreCase)
                 .ToArray();
 
+            var managedDlls = allDlls
+                .Where(HasEcma335Metadata)
+                .ToArray();
+
+            if (managedDlls.Length == 0)
+            {
+                var recursiveDlls = EnumerateDeployedDirectoryDlls(fullDir);
+                if (recursiveDlls.Length > 0)
+                {
+                    allDlls = recursiveDlls;
+                    managedDlls = recursiveDlls
+                        .Where(HasEcma335Metadata)
+                        .ToArray();
+                }
+            }
+
             if (allDlls.Length > 0)
             {
-                var managedDlls = allDlls
-                    .Where(HasEcma335Metadata)
-                    .ToArray();
-
                 if (managedDlls.Length == 0)
                 {
                     throw new IOException(
                         $"Directory '{targetPath}' contains {allDlls.Length} native/non-ECMA-335 or corrupt .dll file(s) and zero managed .NET assemblies to scan.");
                 }
 
-                return ScanCompiledAssembliesOnly(managedDlls, spt5Dir, spt4Dir);
+                return ScanCompiledAssembliesOnly(managedDlls, spt5Dir, spt4Dir, directoryScanRoot: fullDir);
             }
 
             throw new IOException($"Directory '{targetPath}' contains zero .sln, .slnx, .csproj, or .dll files to scan.");
@@ -354,7 +374,8 @@ public static class UnifiedEngineScanner
     private static DoctorReport ScanCompiledAssembliesOnly(
         IReadOnlyList<string> dllPaths,
         string? spt5Dir,
-        string? spt4Dir)
+        string? spt4Dir,
+        string? directoryScanRoot)
     {
         var extraDirs = CollectAssemblyDirectories(dllPaths);
         using var sharedUniverse = InteropUniverse.Open(spt5Dir, extraDirs);
@@ -364,6 +385,13 @@ public static class UnifiedEngineScanner
 
         var compiledTrapDiagnostics = CompiledIlTrapAnalyzer.Analyze(dllPaths, sharedUniverse);
         AppendUniqueDiagnostics(diagnostics, compiledTrapDiagnostics);
+
+        AppendUniqueDiagnostics(
+            diagnostics,
+            ScanDirectoryForInteropShadows(directoryScanRoot, dllPaths, sharedUniverse));
+        AppendUniqueDiagnostics(
+            diagnostics,
+            ScanCompiledAssemblyRefInteropShadows(dllPaths, sharedUniverse));
 
         if (!string.IsNullOrWhiteSpace(spt5Dir))
         {
@@ -383,6 +411,389 @@ public static class UnifiedEngineScanner
             PatchResolution: patchReport.PatchResolution,
             Diagnostics: diagnostics,
             UpstreamBaseline: sharedUniverse.UpstreamBaseline);
+    }
+
+    private static string[] EnumerateDeployedDirectoryDlls(string rootDir)
+    {
+        var results = new List<string>();
+        var stack = new Stack<string>();
+        stack.Push(Path.GetFullPath(rootDir));
+
+        while (stack.Count > 0)
+        {
+            var dir = stack.Pop();
+            IEnumerable<string> files;
+            try
+            {
+                files = Directory.EnumerateFiles(dir, "*.dll", SearchOption.TopDirectoryOnly);
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                continue;
+            }
+
+            foreach (var file in files)
+            {
+                results.Add(Path.GetFullPath(file));
+            }
+
+            IEnumerable<string> subDirs;
+            try
+            {
+                subDirs = Directory.EnumerateDirectories(dir, "*", SearchOption.TopDirectoryOnly);
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                continue;
+            }
+
+            foreach (var sub in subDirs)
+            {
+                var name = Path.GetFileName(sub);
+                if (name.Equals(".git", StringComparison.OrdinalIgnoreCase))
+                {
+                    continue;
+                }
+
+                stack.Push(sub);
+            }
+        }
+
+        results.Sort(StringComparer.OrdinalIgnoreCase);
+        return [.. results];
+    }
+
+    private static List<DoctorDiagnostic> ScanDirectoryForInteropShadows(
+        string? directoryRoot,
+        IReadOnlyList<string> scannedDlls,
+        InteropUniverse universe)
+    {
+        var candidates = new List<string>();
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+        foreach (var dll in scannedDlls)
+        {
+            var full = Path.GetFullPath(dll);
+            if (seen.Add(full))
+            {
+                candidates.Add(full);
+            }
+        }
+
+        if (!string.IsNullOrWhiteSpace(directoryRoot) && Directory.Exists(directoryRoot))
+        {
+            foreach (var dll in EnumerateDeployedDirectoryDlls(directoryRoot))
+            {
+                if (seen.Add(dll))
+                {
+                    candidates.Add(dll);
+                }
+            }
+        }
+
+        var hasInteropMap = universe.InteropAssemblyShortNames.Count > 0;
+        var hasAnyIl2CppAssembly = hasInteropMap || candidates.Any(ReferencesIl2CppHostOrRuntime);
+        if (!hasAnyIl2CppAssembly)
+        {
+            return [];
+        }
+
+        var diagnostics = new List<DoctorDiagnostic>();
+        foreach (var dllPath in candidates)
+        {
+            var fileStem = Path.GetFileNameWithoutExtension(dllPath);
+            if (string.IsNullOrWhiteSpace(fileStem))
+            {
+                continue;
+            }
+
+            string? interopPath = null;
+            var collidesWithInterop = hasInteropMap
+                ? universe.TryGetInteropAssemblyPath(fileStem, out interopPath)
+                : ProjectHealthAnalyzer.IsKnownDegradedInteropCollisionName(fileStem);
+
+            if (!collidesWithInterop)
+            {
+                continue;
+            }
+
+            if (interopPath is not null &&
+                string.Equals(Path.GetFullPath(dllPath), Path.GetFullPath(interopPath), StringComparison.OrdinalIgnoreCase))
+            {
+                continue;
+            }
+
+            if (!TryReadEcma335AssemblyIdentity(dllPath, out var identity))
+            {
+                continue;
+            }
+
+            var fileName = Path.GetFileName(dllPath);
+            if (identity.IsIl2CppInteropAssembly)
+            {
+                diagnostics.Add(new DoctorDiagnostic(
+                    RuleId: RuleIds.InteropAssemblyShadow,
+                    Severity: DoctorSeverity.Warning,
+                    Certainty: DiagnosticCertainty.ConfirmedTrap,
+                    Message: $"Redistributed IL2CPP interop copy '{fileName}' duplicates 'BepInEx/interop/{fileName}', risking version drift across EFT/SPT updates and triggering BepInXDX 'Ignored ...' notices.",
+                    RecommendedFix: $"Remove '{fileName}' from the plugin folder and set <Private>false</Private> (or ExcludeAssets=\"runtime\") on game/interop references so BepInXDX loads 'BepInEx/interop/{fileName}'.",
+                    AssemblyName: fileStem,
+                    AssemblyPath: dllPath,
+                    SourceType: null,
+                    SourceMember: null,
+                    TargetAssembly: fileStem,
+                    TargetType: null,
+                    TargetMember: null,
+                    Category: "Manifest"));
+            }
+            else
+            {
+                diagnostics.Add(new DoctorDiagnostic(
+                    RuleId: RuleIds.InteropAssemblyShadow,
+                    Severity: DoctorSeverity.Error,
+                    Certainty: DiagnosticCertainty.ConfirmedTrap,
+                    Message: $"Managed assembly '{fileName}' collides with 'BepInEx/interop/{fileName}'. In BepInXDX <= be.102, plugin DLLs load before BepInEx/interop and crash other mods; in >= be.103, BepInXDX ignores the plugin copy and forces this mod onto incompatible IL2CPP wrappers.",
+                    RecommendedFix: $"Remove '{fileName}' from BepInEx/plugins/ (use System.Text.Json or EFT's native Il2Cpp wrapper instead, or internalize with ILRepack / load a renamed payload via a custom AssemblyLoadContext).",
+                    AssemblyName: fileStem,
+                    AssemblyPath: dllPath,
+                    SourceType: null,
+                    SourceMember: null,
+                    TargetAssembly: fileStem,
+                    TargetType: null,
+                    TargetMember: null,
+                    Category: "Manifest"));
+            }
+        }
+
+        return diagnostics;
+    }
+
+    private static List<DoctorDiagnostic> ScanProjectBinSiblingsForInteropShadows(
+        IReadOnlyList<ProjectHealthAnalyzer.DiscoveredProject> projects,
+        Dictionary<string, string> builtDllByCsproj,
+        InteropUniverse universe)
+    {
+        var diagnostics = new List<DoctorDiagnostic>();
+        var checkedDirs = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var hasInteropMap = universe.InteropAssemblyShortNames.Count > 0;
+
+        foreach (var proj in projects)
+        {
+            if (!proj.IsNet10ClientProject ||
+                !builtDllByCsproj.TryGetValue(proj.CsprojPath, out var builtDll))
+            {
+                continue;
+            }
+
+            var binDir = Path.GetDirectoryName(builtDll);
+            if (string.IsNullOrWhiteSpace(binDir) || !Directory.Exists(binDir) || !checkedDirs.Add(binDir))
+            {
+                continue;
+            }
+
+            foreach (var siblingPath in Directory.EnumerateFiles(binDir, "*.dll", SearchOption.TopDirectoryOnly)
+                         .Select(Path.GetFullPath)
+                         .OrderBy(static p => p, StringComparer.OrdinalIgnoreCase))
+            {
+                var fileStem = Path.GetFileNameWithoutExtension(siblingPath);
+                if (string.IsNullOrWhiteSpace(fileStem))
+                {
+                    continue;
+                }
+
+                string? interopPath = null;
+                var collidesWithInterop = hasInteropMap
+                    ? universe.TryGetInteropAssemblyPath(fileStem, out interopPath)
+                    : ProjectHealthAnalyzer.IsKnownDegradedInteropCollisionName(fileStem);
+
+                if (!collidesWithInterop)
+                {
+                    continue;
+                }
+
+                if (interopPath is not null &&
+                    string.Equals(siblingPath, Path.GetFullPath(interopPath), StringComparison.OrdinalIgnoreCase))
+                {
+                    continue;
+                }
+
+                if (!TryReadEcma335AssemblyIdentity(siblingPath, out var identity) ||
+                    identity.IsIl2CppInteropAssembly)
+                {
+                    // Skip IsIl2CppInteropAssembly copies in bin/ (e.g., <Reference Include="Newtonsoft.Json" /> without Private=false).
+                    continue;
+                }
+
+                var fileName = Path.GetFileName(siblingPath);
+                diagnostics.Add(new DoctorDiagnostic(
+                    RuleId: RuleIds.InteropAssemblyShadow,
+                    Severity: DoctorSeverity.Error,
+                    Certainty: DiagnosticCertainty.ConfirmedTrap,
+                    Message: $"Build output directory for '{proj.ProjectName}' contains managed '{fileName}', which collides with 'BepInEx/interop/{fileName}'. Shipping it into BepInEx/plugins/ breaks either other mods (<= be.102) or this mod (>= be.103).",
+                    RecommendedFix: $"Remove the managed '{fileStem}' NuGet/copy reference so '{fileName}' is not emitted to bin/, or internalize with ILRepack / load a renamed payload via AssemblyLoadContext.",
+                    AssemblyName: proj.AssemblyName,
+                    AssemblyPath: siblingPath,
+                    SourceType: null,
+                    SourceMember: null,
+                    TargetAssembly: fileStem,
+                    TargetType: null,
+                    TargetMember: null,
+                    Category: "Manifest"));
+            }
+        }
+
+        return diagnostics;
+    }
+
+    private static List<DoctorDiagnostic> ScanCompiledAssemblyRefInteropShadows(
+        IReadOnlyList<string> dllPaths,
+        InteropUniverse universe)
+    {
+        var diagnostics = new List<DoctorDiagnostic>();
+        var hasInteropMap = universe.InteropAssemblyShortNames.Count > 0;
+        var interopPublicKeyCache = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+
+        foreach (var dllPath in dllPaths)
+        {
+            var fullPath = Path.GetFullPath(dllPath);
+            var fileStem = Path.GetFileNameWithoutExtension(fullPath);
+            if (hasInteropMap &&
+                universe.TryGetInteropAssemblyPath(fileStem, out var selfInteropPath) &&
+                string.Equals(fullPath, Path.GetFullPath(selfInteropPath), StringComparison.OrdinalIgnoreCase))
+            {
+                continue;
+            }
+
+            try
+            {
+                using var stream = File.OpenRead(fullPath);
+                using var peReader = new PEReader(stream);
+                if (!peReader.HasMetadata)
+                {
+                    continue;
+                }
+
+                var mr = peReader.GetMetadataReader();
+                var modAsmName = mr.IsAssembly
+                    ? mr.GetString(mr.GetAssemblyDefinition().Name)
+                    : fileStem;
+
+                // Gate strictly to compiled IL2CPP assemblies so legacy SPT 4.1 Mono DLLs produce 0 FPs.
+                var referencesIl2Cpp = false;
+                var strongNamedRefs = new List<(string Name, string TokenHex)>();
+
+                foreach (var asmRefHandle in mr.AssemblyReferences)
+                {
+                    var asmRef = mr.GetAssemblyReference(asmRefHandle);
+                    var refName = mr.GetString(asmRef.Name);
+                    if (refName.Equals("BepInEx.Unity.IL2CPP", StringComparison.OrdinalIgnoreCase) ||
+                        refName.Equals("Il2CppInterop.Runtime", StringComparison.OrdinalIgnoreCase))
+                    {
+                        referencesIl2Cpp = true;
+                    }
+
+                    var pktBytes = mr.GetBlobBytes(asmRef.PublicKeyOrToken);
+                    if (pktBytes.Length > 0)
+                    {
+                        strongNamedRefs.Add((refName, Convert.ToHexString(pktBytes).ToLowerInvariant()));
+                    }
+                }
+
+                if (!referencesIl2Cpp || strongNamedRefs.Count == 0)
+                {
+                    continue;
+                }
+
+                var reportedRefs = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                foreach (var (refName, tokenHex) in strongNamedRefs)
+                {
+                    if (!reportedRefs.Add(refName))
+                    {
+                        continue;
+                    }
+
+                    bool isMismatched;
+                    if (hasInteropMap)
+                    {
+                        if (!universe.TryGetInteropAssemblyPath(refName, out var interopPath))
+                        {
+                            continue;
+                        }
+
+                        if (!interopPublicKeyCache.TryGetValue(interopPath, out var interopPubKeyHex))
+                        {
+                            interopPubKeyHex = TryReadEcma335AssemblyIdentity(interopPath, out var interopId)
+                                ? interopId.PublicKeyHex
+                                : string.Empty;
+                            interopPublicKeyCache[interopPath] = interopPubKeyHex;
+                        }
+
+                        // Interop DLLs generated by Il2CppInterop.Generator are unsigned (empty PublicKey).
+                        isMismatched = string.IsNullOrEmpty(interopPubKeyHex);
+                    }
+                    else
+                    {
+                        isMismatched = ProjectHealthAnalyzer.IsKnownDegradedInteropCollisionName(refName);
+                    }
+
+                    if (!isMismatched)
+                    {
+                        continue;
+                    }
+
+                    diagnostics.Add(new DoctorDiagnostic(
+                        RuleId: RuleIds.InteropAssemblyShadow,
+                        Severity: DoctorSeverity.Error,
+                        Certainty: DiagnosticCertainty.ConfirmedTrap,
+                        Message: $"Compiled IL2CPP assembly '{modAsmName}' references strong-named '{refName}' (PublicKeyToken={tokenHex}), which mismatches unsigned 'BepInEx/interop/{refName}.dll'. Under BepInXDX >= be.103, the runtime resolves the unsigned interop wrapper first and breaks managed calls.",
+                        RecommendedFix: $"Stop referencing strong-named managed '{refName}' from the IL2CPP plugin: use System.Text.Json or EFT's unsigned Il2Cpp wrapper from EscapeFromTushonka.GameLibs, or internalize the managed dependency via ILRepack / a custom AssemblyLoadContext.",
+                        AssemblyName: modAsmName,
+                        AssemblyPath: fullPath,
+                        SourceType: null,
+                        SourceMember: null,
+                        TargetAssembly: refName,
+                        TargetType: null,
+                        TargetMember: null,
+                        Category: "Manifest"));
+                }
+            }
+            catch (Exception ex) when (ex is IOException or BadImageFormatException or UnauthorizedAccessException)
+            {
+                // Ignore unreadable PE files here
+            }
+        }
+
+        return diagnostics;
+    }
+
+    private static bool ReferencesIl2CppHostOrRuntime(string dllPath)
+    {
+        try
+        {
+            using var stream = File.OpenRead(dllPath);
+            using var peReader = new PEReader(stream);
+            if (!peReader.HasMetadata)
+            {
+                return false;
+            }
+
+            var mr = peReader.GetMetadataReader();
+            foreach (var asmRefHandle in mr.AssemblyReferences)
+            {
+                var refName = mr.GetString(mr.GetAssemblyReference(asmRefHandle).Name);
+                if (refName.Equals("BepInEx.Unity.IL2CPP", StringComparison.OrdinalIgnoreCase) ||
+                    refName.Equals("Il2CppInterop.Runtime", StringComparison.OrdinalIgnoreCase))
+                {
+                    return true;
+                }
+            }
+
+            return false;
+        }
+        catch (Exception ex) when (ex is IOException or BadImageFormatException or UnauthorizedAccessException)
+        {
+            return false;
+        }
     }
 
     private static string[] CollectAssemblyDirectories(IReadOnlyList<string> assemblyPaths) =>

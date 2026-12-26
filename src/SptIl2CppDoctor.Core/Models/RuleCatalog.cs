@@ -46,6 +46,7 @@ public static class RuleIds
     public const string PrePatchVersionGate = "PREPATCH_VERSION_GATE";
     public const string LegacySptGuid = "LEGACY_SPT_GUID";
     public const string LegacySptDataPath = "LEGACY_SPT_DATA_PATH";
+    public const string InteropAssemblyShadow = "INTEROP_ASSEMBLY_SHADOW";
     public const string UnbuiltProjectAssembly = "UNBUILT_PROJECT_ASSEMBLY";
 }
 
@@ -442,6 +443,16 @@ public static class RuleCatalog
             "Replace legacy SPT_Data or Aki_Data runtime directory literals with SPT_Runtime.",
             "var dataDir = Path.Combine(rootDir, \"SPT_Data\");",
             "var dataDir = Path.Combine(rootDir, \"SPT_Runtime\");"),
+
+        Create(
+            RuleIds.InteropAssemblyShadow,
+            "Manifest",
+            "Plugin package, build output, or assembly reference collides with an assembly name shipped in BepInEx/interop/.",
+            DiagnosticSeverity.Error,
+            DiagnosticCertainty.ConfirmedTrap,
+            "Remove colliding managed DLLs from BepInEx/plugins/ and output copies: use System.Text.Json or EFT's native Il2CppNewtonsoft.Json instead of managed Newtonsoft.Json, set <Private>false</Private> on interop references, or internalize with ILRepack / load a renamed payload via AssemblyLoadContext.",
+            "<PackageReference Include=\"Newtonsoft.Json\" Version=\"13.0.3\" />\n<None Include=\"libs\\Newtonsoft.Json.dll\" CopyToOutputDirectory=\"PreserveNewest\" />",
+            "<!-- Use System.Text.Json or EFT's native Il2CppNewtonsoft.Json (from EscapeFromTushonka.GameLibs) instead of bundling Newtonsoft.Json.dll -->"),
 
         Create(
             RuleIds.UnbuiltProjectAssembly,

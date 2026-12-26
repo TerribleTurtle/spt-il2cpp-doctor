@@ -1,6 +1,6 @@
 # Diagnostic Rule Reference (`spt-il2cpp-doctor`)
 
-Reference for all **40 diagnostic rules** (`SPTIL001`–`SPTIL025` plus 15 compiled-DLL, API-diff, and manifest rules), **9 IDE CodeFixes**, and **2 IDE suppressors** (`SPTSUP01`–`SPTSUP02`) used for porting SPT 4.1 client mods to SPT 5.0 (`BepInXDX`, Unity 6 IL2CPP) and auditing SPT 5.0 client mods.
+Reference for all **41 diagnostic rules** (`SPTIL001`–`SPTIL025` plus 16 compiled-DLL, API-diff, and manifest rules), **9 IDE CodeFixes**, and **2 IDE suppressors** (`SPTSUP01`–`SPTSUP02`) used for porting SPT 4.1 client mods to SPT 5.0 (`BepInXDX`, Unity 6 IL2CPP) and auditing SPT 5.0 client mods.
 
 Every diagnostic carries a **Severity** (`Error`, `Warning`, `Info`) and a **Certainty Tier**:
 - **`ConfirmedTrap`**: Deterministic compile-time, load-time, or silent in-raid IL2CPP bug. Fix these first.
@@ -63,6 +63,7 @@ CLI exit gating defaults to `--fail-on error`; pass `--fail-on warn` in CI to al
 | [`PREPATCH_VERSION_GATE`](#prepatch_version_gate) | `Manifest` | `Error` | `ConfirmedTrap` | Engine A | `SPTushonka.*` package dependency version breaches the `SPTushonka.PrePatch` `Major.Minor` startup gate. |
 | [`LEGACY_SPT_GUID`](#legacy_spt_guid) | `Manifest` | `Warning` | `ConfirmedTrap` | Engine A | Legacy `com.spt.*` or `com.aki.*` plugin GUID literal must be migrated to `com.sptushonka.*`. |
 | [`LEGACY_SPT_DATA_PATH`](#legacy_spt_data_path) | `Manifest` | `Warning` | `ConfirmedTrap` | Engine A | Root-level `SPT_Data` or `Aki_Data` path literal moved under `SPT_Runtime` in SPT 5.0. |
+| [`INTEROP_ASSEMBLY_SHADOW`](#interop_assembly_shadow) | `Manifest` | `Error` | `ConfirmedTrap` | Engine A | Plugin package, build output, or assembly reference collides with an assembly name shipped in `BepInEx/interop/`. |
 | [`UNBUILT_PROJECT_ASSEMBLY`](#unbuilt_project_assembly) | `Environment` | `Info` | `ManualCheck` | Engine A | No compiled output `.dll` was found on disk for project; ran manifest and in-memory Roslyn checks only. |
 
 ### Roslyn IDE Diagnostic Suppressors
@@ -1117,6 +1118,31 @@ var profilesDir = Path.Combine(Environment.CurrentDirectory, "SPT_Data", "Server
 ```csharp
 // Prefer RequestHandler HTTP endpoints for server data; if local runtime path is required:
 var runtimeDir = Path.Combine(Environment.CurrentDirectory, "SPT_Runtime");
+```
+
+---
+
+### INTEROP_ASSEMBLY_SHADOW
+**Plugin package, build output, or assembly reference collides with an assembly name shipped in `BepInEx/interop/`**
+- **Category:** `Manifest` · **Severity:** `Error` · **Certainty:** `ConfirmedTrap` · **Engine:** `Engine A (check-project / scan)`
+- **Trigger:** Detected across three Engine A surfaces on SPT 5.0 `net10.0` client mods:
+  1. Deployed folder scans (`BepInEx/plugins/**`, recursively): any ECMA-335 `.dll` whose filename matches an assembly in `BepInEx/interop/*.dll` (`Error` for managed DLLs; `Warning` for redistributed IL2CPP interop copies). Renamed `AssemblyLoadContext` payloads that do not share an interop filename pass cleanly.
+  2. Project `bin/` sibling scans & compiled IL2CPP `AssemblyRef` checks: managed (non-interop) colliding sibling `.dll`s in `bin/` (`Error`; interop copies from `<Reference>` without `Private=false` in `bin/` are ignored), or compiled IL2CPP assemblies (`BepInEx.Unity.IL2CPP` / `Il2CppInterop.Runtime`) holding a strong-named `AssemblyRef` (`PublicKeyToken` non-empty) against an unsigned `BepInEx/interop/*.dll` (`Error`; legacy 4.1 Mono DLLs are skipped).
+  3. `.csproj` manifests (`net10.0` client projects only): `<None>` / `<Content CopyToOutputDirectory>` copying a colliding `.dll` (`Error`), or colliding `<PackageReference>`s (`Newtonsoft.Json`, `ZLogger`, `Utf8StringInterpolation`, `WebSocketSharp*`, plus `--spt-dir` / `project.assets.json` interop matches; `Error` when `CopyLocalLockFileAssemblies=true`, `Warning` on bare reference). Respects `ExcludeAssets="all"` / `compile;runtime` and `ILRepack`/`ILMerge` (unless an explicit output copy exists); `PrivateAssets="all"` and `Costura.Fody` do not exempt.
+- **Why it breaks in SPT 5.0 IL2CPP:** `BepInXDX` resolves assemblies by simple filename across `BepInEx/plugins/**` and `BepInEx/interop/`. On `BepInXDX <= be.102`, a managed plugin DLL such as `Newtonsoft.Json.dll` loads before `BepInEx/interop/Newtonsoft.Json.dll` and crashes other mods expecting IL2CPP wrappers; on `>= be.103`, `BepInXDX` prioritizes `BepInEx/interop/`, logs `Ignored ...`, and forces the offending mod onto incompatible IL2CPP wrappers.
+
+**Before:**
+```xml
+<ItemGroup>
+  <PackageReference Include="Newtonsoft.Json" Version="13.0.3" />
+  <None Include="libs\Newtonsoft.Json.dll" CopyToOutputDirectory="PreserveNewest" />
+</ItemGroup>
+```
+
+**After:**
+```xml
+<!-- Use System.Text.Json or EFT's native Il2CppNewtonsoft.Json from EscapeFromTushonka.GameLibs,
+     or internalize the managed library with ILRepack / load a renamed payload in a custom AssemblyLoadContext. -->
 ```
 
 ---

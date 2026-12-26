@@ -1,3 +1,4 @@
+using System.Collections.Immutable;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
 
@@ -34,7 +35,8 @@ internal static class SyntheticAssemblyCompiler
         string assemblyName,
         string csharpSource,
         IEnumerable<byte[]>? additionalAssemblyBytes = null,
-        bool emitReferenceAssemblyOnly = false)
+        bool emitReferenceAssemblyOnly = false,
+        ImmutableArray<byte> cryptoPublicKey = default)
     {
         var syntaxTree = CSharpSyntaxTree.ParseText(
             csharpSource,
@@ -56,7 +58,9 @@ internal static class SyntheticAssemblyCompiler
             options: new CSharpCompilationOptions(
                 OutputKind.DynamicallyLinkedLibrary,
                 optimizationLevel: OptimizationLevel.Release,
-                allowUnsafe: false));
+                allowUnsafe: false,
+                cryptoPublicKey: cryptoPublicKey,
+                publicSign: !cryptoPublicKey.IsDefaultOrEmpty));
 
         using var peStream = new MemoryStream();
         var emitOptions = emitReferenceAssemblyOnly

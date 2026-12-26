@@ -1,4 +1,5 @@
 using System.Collections.Concurrent;
+using System.Diagnostics.CodeAnalysis;
 using System.Reflection.Metadata;
 using SptIl2CppDoctor.Core.Models;
 
@@ -20,6 +21,8 @@ public sealed class InteropUniverse : IDisposable
 
     private readonly Dictionary<string, RegisteredAssemblyPath> _pathsByShortName =
         new(StringComparer.OrdinalIgnoreCase);
+    private readonly Dictionary<string, RegisteredAssemblyPath> _interopPathsByShortName =
+        new(StringComparer.OrdinalIgnoreCase);
     private readonly List<RegisteredAssemblyPath> _priorityPaths = [];
     private readonly ConcurrentDictionary<string, InteropAssemblyIndex?> _loadedAssemblies =
         new(StringComparer.OrdinalIgnoreCase);
@@ -40,7 +43,19 @@ public sealed class InteropUniverse : IDisposable
         PdataIndex = pdataIndex;
         UpstreamBaseline = upstreamBaseline;
 
-        foreach (var item in priorityPaths.OrderBy(p => p.Tier).ThenBy(p => p.ShortName, StringComparer.OrdinalIgnoreCase))
+        foreach (var item in priorityPaths
+                     .Where(static p => p.Tier == AssemblyOriginTier.Interop)
+                     .OrderBy(static p => p.ShortName, StringComparer.OrdinalIgnoreCase))
+        {
+            _interopPathsByShortName.TryAdd(item.ShortName, item);
+        }
+
+        // Preserve Interop and BepInExCore entries so ExtraOrPlugin DLLs never overwrite them,
+        // while keeping _priorityPaths ordered by Tier for fast non-colliding plugin/core lookup.
+        foreach (var item in priorityPaths
+                     .OrderBy(static p => p.Tier == AssemblyOriginTier.ExtraOrPlugin ? 1 : 0)
+                     .ThenBy(static p => p.Tier)
+                     .ThenBy(static p => p.ShortName, StringComparer.OrdinalIgnoreCase))
         {
             if (_pathsByShortName.TryAdd(item.ShortName, item))
             {
@@ -48,7 +63,15 @@ public sealed class InteropUniverse : IDisposable
             }
         }
 
-        var hasInterop = _priorityPaths.Any(p => p.Tier == AssemblyOriginTier.Interop) ||
+        _priorityPaths.Sort(static (a, b) =>
+        {
+            var tierCmp = a.Tier.CompareTo(b.Tier);
+            return tierCmp != 0
+                ? tierCmp
+                : StringComparer.OrdinalIgnoreCase.Compare(a.ShortName, b.ShortName);
+        });
+
+        var hasInterop = _interopPathsByShortName.Count > 0 ||
                          _pathsByShortName.ContainsKey("Assembly-CSharp");
 
         var refStubsOnly = false;
@@ -215,8 +238,27 @@ public sealed class InteropUniverse : IDisposable
         return new InteropUniverse(methodAddressDb: null, PdataIndex.Empty, discovered, upstreamBaseline: null);
     }
 
+    public IReadOnlyCollection<string> InteropAssemblyShortNames => _interopPathsByShortName.Keys;
+
     public bool HasRegisteredAssembly(string shortAssemblyName) =>
         _pathsByShortName.ContainsKey(MethodAddressDb.NormalizeShortAssemblyName(shortAssemblyName));
+
+    public bool HasInteropAssembly(string shortAssemblyName) =>
+        !string.IsNullOrWhiteSpace(shortAssemblyName) &&
+        _interopPathsByShortName.ContainsKey(MethodAddressDb.NormalizeShortAssemblyName(shortAssemblyName));
+
+    public bool TryGetInteropAssemblyPath(string shortAssemblyName, [NotNullWhen(true)] out string? filePath)
+    {
+        if (!string.IsNullOrWhiteSpace(shortAssemblyName) &&
+            _interopPathsByShortName.TryGetValue(MethodAddressDb.NormalizeShortAssemblyName(shortAssemblyName), out var reg))
+        {
+            filePath = reg.FilePath;
+            return true;
+        }
+
+        filePath = null;
+        return false;
+    }
 
     public AssemblyOriginTier? GetAssemblyTier(string shortAssemblyName) =>
         _pathsByShortName.TryGetValue(MethodAddressDb.NormalizeShortAssemblyName(shortAssemblyName), out var reg)
@@ -824,13 +866,8 @@ public sealed class InteropUniverse : IDisposable
     private Dictionary<string, string> BuildInteropTypeDirectory(bool includeNested)
     {
         var map = new Dictionary<string, string>(StringComparer.Ordinal);
-        foreach (var reg in _priorityPaths)
+        foreach (var reg in _interopPathsByShortName.Values)
         {
-            if (reg.Tier != AssemblyOriginTier.Interop)
-            {
-                continue;
-            }
-
             // If already loaded into memory, reuse its type dictionary directly
             if (_loadedAssemblies.TryGetValue(reg.ShortName, out var loaded) && loaded is not null)
             {

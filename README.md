@@ -24,7 +24,7 @@ dnx SptIl2CppDoctor.Cli@1.2.1 -- scan ./MyMod41.dll --spt4-dir D:\SPT --spt-dir 
 | **Port an SPT 4.1 mod to 5.0** | `spt-il2cpp-doctor scan ./MyMod41.dll --spt4-dir D:\SPT --spt-dir D:\SPT5.0` | Moved/removed EFT APIs, broken transpilers, inlined detours, and inline `method_N` rename matches in under a second |
 | **Find a renamed `method_N` / `smethod_N`** | `spt-il2cpp-doctor map-symbols EFT.LocalGame.smethod_8 --spt4-dir D:\SPT --spt-dir D:\SPT5.0` | Ranked SPT 5.0 method rename candidates anchored by neighboring methods and signatures |
 | **Check an EFT method before patching** | `spt-il2cpp-doctor inspect EFT.AbstractGame.get_InRaid --spt-dir D:\SPT5.0` | Inlining status, safe 1-hop `[InlinedInto]` replacement callers, shared native RVAs, `SharedBodyGuard`, and `.pdata` leaf status |
-| **Audit an SPT 5.0 `.sln` or `.dll`** | `dotnet build` then `spt-il2cpp-doctor scan --spt-dir D:\SPT5.0` | Full 40-rule manifest, compiled `.dll`, and C# check grouped by certainty (`ConfirmedTrap` first) |
+| **Audit an SPT 5.0 `.sln` or `.dll`** | `dotnet build` then `spt-il2cpp-doctor scan --spt-dir D:\SPT5.0` | Full 41-rule manifest, compiled `.dll`, and C# check grouped by certainty (`ConfirmedTrap` first) |
 | **Optional IDE companion (VS / Rider)** | Keep official `SPTushonka.Analyzers.IL2CPP` (bundled with `EscapeFromTushonka.GameLibs`); optionally add `SptIl2CppDoctor.Analyzers` (`1.2.1`) | Adds gap-filling IDE rules, extra `Alt+Enter` CodeFixes, and 2 suppressors (`SPTSUP01`–`SPTSUP02`); overlapping rules auto-defer by default |
 
 ## Porting & Inspection Examples
@@ -104,7 +104,7 @@ spt-il2cpp-doctor map-symbols EFT.LocalGame.smethod_8 --spt4-dir D:\SPT         
 spt-il2cpp-doctor inspect EFT.AbstractGame.get_InRaid                           # Offline method, RVA & 1-hop caller check
 spt-il2cpp-doctor inspect EFT.Player --limit 10                                 # Bounded type check (add --members for properties/fields or --include-field-accessors)
 spt-il2cpp-doctor inspect 'EFT.HealthSystem.BaseHealthController`1+BodyPartHealHelper' --members  # Single-quote `N in PowerShell, or use <T> syntax
-spt-il2cpp-doctor scan                                                          # Full 40-rule scan on '.'
+spt-il2cpp-doctor scan                                                          # Full 41-rule scan on '.'
 spt-il2cpp-doctor scan ./MyMod.sln --certainty ConfirmedTrap --limit 15 -f json # Bounded JSON for coding agents
 spt-il2cpp-doctor scan ./MyMod.sln -o ../report.md --sarif ../report.sarif      # Guarded Markdown + SARIF 2.1.0 outputs
 spt-il2cpp-doctor explain SPTIL018                                              # Rule trigger + Before/After C# fix
@@ -113,13 +113,13 @@ Exit codes: `0` below `--fail-on` (default `error`), `1` threshold breached on a
 
 For coding agents, use the drop-in workflow in [skills/spt-il2cpp-porting/SKILL.md](https://github.com/TerribleTurtle/spt-il2cpp-doctor/blob/main/skills/spt-il2cpp-porting/SKILL.md). JSON outputs conform to Draft 2020-12 schemas ([doctor-report](https://github.com/TerribleTurtle/spt-il2cpp-doctor/blob/main/schemas/doctor-report.v1.schema.json), [symbol-mapping](https://github.com/TerribleTurtle/spt-il2cpp-doctor/blob/main/schemas/symbol-mapping.v1.schema.json), [inspect](https://github.com/TerribleTurtle/spt-il2cpp-doctor/blob/main/schemas/inspect.v1.schema.json), [explain](https://github.com/TerribleTurtle/spt-il2cpp-doctor/blob/main/schemas/explain.v1.schema.json)).
 
-## Rule Categories (40 Rules · 9 IDE CodeFixes · 2 Suppressors)
+## Rule Categories (41 Rules · 9 IDE CodeFixes · 2 Suppressors)
 
 Full triggers, coexistence details, and Before/After C# fixes live in [docs/RULES.md](https://github.com/TerribleTurtle/spt-il2cpp-doctor/blob/main/docs/RULES.md) or via `spt-il2cpp-doctor explain [ruleId]`:
 
 | Category | Rules | What It Catches |
 | :--- | :--- | :--- |
-| `ApiDiff` & `Manifest` | `MOVED_ASSEMBLY`, `MISSING_TYPE`, `MISSING_MEMBER`, `LEGACY_FRAMEWORK`, `SPTIL003` (CodeFix), `TARGET_FRAMEWORK_MISMATCH`, `NUGET_SOURCE_MAPPING`, `SERVER_PACKAGE_TRAP`, `PREPATCH_VERSION_GATE`, `LEGACY_SPT_GUID`, `LEGACY_SPT_DATA_PATH` | EFT 4.1 -> 5.0 moved/removed types, legacy Mono refs, non-`net10.0` targets, `nuget.config` mapping mistakes, server-only packages, `PrePatch` version gates, bare `[BepInDependency]` ranges, and legacy `com.spt.*` / `SPT_Data` literals |
+| `ApiDiff` & `Manifest` | `MOVED_ASSEMBLY`, `MISSING_TYPE`, `MISSING_MEMBER`, `LEGACY_FRAMEWORK`, `SPTIL003` (CodeFix), `TARGET_FRAMEWORK_MISMATCH`, `NUGET_SOURCE_MAPPING`, `SERVER_PACKAGE_TRAP`, `PREPATCH_VERSION_GATE`, `LEGACY_SPT_GUID`, `LEGACY_SPT_DATA_PATH`, `INTEROP_ASSEMBLY_SHADOW` | EFT 4.1 -> 5.0 moved/removed types, legacy Mono refs, non-`net10.0` targets, `nuget.config` mapping mistakes, server-only packages, `PrePatch` version gates, bare `[BepInDependency]` ranges, legacy `com.spt.*` / `SPT_Data` literals, and plugin/output DLLs shadowing `BepInEx/interop/` |
 | `Patching` | `SPTIL004`–`SPTIL009`, `SHARED_NATIVE_BODY`, `MISSING_TARGET`, `UNRESOLVED_DYNAMIC_TARGET` | Removed transpilers, `___field` injection, signature mismatches, field accessors, AOT-inlined detours (`.pdata` + `[InlinedInto]`), shared generics, COMDAT-folded RVAs, and missing/dynamic targets |
 | `Lifecycle` & `ClassInjection` | `SPTIL001`–`SPTIL002`, `SPTIL022` (CodeFix), `SPTIL010` (CodeFix), `SPTIL011`, `SPTIL012` (CodeFix), `SPTIL017`, `SPTIL020` (CodeFix), `SPTIL024` (CodeFix), `SPTIL025` | Mono `BaseUnityPlugin`, stranded `MonoBehaviour` callbacks, legacy `Chainloader` APIs, missing `(IntPtr)` ctors, omitted `DerivedConstructorBody` / `InvokeBaseConstructor`, unhidden generic exports, incomplete `RegisterTypeOptions.Interfaces` / `[Il2CppImplements]`, custom managed enums in generated IL2CPP generics, and bad `: base(...)` chaining |
 | `TypeBoundary`, `RuntimeFootgun`, `Serialization`, `Threading` & `Reflection` | `SPTIL013`, `SPTIL014` (CodeFix), `SPTIL015`, `SPTIL016`, `SPTIL018`, `SPTIL019` (CodeFix), `SPTIL021`, `SPTIL023` (CodeFix) | Broken casts/`is`/`as`/patterns across IL2CPP boundaries, generic `AddDisposable<T>` delegate binding, uncloned `ValueType` mutations, plain C# fields on native-JSON models, managed JSON on `Il2CppObjectBase`, leaked `MainThread.AttachToIl2Cpp()` scopes, bare `await` on `Il2CppSystem` `Task`, and CLR field reflection on wrapper properties |
@@ -128,7 +128,7 @@ Full triggers, coexistence details, and Before/After C# fixes live in [docs/RULE
 ## Verify at Runtime in BepInXDX
 
 Static analysis never runs the game loop. After clearing static findings, launch SPT 5.0 under `BepInXDX` and check:
-1. `BepInEx/LogOutput.log` for clean startup, `Il2CppInjection.RegisterAll(...)`, dynamic `GetTargetMethod()` bindings, and zero `[Warning:Il2CppInterop]` detour warnings.
+1. `BepInEx/LogOutput.log` for clean startup, `Il2CppInjection.RegisterAll(...)`, dynamic `GetTargetMethod()` bindings, zero `BepInXDX` `Ignored ...` assembly-shadow notices, and zero `[Warning:Il2CppInterop]` detour warnings.
 2. Gameplay behavior changes from EFT 4.1 -> 5.0 across refactored systems.
 3. Unity 6 (`6000.5.7f1`) AssetBundles and shaders (re-export custom `.bundle` files and re-attach stripped `[SerializeField]` scripts in code).
 4. Formerly sealed base classes (`override` methods run only through virtual ancestor or interface dispatch).

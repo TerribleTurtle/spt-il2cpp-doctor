@@ -30,7 +30,7 @@ spt-il2cpp-doctor explain SPTIL018 --format json
 - **Done when:** `dotnet build -c Release` succeeds and `scan --certainty ConfirmedTrap --limit 0 --format json` reports `summary.confirmedTrapCount == 0`.
 
 ## 3. Run Full Compiled-Binary + Source Verification
-Once the `net10.0` `.dll` builds, run an unfiltered `scan` to check `MethodAddressToToken.db`, `GameAssembly.dll` `.pdata`, `diff-api`, and all 40 rules together:
+Once the `net10.0` `.dll` builds, run an unfiltered `scan` to check `MethodAddressToToken.db`, `GameAssembly.dll` `.pdata`, `diff-api`, and all 41 rules together:
 ```powershell
 spt-il2cpp-doctor scan ./MyMod.sln --format json --fail-on warn
 ```
