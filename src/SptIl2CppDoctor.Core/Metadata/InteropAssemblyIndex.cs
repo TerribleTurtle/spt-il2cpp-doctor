@@ -202,6 +202,24 @@ public sealed class IndexedType
 
     public bool HasField(string fieldName) => _fieldNames.Contains(fieldName);
 
+    public IndexedField? FindField(string fieldName)
+    {
+        if (!_fieldNames.Contains(fieldName))
+        {
+            return null;
+        }
+
+        foreach (var field in _allFields)
+        {
+            if (string.Equals(field.Name, fieldName, StringComparison.Ordinal))
+            {
+                return field;
+            }
+        }
+
+        return null;
+    }
+
     public bool HasFieldOrProperty(string memberName) =>
         _fieldNames.Contains(memberName) || _propertiesByName.ContainsKey(memberName);
 
@@ -325,6 +343,22 @@ public sealed class InteropAssemblyIndex : IDisposable
     internal PEReader PeReader => _peReader;
     internal MetadataReader MetadataReader => _mr;
     internal EcmaTypeSigProvider SignatureProvider => _sigProvider;
+
+    internal static bool ReferencesIl2CppRuntime(MetadataReader mr)
+    {
+        foreach (var asmRefHandle in mr.AssemblyReferences)
+        {
+            var name = mr.GetString(mr.GetAssemblyReference(asmRefHandle).Name);
+            if (name.StartsWith("Il2Cpp", StringComparison.OrdinalIgnoreCase) ||
+                name.Contains("IL2CPP", StringComparison.OrdinalIgnoreCase) ||
+                name.StartsWith("SPTushonka.", StringComparison.OrdinalIgnoreCase))
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
 
     public IEnumerable<string> AllTypeFullNames => _typesByFullName.Keys;
 

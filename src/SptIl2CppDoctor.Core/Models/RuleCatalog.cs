@@ -468,30 +468,30 @@ public static class RuleCatalog
         Create(
             RuleIds.MovedAssembly,
             "ApiDiff",
-            "Referenced EFT type moved out of Assembly-CSharp into a split SPT 5.0 assembly.",
+            "Referenced EFT type moved out of its original assembly into another target SPT assembly.",
             DiagnosticSeverity.Warning,
             DiagnosticCertainty.ApiDiffHandoff,
-            "Reference the split SPT 5.0 assembly via EscapeFromTushonka.GameLibs (1.3.5.1+) on net10.0 and recompile.",
+            "Reference the split target assembly via EscapeFromTushonka.GameLibs on net10.0 and recompile.",
             "<Reference Include=\"Assembly-CSharp\">\n  <HintPath>..\\EscapeFromTarkov_Data\\Managed\\Assembly-CSharp.dll</HintPath>\n</Reference>",
             "<PackageReference Include=\"EscapeFromTushonka.GameLibs\" Version=\"1.3.5.1-*\" PrivateAssets=\"all\" />"),
 
         Create(
             RuleIds.MissingType,
             "ApiDiff",
-            "Referenced EFT or Unity type no longer exists in SPT 5.0 assemblies.",
+            "Referenced EFT or Unity type no longer exists in target SPT assemblies.",
             DiagnosticSeverity.Error,
             DiagnosticCertainty.ApiDiffHandoff,
-            "Migrate references from removed EFT 0.16.9 / Unity 2022 types to their EFT 1.3.5.1 / Unity 6 counterparts.",
+            "Migrate references from removed types to their target EFT / Unity 6 counterparts.",
             "using LegacyHelper = OldRemoved41Type;",
-            "// Replace with the EFT 1.3.5.1 / Unity 6 equivalent from EscapeFromTushonka.GameLibs"),
+            "// Replace with the target EFT / Unity 6 equivalent from EscapeFromTushonka.GameLibs"),
 
         Create(
             RuleIds.MissingMember,
             "ApiDiff",
-            "Referenced method, field, or property no longer exists on the SPT 5.0 target type.",
+            "Referenced method, field, or property signature no longer exists on the target SPT type.",
             DiagnosticSeverity.Error,
             DiagnosticCertainty.ApiDiffHandoff,
-            "Update member calls and accesses to match the EFT 1.3.5.1 / Unity 6 signature (use map-symbols for numbered method_N targets).",
+            "Update member calls and accesses to match the target EFT / Unity 6 signature (use map-symbols for numbered method_N targets).",
             "rigidbody.velocity = Vector3.zero;",
             "rigidbody.linearVelocity = Vector3.zero;"),
 

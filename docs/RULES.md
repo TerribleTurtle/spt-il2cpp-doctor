@@ -66,9 +66,9 @@ CLI exit gating defaults to `--fail-on error`; pass `--fail-on warn` in CI to al
 | [`MISSING_TARGET`](#missing_target) | `Patching` | `Error` | `ConfirmedTrap` | Engine A | Static patch target type or method could not be found in SPT 5.0 assemblies. |
 | [`UNRESOLVED_DYNAMIC_TARGET`](#unresolved_dynamic_target) | `Patching` | `Info` | `ManualCheck` | Engine A | Dynamic `GetTargetMethod()` body cannot be resolved statically; verify startup registration in `LogOutput.log`. |
 | [`CI_DEGRADED_MODE`](#ci_degraded_mode) | `Environment` | `Info` | `ManualCheck` | Engine A | Optional SPT 5.0 binary artifacts (`--spt-dir`, `.db`, `.pdata`) were omitted; binary-only checks were skipped. |
-| [`MOVED_ASSEMBLY`](#moved_assembly) | `ApiDiff` | `Warning` | `ApiDiffHandoff` | Engine A | Referenced EFT type moved out of `Assembly-CSharp` into a split SPT 5.0 assembly. |
-| [`MISSING_TYPE`](#missing_type) | `ApiDiff` | `Error` | `ApiDiffHandoff` | Engine A | Referenced EFT or Unity type no longer exists in SPT 5.0 assemblies. |
-| [`MISSING_MEMBER`](#missing_member) | `ApiDiff` | `Error` | `ApiDiffHandoff` | Engine A | Referenced method, field, or property no longer exists on the SPT 5.0 target type. |
+| [`MOVED_ASSEMBLY`](#moved_assembly) | `ApiDiff` | `Warning` | `ApiDiffHandoff` | Engine A | Referenced EFT type moved out of its original assembly into another target SPT assembly. |
+| [`MISSING_TYPE`](#missing_type) | `ApiDiff` | `Error` | `ApiDiffHandoff` | Engine A | Referenced EFT or Unity type no longer exists in target SPT assemblies. |
+| [`MISSING_MEMBER`](#missing_member) | `ApiDiff` | `Error` | `ApiDiffHandoff` | Engine A | Referenced method, field, or property signature no longer exists on the target SPT type. |
 | [`LEGACY_FRAMEWORK`](#legacy_framework) | `ApiDiff` | `Error` | `ApiDiffHandoff` | Engine A | Assembly references legacy SPT 4.1 / BepInEx 5 Mono packages or server-only `SPTarkov.*` assemblies. |
 | [`TARGET_FRAMEWORK_MISMATCH`](#target_framework_mismatch) | `Manifest` | `Error` | `ConfirmedTrap` | Engine A | Client project `<TargetFramework>` must be `net10.0` for SPT 5.0 CoreCLR 10. |
 | [`NUGET_SOURCE_MAPPING`](#nuget_source_mapping) | `Manifest` | `Warning` | `ConfirmedTrap` | Engine A | `nuget.config` must map SPT 5.0 packages exclusively to `nuget.sp-tushonka.com` via `<packageSourceMapping>`. |
@@ -1204,10 +1204,10 @@ spt-il2cpp-doctor scan ./MyMod.sln --spt-dir D:\SPT5.0
 ---
 
 ### MOVED_ASSEMBLY
-**Referenced EFT type moved out of `Assembly-CSharp` into a split SPT 5.0 assembly**
+**Referenced EFT type moved out of its original assembly into another target SPT assembly**
 - **Category:** `ApiDiff` · **Severity:** `Warning` · **Certainty:** `ApiDiffHandoff` · **Engine:** `Engine A (diff-api / scan)`
-- **Trigger:** A compiled mod assembly references a type inside `Assembly-CSharp` that still exists in SPT 5.0 under a split interop assembly (such as `Comfort`, `CommonAssets`, `ItemComponent.Types`, `Bsg.*`, or split Unity 6 modules).
-- **Why it breaks in SPT 5.0 IL2CPP:** Old local `<Reference Include="Assembly-CSharp">` hint paths fail to bind relocated types at load time unless the project recompiles against `EscapeFromTushonka.GameLibs` on `net10.0`.
+- **Trigger:** A compiled mod assembly references a type in one assembly (such as `Assembly-CSharp`) that exists in the target SPT install under a different interop assembly (such as `Comfort`, `CommonAssets`, `ItemComponent.Types`, `Bsg.*`, or split Unity 6 modules).
+- **Why it breaks in SPT 5.0 IL2CPP:** Old local `<Reference Include="Assembly-CSharp">` hint paths or stale build references fail to bind relocated types at load time unless the project recompiles against `EscapeFromTushonka.GameLibs` on `net10.0`.
 
 **Before:**
 ```xml
@@ -1224,10 +1224,10 @@ spt-il2cpp-doctor scan ./MyMod.sln --spt-dir D:\SPT5.0
 ---
 
 ### MISSING_TYPE
-**Referenced EFT or Unity type no longer exists in SPT 5.0 assemblies**
+**Referenced EFT or Unity type no longer exists in target SPT assemblies**
 - **Category:** `ApiDiff` · **Severity:** `Error` · **Certainty:** `ApiDiffHandoff` · **Engine:** `Engine A (diff-api / scan)`
-- **Trigger:** A compiled mod assembly references an EFT (`0.16.9`) or Unity (`2022.3`) `TypeRef` that does not exist in any SPT 5.0 (`EFT 1.3.5.1` / `Unity 6000`) interop or framework assembly.
-- **Why it breaks in SPT 5.0 IL2CPP:** Calling code referencing removed types throws `TypeLoadException` at JIT/load time until migrated to the EFT 1.3.5.1 / Unity 6 counterpart.
+- **Trigger:** A compiled mod assembly references an EFT or Unity `TypeRef` that does not exist in any target SPT interop or framework assembly.
+- **Why it breaks in SPT 5.0 IL2CPP:** Calling code referencing removed types throws `TypeLoadException` at JIT/load time until migrated to the target EFT / Unity 6 counterpart.
 
 **Before:**
 ```csharp
@@ -1236,17 +1236,17 @@ using LegacyHelper = OldRemoved41Type;
 
 **After:**
 ```csharp
-// Migrate to the EFT 1.3.5.1 / Unity 6 type exposed by EscapeFromTushonka.GameLibs
+// Migrate to the target EFT / Unity 6 type exposed by EscapeFromTushonka.GameLibs
 using EFT.UI;
 ```
 
 ---
 
 ### MISSING_MEMBER
-**Referenced method, field, or property no longer exists on the SPT 5.0 target type**
+**Referenced method, field, or property signature no longer exists on the target SPT type**
 - **Category:** `ApiDiff` · **Severity:** `Error` · **Certainty:** `ApiDiffHandoff` · **Engine:** `Engine A (diff-api / scan)`
-- **Trigger:** A compiled mod assembly references a `MemberRef` whose declaring type exists in SPT 5.0, but no matching method or field/property signature exists on that type or its base hierarchy.
-- **Why it breaks in SPT 5.0 IL2CPP:** EFT `1.3.5.1`, Unity 6 (for example, `Rigidbody.velocity` -> `Rigidbody.linearVelocity`), and `Il2CppInterop` (`Il2CppSystem.*` collection signatures, property-backed fields) changed member names and parameter types; unported binaries throw `MissingMethodException` or `MissingFieldException`. For numbered 4.1 `method_N` / `smethod_N` / `vmethod_N` targets, pass `--spt4-dir` (or set `$env:SPT4_DIR` alongside `--spt-dir`) on `scan` or `diff-api` for inline `RecommendedFix` replacement candidates, or run `spt-il2cpp-doctor map-symbols`.
+- **Trigger:** A compiled mod assembly references a `MemberRef` whose declaring type exists in the target SPT install, but no matching method, field, or property signature exists on that type or its base hierarchy (including arity-preserving parameter, return, generic-arity, or CLR field type drift on IL2CPP assemblies; 4.1 Mono assemblies stay arity-only).
+- **Why it breaks in SPT 5.0 IL2CPP:** EFT updates, Unity 6 renames (for example, `Rigidbody.velocity` -> `Rigidbody.linearVelocity`), and `Il2CppInterop` signature changes cause stale binaries to throw `MissingMethodException` or `MissingFieldException` at runtime. `RecommendedFix` lists up to 3 surviving same-name overloads when available; for numbered 4.1 `method_N` / `smethod_N` / `vmethod_N` targets, pass `--spt4-dir` (or set `$env:SPT4_DIR` alongside `--spt-dir`) on `scan` or `diff-api` for inline replacement candidates, or run `spt-il2cpp-doctor map-symbols`.
 
 **Before:**
 ```csharp

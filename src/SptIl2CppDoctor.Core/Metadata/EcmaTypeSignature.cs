@@ -69,6 +69,74 @@ public sealed record TypeSig(
         return idx >= 0 ? name[..idx] : name;
     }
 
+    /// <summary>
+    /// Structural type comparison on normalized FullNames, ignoring owning AssemblyName
+    /// so MOVED_ASSEMBLY relocations never cascade into false MISSING_MEMBER drift errors.
+    /// </summary>
+    public static bool MatchesNormalized(TypeSig left, TypeSig right)
+    {
+        if (ReferenceEquals(left, right))
+        {
+            return true;
+        }
+
+        if (left.Kind is TypeSigKind.Primitive or TypeSigKind.Named &&
+            right.Kind is TypeSigKind.Primitive or TypeSigKind.Named)
+        {
+            return string.Equals(left.FullName, right.FullName, StringComparison.Ordinal);
+        }
+
+        if (left.Kind != right.Kind)
+        {
+            return false;
+        }
+
+        return left.Kind switch
+        {
+            TypeSigKind.ByRef or TypeSigKind.UnmanagedPointer =>
+                left.ElementType is not null &&
+                right.ElementType is not null &&
+                MatchesNormalized(left.ElementType, right.ElementType),
+
+            TypeSigKind.Array =>
+                left.ElementType is not null &&
+                right.ElementType is not null &&
+                string.Equals(ExtractArrayBracketSuffix(left.FullName), ExtractArrayBracketSuffix(right.FullName), StringComparison.Ordinal) &&
+                MatchesNormalized(left.ElementType, right.ElementType),
+
+            TypeSigKind.TypeParameter or TypeSigKind.MethodParameter =>
+                left.GenericParameterIndex == right.GenericParameterIndex,
+
+            TypeSigKind.GenericInstantiation =>
+                string.Equals(left.FullName, right.FullName, StringComparison.Ordinal) &&
+                GenericArgsMatchNormalized(left.GenericArguments, right.GenericArguments),
+
+            TypeSigKind.FunctionPointer => true,
+
+            _ => string.Equals(left.FullName, right.FullName, StringComparison.Ordinal),
+        };
+    }
+
+    private static bool GenericArgsMatchNormalized(IReadOnlyList<TypeSig>? left, IReadOnlyList<TypeSig>? right)
+    {
+        var leftCount = left?.Count ?? 0;
+        var rightCount = right?.Count ?? 0;
+        if (leftCount != rightCount)
+        {
+            return false;
+        }
+
+        for (var i = 0; i < leftCount; i++)
+        {
+            if (!MatchesNormalized(left![i], right![i]))
+            {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
     private static string ExtractArrayBracketSuffix(string fullName)
     {
         var openIdx = fullName.LastIndexOf('[');

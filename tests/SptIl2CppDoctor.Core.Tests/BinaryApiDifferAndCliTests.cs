@@ -539,6 +539,413 @@ public sealed class BinaryApiDifferAndCliTests
         }
     }
 
+    [Fact]
+    public void BinaryApiDiffer_Il2CppMod_DetectsStrictTypeDrift_BaseGenericSubstitution_MovedParamNonCascade_AndCallerProvenance()
+    {
+        var tempRoot = Path.Combine(Path.GetTempPath(), $"spt_diff_v160_drift_{Guid.NewGuid():N}");
+        try
+        {
+            var oldInteropDir = Path.Combine(tempRoot, "old_spt", "BepInEx", "interop");
+            var newInteropDir = Path.Combine(tempRoot, "new_spt", "BepInEx", "interop");
+            var modDir = Path.Combine(tempRoot, "mod50");
+            Directory.CreateDirectory(oldInteropDir);
+            Directory.CreateDirectory(newInteropDir);
+            Directory.CreateDirectory(modDir);
+
+            // Runtime stub so ModReferencesIl2CppRuntime(modAsm) == true
+            var il2cppRuntimeBytes = SyntheticAssemblyCompiler.CompileToBytes(
+                "Il2CppInterop.Runtime",
+                "namespace Il2CppInterop.Runtime.InteropTypes { public class Il2CppObjectBase { } }");
+
+            var oldAcsBytes = SyntheticAssemblyCompiler.CompileToBytes(
+                "Assembly-CSharp",
+                """
+                namespace EFT
+                {
+                    public enum EPlayerSide { Usec, Bear }
+
+                    public struct BlittableStats
+                    {
+                        public float Stamina;
+                        public int UnchangedField;
+                    }
+
+                    public class BaseHolder<T>
+                    {
+                        public void SetItem(T item) { }
+                        public void DriftBase(T item) { }
+                    }
+
+                    public class IntHolder : BaseHolder<int> { }
+
+                    public class GenericPairBase<T, U>
+                    {
+                        public void Combine(T a, U b) { }
+                    }
+
+                    public class DerivedWithFixedSecond<T> : GenericPairBase<T, int> { }
+
+                    public class Player
+                    {
+                        public static System.IntPtr NativeFieldInfoPtr_WrappedProp;
+                        public float WrappedProp;
+                        public void ApplyDamage(int amount) { }
+                        public int GetScore() => 1;
+                        public void SetSide(EPlayerSide side) { }
+                    }
+                }
+                """);
+
+            const string mod50Source = """
+                using System.Threading.Tasks;
+                using EFT;
+                using Il2CppInterop.Runtime.InteropTypes;
+
+                namespace WipeTestMod;
+
+                public sealed class ModWorker
+                {
+                    public static Il2CppObjectBase? Anchor;
+
+                    public double SyncCaller(Player p, IntHolder ih, DerivedWithFixedSecond<string> dp, BlittableStats stats, EPlayerSide side)
+                    {
+                        p.ApplyDamage(10);
+                        var score = p.GetScore();
+                        p.SetSide(side);
+                        ih.SetItem(42);
+                        ih.DriftBase(42);
+                        dp.Combine("ok", 7);
+                        return score + stats.Stamina + stats.UnchangedField + p.WrappedProp;
+                    }
+
+                    public async Task AsyncCaller(Player p)
+                    {
+                        await Task.Yield();
+                        p.ApplyDamage(99);
+                    }
+                }
+                """;
+
+            var modDll = SyntheticAssemblyCompiler.WriteAssembly(
+                modDir,
+                "WipeTestMod",
+                mod50Source,
+                [il2cppRuntimeBytes, oldAcsBytes]);
+
+            // New wipe target:
+            // - EPlayerSide moved to PlayerEnums (must emit MOVED_ASSEMBLY, NOT cascading MISSING_MEMBER on Player.SetSide!)
+            // - Player.ApplyDamage(int) changed to ApplyDamage(float) (same arity param drift -> MISSING_MEMBER)
+            // - Player.GetScore() changed return type int -> float (return drift -> MISSING_MEMBER)
+            // - BlittableStats.Stamina changed float -> double (field type drift -> MISSING_MEMBER starting with "Field or property ")
+            // - BlittableStats.UnchangedField still int (0 FP)
+            // - Player.WrappedProp only has NativeFieldInfoPtr_WrappedProp (IntPtr) + property -> MUST NOT compare float vs IntPtr! (0 FP)
+            // - IntHolder.SetItem(int) & DerivedWithFixedSecond<T>.Combine(T, int) match via base generic substitution (0 FP)
+            // - BaseHolder<T>.DriftBase(T) changed to DriftBase(string) -> IntHolder.DriftBase(int) drifts!
+            SyntheticAssemblyCompiler.WriteAssembly(
+                newInteropDir,
+                "PlayerEnums",
+                "namespace EFT { public enum EPlayerSide { Usec, Bear } }");
+
+            var newPlayerEnumsBytes = File.ReadAllBytes(Path.Combine(newInteropDir, "PlayerEnums.dll"));
+
+            SyntheticAssemblyCompiler.WriteAssembly(
+                newInteropDir,
+                "Assembly-CSharp",
+                """
+                namespace EFT
+                {
+                    public struct BlittableStats
+                    {
+                        public double Stamina;
+                        public int UnchangedField;
+                    }
+
+                    public class BaseHolder<T>
+                    {
+                        public void SetItem(T item) { }
+                        public void DriftBase(string item) { }
+                    }
+
+                    public class IntHolder : BaseHolder<int> { }
+
+                    public class GenericPairBase<T, U>
+                    {
+                        public void Combine(T a, U b) { }
+                    }
+
+                    public class DerivedWithFixedSecond<T> : GenericPairBase<T, int> { }
+
+                    public class Player
+                    {
+                        public static System.IntPtr NativeFieldInfoPtr_WrappedProp;
+                        public float WrappedProp { get => 1f; set { } }
+                        public void ApplyDamage(float amount) { }
+                        public float GetScore() => 1f;
+                        public void SetSide(EPlayerSide side) { }
+                    }
+                }
+                """,
+                [newPlayerEnumsBytes]);
+
+            var report = BinaryApiDiffer.Analyze([modDll], Path.Combine(tempRoot, "new_spt"));
+
+            // 1. Parameter type drift detected with surviving overload signature and caller provenance
+            var paramDrift = Assert.Single(
+                report.Diagnostics,
+                static d => d.RuleId == RuleIds.MissingMember &&
+                            d.TargetType == "EFT.Player" &&
+                            d.TargetMember == "ApplyDamage");
+            Assert.Equal("WipeTestMod.ModWorker", paramDrift.SourceType);
+            Assert.True(paramDrift.SourceMember is "SyncCaller" or "AsyncCaller");
+            Assert.Contains("(1 parameter(s))", paramDrift.Message, StringComparison.Ordinal);
+            Assert.Contains("ApplyDamage(System.Single)", paramDrift.RecommendedFix!, StringComparison.Ordinal);
+            Assert.DoesNotContain("1.3.5.1", paramDrift.Message, StringComparison.Ordinal);
+            Assert.DoesNotContain("1.3.5.1", paramDrift.RecommendedFix!, StringComparison.Ordinal);
+            Assert.DoesNotContain("in SPT 5.0", paramDrift.Message, StringComparison.Ordinal);
+
+            // 2. Return type drift detected
+            var returnDrift = Assert.Single(
+                report.Diagnostics,
+                static d => d.RuleId == RuleIds.MissingMember &&
+                            d.TargetType == "EFT.Player" &&
+                            d.TargetMember == "GetScore");
+            Assert.Equal("WipeTestMod.ModWorker", returnDrift.SourceType);
+            Assert.Equal("SyncCaller", returnDrift.SourceMember);
+            Assert.Contains("System.Single GetScore()", returnDrift.RecommendedFix!, StringComparison.Ordinal);
+
+            // 3. Real CLR field type drift detected (keeping "Field or property " prefix)
+            var fieldDrift = Assert.Single(
+                report.Diagnostics,
+                static d => d.RuleId == RuleIds.MissingMember &&
+                            d.TargetType == "EFT.BlittableStats" &&
+                            d.TargetMember == "Stamina");
+            Assert.StartsWith("Field or property ", fieldDrift.Message, StringComparison.Ordinal);
+            Assert.Contains("System.Single", fieldDrift.Message, StringComparison.Ordinal);
+            Assert.Contains("System.Double", fieldDrift.Message, StringComparison.Ordinal);
+            Assert.Equal("WipeTestMod.ModWorker", fieldDrift.SourceType);
+            Assert.Equal("SyncCaller", fieldDrift.SourceMember);
+
+            // 4. Inherited base generic substitution drift detected on DriftBase, zero FP on SetItem & Combine
+            Assert.Contains(
+                report.Diagnostics,
+                static d => d.RuleId == RuleIds.MissingMember && d.TargetMember == "DriftBase");
+            Assert.DoesNotContain(
+                report.Diagnostics,
+                static d => d.TargetMember is "SetItem" or "Combine" or "UnchangedField" or "WrappedProp" or "SetSide");
+
+            // 5. MOVED_ASSEMBLY emitted for EPlayerSide without hardcoded 1.3.5.1 / "in SPT 5.0"
+            var moved = Assert.Single(
+                report.Diagnostics,
+                static d => d.RuleId == RuleIds.MovedAssembly && d.TargetType == "EFT.EPlayerSide");
+            Assert.DoesNotContain("1.3.5.1", moved.RecommendedFix!, StringComparison.Ordinal);
+            Assert.DoesNotContain("in SPT 5.0", moved.Message, StringComparison.Ordinal);
+            Assert.Equal("WipeTestMod.ModWorker", moved.SourceType);
+        }
+        finally
+        {
+            if (Directory.Exists(tempRoot))
+            {
+                Directory.Delete(tempRoot, recursive: true);
+            }
+        }
+    }
+
+    [Fact]
+    public void BinaryApiDiffer_Mono41Mod_StaysArityOnly_AndAsyncCallerNormalizesStateMachine()
+    {
+        var tempRoot = Path.Combine(Path.GetTempPath(), $"spt_diff_v160_mono_{Guid.NewGuid():N}");
+        try
+        {
+            var spt5InteropDir = Path.Combine(tempRoot, "spt5", "BepInEx", "interop");
+            var modDir = Path.Combine(tempRoot, "mod41");
+            Directory.CreateDirectory(spt5InteropDir);
+            Directory.CreateDirectory(modDir);
+
+            // 4.1 Mono game assembly using System.Collections.Generic.List<string>
+            var spt4AcsBytes = SyntheticAssemblyCompiler.CompileToBytes(
+                "Assembly-CSharp",
+                """
+                using System.Collections.Generic;
+                namespace EFT
+                {
+                    public class Inventory
+                    {
+                        public void SetItems(List<string> items) { }
+                        public void RemovedOnlyInAsync() { }
+                    }
+                }
+                """);
+
+            // 4.1 Mono mod (no Il2CppInterop.Runtime reference)
+            var mod41Dll = SyntheticAssemblyCompiler.WriteAssembly(
+                modDir,
+                "Mono41Mod",
+                """
+                using System.Collections.Generic;
+                using System.Threading.Tasks;
+                using EFT;
+
+                namespace Mono41Mod;
+
+                public sealed class MonoRunner
+                {
+                    public async Task RunAsync(Inventory inv)
+                    {
+                        await Task.Yield();
+                        inv.SetItems(new List<string>());
+                        inv.RemovedOnlyInAsync();
+                    }
+                }
+                """,
+                [spt4AcsBytes]);
+
+            // SPT 5.0 interop replaces System.Collections.Generic.List<string> with Il2CppSystem.Collections.Generic.List<string>
+            SyntheticAssemblyCompiler.WriteAssembly(
+                spt5InteropDir,
+                "Il2Cppmscorlib",
+                "namespace Il2CppSystem.Collections.Generic { public class List<T> { } }");
+            var il2cppMscorlibBytes = File.ReadAllBytes(Path.Combine(spt5InteropDir, "Il2Cppmscorlib.dll"));
+
+            SyntheticAssemblyCompiler.WriteAssembly(
+                spt5InteropDir,
+                "Assembly-CSharp",
+                """
+                namespace EFT
+                {
+                    public class Inventory
+                    {
+                        public void SetItems(Il2CppSystem.Collections.Generic.List<string> items) { }
+                    }
+                }
+                """,
+                [il2cppMscorlibBytes]);
+
+            var report = BinaryApiDiffer.Analyze([mod41Dll], Path.Combine(tempRoot, "spt5"));
+
+            // Mono 4.1 mod must NOT false-positive on System.List vs Il2CppSystem.List (arity-only preserved)
+            Assert.DoesNotContain(
+                report.Diagnostics,
+                static d => d.RuleId == RuleIds.MissingMember && d.TargetMember == "SetItems");
+
+            // Async state machine caller is normalized to MonoRunner.RunAsync (not <RunAsync>d__0.MoveNext)
+            var removed = Assert.Single(
+                report.Diagnostics,
+                static d => d.RuleId == RuleIds.MissingMember && d.TargetMember == "RemovedOnlyInAsync");
+            Assert.Equal("Mono41Mod.MonoRunner", removed.SourceType);
+            Assert.Equal("RunAsync", removed.SourceMember);
+        }
+        finally
+        {
+            if (Directory.Exists(tempRoot))
+            {
+                Directory.Delete(tempRoot, recursive: true);
+            }
+        }
+    }
+
+    [Fact]
+    public void BinaryApiDiffer_SurvivingOverloads_CapsAt3_FiltersIntPtrCtor_AndDeprioritizesNegativeOverloadPriority()
+    {
+        var tempRoot = Path.Combine(Path.GetTempPath(), $"spt_diff_v160_overloads_{Guid.NewGuid():N}");
+        try
+        {
+            var newInteropDir = Path.Combine(tempRoot, "new_spt", "BepInEx", "interop");
+            var modDir = Path.Combine(tempRoot, "mod50");
+            Directory.CreateDirectory(newInteropDir);
+            Directory.CreateDirectory(modDir);
+
+            var il2cppRuntimeBytes = SyntheticAssemblyCompiler.CompileToBytes(
+                "Il2CppInterop.Runtime",
+                "namespace Il2CppInterop.Runtime.InteropTypes { public class Il2CppObjectBase { } }");
+
+            var oldAcsBytes = SyntheticAssemblyCompiler.CompileToBytes(
+                "Assembly-CSharp",
+                """
+                namespace EFT
+                {
+                    public class Weapon
+                    {
+                        public Weapon(string legacyId) { }
+                        public void Fire(bool legacyFlag) { }
+                    }
+                }
+                """);
+
+            var modDll = SyntheticAssemblyCompiler.WriteAssembly(
+                modDir,
+                "OverloadMod",
+                """
+                using EFT;
+                using Il2CppInterop.Runtime.InteropTypes;
+
+                namespace OverloadMod;
+
+                public sealed class Caller
+                {
+                    public static Il2CppObjectBase? Anchor;
+                    public void Go()
+                    {
+                        var w = new Weapon("ak");
+                        w.Fire(true);
+                    }
+                }
+                """,
+                [il2cppRuntimeBytes, oldAcsBytes]);
+
+            // New wipe target:
+            // - Weapon has synthetic .ctor(IntPtr) + .ctor(int) (must NOT suggest .ctor(IntPtr)!)
+            // - Weapon.Fire has 4 surviving overloads including a [OverloadResolutionPriority(-1)] adapter
+            //   (must list 3 native overloads first and "+1 more", de-prioritizing the -1 adapter)
+            SyntheticAssemblyCompiler.WriteAssembly(
+                newInteropDir,
+                "Assembly-CSharp",
+                """
+                using System;
+                using System.Runtime.CompilerServices;
+
+                namespace EFT
+                {
+                    public class Weapon
+                    {
+                        public Weapon(IntPtr ptr) { }
+                        public Weapon(int templateId) { }
+
+                        [OverloadResolutionPriority(-1)]
+                        public void Fire(string adapterArg) { }
+
+                        public void Fire(int burstCount) { }
+                        public void Fire(float recoil) { }
+                        public void Fire(int burstCount, float recoil) { }
+                    }
+                }
+                """);
+
+            var report = BinaryApiDiffer.Analyze([modDll], Path.Combine(tempRoot, "new_spt"));
+
+            var ctorDiag = Assert.Single(
+                report.Diagnostics,
+                static d => d.RuleId == RuleIds.MissingMember && d.TargetType == "EFT.Weapon" && d.TargetMember == ".ctor");
+            Assert.Contains(".ctor(System.Int32)", ctorDiag.RecommendedFix!, StringComparison.Ordinal);
+            Assert.DoesNotContain("System.IntPtr", ctorDiag.RecommendedFix!, StringComparison.Ordinal);
+
+            var fireDiag = Assert.Single(
+                report.Diagnostics,
+                static d => d.RuleId == RuleIds.MissingMember && d.TargetType == "EFT.Weapon" && d.TargetMember == "Fire");
+            Assert.Contains("Fire(System.Int32)", fireDiag.RecommendedFix!, StringComparison.Ordinal);
+            Assert.Contains("Fire(System.Single)", fireDiag.RecommendedFix!, StringComparison.Ordinal);
+            Assert.Contains("Fire(System.Int32, System.Single)", fireDiag.RecommendedFix!, StringComparison.Ordinal);
+            Assert.Contains("+1 more", fireDiag.RecommendedFix!, StringComparison.Ordinal);
+            Assert.DoesNotContain("Fire(System.String)", fireDiag.RecommendedFix!, StringComparison.Ordinal);
+        }
+        finally
+        {
+            if (Directory.Exists(tempRoot))
+            {
+                Directory.Delete(tempRoot, recursive: true);
+            }
+        }
+    }
+
     private static string FindDoctorReportSchemaPath()
     {
         var dir = new DirectoryInfo(AppContext.BaseDirectory);
