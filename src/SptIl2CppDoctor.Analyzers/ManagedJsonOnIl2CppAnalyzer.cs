@@ -545,19 +545,20 @@ public sealed class ManagedJsonOnIl2CppAnalyzer : DiagnosticAnalyzer
             {
                 if (Il2CppSymbols.IsExactType(attr.AttributeClass, "System.Text.Json.Serialization", "JsonIgnoreAttribute"))
                 {
-                    // [JsonIgnore(Condition = JsonIgnoreCondition.Never)] (enum value 0) does NOT ignore
-                    var isNever = false;
+                    // Only unconditional [JsonIgnore] / [JsonIgnore(Condition = JsonIgnoreCondition.Always)] (enum value 1)
+                    // skips serialization; Never (0), WhenWritingDefault (2), and WhenWritingNull (3) still serialize non-null values.
+                    var isAlwaysIgnored = true;
                     foreach (var namedArg in attr.NamedArguments)
                     {
                         if (string.Equals(namedArg.Key, "Condition", StringComparison.Ordinal) &&
                             namedArg.Value.Value is int condVal &&
-                            condVal == 0)
+                            condVal != 1)
                         {
-                            isNever = true;
+                            isAlwaysIgnored = false;
                         }
                     }
 
-                    if (!isNever)
+                    if (isAlwaysIgnored)
                     {
                         return true;
                     }

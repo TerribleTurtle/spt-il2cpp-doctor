@@ -1494,7 +1494,7 @@ function Add-CheckRow {
     )
 
     $resolvedRules = @($AffectedRules | Where-Object { -not [string]::IsNullOrWhiteSpace($_) } | Sort-Object -Unique)
-    if ($resolvedRules.Count -eq 0 -and $Category -eq "RuleSurface" -and $Status -eq "DRIFT_DETECTED") {
+    if ($resolvedRules.Count -eq 0 -and $Status -eq "DRIFT_DETECTED") {
         $resolvedRules = Get-AffectedRuleIdsForSurface -Signal $Signal
     }
 

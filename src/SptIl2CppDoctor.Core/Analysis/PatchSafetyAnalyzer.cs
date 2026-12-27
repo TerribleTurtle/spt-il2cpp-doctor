@@ -573,7 +573,7 @@ public static class PatchSafetyAnalyzer
                 }
             }
 
-            if (resultArgIndex >= 0 && MethodWritesByRefArgument(instructions, resultArgIndex))
+            if (resultArgIndex >= 0 && MethodWritesByRefArgument(modAsm, instructions, resultArgIndex))
             {
                 continue;
             }
@@ -609,25 +609,102 @@ public static class PatchSafetyAnalyzer
             }
 
             sawRet = true;
-            if (i == 0)
+            var prevIdx = FindPrevNonNopIndex(instructions, i - 1);
+            if (prevIdx < 0)
             {
                 return false;
             }
 
-            var prev = instructions[i - 1];
-            var isTrueConst = prev.OpCode == OpCodes.Ldc_I4_1 ||
-                              (prev.OpCode == OpCodes.Ldc_I4_S && prev.OperandInt32 == 1) ||
-                              (prev.OpCode == OpCodes.Ldc_I4 && prev.OperandInt32 == 1);
-            if (!isTrueConst)
+            var prev = instructions[prevIdx];
+            if (IsLdcOne(prev))
             {
-                return false;
+                continue;
             }
+
+            // Handle Debug-compiled / merged-epilogue return locals: ldc.i4.1; stloc.N; br.s ...; ldloc.N; ret
+            if (TryGetLoadLocalIndex(prev, out var retLocalIndex) &&
+                AllStoresToLocalAreConstantOne(instructions, retLocalIndex))
+            {
+                continue;
+            }
+
+            return false;
         }
 
         return sawRet;
     }
 
-    private static bool MethodWritesByRefArgument(List<IlInstruction> instructions, int argIndex)
+    private static int FindPrevNonNopIndex(List<IlInstruction> instructions, int startIndex)
+    {
+        for (var k = startIndex; k >= 0; k--)
+        {
+            if (instructions[k].OpCode != OpCodes.Nop)
+            {
+                return k;
+            }
+        }
+
+        return -1;
+    }
+
+    private static bool IsLdcOne(IlInstruction inst) =>
+        inst.OpCode == OpCodes.Ldc_I4_1 ||
+        (inst.OpCode == OpCodes.Ldc_I4_S && inst.OperandInt32 == 1) ||
+        (inst.OpCode == OpCodes.Ldc_I4 && inst.OperandInt32 == 1);
+
+    private static bool TryGetLoadLocalIndex(IlInstruction inst, out int localIndex)
+    {
+        var op = inst.OpCode;
+        if (op == OpCodes.Ldloc_0) { localIndex = 0; return true; }
+        if (op == OpCodes.Ldloc_1) { localIndex = 1; return true; }
+        if (op == OpCodes.Ldloc_2) { localIndex = 2; return true; }
+        if (op == OpCodes.Ldloc_3) { localIndex = 3; return true; }
+        if (op == OpCodes.Ldloc_S || op == OpCodes.Ldloc) { localIndex = inst.OperandInt32; return true; }
+        localIndex = -1;
+        return false;
+    }
+
+    private static bool TryGetStoreLocalIndex(IlInstruction inst, out int localIndex)
+    {
+        var op = inst.OpCode;
+        if (op == OpCodes.Stloc_0) { localIndex = 0; return true; }
+        if (op == OpCodes.Stloc_1) { localIndex = 1; return true; }
+        if (op == OpCodes.Stloc_2) { localIndex = 2; return true; }
+        if (op == OpCodes.Stloc_3) { localIndex = 3; return true; }
+        if (op == OpCodes.Stloc_S || op == OpCodes.Stloc) { localIndex = inst.OperandInt32; return true; }
+        localIndex = -1;
+        return false;
+    }
+
+    private static bool AllStoresToLocalAreConstantOne(List<IlInstruction> instructions, int localIndex)
+    {
+        var sawStore = false;
+        for (var i = 0; i < instructions.Count; i++)
+        {
+            var op = instructions[i].OpCode;
+            // If the local's address is taken (ldloca), we cannot prove all writes are constant 1
+            if ((op == OpCodes.Ldloca || op == OpCodes.Ldloca_S) && instructions[i].OperandInt32 == localIndex)
+            {
+                return false;
+            }
+
+            if (!TryGetStoreLocalIndex(instructions[i], out var storeIdx) || storeIdx != localIndex)
+            {
+                continue;
+            }
+
+            sawStore = true;
+            var valIdx = FindPrevNonNopIndex(instructions, i - 1);
+            if (valIdx < 0 || !IsLdcOne(instructions[valIdx]))
+            {
+                return false;
+            }
+        }
+
+        return sawStore;
+    }
+
+    private static bool MethodWritesByRefArgument(InteropAssemblyIndex modAsm, List<IlInstruction> instructions, int argIndex)
     {
         for (var i = 0; i < instructions.Count; i++)
         {
@@ -636,11 +713,24 @@ public static class PatchSafetyAnalyzer
                 continue;
             }
 
-            // Look ahead in the same basic block for stind.ref / stobj / call taking the ref arg
+            // Look ahead in the same basic block for stind.ref / stobj / call whose signature takes a byref parameter.
+            // Stop immediately if ldind.* / ldobj dereferences the address (that consumes the ref for a read, not a store).
             for (var j = i + 1; j < instructions.Count && j <= i + 12; j++)
             {
-                var op = instructions[j].OpCode;
-                if (op == OpCodes.Stind_Ref || op == OpCodes.Stobj || op == OpCodes.Call || op == OpCodes.Callvirt)
+                var inst = instructions[j];
+                var op = inst.OpCode;
+                if (op == OpCodes.Stind_Ref || op == OpCodes.Stobj)
+                {
+                    return true;
+                }
+
+                if (IsIndirectLoadOpCode(op))
+                {
+                    break;
+                }
+
+                if ((op == OpCodes.Call || op == OpCodes.Callvirt) &&
+                    CalledMethodHasByRefParameter(modAsm, inst.OperandToken))
                 {
                     return true;
                 }
@@ -653,6 +743,73 @@ public static class PatchSafetyAnalyzer
         }
 
         return false;
+    }
+
+    private static bool IsIndirectLoadOpCode(OpCode op) =>
+        op == OpCodes.Ldind_Ref ||
+        op == OpCodes.Ldobj ||
+        op == OpCodes.Ldind_I ||
+        op == OpCodes.Ldind_I1 ||
+        op == OpCodes.Ldind_I2 ||
+        op == OpCodes.Ldind_I4 ||
+        op == OpCodes.Ldind_I8 ||
+        op == OpCodes.Ldind_U1 ||
+        op == OpCodes.Ldind_U2 ||
+        op == OpCodes.Ldind_U4 ||
+        op == OpCodes.Ldind_R4 ||
+        op == OpCodes.Ldind_R8;
+
+    private static bool CalledMethodHasByRefParameter(InteropAssemblyIndex modAsm, int token)
+    {
+        if (token == 0)
+        {
+            return false;
+        }
+
+        var mr = modAsm.MetadataReader;
+        try
+        {
+            var handle = System.Reflection.Metadata.Ecma335.MetadataTokens.EntityHandle(token);
+            if (handle.Kind == HandleKind.MethodSpecification)
+            {
+                handle = mr.GetMethodSpecification((MethodSpecificationHandle)handle).Method;
+            }
+
+            MethodSignature<TypeSig> decoded;
+            if (handle.Kind == HandleKind.MethodDefinition)
+            {
+                decoded = mr.GetMethodDefinition((MethodDefinitionHandle)handle)
+                    .DecodeSignature(modAsm.SignatureProvider, default);
+            }
+            else if (handle.Kind == HandleKind.MemberReference)
+            {
+                var memRef = mr.GetMemberReference((MemberReferenceHandle)handle);
+                if (memRef.GetKind() != MemberReferenceKind.Method)
+                {
+                    return false;
+                }
+
+                decoded = memRef.DecodeMethodSignature(modAsm.SignatureProvider, default);
+            }
+            else
+            {
+                return false;
+            }
+
+            foreach (var p in decoded.ParameterTypes)
+            {
+                if (p.Kind == TypeSigKind.ByRef)
+                {
+                    return true;
+                }
+            }
+
+            return false;
+        }
+        catch (BadImageFormatException)
+        {
+            return false;
+        }
     }
 
     private static bool IsLoadArgInstruction(IlInstruction inst, int argIndex)

@@ -596,9 +596,38 @@ internal static class PatchTargetResolver
                 continue;
             }
 
-            if (child is IBlockOperation or IVariableDeclarationGroupOperation or IVariableDeclarationOperation or IConditionalOperation or IExpressionStatementOperation)
+            if (child is IConditionalOperation condOp)
+            {
+                // Do not pretend assignments inside conditional branches executed unconditionally;
+                // invalidate any local assigned inside a branch before targetStart.
+                InvalidateBranchAssignedLocals(condOp, targetStart, ctx, ref budget);
+                continue;
+            }
+
+            if (child is IBlockOperation or IVariableDeclarationGroupOperation or IVariableDeclarationOperation or IExpressionStatementOperation)
             {
                 SeedLocalsBeforePosition(child, targetStart, ctx, ref budget);
+            }
+        }
+    }
+
+    private static void InvalidateBranchAssignedLocals(
+        IOperation container,
+        int targetStart,
+        EvalContext ctx,
+        ref int budget)
+    {
+        foreach (var op in container.Descendants())
+        {
+            if (budget <= 0 || op.Syntax.SpanStart >= targetStart)
+            {
+                continue;
+            }
+
+            if (op is ISimpleAssignmentOperation { Target: ILocalReferenceOperation localTarget })
+            {
+                budget--;
+                ctx.Locals[localTarget.Local] = DynamicVal.Instance;
             }
         }
     }
@@ -1609,9 +1638,18 @@ internal static class PatchTargetResolver
         if (string.Equals(target.Name, "GetDeclaredMember", StringComparison.Ordinal))
         {
             var memberOp = invocation.Instance ?? (orderedArgs.Length == 1 ? orderedArgs[0] : null);
-            if (memberOp is not null && EvaluateExpression(memberOp, ctx) is QueryVal declaredQv)
+            if (memberOp is not null)
             {
-                return new QueryVal(declaredQv.Query.WithNormalizedToDeclaredMember());
+                var evaluated = EvaluateExpression(memberOp, ctx);
+                if (evaluated is QueryVal declaredQv)
+                {
+                    return new QueryVal(declaredQv.Query.WithNormalizedToDeclaredMember());
+                }
+
+                if (evaluated is ResolvedSymbolVal rsv)
+                {
+                    return new ResolvedSymbolVal(rsv.TargetType, rsv.TargetMethod, rsv.QueriedType, normalizedToDeclaredMember: true);
+                }
             }
 
             return DynamicVal.Instance;

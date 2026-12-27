@@ -204,14 +204,20 @@ public sealed class V140Wave2AnalyzerTests
                 }
             }
 
-            // Safe 2: always returns true
+            // Safe 2: always returns true (including with nested lambda / local function returning false)
             public sealed class GoodAlwaysTruePatch : ModulePatch
             {
                 protected override MethodBase? GetTargetMethod() =>
                     AccessTools.Method(typeof(Minefield), nameof(Minefield.FireCoroutine));
 
                 [PatchPrefix]
-                private static bool Prefix() => true;
+                private static bool Prefix()
+                {
+                    Func<int, bool> pred = x => x > 0;
+                    static bool LocalHelper() => false;
+                    _ = pred(1) || LocalHelper();
+                    return true;
+                }
             }
 
             // Safe 3: target returns bool (not IEnumerator)

@@ -250,7 +250,7 @@ public static partial class UnifiedEngineScanner
                         : $"No compiled output assembly '{proj.AssemblyName}.dll' was found on disk for '{proj.ProjectName}'; ran manifest and in-memory C# source checks only.";
                     var unbuiltFix = unbuiltRanNativeMaps
                         ? $"Run 'dotnet build' on '{Path.GetFileName(proj.CsprojPath)}' (or pass the compiled .dll path directly if using a custom <BaseOutputPath> / <OutputPath>) to include compiled-IL, diff-api, and bin/-sibling shadow checks."
-                        : $"Run 'dotnet build' on '{Path.GetFileName(proj.CsprojPath)}' (or pass the compiled .dll path directly if using a custom <BaseOutputPath> / <OutputPath>) to include compiled-IL, diff-api, and bin/-sibling shadow checks.";
+                        : $"Run 'dotnet build' on '{Path.GetFileName(proj.CsprojPath)}' (or pass --spt-dir / the compiled .dll path directly if using a custom <BaseOutputPath> / <OutputPath>) to include native .db/.pdata, compiled-IL, diff-api, and bin/-sibling shadow checks.";
 
                     combinedDiagnostics.Add(new DoctorDiagnostic(
                         RuleId: RuleIds.UnbuiltProjectAssembly,
@@ -2244,7 +2244,9 @@ public static partial class UnifiedEngineScanner
             RuleIds.Sptil006PatchSignatureMismatch or
             RuleIds.Sptil007SyntheticOrFieldAccessorTarget or
             RuleIds.Sptil008InlinedTarget or
-            RuleIds.Sptil009GenericSharedBody;
+            RuleIds.Sptil009GenericSharedBody or
+            RuleIds.Sptil035InheritedPatchReflectedType or
+            RuleIds.Sptil037CoroutinePrefixSkipWithoutResult;
 
     private static DoctorSeverity MapSeverity(RoslynSeverity severity) =>
         severity switch

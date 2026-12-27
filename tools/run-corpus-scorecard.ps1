@@ -640,11 +640,19 @@ try {
                 $deltaCleared++
                 "CLEARED"
             }
-            elseif ($dTotal -gt 0 -or $d50 -gt 0 -or $d41 -gt 0 -or $dPatch -gt 0 -or $dDiff -gt 0) {
+            elseif ($dTotal -gt 0) {
                 $deltaIncreased++
                 "INCREASED"
             }
-            elseif ($dTotal -lt 0 -or $d50 -lt 0 -or $d41 -lt 0 -or $dPatch -lt 0 -or $dDiff -lt 0) {
+            elseif ($dTotal -lt 0) {
+                $deltaDecreased++
+                "DECREASED"
+            }
+            elseif ($d50 -gt 0 -or $d41 -gt 0 -or $dPatch -gt 0 -or $dDiff -gt 0) {
+                $deltaIncreased++
+                "INCREASED"
+            }
+            elseif ($d50 -lt 0 -or $d41 -lt 0 -or $dPatch -lt 0 -or $dDiff -lt 0) {
                 $deltaDecreased++
                 "DECREASED"
             }

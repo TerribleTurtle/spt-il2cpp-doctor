@@ -878,29 +878,13 @@ public sealed class HarmonyPatchSafetyAnalyzer : DiagnosticAnalyzer
 
             foreach (var block in blocks)
             {
-                foreach (var op in block.DescendantsAndSelf())
-                {
-                    if (op is IReturnOperation { ReturnedValue: { } retVal })
-                    {
-                        if (retVal.ConstantValue is { HasValue: true, Value: bool boolVal })
-                        {
-                            if (!boolVal)
-                            {
-                                hasFalseReturn = true;
-                                firstFalseReturnLoc ??= op.Syntax.GetLocation();
-                            }
-                        }
-                        else
-                        {
-                            hasNonConstantReturn = true;
-                        }
-                    }
-                    else if (resultParam is not null &&
-                             IsWriteToParameter(op, resultParam))
-                    {
-                        hasAnyResultWrite = true;
-                    }
-                }
+                InspectCoroutinePrefixBody(
+                    block,
+                    resultParam,
+                    ref hasFalseReturn,
+                    ref hasNonConstantReturn,
+                    ref hasAnyResultWrite,
+                    ref firstFalseReturnLoc);
             }
 
             if (!hasFalseReturn && !hasNonConstantReturn)
@@ -923,6 +907,53 @@ public sealed class HarmonyPatchSafetyAnalyzer : DiagnosticAnalyzer
                     DiagnosticDescriptors.Sptil037CoroutinePrefixSkipWithoutResult,
                     reportLoc,
                     message));
+        }
+    }
+
+    private static void InspectCoroutinePrefixBody(
+        IOperation root,
+        IParameterSymbol? resultParam,
+        ref bool hasFalseReturn,
+        ref bool hasNonConstantReturn,
+        ref bool hasAnyResultWrite,
+        ref Location? firstFalseReturnLoc)
+    {
+        var stack = new Stack<IOperation>();
+        stack.Push(root);
+        while (stack.Count > 0)
+        {
+            var op = stack.Pop();
+
+            // Do not descend into nested lambdas or local functions — their return statements do not return from the prefix.
+            if (op is IAnonymousFunctionOperation or ILocalFunctionOperation)
+            {
+                continue;
+            }
+
+            if (op is IReturnOperation { ReturnedValue: { } retVal })
+            {
+                if (retVal.ConstantValue is { HasValue: true, Value: bool boolVal })
+                {
+                    if (!boolVal)
+                    {
+                        hasFalseReturn = true;
+                        firstFalseReturnLoc ??= op.Syntax.GetLocation();
+                    }
+                }
+                else
+                {
+                    hasNonConstantReturn = true;
+                }
+            }
+            else if (resultParam is not null && IsWriteToParameter(op, resultParam))
+            {
+                hasAnyResultWrite = true;
+            }
+
+            foreach (var child in op.ChildOperations)
+            {
+                stack.Push(child);
+            }
         }
     }
 

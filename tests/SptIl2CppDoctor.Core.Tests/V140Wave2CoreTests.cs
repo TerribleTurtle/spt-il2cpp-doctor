@@ -142,6 +142,40 @@ public sealed class V140Wave2CoreTests
                     private static bool Prefix() => false;
                 }
 
+                public sealed class BadCoroutineReadsResultOnlyPatch : ModulePatch
+                {
+                    protected override MethodBase? GetTargetMethod() =>
+                        AccessTools.Method(typeof(Minefield), nameof(Minefield.FireCoroutine));
+
+                    private static void Log(string msg) => _ = msg;
+
+                    [PatchPrefix]
+                    private static bool Prefix(ref Il2CppSystem.Collections.IEnumerator __result)
+                    {
+                        if (__result == null)
+                        {
+                            Log("skip");
+                            return false;
+                        }
+
+                        return true;
+                    }
+                }
+
+                public sealed class GoodAlwaysTrueBlockPatch : ModulePatch
+                {
+                    protected override MethodBase? GetTargetMethod() =>
+                        AccessTools.Method(typeof(Minefield), nameof(Minefield.FireCoroutine));
+
+                    [PatchPrefix]
+                    private static bool Prefix()
+                    {
+                        var marker = 42;
+                        _ = marker;
+                        return true;
+                    }
+                }
+
                 public sealed class GoodCoroutineSkipPatch : ModulePatch
                 {
                     protected override MethodBase? GetTargetMethod() =>
@@ -165,8 +199,10 @@ public sealed class V140Wave2CoreTests
             var d035 = Assert.Single(report.Diagnostics, static d => d.RuleId == RuleIds.Sptil035InheritedPatchReflectedType);
             Assert.Equal("Wave2ParityMod.BadInheritedPatch", d035.SourceType);
 
-            var d037 = Assert.Single(report.Diagnostics, static d => d.RuleId == RuleIds.Sptil037CoroutinePrefixSkipWithoutResult);
-            Assert.Equal("Wave2ParityMod.BadCoroutineSkipPatch", d037.SourceType);
+            var d037s = report.Diagnostics.Where(static d => d.RuleId == RuleIds.Sptil037CoroutinePrefixSkipWithoutResult).ToArray();
+            Assert.Equal(2, d037s.Length);
+            Assert.Contains(d037s, static d => d.SourceType == "Wave2ParityMod.BadCoroutineSkipPatch");
+            Assert.Contains(d037s, static d => d.SourceType == "Wave2ParityMod.BadCoroutineReadsResultOnlyPatch");
         }
         finally
         {
