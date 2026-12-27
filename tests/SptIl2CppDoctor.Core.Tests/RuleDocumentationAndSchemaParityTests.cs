@@ -1012,6 +1012,126 @@ public sealed class RuleDocumentationAndSchemaParityTests
     }
 
     [Fact]
+    public void FindSchema_Draft2020_12_ValidatesRenderedJson_AndRejectsMalformedPayloads()
+    {
+        var repoRoot = FindRepositoryRoot();
+        var schemaPath = Path.Combine(repoRoot, "schemas", "find.v1.schema.json");
+        Assert.True(File.Exists(schemaPath), $"Missing {schemaPath}.");
+
+        using var schemaDoc = JsonDocument.Parse(File.ReadAllText(schemaPath));
+        Assert.Equal("https://json-schema.org/draft/2020-12/schema", schemaDoc.RootElement.GetProperty("$schema").GetString());
+        AssertAllObjectsDisallowAdditionalProperties(schemaDoc.RootElement);
+
+        var typeSearchReport = new FindReport(
+            Mode: FindMode.TypeSearch,
+            Query: "HealthController",
+            Found: true,
+            Capabilities: new ScanCapabilities(true, false, false, false),
+            TotalMatches: 2,
+            ReturnedMatches: 1,
+            OmittedByLimit: 1,
+            Types:
+            [
+                new FoundTypeMatch("Assembly-CSharp", "EFT.HealthSystem.ActiveHealthController", "GClass3921", "Class", "FullName"),
+            ]);
+
+        var rvaExactReport = new FindReport(
+            Mode: FindMode.RvaLookup,
+            Query: "0x1000",
+            Found: true,
+            Capabilities: new ScanCapabilities(true, false, true, true),
+            TotalMatches: 1,
+            ReturnedMatches: 1,
+            OmittedByLimit: 0,
+            RvaLookup: new FindRvaLookupResult(
+                QueriedRva: "0x1000",
+                MatchKind: RvaMatchKind.PdataFunctionStart,
+                ResolvedRva: "0x1000",
+                OffsetFromStart: 0x20,
+                PdataBegin: "0x1000",
+                PdataEnd: "0x1080",
+                HasPdataUnwindEntry: true,
+                IsPdataLeaf: false,
+                NativeSubroutine: null,
+                SharedRvaCount: 1,
+                Methods:
+                [
+                    new FoundRvaMethodMatch("Assembly-CSharp", "EFT.Player", "Shoot", "System.Void Shoot()", "0x06000010", "0x1000", false),
+                ]));
+
+        var rvaNativeSubReport = new FindReport(
+            Mode: FindMode.RvaLookup,
+            Query: "0x2034",
+            Found: true,
+            Capabilities: new ScanCapabilities(true, false, true, true),
+            TotalMatches: 0,
+            ReturnedMatches: 0,
+            OmittedByLimit: 0,
+            RvaLookup: new FindRvaLookupResult(
+                QueriedRva: "0x2034",
+                MatchKind: RvaMatchKind.NativeSubroutine,
+                ResolvedRva: "0x2000",
+                OffsetFromStart: 0x34,
+                PdataBegin: "0x2000",
+                PdataEnd: "0x2090",
+                HasPdataUnwindEntry: true,
+                IsPdataLeaf: false,
+                NativeSubroutine: "sub_2000",
+                SharedRvaCount: 0,
+                Methods: []),
+            Notes: "Native C++ subroutine sub_2000+0x34.");
+
+        string RenderFindJson(FindReport r)
+        {
+            using var sw = new StringWriter();
+            FindReportRenderer.RenderJson(r, sw);
+            return sw.ToString();
+        }
+
+        string[] validPayloads =
+        [
+            RenderFindJson(typeSearchReport),
+            RenderFindJson(rvaExactReport),
+            RenderFindJson(rvaNativeSubReport),
+        ];
+
+        foreach (var validJson in validPayloads)
+        {
+            AssertValidAgainstDraft202012Schema(schemaDoc.RootElement, schemaPath, validJson);
+        }
+
+        var baseTypeNode = JsonNode.Parse(validPayloads[0])!.AsObject();
+        var baseRvaNode = JsonNode.Parse(validPayloads[1])!.AsObject();
+
+        var wrongCommand = baseTypeNode.DeepClone().AsObject();
+        wrongCommand["command"] = "inspect";
+
+        var badMode = baseTypeNode.DeepClone().AsObject();
+        badMode["mode"] = "UnknownMode";
+
+        var extraTypeField = baseTypeNode.DeepClone().AsObject();
+        extraTypeField["types"]![0]!.AsObject()["extra"] = 1;
+
+        var badMatchKind = baseRvaNode.DeepClone().AsObject();
+        badMatchKind["rvaLookup"]!.AsObject()["matchKind"] = "BogusKind";
+
+        var negativeOffset = baseRvaNode.DeepClone().AsObject();
+        negativeOffset["rvaLookup"]!.AsObject()["offsetFromStart"] = -1;
+
+        foreach (var badJson in new[]
+                 {
+                     wrongCommand.ToJsonString(),
+                     badMode.ToJsonString(),
+                     extraTypeField.ToJsonString(),
+                     badMatchKind.ToJsonString(),
+                     negativeOffset.ToJsonString(),
+                 })
+        {
+            AssertInvalidAgainstDraft202012Schema(schemaDoc.RootElement, schemaPath, badJson);
+        }
+    }
+
+    [Fact]
     public void DocsAndSkill_CliExamples_ParseCleanly_AndMatchRuleCatalogAndSchemas()
     {
         var repoRoot = FindRepositoryRoot();
@@ -1115,7 +1235,7 @@ public sealed class RuleDocumentationAndSchemaParityTests
                     }
 
                     // Skip bare 1-word prose mentions of commands that require a positional target (e.g. "run `spt-il2cpp-doctor map-symbols`")
-                    if (tokens.Length == 1 && tokens[0] is "map-symbols" or "inspect" or "check-patches" or "diff-api")
+                    if (tokens.Length == 1 && tokens[0] is "map-symbols" or "inspect" or "find" or "check-patches" or "diff-api")
                     {
                         continue;
                     }

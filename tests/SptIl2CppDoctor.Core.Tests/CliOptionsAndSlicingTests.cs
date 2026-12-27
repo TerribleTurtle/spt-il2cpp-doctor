@@ -2152,10 +2152,28 @@ public sealed class CliOptionsAndSlicingTests
                          ["scan", ".", "--filter", "Foo"],
                          ["scan", ".", "--patchable-only"],
                          ["scan", ".", "--caller-depth", "2"],
+                         ["scan", ".", "--rva", "0x1000"],
+                         ["find", "--spt-dir", spt5Dir],
+                         ["find", "Player", "--rva", "0x1000", "--spt-dir", spt5Dir],
+                         ["find", "--rva", "not_hex", "--spt-dir", spt5Dir],
+                         ["find", "Player", "--spt-dir", spt5Dir, "--format", "markdown"],
+                         ["find", "Player", "--spt-dir", spt5Dir, "--limit", "-1"],
                      })
             {
                 Assert.Throws<CliUsageException>(() => CliOptionsParser.Parse(badInspectArgs, static _ => null));
             }
+
+            var parsedFindQuery = Assert.IsType<FindCliCommand>(
+                CliOptionsParser.Parse(["find", "HealthController", "--spt-dir", spt5Dir], static _ => null));
+            Assert.Equal("HealthController", parsedFindQuery.Query);
+            Assert.Null(parsedFindQuery.Rva);
+            Assert.Equal(25, parsedFindQuery.Limit);
+
+            var parsedFindRva = Assert.IsType<FindCliCommand>(
+                CliOptionsParser.Parse(["find", "--rva", "GameAssembly.dll+0x1A2B30", "--spt-dir", spt5Dir, "--limit", "10"], static _ => null));
+            Assert.Null(parsedFindRva.Query);
+            Assert.Equal("GameAssembly.dll+0x1A2B30", parsedFindRva.Rva);
+            Assert.Equal(10, parsedFindRva.Limit);
 
             Assert.Throws<CliUsageException>(() =>
                 CliOptionsParser.Parse(["scan", ".", "--members"], static _ => null));

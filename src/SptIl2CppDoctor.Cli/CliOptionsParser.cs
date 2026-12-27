@@ -1,4 +1,5 @@
 using System.Globalization;
+using SptIl2CppDoctor.Core.Analysis;
 using SptIl2CppDoctor.Core.Models;
 
 namespace SptIl2CppDoctor.Cli;
@@ -45,6 +46,14 @@ public sealed record InspectCliCommand(
     bool PatchableOnly = false,
     int CallerDepth = 1) : ParsedCliCommand;
 
+public sealed record FindCliCommand(
+    string? Query,
+    string? Rva,
+    string Spt5Dir,
+    ReportFormat Format,
+    string? OutputPath,
+    int Limit = InteropFinder.DefaultLimit) : ParsedCliCommand;
+
 public sealed record ExplainCliCommand(
     string? RuleId,
     ReportFormat Format,
@@ -60,6 +69,7 @@ public static class CliOptionsParser
         "diff-api",
         "map-symbols",
         "inspect",
+        "find",
         "explain",
     ];
 
@@ -98,7 +108,7 @@ public static class CliOptionsParser
                 }
 
                 throw new CliUsageException(
-                    $"Unknown help topic '{args[1]}'. Expected 'scan', 'check-project', 'check-patches', 'diff-api', 'map-symbols', 'inspect', or 'explain'.");
+                    $"Unknown help topic '{args[1]}'. Expected 'scan', 'check-project', 'check-patches', 'diff-api', 'map-symbols', 'inspect', 'find', or 'explain'.");
             }
 
             throw new CliUsageException($"Unexpected extra argument '{args[2]}' after '{first}'.");
@@ -125,7 +135,7 @@ public static class CliOptionsParser
             }
 
             throw new CliUsageException(
-                $"Unknown command '{command}'. Expected 'scan', 'check-project', 'check-patches', 'diff-api', 'map-symbols', 'inspect', or 'explain'. Run 'spt-il2cpp-doctor --help' for usage.");
+                $"Unknown command '{command}'. Expected 'scan', 'check-project', 'check-patches', 'diff-api', 'map-symbols', 'inspect', 'find', or 'explain'. Run 'spt-il2cpp-doctor --help' for usage.");
         }
 
         var isAnalyzeCommand = command is "scan" or "check-project" or "check-patches" or "diff-api";
@@ -148,6 +158,7 @@ public static class CliOptionsParser
         string? inspectFilter = null;
         var patchableOnly = false;
         var callerDepth = 1;
+        string? findRva = null;
         var afterDoubleDash = false;
 
         var i = 1;
@@ -300,7 +311,7 @@ public static class CliOptionsParser
 
                     case "--limit":
                     {
-                        if (!isAnalyzeCommand && command != "inspect")
+                        if (!isAnalyzeCommand && command is not ("inspect" or "find"))
                         {
                             throw new CliUsageException($"Option '--limit' is not supported for '{command}'.");
                         }
@@ -398,6 +409,24 @@ public static class CliOptionsParser
                         break;
                     }
 
+                    case "--rva":
+                    {
+                        if (command != "find")
+                        {
+                            throw new CliUsageException($"Option '--rva' is not supported for '{command}'.");
+                        }
+
+                        var rawRva = ConsumeRequiredOptionValue(args, ref i, optName, inlineValue, "hex RVA");
+                        if (!InteropFinder.TryParseRva(rawRva, out _))
+                        {
+                            throw new CliUsageException(
+                                $"Invalid --rva '{rawRva}'. Expected hex offset such as '0x1A2B30', '1A2B30', 'sub_1A2B30', or 'GameAssembly.dll+0x1A2B30'.");
+                        }
+
+                        findRva = rawRva;
+                        break;
+                    }
+
                     default:
                         throw new CliUsageException($"Unknown option '{optName}' for '{command}'.");
                 }
@@ -437,6 +466,42 @@ public static class CliOptionsParser
             }
 
             return new ExplainCliCommand(canonicalRuleId, resolvedFormat, outputPath);
+        }
+
+        if (command == "find")
+        {
+            if (targetArg is not null && findRva is not null)
+            {
+                throw new CliUsageException(
+                    "Command 'find' accepts either a positional type/obfuscated query OR '--rva <addr>', not both.");
+            }
+
+            if (targetArg is null && findRva is null)
+            {
+                throw new CliUsageException(
+                    "Command 'find' requires a positional type/obfuscated query or '--rva <addr>'. Run 'spt-il2cpp-doctor find --help' for usage.");
+            }
+
+            if (targetArg is not null && string.IsNullOrWhiteSpace(targetArg))
+            {
+                throw new CliUsageException(
+                    "Query argument for 'find' cannot be empty. Run 'spt-il2cpp-doctor find --help' for usage.");
+            }
+
+            spt5Dir ??= readEnv("SPT_DIR") ?? readEnv("SPT5_DIR");
+            if (string.IsNullOrWhiteSpace(spt5Dir))
+            {
+                throw new CliUsageException(
+                    "Command 'find' requires '--spt-dir <dir>' (or $env:SPT_DIR; alias --spt5-dir).");
+            }
+
+            return new FindCliCommand(
+                Query: targetArg,
+                Rva: findRva,
+                Spt5Dir: spt5Dir,
+                Format: resolvedFormat,
+                OutputPath: outputPath,
+                Limit: limit ?? InteropFinder.DefaultLimit);
         }
 
         if (targetArg is null)
@@ -543,7 +608,7 @@ public static class CliOptionsParser
     }
 
     public static bool IsKnownCommand(string? command) =>
-        command is "scan" or "check-project" or "check-patches" or "diff-api" or "map-symbols" or "inspect" or "explain";
+        command is "scan" or "check-project" or "check-patches" or "diff-api" or "map-symbols" or "inspect" or "find" or "explain";
 
     private static bool LooksLikePathTarget(string token)
     {
@@ -626,6 +691,7 @@ public static class CliOptionsParser
             or "--filter"
             or "--patchable-only"
             or "--caller-depth"
+            or "--rva"
             or "-h"
             or "--help"
             or "-v"

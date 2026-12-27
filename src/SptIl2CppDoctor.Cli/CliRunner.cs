@@ -97,6 +97,9 @@ public static class CliRunner
                 case InspectCliCommand inspectCmd:
                     return ExecuteInspect(inspectCmd, baseDir, envProtectedDirs, stdout, stderr);
 
+                case FindCliCommand findCmd:
+                    return ExecuteFind(findCmd, baseDir, envProtectedDirs, stdout, stderr);
+
                 case AnalyzeCliCommand analyzeCmd:
                     return ExecuteAnalyze(analyzeCmd, baseDir, envProtectedDirs, stdout, stderr);
 
@@ -266,6 +269,54 @@ public static class CliRunner
         }
 
         ReportFormatter.Format(inspectReport, cmd.Format, stdout);
+        return 0;
+    }
+
+    private static int ExecuteFind(
+        FindCliCommand cmd,
+        string baseDir,
+        IReadOnlyList<(string Path, string Label)> envProtectedDirs,
+        TextWriter stdout,
+        TextWriter stderr)
+    {
+        var spt5Full = ResolvePath(cmd.Spt5Dir, baseDir);
+
+        if (cmd.OutputPath is not null)
+        {
+            EnsureOutputDoesNotOverlapInput(
+                rawOutputPath: cmd.OutputPath,
+                optionLabel: "--out",
+                baseDir: baseDir,
+                targetArg: null,
+                isMapSymbolsTarget: false,
+                spt5Dir: spt5Full,
+                spt4Dir: null,
+                extraProtectedDirs: envProtectedDirs,
+                exampleOutsidePath: GetExampleOutsideOutputPath(cmd.Format));
+        }
+
+        if (!Directory.Exists(spt5Full))
+        {
+            stderr.WriteLine($"Specified --spt-dir does not exist: '{cmd.Spt5Dir}'.");
+            return 2;
+        }
+
+        var findReport = cmd.Rva is not null
+            ? InteropFinder.FindByRva(cmd.Rva, spt5Full, limit: cmd.Limit)
+            : InteropFinder.FindTypes(cmd.Query!, spt5Full, limit: cmd.Limit);
+
+        if (cmd.OutputPath is not null)
+        {
+            var outFull = ResolvePath(cmd.OutputPath.Trim(), baseDir);
+            using var buffer = new StringWriter();
+            FindReportRenderer.Render(findReport, cmd.Format, buffer);
+            WriteTextFileUtf8NoBom(outFull, buffer.ToString());
+            stdout.WriteLine(
+                $"Wrote {GetFormatDisplayName(cmd.Format)} find report ({findReport.ReturnedMatches}/{findReport.TotalMatches} match(es)) to {outFull}");
+            return 0;
+        }
+
+        FindReportRenderer.Render(findReport, cmd.Format, stdout);
         return 0;
     }
 
@@ -1364,6 +1415,28 @@ public static class CliRunner
                 writer.WriteLine("  spt-il2cpp-doctor inspect EFT.AbstractGame.get_InRaid --spt-dir D:\\SPT5.0 --format json");
                 break;
 
+            case "find":
+                writer.WriteLine("Command: find");
+                writer.WriteLine("  Search SPT 5.0 interop types and [ObfuscatedName] attributes offline, or symbolicate crash-offset RVAs via MethodAddressToToken.db and GameAssembly.dll .pdata.");
+                writer.WriteLine();
+                writer.WriteLine("Usage:");
+                writer.WriteLine("  spt-il2cpp-doctor find <query> --spt-dir <dir> [--limit <N>] [--format text|json] [-o <file>]");
+                writer.WriteLine("  spt-il2cpp-doctor find --rva <addr> --spt-dir <dir> [--limit <N>] [--format text|json] [-o <file>]");
+                writer.WriteLine();
+                writer.WriteLine("Options:");
+                writer.WriteLine("  --rva <addr>             Symbolicate a native RVA (0xHEX, plain hex, sub_<HEX>, GameAssembly.dll+0xHEX; mutually exclusive with <query>)");
+                writer.WriteLine("  --spt-dir <dir>          Target SPT IL2CPP root or BepInEx/interop directory (alias: --spt5-dir, mutually exclusive; defaults to $env:SPT_DIR / $env:SPT5_DIR)");
+                writer.WriteLine("  --limit <N>              Cap returned matches (>= 0; default: 25; 0 = summary-only)");
+                writer.WriteLine("  -f, --format <fmt>       Output format: text or json (inferred from -o .json)");
+                writer.WriteLine("  -o, --out <file>         Write report to file (guarded against input/SPT-dir overlap)");
+                writer.WriteLine("  -h, --help               Show command help");
+                writer.WriteLine();
+                writer.WriteLine("Examples:");
+                writer.WriteLine("  spt-il2cpp-doctor find HealthController --spt-dir D:\\SPT5.0");
+                writer.WriteLine("  spt-il2cpp-doctor find GClass3921 --spt-dir D:\\SPT5.0 --format json");
+                writer.WriteLine("  spt-il2cpp-doctor find --rva 0x1A2B30 --spt-dir D:\\SPT5.0");
+                break;
+
             case "explain":
                 writer.WriteLine("Command: explain");
                 writer.WriteLine($"  List all {RuleCatalog.All.Count} diagnostic rules or show detailed fix guidance and Before/After C# examples for one rule.");
@@ -1386,6 +1459,7 @@ public static class CliRunner
                 writer.WriteLine("Commands:");
                 writer.WriteLine("  scan [path]              Unified SPT 5.0 manifest, binary detour/API, and Roslyn IL2CPP scan (defaults to '.')");
                 writer.WriteLine("  inspect <type|member>    Inspect SPT 5.0 type/method metadata, RVAs, SharedBodyGuard, & 1-hop callers");
+                writer.WriteLine("  find <query|--rva>       Search SPT 5.0 types/[ObfuscatedName] or symbolicate crash-offset RVAs");
                 writer.WriteLine("  check-project [path]     Check .sln/.slnx/.csproj TFM, nuget.config mappings, and manifest traps (defaults to '.')");
                 writer.WriteLine("  check-patches <dll|dir>  Check Harmony & ModulePatch targets for inlining, shared RVAs, and signatures");
                 writer.WriteLine($"  explain [ruleId]         List all {RuleCatalog.All.Count} diagnostic rules or explain a specific rule ID");
@@ -1418,14 +1492,14 @@ public static class CliRunner
 
         writer.WriteLine();
         writer.WriteLine("Exit codes:");
-        if (topic is "inspect" or "map-symbols" or "explain")
+        if (topic is "inspect" or "find" or "map-symbols" or "explain")
         {
             writer.WriteLine("  0  Success");
             writer.WriteLine("  2  Invalid CLI usage, unsafe output path, or unreadable target/SPT directory");
         }
         else if (topic is null)
         {
-            writer.WriteLine("  0  Clean run (or findings below --fail-on threshold; inspect, map-symbols, and explain exit 0 or 2)");
+            writer.WriteLine("  0  Clean run (or findings below --fail-on threshold; find, inspect, map-symbols, and explain exit 0 or 2)");
             writer.WriteLine("  1  Analysis command (scan, check-project, check-patches, diff-api) breached --fail-on threshold (default: error; use --fail-on warn to also fail on warnings like SPTIL008 and MOVED_ASSEMBLY; note: --certainty ConfirmedTrap excludes all ApiDiffHandoff rules, including Error-level MISSING_TYPE/MISSING_MEMBER)");
             writer.WriteLine("  2  Invalid CLI usage, unsafe output path, or unreadable target/SPT directory");
         }

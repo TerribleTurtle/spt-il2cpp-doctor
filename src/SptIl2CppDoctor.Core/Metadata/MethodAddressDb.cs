@@ -243,6 +243,41 @@ public sealed class MethodAddressDb
         return results;
     }
 
+    public bool TryFindFloorRva(long rva, out long floorRva)
+    {
+        floorRva = 0;
+        if (rva <= 0 || _rvas.Length == 0)
+        {
+            return false;
+        }
+
+        var low = 0;
+        var high = _rvas.Length - 1;
+        var candidate = -1;
+
+        while (low <= high)
+        {
+            var mid = low + ((high - low) >> 1);
+            if (_rvas[mid] <= rva)
+            {
+                candidate = mid;
+                low = mid + 1;
+            }
+            else
+            {
+                high = mid - 1;
+            }
+        }
+
+        if (candidate < 0 || _rvas[candidate] <= 0)
+        {
+            return false;
+        }
+
+        floorRva = _rvas[candidate];
+        return true;
+    }
+
     private Dictionary<int, long> BuildTokenMapForAssembly(string normalizedShortName)
     {
         var matchingIds = _assemblyIndicesByName[normalizedShortName];

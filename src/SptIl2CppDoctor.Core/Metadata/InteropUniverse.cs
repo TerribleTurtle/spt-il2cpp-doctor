@@ -271,6 +271,12 @@ public sealed class InteropUniverse : IDisposable
 
     public IReadOnlyCollection<string> InteropAssemblyShortNames => _interopPathsByShortName.Keys;
 
+    internal IReadOnlyList<(string ShortName, string FilePath)> EnumerateInteropAssemblyFiles() =>
+        _interopPathsByShortName.Values
+            .OrderBy(static r => r.ShortName, StringComparer.OrdinalIgnoreCase)
+            .Select(static r => (r.ShortName, r.FilePath))
+            .ToArray();
+
     public bool HasRegisteredAssembly(string shortAssemblyName) =>
         _pathsByShortName.ContainsKey(MethodAddressDb.NormalizeShortAssemblyName(shortAssemblyName));
 

@@ -88,8 +88,12 @@ public sealed class PdataIndex
         return new PdataIndex(arr, isAvailable: true);
     }
 
-    public bool Contains(long rva)
+    public bool Contains(long rva) => TryGetFunctionRange(rva, out _, out _);
+
+    public bool TryGetFunctionRange(long rva, out uint begin, out uint end)
     {
+        begin = 0;
+        end = 0;
         if (!IsAvailable || rva <= 0 || rva > uint.MaxValue || _ranges.Length == 0)
         {
             return false;
@@ -114,6 +118,13 @@ public sealed class PdataIndex
             }
         }
 
-        return candidate >= 0 && target < _ranges[candidate].End;
+        if (candidate >= 0 && target < _ranges[candidate].End)
+        {
+            begin = _ranges[candidate].Begin;
+            end = _ranges[candidate].End;
+            return true;
+        }
+
+        return false;
     }
 }
