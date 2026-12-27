@@ -31,7 +31,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 - `docs/RULES.md`, `CONTRIBUTING.md`, `ReportFormatter`, `DiagnosticModels`, & `RuleCatalog`: update `SPTIL010` prose to reflect `Il2CppInterop 1.6.30` mechanisms and align `UNBUILT_PROJECT_ASSEMBLY` / `PartialUnbuiltProject` wording now that `.db`/`.pdata` run on unbuilt source.
 
 ### Verification
-- `564/564` unit tests passing (`dotnet build -warnaserror`, `dotnet test --no-build`), `0` breaking edits to `schemas/*.v1.schema.json`, `Microsoft.CodeAnalysis.CSharp.Workspaces` isolated to `SptIl2CppDoctor.CodeFixes`, and 34-repo corpus scorecard (`0` crashes, `0` new Tier-1 FPs, `28/52` catalog rules hit with live `SPTIL035`, unbuilt `BL-114` `SHARED_NATIVE_BODY`, and conditional imperative `SPTIL008` catches).
+- `569/569` unit tests passing (`dotnet build -warnaserror`, `dotnet test --no-build`), `0` breaking edits to `schemas/*.v1.schema.json`, `Microsoft.CodeAnalysis.CSharp.Workspaces` isolated to `SptIl2CppDoctor.CodeFixes`, and 34-repo corpus scorecard (`0` crashes, `0` new Tier-1 FPs, `28/52` catalog rules hit with live `SPTIL035`, unbuilt `BL-114` `SHARED_NATIVE_BODY`, and conditional imperative `SPTIL008` catches).
 
 ## [1.3.1] - 2026-12-26
 

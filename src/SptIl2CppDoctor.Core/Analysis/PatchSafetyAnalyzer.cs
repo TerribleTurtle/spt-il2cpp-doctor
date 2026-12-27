@@ -1359,7 +1359,9 @@ public static class PatchSafetyAnalyzer
             return false;
         }
 
-        return type.HasField(fieldSpec) &&
+        return type.AllFields.Any(f =>
+                   !f.IsLiteral &&
+                   string.Equals(f.Name, fieldSpec, StringComparison.Ordinal)) &&
                !type.HasField("NativeFieldInfoPtr_" + fieldSpec) &&
                !type.HasField("NativeFieldOffset_" + fieldSpec) &&
                !IsSyntheticIl2CppFieldName(fieldSpec);
@@ -2409,7 +2411,11 @@ public static class PatchSafetyAnalyzer
                 TargetMemberKind.StaticConstructor => ".cctor",
                 _ => merged.MemberName!,
             };
-            var query = new PatchTargetQuery(merged.DeclaringType, kind, memberName, merged.ParameterTypes);
+            // [HarmonyPatch(typeof(T), MethodType.Constructor)] without argumentTypes targets parameterless .ctor() only.
+            var effectiveParameterTypes = merged.ParameterTypes is null && kind == TargetMemberKind.Constructor
+                ? Array.Empty<TypeSig>()
+                : merged.ParameterTypes;
+            var query = new PatchTargetQuery(merged.DeclaringType, kind, memberName, effectiveParameterTypes);
             return new DiscoveredPatchUnit(
                 indexedType,
                 providerLabel,

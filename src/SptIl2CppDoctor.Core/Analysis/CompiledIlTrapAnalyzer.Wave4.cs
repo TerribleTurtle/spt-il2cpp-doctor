@@ -368,42 +368,37 @@ public static partial class CompiledIlTrapAnalyzer
             return false;
         }
 
-        var curHint = targetTypeSig.AssemblyName;
         var curName = GetUninstantiatedFullName(targetTypeSig);
-        var visited = new HashSet<string>(StringComparer.Ordinal);
-        while (!string.IsNullOrEmpty(curName) && visited.Add(curName))
+        if (string.IsNullOrEmpty(curName))
         {
-            var resolved = universe.ResolveType(curHint, curName, out var definingAsm);
-            if (resolved is null || definingAsm is null)
-            {
-                return false;
-            }
+            return false;
+        }
 
-            if (resolved.HasField("NativeFieldInfoPtr_" + propName) ||
-                resolved.HasField("NativeFieldOffset_" + propName))
-            {
-                return true;
-            }
+        // Inspect only the direct resolved declaring type: unshadowed inherited property assignments
+        // already emit callvirt Base::set_Prop in CIL, while 'new' shadowing properties emit
+        // callvirt Derived::set_Prop and must not walk up to a base [FieldAccessor].
+        var resolved = universe.ResolveType(targetTypeSig.AssemblyName, curName, out var definingAsm);
+        if (resolved is null || definingAsm is null)
+        {
+            return false;
+        }
 
-            foreach (var m in resolved.FindMethods(setterMethodName))
+        if (resolved.HasField("NativeFieldInfoPtr_" + propName) ||
+            resolved.HasField("NativeFieldOffset_" + propName))
+        {
+            return true;
+        }
+
+        foreach (var m in resolved.FindMethods(setterMethodName))
+        {
+            if (!m.IsStatic && m.Parameters.Count == 1)
             {
-                if (!m.IsStatic && m.Parameters.Count == 1)
+                if (m.HasFieldAccessorAttribute ||
+                    definingAsm.GetBackingKind(m) == Il2CppBackingKind.FieldAccessor)
                 {
-                    if (m.HasFieldAccessorAttribute ||
-                        definingAsm.GetBackingKind(m) == Il2CppBackingKind.FieldAccessor)
-                    {
-                        return true;
-                    }
+                    return true;
                 }
             }
-
-            if (resolved.BaseType is null)
-            {
-                break;
-            }
-
-            curHint = resolved.BaseType.AssemblyName;
-            curName = GetUninstantiatedFullName(resolved.BaseType);
         }
 
         return false;
@@ -871,6 +866,13 @@ public static partial class CompiledIlTrapAnalyzer
                 continue;
             }
 
+            if (op == OpCodes.Ldloca || op == OpCodes.Ldloca_S)
+            {
+                locals[inst.OperandInt32] = null;
+                stack.Add(null);
+                continue;
+            }
+
             if (op == OpCodes.Ldelem_Ref || op == OpCodes.Ldelem)
             {
                 var popped = PopCtorLookupStack(stack, 2);
@@ -917,7 +919,17 @@ public static partial class CompiledIlTrapAnalyzer
 
                 CtorLookupSlot? resultSlot = null;
 
-                if (op != OpCodes.Newobj)
+                if (op == OpCodes.Newobj)
+                {
+                    if (string.Equals(targetFullName, "System.Nullable`1", StringComparison.Ordinal) &&
+                        string.Equals(targetMethodName, ".ctor", StringComparison.Ordinal) &&
+                        paramCount == 1 &&
+                        targetTypeSig.GenericArguments is [{ FullName: "System.Boolean" }])
+                    {
+                        resultSlot = popped[0] as CtorLookupIntSlot;
+                    }
+                }
+                else
                 {
                     if (string.Equals(targetFullName, "System.Type", StringComparison.Ordinal) &&
                         string.Equals(targetMethodName, "GetTypeFromHandle", StringComparison.Ordinal) &&
@@ -935,6 +947,10 @@ public static partial class CompiledIlTrapAnalyzer
                              hasThis &&
                              targetFullName is "System.Type" or "System.Reflection.TypeInfo" or "System.Reflection.IReflect" &&
                              popped[0] is CtorLookupTypeSlot ts &&
+                             // Synthetic T(IntPtr) is always public + instance; skip BindingFlags lacking Instance (4) or Public (16).
+                             !(paramCount == 1 &&
+                               popped[1] is CtorLookupIntSlot { Value: var bf } &&
+                               ((bf & 4) == 0 || (bf & 16) == 0)) &&
                              IsGeneratedIl2CppClassSig(ts.TypeSig, localTypeMap, universe))
                     {
                         resultSlot = new CtorLookupSourceSlot(ts.TypeSig, "GetConstructors(...)");
@@ -944,6 +960,8 @@ public static partial class CompiledIlTrapAnalyzer
                              string.Equals(targetFullName, "HarmonyLib.AccessTools", StringComparison.Ordinal) &&
                              paramCount >= 1 &&
                              popped[0] is CtorLookupTypeSlot ats &&
+                             // AccessTools.GetDeclaredConstructors(type, searchForStatic: true) returns only .cctor, never T(IntPtr).
+                             !(paramCount >= 2 && popped[1] is CtorLookupIntSlot { Value: not 0 }) &&
                              IsGeneratedIl2CppClassSig(ats.TypeSig, localTypeMap, universe))
                     {
                         resultSlot = new CtorLookupSourceSlot(ats.TypeSig, "AccessTools.GetDeclaredConstructors(...)");
@@ -1084,7 +1102,8 @@ public static partial class CompiledIlTrapAnalyzer
         InteropUniverse? universe)
     {
         var fullName = GetUninstantiatedFullName(sig);
-        if (string.IsNullOrEmpty(fullName))
+        if (string.IsNullOrEmpty(fullName) ||
+            string.Equals(fullName, Il2CppObjectBaseFullName, StringComparison.Ordinal))
         {
             return false;
         }
@@ -1111,8 +1130,7 @@ public static partial class CompiledIlTrapAnalyzer
         }
 
         // Offline fallback when --spt-dir is omitted: recognize well-known generated EFT/Unity/Il2CppSystem classes
-        return IsKnownExternalIl2CppReferenceType(fullName) &&
-               !string.Equals(fullName, Il2CppObjectBaseFullName, StringComparison.Ordinal);
+        return IsKnownExternalIl2CppReferenceType(fullName);
     }
 
     private static CtorLookupSlot?[] PopCtorLookupStack(List<CtorLookupSlot?> stack, int count)

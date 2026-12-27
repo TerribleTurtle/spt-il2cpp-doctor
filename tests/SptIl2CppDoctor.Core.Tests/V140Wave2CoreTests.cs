@@ -218,4 +218,254 @@ public sealed class V140Wave2CoreTests
             }
         }
     }
+
+    [Fact]
+    public void EngineAParity_Sptil035DeclaredPropertyAndDeclaredOnly_AndBuiltProjectUnifiedScan()
+    {
+        var tempRoot = Path.Combine(Path.GetTempPath(), $"spt-bl132-035-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(tempRoot);
+        try
+        {
+            var spt5Dir = Path.Combine(tempRoot, "spt5");
+            var coreDir = Path.Combine(spt5Dir, "BepInEx", "core");
+            var interopDir = Path.Combine(spt5Dir, "BepInEx", "interop");
+            var modDir = Path.Combine(tempRoot, "mod");
+            var binDir = Path.Combine(modDir, "bin", "Release", "net10.0");
+            Directory.CreateDirectory(coreDir);
+            Directory.CreateDirectory(interopDir);
+            Directory.CreateDirectory(binDir);
+
+            var bepinBytes = SyntheticAssemblyCompiler.CompileToBytes(
+                "BepInEx.Unity.IL2CPP",
+                """
+                namespace BepInEx.Unity.IL2CPP
+                {
+                    public abstract class BasePlugin { public abstract void Load(); }
+                }
+                """);
+            File.WriteAllBytes(Path.Combine(coreDir, "BepInEx.Unity.IL2CPP.dll"), bepinBytes);
+
+            var il2cppRtBytes = SyntheticAssemblyCompiler.CompileToBytes(
+                "Il2CppInterop.Runtime",
+                """
+                using System;
+                namespace Il2CppInterop.Runtime.InteropTypes
+                {
+                    public interface IIl2CppObjectBase { IntPtr Pointer { get; } }
+                    public class Il2CppObjectBase : IIl2CppObjectBase
+                    {
+                        public IntPtr Pointer { get; }
+                        public Il2CppObjectBase(IntPtr ptr) => Pointer = ptr;
+                    }
+                }
+                namespace Il2CppSystem
+                {
+                    public class Object : Il2CppInterop.Runtime.InteropTypes.Il2CppObjectBase
+                    {
+                        public Object(IntPtr ptr) : base(ptr) { }
+                    }
+                }
+                """);
+            File.WriteAllBytes(Path.Combine(interopDir, "Il2CppInterop.Runtime.dll"), il2cppRtBytes);
+
+            var harmonyBytes = SyntheticAssemblyCompiler.CompileToBytes(
+                "0Harmony",
+                """
+                using System;
+                using System.Reflection;
+                namespace HarmonyLib
+                {
+                    public static class GeneralExtensions
+                    {
+                        public static T GetDeclaredMember<T>(this T member) where T : MemberInfo => member;
+                    }
+                    public static class AccessTools
+                    {
+                        public static PropertyInfo? Property(Type type, string name) => null;
+                        public static PropertyInfo? DeclaredProperty(Type type, string name) => null;
+                    }
+                }
+                namespace SPTushonka.Reflection.Patching
+                {
+                    public abstract class ModulePatch
+                    {
+                        protected abstract MethodBase? GetTargetMethod();
+                    }
+                    [AttributeUsage(AttributeTargets.Method)]
+                    public sealed class PatchPrefixAttribute : Attribute { }
+                }
+                """);
+            File.WriteAllBytes(Path.Combine(coreDir, "0Harmony.dll"), harmonyBytes);
+
+            var acsBytes = SyntheticAssemblyCompiler.CompileToBytes(
+                "Assembly-CSharp",
+                """
+                using System;
+                namespace EFT
+                {
+                    public class WorldInteractiveObject : Il2CppSystem.Object
+                    {
+                        private static readonly IntPtr NativeMethodInfoPtr_BaseOnly = new IntPtr(1);
+                        private static readonly IntPtr NativeMethodInfoPtr_Overridden = new IntPtr(2);
+                        public WorldInteractiveObject(IntPtr ptr) : base(ptr) { }
+                        public virtual int BaseOnlyProp { get { _ = NativeMethodInfoPtr_BaseOnly; return 1; } set { _ = NativeMethodInfoPtr_BaseOnly; _ = value; } }
+                        public virtual int OverriddenProp { get { _ = NativeMethodInfoPtr_Overridden; return 2; } set { _ = NativeMethodInfoPtr_Overridden; _ = value; } }
+                    }
+
+                    public class LootableContainer : WorldInteractiveObject
+                    {
+                        private static readonly IntPtr NativeMethodInfoPtr_Overridden = new IntPtr(3);
+                        public LootableContainer(IntPtr ptr) : base(ptr) { }
+                        public override int OverriddenProp { get { _ = NativeMethodInfoPtr_Overridden; return 3; } set { _ = NativeMethodInfoPtr_Overridden; _ = value; } }
+                    }
+                }
+                """,
+                [il2cppRtBytes]);
+            File.WriteAllBytes(Path.Combine(interopDir, "Assembly-CSharp.dll"), acsBytes);
+
+            const string modSource = """
+                using System.Reflection;
+                using EFT;
+                using HarmonyLib;
+                using SPTushonka.Reflection.Patching;
+
+                namespace PropParityMod;
+
+                public sealed class SafeDeclaredPropertyGetterPatch : ModulePatch
+                {
+                    protected override MethodBase? GetTargetMethod() =>
+                        AccessTools.DeclaredProperty(typeof(LootableContainer), nameof(LootableContainer.BaseOnlyProp))?.GetGetMethod(true);
+
+                    [PatchPrefix]
+                    private static void Prefix() { }
+                }
+
+                public sealed class SafeDeclaredPropertySetMethodPatch : ModulePatch
+                {
+                    protected override MethodBase? GetTargetMethod() =>
+                        AccessTools.DeclaredProperty(typeof(LootableContainer), nameof(LootableContainer.BaseOnlyProp))?.SetMethod;
+
+                    [PatchPrefix]
+                    private static void Prefix() { }
+                }
+
+                public sealed class SafeGetPropertyDeclaredOnlyPatch : ModulePatch
+                {
+                    protected override MethodBase? GetTargetMethod() =>
+                        typeof(LootableContainer).GetProperty(
+                            nameof(LootableContainer.BaseOnlyProp),
+                            BindingFlags.Public | BindingFlags.Instance | BindingFlags.DeclaredOnly)?.GetGetMethod(true);
+
+                    [PatchPrefix]
+                    private static void Prefix() { }
+                }
+
+                public sealed class SafeTypeInfoGetDeclaredPropertyPatch : ModulePatch
+                {
+                    protected override MethodBase? GetTargetMethod() =>
+                        typeof(LootableContainer).GetTypeInfo().GetDeclaredProperty(nameof(LootableContainer.BaseOnlyProp))?.GetMethod;
+
+                    [PatchPrefix]
+                    private static void Prefix() { }
+                }
+
+                public sealed class SafePropertyGetDeclaredMemberPatch : ModulePatch
+                {
+                    protected override MethodBase? GetTargetMethod() =>
+                        AccessTools.Property(typeof(LootableContainer), nameof(LootableContainer.BaseOnlyProp))!
+                            .GetDeclaredMember()
+                            .GetGetMethod(true);
+
+                    [PatchPrefix]
+                    private static void Prefix() { }
+                }
+
+                public sealed class GoodDeclaredOverriddenPropertyPatch : ModulePatch
+                {
+                    protected override MethodBase? GetTargetMethod() =>
+                        AccessTools.DeclaredProperty(typeof(LootableContainer), nameof(LootableContainer.OverriddenProp))!.GetGetMethod(true);
+
+                    [PatchPrefix]
+                    private static void Prefix() { }
+                }
+
+                public sealed class BadInheritedAccessToolsPropertyPatch : ModulePatch
+                {
+                    protected override MethodBase? GetTargetMethod() =>
+                        AccessTools.Property(typeof(LootableContainer), nameof(LootableContainer.BaseOnlyProp))!.GetGetMethod(true);
+
+                    [PatchPrefix]
+                    private static void Prefix() { }
+                }
+
+                public sealed class BadInheritedGetPropertyPatch : ModulePatch
+                {
+                    protected override MethodBase? GetTargetMethod() =>
+                        typeof(LootableContainer).GetProperty(
+                            nameof(LootableContainer.BaseOnlyProp),
+                            BindingFlags.Public | BindingFlags.Instance)!.GetSetMethod(true);
+
+                    [PatchPrefix]
+                    private static void Prefix() { }
+                }
+                """;
+
+            File.WriteAllText(Path.Combine(modDir, "Patches.cs"), modSource);
+            var csprojPath = Path.Combine(modDir, "PropParityMod.csproj");
+            File.WriteAllText(
+                csprojPath,
+                """
+                <Project Sdk="Microsoft.NET.Sdk">
+                  <PropertyGroup>
+                    <TargetFramework>net10.0</TargetFramework>
+                  </PropertyGroup>
+                  <ItemGroup>
+                    <PackageReference Include="BepInEx.Unity.IL2CPP" Version="6.0.0-be.104" />
+                    <PackageReference Include="SPTushonka.Modules" Version="5.0.0" />
+                  </ItemGroup>
+                </Project>
+                """);
+
+            var modPath = SyntheticAssemblyCompiler.WriteAssembly(
+                binDir,
+                "PropParityMod",
+                modSource,
+                [bepinBytes, il2cppRtBytes, harmonyBytes, acsBytes]);
+
+            // Standalone Engine A check
+            var patchReport = PatchSafetyAnalyzer.Analyze([modPath], spt5Dir: spt5Dir);
+            Assert.DoesNotContain(patchReport.Diagnostics, static d => d.RuleId == RuleIds.UnresolvedDynamicTarget);
+            var engineA035 = patchReport.Diagnostics
+                .Where(static d => d.RuleId == RuleIds.Sptil035InheritedPatchReflectedType)
+                .ToArray();
+            Assert.Equal(2, engineA035.Length);
+            Assert.Contains(engineA035, static d => d.SourceType == "PropParityMod.BadInheritedAccessToolsPropertyPatch");
+            Assert.Contains(engineA035, static d => d.SourceType == "PropParityMod.BadInheritedGetPropertyPatch");
+            Assert.DoesNotContain(patchReport.Diagnostics, static d =>
+                d.RuleId == RuleIds.MissingTarget &&
+                d.SourceType is "PropParityMod.GoodDeclaredOverriddenPropertyPatch" or "PropParityMod.SafePropertyGetDeclaredMemberPatch");
+            Assert.Contains(patchReport.Diagnostics, static d =>
+                d.RuleId == RuleIds.MissingTarget &&
+                d.SourceType == "PropParityMod.SafeDeclaredPropertyGetterPatch");
+            Assert.Contains(patchReport.Diagnostics, static d =>
+                d.RuleId == RuleIds.MissingTarget &&
+                d.SourceType == "PropParityMod.SafeTypeInfoGetDeclaredPropertyPatch");
+
+            // Built-project UnifiedEngineScanner check (runs PatchSafetyAnalyzer before Engine B)
+            var unifiedReport = UnifiedEngineScanner.Scan(csprojPath, spt5Dir);
+            var unified035 = unifiedReport.Diagnostics
+                .Where(static d => d.RuleId == RuleIds.Sptil035InheritedPatchReflectedType)
+                .ToArray();
+            Assert.Equal(2, unified035.Length);
+            Assert.Contains(unified035, static d => d.SourceType == "PropParityMod.BadInheritedAccessToolsPropertyPatch");
+            Assert.Contains(unified035, static d => d.SourceType == "PropParityMod.BadInheritedGetPropertyPatch");
+        }
+        finally
+        {
+            if (Directory.Exists(tempRoot))
+            {
+                Directory.Delete(tempRoot, recursive: true);
+            }
+        }
+    }
 }
