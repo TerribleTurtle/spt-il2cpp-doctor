@@ -162,6 +162,7 @@ jobs:
             -p:PublishSingleFile=true `
             -p:EnableCompressionInSingleFile=true `
             -p:DebugType=embedded `
+            -p:ContinuousIntegrationBuild=true `
             -p:Version=$version `
             -o $stageDir
           if ($LASTEXITCODE -ne 0) { throw "dotnet publish failed with exit code $LASTEXITCODE" }
@@ -292,6 +293,10 @@ jobs:
             }
           }
 
+          # Stage exact inner executable outside dist/ so SLSA provenance attests both win-x64.zip and extracted spt-il2cpp-doctor.exe
+          New-Item -ItemType Directory -Path 'attest-stage' -Force | Out-Null
+          Copy-Item -LiteralPath $exe -Destination (Join-Path 'attest-stage' 'spt-il2cpp-doctor.exe') -Force
+
           # Bundle README.md and MIT LICENSE inside win-x64.zip per Forge archive requirements
           Copy-Item -LiteralPath 'README.md', 'LICENSE' -Destination $stageDir -Force
           $zipPath = Join-Path (Get-Location) "dist/spt-il2cpp-doctor-$version-win-x64.zip"
@@ -306,10 +311,10 @@ jobs:
           $ErrorActionPreference = 'Stop'
           $version = $env:VERSION
 
-          dotnet build spt-il2cpp-doctor.sln -c Release -warnaserror -p:Version=$version
+          dotnet build spt-il2cpp-doctor.sln -c Release -warnaserror -p:ContinuousIntegrationBuild=true -p:Version=$version
           if ($LASTEXITCODE -ne 0) { throw "dotnet build failed with exit code $LASTEXITCODE" }
 
-          dotnet pack spt-il2cpp-doctor.sln -c Release --no-build -p:Version=$version -o dist
+          dotnet pack spt-il2cpp-doctor.sln -c Release --no-build -p:ContinuousIntegrationBuild=true -p:Version=$version -o dist
           if ($LASTEXITCODE -ne 0) { throw "dotnet pack failed with exit code $LASTEXITCODE" }
 
           $expectedNupkgs = @(
@@ -342,6 +347,7 @@ jobs:
             dist/*.zip
             dist/*.nupkg
             dist/checksums.txt
+            attest-stage/spt-il2cpp-doctor.exe
 
       - name: Upload release distribution artifact
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

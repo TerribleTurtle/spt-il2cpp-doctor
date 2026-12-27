@@ -55,6 +55,16 @@ public sealed class NuGetPackagingTests
             Methods: []);
         Assert.Equal(expectedVersion, defaultInspectReport.ToolVersion);
 
+        var defaultFindReport = new FindReport(
+            Mode: FindMode.TypeSearch,
+            Query: "HealthController",
+            Found: false,
+            Capabilities: new ScanCapabilities(false, false, false, false),
+            TotalMatches: 0,
+            ReturnedMatches: 0,
+            OmittedByLimit: 0);
+        Assert.Equal(expectedVersion, defaultFindReport.ToolVersion);
+
         // 1. Static manifest audit: every .csproj in src/ and tests/ must reference only standard nuget.org packages
         var csprojs = Directory.EnumerateFiles(repoRoot, "*.csproj", SearchOption.AllDirectories)
             .OrderBy(static p => p, StringComparer.OrdinalIgnoreCase)
@@ -212,6 +222,7 @@ public sealed class NuGetPackagingTests
 
         var devDep = nuspec.Descendants().FirstOrDefault(static e => e.Name.LocalName == "developmentDependency")?.Value;
         Assert.Equal("true", devDep);
+        AssertExpectedReleaseNotes(nuspec, expectedVersion);
         AssertExpectedSearchMetadata(
             nuspec,
             requiredTags: ["spt", "sptushonka", "escapefromtushonka", "il2cpp", "bepinex", "bepinxdx", "harmony", "modulepatch", "classinjector", "unity6", "roslyn", "analyzer", "codefix", "static-analysis"],
@@ -259,11 +270,20 @@ public sealed class NuGetPackagingTests
 
         var pkgType = nuspec.Descendants().FirstOrDefault(static e => e.Name.LocalName == "packageType")?.Attribute("name")?.Value;
         Assert.Equal("DotnetTool", pkgType);
+        AssertExpectedReleaseNotes(nuspec, expectedVersion);
         AssertExpectedSearchMetadata(
             nuspec,
             requiredTags: ["spt", "sptushonka", "escapefromtushonka", "il2cpp", "bepinex", "bepinxdx", "harmony", "modulepatch", "classinjector", "unity6", "cli", "dotnet-tool", "inspect", "static-analysis", "sarif"],
             requiredDescriptionFragments: ["SPT 5.0", "BepInXDX", "inspect", "SPTushonka.Analyzers.IL2CPP"]);
         AssertZeroNonNuGetOrgDependencies(nuspec);
+    }
+
+    private static void AssertExpectedReleaseNotes(XDocument nuspec, string expectedVersion)
+    {
+        var releaseNotes = nuspec.Descendants().FirstOrDefault(static e => e.Name.LocalName == "releaseNotes")?.Value?.Trim();
+        Assert.Equal(
+            $"Full release notes: https://github.com/TerribleTurtle/spt-il2cpp-doctor/releases/tag/v{expectedVersion}",
+            releaseNotes);
     }
 
     private static void AssertExpectedSearchMetadata(
@@ -282,6 +302,7 @@ public sealed class NuGetPackagingTests
         }
 
         var description = nuspec.Descendants().FirstOrDefault(static e => e.Name.LocalName == "description")?.Value ?? string.Empty;
+        Assert.InRange(description.Length, 250, 350);
         Assert.Contains("SPTushonka", description, StringComparison.Ordinal);
         Assert.Contains("IL2CPP", description, StringComparison.Ordinal);
         foreach (var fragment in requiredDescriptionFragments)

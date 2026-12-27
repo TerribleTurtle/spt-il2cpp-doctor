@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.IO.Compression;
 using System.Reflection;
 using System.Text;
 using System.Text.Json;
@@ -322,6 +323,243 @@ public sealed class RuleDocumentationAndSchemaParityTests
         Assert.Contains("<WarningsAsErrors>", readmeText, StringComparison.Ordinal);
         Assert.Contains(".editorconfig", readmeText, StringComparison.Ordinal);
         Assert.Contains("SPTushonka.*", readmeText, StringComparison.Ordinal);
+        Assert.Contains("[Environment]::SetEnvironmentVariable", readmeText, StringComparison.Ordinal);
+        Assert.Contains("$SelectedText$", readmeText, StringComparison.Ordinal);
+        Assert.Contains("$(CurText)", readmeText, StringComparison.Ordinal);
+        Assert.Contains("--sarif \"${{ runner.temp }}/report.sarif\"", readmeText, StringComparison.Ordinal);
+        Assert.Contains("if: always()", readmeText, StringComparison.Ordinal);
+        Assert.Contains("security-events: write", readmeText, StringComparison.Ordinal);
+        Assert.Contains("schemas/find.v1.schema.json", readmeText, StringComparison.Ordinal);
+
+        var ideCiStart = Array.FindIndex(
+            readmeLines,
+            static l => l.StartsWith("### IDE External Tool & GitHub Actions SARIF", StringComparison.Ordinal));
+        Assert.True(ideCiStart >= 0, "Missing '### IDE External Tool & GitHub Actions SARIF' section in README.md.");
+        var ideCiEnd = Array.FindIndex(
+            readmeLines,
+            startIndex: ideCiStart + 1,
+            static l => l.StartsWith("## ", StringComparison.Ordinal) || l.StartsWith("### ", StringComparison.Ordinal));
+        var ideCiLineCount = (ideCiEnd >= 0 ? ideCiEnd : readmeLines.Length) - ideCiStart;
+        // Trim trailing blank line before next heading when counting block lines
+        while (ideCiLineCount > 0 && string.IsNullOrWhiteSpace(readmeLines[ideCiStart + ideCiLineCount - 1]))
+        {
+            ideCiLineCount--;
+        }
+        Assert.InRange(ideCiLineCount, 1, 20);
+    }
+
+    [Fact]
+    public void IssueTemplates_Changelog_ReleaseWorkflow_AndVtTrustScript_MatchWave5Contracts()
+    {
+        var repoRoot = FindRepositoryRoot();
+
+        var propsDoc = XDocument.Load(Path.Combine(repoRoot, "Directory.Build.props"));
+        var expectedVersion = propsDoc.Descendants().FirstOrDefault(static e => e.Name.LocalName == "Version")?.Value;
+        Assert.Equal("1.5.0", expectedVersion);
+
+        // 1. CHANGELOG.md contains a non-empty ## [1.5.0] heading matching Directory.Build.props
+        var changelogText = File.ReadAllText(Path.Combine(repoRoot, "CHANGELOG.md"));
+        Assert.Matches($@"(?m)^## \[{Regex.Escape(expectedVersion!)}\](?:\s|$)", changelogText);
+
+        // 2. .github/ISSUE_TEMPLATE/config.yml and bug-report.yml
+        var issueConfigPath = Path.Combine(repoRoot, ".github", "ISSUE_TEMPLATE", "config.yml");
+        Assert.True(File.Exists(issueConfigPath), $"Missing {issueConfigPath}.");
+        var issueConfigText = File.ReadAllText(issueConfigPath);
+        Assert.Contains("blank_issues_enabled: true", issueConfigText, StringComparison.Ordinal);
+        Assert.Contains("contact_links:", issueConfigText, StringComparison.Ordinal);
+        Assert.Contains("https://github.com/TerribleTurtle/spt-il2cpp-doctor/blob/main/docs/RULES.md", issueConfigText, StringComparison.Ordinal);
+        Assert.Contains("https://github.com/TerribleTurtle/spt-il2cpp-doctor/blob/main/README.md", issueConfigText, StringComparison.Ordinal);
+
+        var bugReportPath = Path.Combine(repoRoot, ".github", "ISSUE_TEMPLATE", "bug-report.yml");
+        var bugReportText = File.ReadAllText(bugReportPath);
+        Assert.Contains($"e.g. {expectedVersion}", bugReportText, StringComparison.Ordinal);
+        Assert.Contains("id: check_scope", bugReportText, StringComparison.Ordinal);
+        Assert.Contains("id: coexistence_mode", bugReportText, StringComparison.Ordinal);
+        Assert.Contains("--format markdown", bugReportText, StringComparison.Ordinal);
+
+        // Ensure optional check_scope and coexistence_mode blocks carry required: false
+        foreach (var optionalId in new[] { "id: check_scope", "id: coexistence_mode" })
+        {
+            var idx = bugReportText.IndexOf(optionalId, StringComparison.Ordinal);
+            Assert.True(idx >= 0);
+            var nextFieldIdx = bugReportText.IndexOf("\n  - type:", idx + optionalId.Length, StringComparison.Ordinal);
+            var fieldBlock = nextFieldIdx >= 0 ? bugReportText[idx..nextFieldIdx] : bugReportText[idx..];
+            Assert.Contains("required: false", fieldBlock, StringComparison.Ordinal);
+        }
+
+        // 3. .github/workflows/release.yml passes ContinuousIntegrationBuild=true on both publish and pack build, and attests extracted exe outside dist/
+        var releaseYmlPath = Path.Combine(repoRoot, ".github", "workflows", "release.yml");
+        var releaseYmlText = File.ReadAllText(releaseYmlPath);
+        var ciBuildMatches = Regex.Matches(releaseYmlText, @"-p:ContinuousIntegrationBuild=true");
+        Assert.True(ciBuildMatches.Count >= 2, $"Expected -p:ContinuousIntegrationBuild=true on both dotnet publish and dotnet build in release.yml, found {ciBuildMatches.Count}.");
+        Assert.Contains("attest-stage/spt-il2cpp-doctor.exe", releaseYmlText, StringComparison.Ordinal);
+
+        // 4. Hermetic execution of .github/scripts/update-vt-notes.ps1 (blank VT_API_KEY idempotent trust block + zip traversal rejection)
+        if (PwshExecutablePath.Value is not { } pwsh)
+        {
+            return;
+        }
+
+        var vtScriptPath = Path.Combine(repoRoot, ".github", "scripts", "update-vt-notes.ps1");
+        var sandboxRoot = Path.Combine(Path.GetTempPath(), $"spt_vt_script_test_{Guid.NewGuid():N}");
+        Directory.CreateDirectory(sandboxRoot);
+        try
+        {
+            var distDir = Path.Combine(sandboxRoot, "dist");
+            var fakeBinDir = Path.Combine(sandboxRoot, "bin");
+            var childTempDir = Path.Combine(sandboxRoot, "child-temp");
+            var releaseBodyPath = Path.Combine(sandboxRoot, "release-body.md");
+            Directory.CreateDirectory(distDir);
+            Directory.CreateDirectory(fakeBinDir);
+            Directory.CreateDirectory(childTempDir);
+
+            File.WriteAllText(releaseBodyPath, "### Added\n- Initial changelog notes.\n");
+            File.WriteAllBytes(Path.Combine(distDir, $"SptIl2CppDoctor.Analyzers.{expectedVersion}.nupkg"), [1, 2, 3, 4]);
+            File.WriteAllBytes(Path.Combine(distDir, $"SptIl2CppDoctor.Cli.{expectedVersion}.nupkg"), [5, 6, 7, 8]);
+
+            var zipFileName = $"spt-il2cpp-doctor-{expectedVersion}-win-x64.zip";
+            var zipPath = Path.Combine(distDir, zipFileName);
+            byte[] exePayload = "MZ-fake-single-file-payload"u8.ToArray();
+            var expectedExeSha = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(exePayload)).ToLowerInvariant();
+
+            using (var archive = ZipFile.Open(zipPath, ZipArchiveMode.Create))
+            {
+                var exeEntry = archive.CreateEntry("spt-il2cpp-doctor.exe");
+                using (var s = exeEntry.Open())
+                {
+                    s.Write(exePayload);
+                }
+
+                var readmeEntry = archive.CreateEntry("README.md");
+                using (var s = new StreamWriter(readmeEntry.Open()))
+                {
+                    s.Write("# spt-il2cpp-doctor");
+                }
+            }
+
+            var checksumsPath = Path.Combine(distDir, "checksums.txt");
+            const string originalChecksums = "deadbeef  placeholder\n";
+            File.WriteAllText(checksumsPath, originalChecksums);
+            var distSnapshotBefore = Directory.GetFiles(distDir).OrderBy(static p => p, StringComparer.Ordinal).ToArray();
+
+            // Write cross-platform fake 'gh' CLI shim
+            var fakeGhPs1 = Path.Combine(fakeBinDir, "fake-gh.ps1");
+            File.WriteAllText(
+                fakeGhPs1,
+                """
+                if ($args.Count -ge 2 -and $args[0] -eq 'release' -and $args[1] -eq 'view') {
+                    Get-Content -LiteralPath $env:FAKE_GH_RELEASE_BODY_PATH -Raw
+                    exit 0
+                }
+                if ($args.Count -ge 2 -and $args[0] -eq 'release' -and $args[1] -eq 'edit') {
+                    $idx = [Array]::IndexOf($args, '--notes-file')
+                    if ($idx -lt 0 -or ($idx + 1) -ge $args.Count) { exit 2 }
+                    Copy-Item -LiteralPath $args[$idx + 1] -Destination $env:FAKE_GH_RELEASE_BODY_PATH -Force
+                    exit 0
+                }
+                exit 2
+                """);
+
+            if (OperatingSystem.IsWindows())
+            {
+                File.WriteAllText(
+                    Path.Combine(fakeBinDir, "gh.cmd"),
+                    $"@echo off{Environment.NewLine}\"{pwsh}\" -NoProfile -File \"%~dp0fake-gh.ps1\" %*{Environment.NewLine}exit /b %ERRORLEVEL%{Environment.NewLine}");
+            }
+            else
+            {
+                var shPath = Path.Combine(fakeBinDir, "gh");
+                File.WriteAllText(
+                    shPath,
+                    $"#!/bin/sh\nexec \"{pwsh}\" -NoProfile -File \"$(dirname \"$0\")/fake-gh.ps1\" \"$@\"\n");
+                File.SetUnixFileMode(
+                    shPath,
+                    UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute |
+                    UnixFileMode.GroupRead | UnixFileMode.GroupExecute |
+                    UnixFileMode.OtherRead | UnixFileMode.OtherExecute);
+            }
+
+            (int ExitCode, string Stdout, string Stderr) RunVtScript(string targetDistDir)
+            {
+                var psi = new ProcessStartInfo(pwsh)
+                {
+                    RedirectStandardOutput = true,
+                    RedirectStandardError = true,
+                    UseShellExecute = false,
+                    CreateNoWindow = true,
+                };
+                var existingPath = Environment.GetEnvironmentVariable("PATH") ?? string.Empty;
+                psi.Environment["PATH"] = $"{fakeBinDir}{Path.PathSeparator}{existingPath}";
+                psi.Environment["FAKE_GH_RELEASE_BODY_PATH"] = releaseBodyPath;
+                psi.Environment["VT_API_KEY"] = string.Empty;
+                psi.Environment["TEMP"] = childTempDir;
+                psi.Environment["TMP"] = childTempDir;
+                psi.Environment["TMPDIR"] = childTempDir;
+
+                psi.ArgumentList.Add("-NoProfile");
+                psi.ArgumentList.Add("-NonInteractive");
+                psi.ArgumentList.Add("-File");
+                psi.ArgumentList.Add(vtScriptPath);
+                psi.ArgumentList.Add("-Tag");
+                psi.ArgumentList.Add($"v{expectedVersion}");
+                psi.ArgumentList.Add("-ArtifactsDir");
+                psi.ArgumentList.Add(targetDistDir);
+                psi.ArgumentList.Add("-Repository");
+                psi.ArgumentList.Add("TerribleTurtle/spt-il2cpp-doctor");
+
+                using var proc = Process.Start(psi)!;
+                var stdout = proc.StandardOutput.ReadToEnd();
+                var stderr = proc.StandardError.ReadToEnd();
+                proc.WaitForExit();
+                return (proc.ExitCode, stdout, stderr);
+            }
+
+            // Run 1 (blank VT_API_KEY): renders SHA-256 table including extracted .exe + always-on SLSA/SmartScreen block, leaves dist/ untouched, cleans temp
+            var run1 = RunVtScript(distDir);
+            Assert.True(run1.ExitCode == 0, $"update-vt-notes.ps1 failed (exit {run1.ExitCode}):\n{run1.Stdout}\n{run1.Stderr}");
+            Assert.Equal(distSnapshotBefore, Directory.GetFiles(distDir).OrderBy(static p => p, StringComparer.Ordinal).ToArray());
+            Assert.Equal(originalChecksums, File.ReadAllText(checksumsPath));
+            Assert.Empty(Directory.GetFileSystemEntries(childTempDir));
+
+            var notesAfterRun1 = File.ReadAllText(releaseBodyPath);
+            Assert.Contains("<!-- virustotal-verification:start -->", notesAfterRun1, StringComparison.Ordinal);
+            Assert.Contains("<!-- virustotal-verification:end -->", notesAfterRun1, StringComparison.Ordinal);
+            Assert.Contains($"`spt-il2cpp-doctor.exe` (inside `{zipFileName}`)", notesAfterRun1, StringComparison.Ordinal);
+            Assert.Contains(expectedExeSha, notesAfterRun1, StringComparison.Ordinal);
+            Assert.Contains("gh attestation verify", notesAfterRun1, StringComparison.Ordinal);
+            Assert.Contains($"`Unblock-File .\\{zipFileName}`", notesAfterRun1, StringComparison.Ordinal);
+            Assert.Contains("`-p:ContinuousIntegrationBuild=true`", notesAfterRun1, StringComparison.Ordinal);
+            Assert.Contains($"`dotnet tool install --global SptIl2CppDoctor.Cli --version {expectedVersion}`", notesAfterRun1, StringComparison.Ordinal);
+            Assert.Contains("SmartScreen", notesAfterRun1, StringComparison.Ordinal);
+
+            // Run 2 (idempotency): re-running produces identical release body with exactly 1 marker pair
+            var run2 = RunVtScript(distDir);
+            Assert.Equal(0, run2.ExitCode);
+            var notesAfterRun2 = File.ReadAllText(releaseBodyPath);
+            Assert.Equal(notesAfterRun1.TrimEnd(), notesAfterRun2.TrimEnd());
+            Assert.Single(Regex.Matches(notesAfterRun2, @"<!-- virustotal-verification:start -->"));
+
+            // Run 3 (traversal rejection): zip entry containing '../' must fail loudly and still clean childTempDir
+            var badDistDir = Path.Combine(sandboxRoot, "bad-dist");
+            Directory.CreateDirectory(badDistDir);
+            using (var badZip = ZipFile.Open(Path.Combine(badDistDir, zipFileName), ZipArchiveMode.Create))
+            {
+                var traversalEntry = badZip.CreateEntry("../spt-il2cpp-doctor.exe");
+                using var s = traversalEntry.Open();
+                s.Write(exePayload);
+            }
+
+            var run3 = RunVtScript(badDistDir);
+            Assert.NotEqual(0, run3.ExitCode);
+            Assert.Empty(Directory.GetFileSystemEntries(childTempDir));
+        }
+        finally
+        {
+            if (Directory.Exists(sandboxRoot))
+            {
+                Directory.Delete(sandboxRoot, recursive: true);
+            }
+        }
     }
 
     [Fact]
@@ -1203,26 +1441,31 @@ public sealed class RuleDocumentationAndSchemaParityTests
         var checkedInvocations = 0;
         foreach (var (label, content) in helpTexts)
         {
+            var inCodeFence = false;
             foreach (var rawLine in content.Split('\n'))
             {
                 var line = rawLine.TrimEnd('\r').Trim();
-                // Strip comment suffix, prose quotes, and markdown delimiters
-                var cmdMatches = Regex.Matches(line, @"(?:\.\\)?spt-il2cpp-doctor(?:\.exe)?\s+([^`|#'""]+)");
+                if (line.StartsWith("```", StringComparison.Ordinal))
+                {
+                    inCodeFence = !inCodeFence;
+                    continue;
+                }
+
+                var cmdMatches = inCodeFence
+                    ? Regex.Matches(line, @"(?:\.\\)?spt-il2cpp-doctor(?:\.exe)?\s+(.+)$")
+                    : Regex.Matches(line, @"(?:\.\\)?spt-il2cpp-doctor(?:\.exe)?\s+([^`|#'""]+)");
                 foreach (Match match in cmdMatches)
                 {
-                    var argPart = match.Groups[1].Value.Trim();
-                    if (string.IsNullOrWhiteSpace(argPart) ||
-                        argPart.Contains('<', StringComparison.Ordinal) ||
-                        argPart.Contains('[', StringComparison.Ordinal) ||
-                        argPart.Contains("...", StringComparison.Ordinal))
+                    var tokens = TokenizeCliExampleArguments(match.Groups[1].Value, inCodeFence);
+                    if (tokens.Length == 0)
                     {
                         continue;
                     }
 
-                    // Drop trailing prose after sentence punctuation or closing paren
-                    argPart = Regex.Replace(argPart, @"[).,;]+$", string.Empty).Trim();
-                    var tokens = argPart.Split(' ', StringSplitOptions.RemoveEmptyEntries);
-                    if (tokens.Length == 0)
+                    if (tokens.Any(static t =>
+                            t.Contains('<', StringComparison.Ordinal) ||
+                            t.Contains('[', StringComparison.Ordinal) ||
+                            t.Contains("...", StringComparison.Ordinal)))
                     {
                         continue;
                     }
@@ -1248,6 +1491,69 @@ public sealed class RuleDocumentationAndSchemaParityTests
         }
 
         Assert.True(checkedInvocations >= 25, $"Expected >= 25 parsed CLI invocations across docs/skill/help, got {checkedInvocations}.");
+    }
+
+    private static string[] TokenizeCliExampleArguments(string rawTail, bool inCodeFence)
+    {
+        var trimmed = rawTail.Trim();
+        if (!inCodeFence)
+        {
+            trimmed = Regex.Replace(trimmed, @"[).,;]+$", string.Empty).Trim();
+            return trimmed.Split(' ', StringSplitOptions.RemoveEmptyEntries);
+        }
+
+        var tokens = new List<string>();
+        var current = new StringBuilder();
+        char? activeQuote = null;
+
+        for (var i = 0; i < trimmed.Length; i++)
+        {
+            var ch = trimmed[i];
+            if (activeQuote.HasValue)
+            {
+                if (ch == activeQuote.Value)
+                {
+                    activeQuote = null;
+                }
+                else
+                {
+                    current.Append(ch);
+                }
+
+                continue;
+            }
+
+            if (ch is '\'' or '"')
+            {
+                activeQuote = ch;
+                continue;
+            }
+
+            if (ch is '#' or '|')
+            {
+                break;
+            }
+
+            if (char.IsWhiteSpace(ch))
+            {
+                if (current.Length > 0)
+                {
+                    tokens.Add(current.ToString());
+                    current.Clear();
+                }
+
+                continue;
+            }
+
+            current.Append(ch);
+        }
+
+        if (current.Length > 0)
+        {
+            tokens.Add(current.ToString());
+        }
+
+        return tokens.ToArray();
     }
 
     [Fact]
@@ -1379,10 +1685,12 @@ public sealed class RuleDocumentationAndSchemaParityTests
         var inspectSchemaPath = Path.Combine(repoRoot, "schemas", "inspect.v1.schema.json");
         var symbolSchemaPath = Path.Combine(repoRoot, "schemas", "symbol-mapping.v1.schema.json");
         var explainSchemaPath = Path.Combine(repoRoot, "schemas", "explain.v1.schema.json");
+        var findSchemaPath = Path.Combine(repoRoot, "schemas", "find.v1.schema.json");
 
         using var doctorSchema = JsonDocument.Parse(File.ReadAllText(doctorSchemaPath));
         using var inspectSchema = JsonDocument.Parse(File.ReadAllText(inspectSchemaPath));
         using var symbolSchema = JsonDocument.Parse(File.ReadAllText(symbolSchemaPath));
+        using var findSchema = JsonDocument.Parse(File.ReadAllText(findSchemaPath));
 
         // 1. Reflect all serialized enums against Draft 2020-12 schema enum arrays
         AssertSchemaEnumMatches<DoctorSeverity>(doctorSchema.RootElement.GetProperty("$defs").GetProperty("doctorDiagnostic").GetProperty("properties").GetProperty("severity"));
@@ -1395,6 +1703,8 @@ public sealed class RuleDocumentationAndSchemaParityTests
         AssertSchemaEnumMatches<SharedBodyGuardStatus>(inspectSchema.RootElement.GetProperty("$defs").GetProperty("sharedBodyGuardStatus"));
         AssertSchemaEnumMatches<PatchabilityVerdict>(inspectSchema.RootElement.GetProperty("$defs").GetProperty("patchabilityVerdict"));
         AssertSchemaEnumMatches<SymbolConfidenceBand>(symbolSchema.RootElement.GetProperty("$defs").GetProperty("symbolMappingEntry").GetProperty("properties").GetProperty("confidence"));
+        AssertSchemaEnumMatches<FindMode>(findSchema.RootElement.GetProperty("properties").GetProperty("mode"));
+        AssertSchemaEnumMatches<RvaMatchKind>(findSchema.RootElement.GetProperty("$defs").GetProperty("findRvaLookupResult").GetProperty("properties").GetProperty("matchKind"));
 
         // 2. Validate schemas/explain.v1.schema.json against live explain --format json payloads (all rules + single rule + negative mutations)
         Assert.True(File.Exists(explainSchemaPath), $"Missing {explainSchemaPath}.");
