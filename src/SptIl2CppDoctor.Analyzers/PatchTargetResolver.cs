@@ -101,7 +101,8 @@ internal sealed class ResolvedPatchTarget
         bool isFromPrivateProbe = false,
         INamedTypeSymbol? queriedType = null,
         bool normalizedToDeclaredMember = false,
-        int? constantBindingFlags = null)
+        int? constantBindingFlags = null,
+        bool isUnresolvedDynamic = false)
     {
         TargetType = targetType;
         TargetMethod = targetMethod;
@@ -111,6 +112,7 @@ internal sealed class ResolvedPatchTarget
         QueriedType = queriedType ?? targetType;
         NormalizedToDeclaredMember = normalizedToDeclaredMember;
         ConstantBindingFlags = constantBindingFlags;
+        IsUnresolvedDynamic = isUnresolvedDynamic;
     }
 
     public INamedTypeSymbol? TargetType { get; }
@@ -121,6 +123,7 @@ internal sealed class ResolvedPatchTarget
     public INamedTypeSymbol? QueriedType { get; }
     public bool NormalizedToDeclaredMember { get; }
     public int? ConstantBindingFlags { get; }
+    public bool IsUnresolvedDynamic { get; }
 }
 
 internal static class PatchTargetResolver
@@ -197,6 +200,64 @@ internal static class PatchTargetResolver
         public PatchTargetQuery Query { get; }
     }
 
+    private sealed class AttributeVal : EvalVal
+    {
+        public AttributeVal(AttributeData attribute) => Attribute = attribute;
+        public AttributeData Attribute { get; }
+    }
+
+    private sealed class InterfaceMapVal : EvalVal
+    {
+        public InterfaceMapVal(INamedTypeSymbol implType, INamedTypeSymbol interfaceType)
+        {
+            ImplType = implType;
+            InterfaceType = interfaceType;
+        }
+
+        public INamedTypeSymbol ImplType { get; }
+        public INamedTypeSymbol InterfaceType { get; }
+    }
+
+    private sealed class InterfaceMapMethodsVal : EvalVal
+    {
+        public InterfaceMapMethodsVal(INamedTypeSymbol implType, INamedTypeSymbol interfaceType, bool isTargetMethods)
+        {
+            ImplType = implType;
+            InterfaceType = interfaceType;
+            IsTargetMethods = isTargetMethods;
+        }
+
+        public INamedTypeSymbol ImplType { get; }
+        public INamedTypeSymbol InterfaceType { get; }
+        public bool IsTargetMethods { get; }
+    }
+
+    private sealed class InterfaceMapIndexVal : EvalVal
+    {
+        public InterfaceMapIndexVal(INamedTypeSymbol implType, INamedTypeSymbol interfaceType, PatchTargetQuery interfaceMethodQuery)
+        {
+            ImplType = implType;
+            InterfaceType = interfaceType;
+            InterfaceMethodQuery = interfaceMethodQuery;
+        }
+
+        public INamedTypeSymbol ImplType { get; }
+        public INamedTypeSymbol InterfaceType { get; }
+        public PatchTargetQuery InterfaceMethodQuery { get; }
+    }
+
+    private sealed class ResolvedSymbolVal : EvalVal
+    {
+        public ResolvedSymbolVal(INamedTypeSymbol targetType, IMethodSymbol targetMethod)
+        {
+            TargetType = targetType;
+            TargetMethod = targetMethod;
+        }
+
+        public INamedTypeSymbol TargetType { get; }
+        public IMethodSymbol TargetMethod { get; }
+    }
+
     private sealed class EvalContext
     {
         public EvalContext(
@@ -204,13 +265,15 @@ internal static class PatchTargetResolver
             ConcurrentDictionary<IMethodSymbol, ImmutableArray<IOperation>> sameClassMethods,
             ConcurrentDictionary<ISymbol, IOperation> sameClassInitializers,
             Dictionary<IParameterSymbol, EvalVal>? callArguments,
-            int depth)
+            int depth,
+            INamedTypeSymbol? concretePatchType = null)
         {
             Compilation = compilation;
             SameClassMethods = sameClassMethods;
             SameClassInitializers = sameClassInitializers;
             CallArguments = callArguments;
             Depth = depth;
+            ConcretePatchType = concretePatchType;
         }
 
         public Compilation Compilation { get; }
@@ -220,6 +283,7 @@ internal static class PatchTargetResolver
         public Dictionary<ILocalSymbol, EvalVal> Locals { get; } = new(SymbolEqualityComparer.Default);
         public EvalVal? ConditionalInstance { get; set; }
         public int Depth { get; }
+        public INamedTypeSymbol? ConcretePatchType { get; }
     }
 
     public static ResolvedPatchTarget ResolveFromMethodBody(
@@ -228,16 +292,29 @@ internal static class PatchTargetResolver
         IMethodSymbol providerMethod,
         ImmutableArray<IOperation> operationBlocks,
         ConcurrentDictionary<IMethodSymbol, ImmutableArray<IOperation>> sameClassMethods,
-        ConcurrentDictionary<ISymbol, IOperation> sameClassInitializers)
+        ConcurrentDictionary<ISymbol, IOperation> sameClassInitializers,
+        INamedTypeSymbol? concretePatchType = null,
+        Location? overrideProviderLocation = null)
     {
-        var location = Il2CppSymbols.GetPrimaryLocation(providerMethod);
+        var location = overrideProviderLocation ?? Il2CppSymbols.GetPrimaryLocation(providerMethod);
         var eval = EvaluateMethodBlocks(
             compilation,
             operationBlocks,
             sameClassMethods,
             sameClassInitializers,
             callArguments: null,
-            depth: 0);
+            depth: 0,
+            concretePatchType: concretePatchType ?? providerMethod.ContainingType);
+
+        if (eval is ResolvedSymbolVal rsv)
+        {
+            return new ResolvedPatchTarget(
+                rsv.TargetType,
+                rsv.TargetMethod,
+                location,
+                queriedType: rsv.TargetType,
+                normalizedToDeclaredMember: true);
+        }
 
         PatchTargetQuery? query = eval switch
         {
@@ -248,7 +325,11 @@ internal static class PatchTargetResolver
 
         if (query is null)
         {
-            return new ResolvedPatchTarget(targetType: null, targetMethod: null, location);
+            return new ResolvedPatchTarget(
+                targetType: null,
+                targetMethod: null,
+                location,
+                isUnresolvedDynamic: !operationBlocks.IsDefaultOrEmpty);
         }
 
         var resolution = ResolveQueryToMethodSymbol(compilation, lazyPrivateProbe, query);
@@ -262,6 +343,261 @@ internal static class PatchTargetResolver
             queriedType: query.TargetType,
             normalizedToDeclaredMember: query.NormalizedToDeclaredMember,
             constantBindingFlags: query.ConstantBindingFlags);
+    }
+
+    public static ResolvedPatchTarget ResolveExpressionInEnclosingBlock(
+        Compilation compilation,
+        Lazy<CSharpCompilation> lazyPrivateProbe,
+        IOperation expression,
+        Location providerLocation,
+        INamedTypeSymbol? enclosingType = null)
+    {
+        var ctx = CreateEnclosingBlockEvalContext(compilation, expression, enclosingType);
+        var eval = EvaluateExpression(expression, ctx);
+
+        if (eval is ResolvedSymbolVal rsv)
+        {
+            return new ResolvedPatchTarget(
+                rsv.TargetType,
+                rsv.TargetMethod,
+                providerLocation,
+                queriedType: rsv.TargetType,
+                normalizedToDeclaredMember: true);
+        }
+
+        PatchTargetQuery? query = eval switch
+        {
+            QueryVal qv => qv.Query,
+            PropertyVal pv => new PatchTargetQuery(pv.DeclaringType, PatchMemberKind.PropertyGetter, pv.PropertyName),
+            _ => null,
+        };
+
+        if (query is null)
+        {
+            return new ResolvedPatchTarget(
+                targetType: null,
+                targetMethod: null,
+                providerLocation,
+                isUnresolvedDynamic: true);
+        }
+
+        var resolution = ResolveQueryToMethodSymbol(compilation, lazyPrivateProbe, query);
+        var effectiveType = resolution.EffectiveContainingType ?? query.TargetType;
+        return new ResolvedPatchTarget(
+            effectiveType,
+            resolution.Method,
+            providerLocation,
+            resolution.UnconstructedGenericMethodArgs,
+            resolution.IsFromPrivateProbe,
+            queriedType: query.TargetType,
+            normalizedToDeclaredMember: query.NormalizedToDeclaredMember,
+            constantBindingFlags: query.ConstantBindingFlags);
+    }
+
+    public static IMethodSymbol? TryResolveHarmonyMethodArgument(
+        Compilation compilation,
+        Lazy<CSharpCompilation> lazyPrivateProbe,
+        IOperation harmonyMethodArg,
+        INamedTypeSymbol? enclosingType = null)
+    {
+        var ctx = CreateEnclosingBlockEvalContext(compilation, harmonyMethodArg, enclosingType);
+        var op = UnwrapTrivialConversions(harmonyMethodArg);
+
+        if (op is ILocalReferenceOperation localRef &&
+            TryFindSingleLocalInitOperation(harmonyMethodArg, localRef.Local, out var localInit))
+        {
+            op = UnwrapTrivialConversions(localInit);
+        }
+
+        if (op is IObjectCreationOperation objCreation &&
+            Il2CppSymbols.IsExactType(objCreation.Type, "HarmonyLib", "HarmonyMethod"))
+        {
+            var ordered = OrderArgumentsByParameterOrdinal(objCreation.Arguments);
+            if (ordered.Length == 1 && ordered[0] is not null)
+            {
+                var arg0 = UnwrapTrivialConversions(ordered[0]!);
+                if (arg0 is IDelegateCreationOperation { Target: IMethodReferenceOperation delMethodRef })
+                {
+                    return delMethodRef.Method;
+                }
+
+                if (arg0 is IMethodReferenceOperation methodRef)
+                {
+                    return methodRef.Method;
+                }
+
+                return ResolveMethodFromEvalVal(compilation, lazyPrivateProbe, EvaluateExpression(arg0, ctx));
+            }
+
+            if (ordered.Length >= 2 && ordered[0] is not null && ordered[1] is not null)
+            {
+                if (EvaluateExpression(ordered[0]!, ctx) is TypeVal { IsByRef: false, Type: INamedTypeSymbol handlerType } &&
+                    EvaluateExpression(ordered[1]!, ctx) is StringVal handlerName)
+                {
+                    var q = new PatchTargetQuery(handlerType, PatchMemberKind.NormalMethod, handlerName.Value);
+                    return ResolveQueryToMethodSymbol(compilation, lazyPrivateProbe, q).Method;
+                }
+            }
+        }
+
+        return null;
+    }
+
+    private static IMethodSymbol? ResolveMethodFromEvalVal(
+        Compilation compilation,
+        Lazy<CSharpCompilation> lazyPrivateProbe,
+        EvalVal val)
+    {
+        if (val is ResolvedSymbolVal rsv)
+        {
+            return rsv.TargetMethod;
+        }
+
+        if (val is QueryVal qv)
+        {
+            return ResolveQueryToMethodSymbol(compilation, lazyPrivateProbe, qv.Query).Method;
+        }
+
+        return null;
+    }
+
+    private static EvalContext CreateEnclosingBlockEvalContext(
+        Compilation compilation,
+        IOperation operation,
+        INamedTypeSymbol? enclosingType)
+    {
+        var emptyMethods = new ConcurrentDictionary<IMethodSymbol, ImmutableArray<IOperation>>(SymbolEqualityComparer.Default);
+        var emptyInits = new ConcurrentDictionary<ISymbol, IOperation>(SymbolEqualityComparer.Default);
+        var ctx = new EvalContext(compilation, emptyMethods, emptyInits, callArguments: null, depth: 0, concretePatchType: enclosingType);
+
+        IOperation root = operation;
+        while (root.Parent is not null)
+        {
+            root = root.Parent;
+        }
+
+        var targetStart = operation.Syntax.SpanStart;
+        var budget = MaxStatementsPerMethod * 2;
+        SeedLocalsBeforePosition(root, targetStart, ctx, ref budget);
+        return ctx;
+    }
+
+    private static void SeedLocalsBeforePosition(
+        IOperation node,
+        int targetStart,
+        EvalContext ctx,
+        ref int budget)
+    {
+        if (budget <= 0)
+        {
+            return;
+        }
+
+        foreach (var child in node.ChildOperations)
+        {
+            if (budget <= 0)
+            {
+                return;
+            }
+
+            if (child.Syntax.SpanStart >= targetStart)
+            {
+                continue;
+            }
+
+            if (child is IVariableDeclaratorOperation declarator &&
+                declarator.Initializer is not null)
+            {
+                budget--;
+                ctx.Locals[declarator.Symbol] = EvaluateExpression(declarator.Initializer.Value, ctx);
+                continue;
+            }
+
+            if (child is ISimpleAssignmentOperation { Target: ILocalReferenceOperation localTarget } assign)
+            {
+                budget--;
+                ctx.Locals[localTarget.Local] = EvaluateExpression(assign.Value, ctx);
+                continue;
+            }
+
+            if (child is IBlockOperation or IVariableDeclarationGroupOperation or IVariableDeclarationOperation or IConditionalOperation or IExpressionStatementOperation)
+            {
+                SeedLocalsBeforePosition(child, targetStart, ctx, ref budget);
+            }
+        }
+    }
+
+    private static bool TryFindSingleLocalInitOperation(
+        IOperation anchor,
+        ILocalSymbol local,
+        out IOperation initOp)
+    {
+        initOp = null!;
+        IOperation root = anchor;
+        while (root.Parent is not null)
+        {
+            root = root.Parent;
+        }
+
+        IOperation? found = null;
+        var writes = 0;
+        foreach (var op in root.Descendants())
+        {
+            if (op is IVariableDeclaratorOperation decl &&
+                SymbolEqualityComparer.Default.Equals(decl.Symbol, local) &&
+                decl.Initializer is not null)
+            {
+                writes++;
+                found = decl.Initializer.Value;
+            }
+            else if (op is ISimpleAssignmentOperation { Target: ILocalReferenceOperation lr } assign &&
+                     SymbolEqualityComparer.Default.Equals(lr.Local, local))
+            {
+                writes++;
+                found = assign.Value;
+            }
+        }
+
+        if (writes == 1 && found is not null)
+        {
+            initOp = found;
+            return true;
+        }
+
+        return false;
+    }
+
+    private static IOperation?[] OrderArgumentsByParameterOrdinal(ImmutableArray<IArgumentOperation> arguments)
+    {
+        if (arguments.IsDefaultOrEmpty)
+        {
+            return Array.Empty<IOperation?>();
+        }
+
+        var maxOrdinal = -1;
+        foreach (var arg in arguments)
+        {
+            if (arg.Parameter is { Ordinal: var ord } && ord > maxOrdinal)
+            {
+                maxOrdinal = ord;
+            }
+        }
+
+        if (maxOrdinal < 0)
+        {
+            return Array.Empty<IOperation?>();
+        }
+
+        var ordered = new IOperation?[maxOrdinal + 1];
+        foreach (var arg in arguments)
+        {
+            if (arg.Parameter is { Ordinal: var ord } && ord >= 0 && ord < ordered.Length)
+            {
+                ordered[ord] = arg.Value;
+            }
+        }
+
+        return ordered;
     }
 
     public static ResolvedPatchTarget ResolveFromHarmonyAttributes(
@@ -531,9 +867,10 @@ internal static class PatchTargetResolver
         ConcurrentDictionary<IMethodSymbol, ImmutableArray<IOperation>> sameClassMethods,
         ConcurrentDictionary<ISymbol, IOperation> sameClassInitializers,
         Dictionary<IParameterSymbol, EvalVal>? callArguments,
-        int depth)
+        int depth,
+        INamedTypeSymbol? concretePatchType = null)
     {
-        if (operationBlocks.IsDefaultOrEmpty)
+        if (operationBlocks.IsDefaultOrEmpty || depth > MaxHelperCallDepth)
         {
             return DynamicVal.Instance;
         }
@@ -548,7 +885,7 @@ internal static class PatchTargetResolver
             }
         }
 
-        var ctx = new EvalContext(compilation, sameClassMethods, sameClassInitializers, callArguments, depth);
+        var ctx = new EvalContext(compilation, sameClassMethods, sameClassInitializers, callArguments, depth, concretePatchType);
         if (bodyBlock is null)
         {
             return operationBlocks.Length == 1
@@ -684,9 +1021,19 @@ internal static class PatchTargetResolver
                 return NullVal.Instance;
 
             case ITypeOfOperation typeOfOp:
-                return typeOfOp.TypeOperand.TypeKind == TypeKind.Error
-                    ? DynamicVal.Instance
-                    : new TypeVal(typeOfOp.TypeOperand);
+                if (typeOfOp.TypeOperand.TypeKind == TypeKind.Error)
+                {
+                    return DynamicVal.Instance;
+                }
+
+                if (typeOfOp.TypeOperand is ITypeParameterSymbol tp &&
+                    ctx.ConcretePatchType is not null &&
+                    TrySubstituteBaseTypeParameter(ctx.ConcretePatchType, tp) is { TypeKind: not TypeKind.Error } substituted)
+                {
+                    return new TypeVal(substituted);
+                }
+
+                return new TypeVal(typeOfOp.TypeOperand);
 
             case ILocalReferenceOperation localRef:
                 return ctx.Locals.TryGetValue(localRef.Local, out var locVal)
@@ -739,6 +1086,9 @@ internal static class PatchTargetResolver
             case ICollectionExpressionOperation collectionExpr:
                 return EvaluateCollectionExpression(collectionExpr, ctx);
 
+            case IArrayElementReferenceOperation arrayElemRef:
+                return EvaluateArrayElementReference(arrayElemRef, ctx);
+
             case IInvocationOperation invocation:
                 return EvaluateInvocation(invocation, ctx);
 
@@ -777,6 +1127,21 @@ internal static class PatchTargetResolver
             return new TypeArrayVal(ImmutableArray<PatchParamSpec>.Empty);
         }
 
+        if (fieldRef.Instance is not null &&
+            Il2CppSymbols.IsExactType(field.ContainingType, "System.Reflection", "InterfaceMapping") &&
+            EvaluateExpression(fieldRef.Instance, ctx) is InterfaceMapVal mapVal)
+        {
+            if (string.Equals(field.Name, "InterfaceMethods", StringComparison.Ordinal))
+            {
+                return new InterfaceMapMethodsVal(mapVal.ImplType, mapVal.InterfaceType, isTargetMethods: false);
+            }
+
+            if (string.Equals(field.Name, "TargetMethods", StringComparison.Ordinal))
+            {
+                return new InterfaceMapMethodsVal(mapVal.ImplType, mapVal.InterfaceType, isTargetMethods: true);
+            }
+        }
+
         if (field.IsStatic &&
             field.IsReadOnly &&
             !field.IsImplicitlyDeclared &&
@@ -788,16 +1153,105 @@ internal static class PatchTargetResolver
                 ctx.SameClassMethods,
                 ctx.SameClassInitializers,
                 callArguments: null,
-                ctx.Depth + 1);
+                ctx.Depth + 1,
+                ctx.ConcretePatchType);
             return EvaluateExpression(initValueOp, nestedCtx);
         }
 
         return DynamicVal.Instance;
     }
 
+    private static EvalVal EvaluateArrayElementReference(IArrayElementReferenceOperation arrayElemRef, EvalContext ctx)
+    {
+        if (arrayElemRef.Indices.Length != 1)
+        {
+            return DynamicVal.Instance;
+        }
+
+        if (EvaluateExpression(arrayElemRef.ArrayReference, ctx) is InterfaceMapMethodsVal { IsTargetMethods: true } mapMethods &&
+            EvaluateExpression(arrayElemRef.Indices[0], ctx) is InterfaceMapIndexVal idxVal &&
+            SymbolEqualityComparer.Default.Equals(mapMethods.ImplType, idxVal.ImplType) &&
+            SymbolEqualityComparer.Default.Equals(mapMethods.InterfaceType, idxVal.InterfaceType))
+        {
+            var ifaceMethod = MatchMemberOnSingleType(mapMethods.InterfaceType, idxVal.InterfaceMethodQuery);
+            if (ifaceMethod is not null &&
+                mapMethods.ImplType.FindImplementationForInterfaceMember(ifaceMethod) is IMethodSymbol implMethod)
+            {
+                return new ResolvedSymbolVal(implMethod.ContainingType ?? mapMethods.ImplType, implMethod);
+            }
+
+            return new QueryVal(new PatchTargetQuery(
+                mapMethods.ImplType,
+                idxVal.InterfaceMethodQuery.Kind,
+                idxVal.InterfaceMethodQuery.MemberName,
+                idxVal.InterfaceMethodQuery.ExplicitParameterTypes,
+                idxVal.InterfaceMethodQuery.GenericMethodArguments));
+        }
+
+        return DynamicVal.Instance;
+    }
+
+    private static ITypeSymbol? TrySubstituteBaseTypeParameter(
+        INamedTypeSymbol concreteType,
+        ITypeParameterSymbol typeParam)
+    {
+        for (var cur = concreteType; cur is not null; cur = cur.BaseType)
+        {
+            if (cur.IsGenericType &&
+                SymbolEqualityComparer.Default.Equals(cur.OriginalDefinition, typeParam.ContainingType) &&
+                typeParam.Ordinal >= 0 &&
+                typeParam.Ordinal < cur.TypeArguments.Length)
+            {
+                return cur.TypeArguments[typeParam.Ordinal];
+            }
+        }
+
+        return null;
+    }
+
     private static EvalVal EvaluatePropertyReference(IPropertyReferenceOperation propRef, EvalContext ctx)
     {
         var prop = propRef.Property;
+
+        if (propRef.Instance is not null &&
+            EvaluateExpression(propRef.Instance, ctx) is AttributeVal attrVal)
+        {
+            return EvaluateAttributeProperty(attrVal.Attribute, prop.Name);
+        }
+
+        if (propRef.Instance is IInstanceReferenceOperation &&
+            ctx.ConcretePatchType is not null &&
+            ctx.Depth < MaxHelperCallDepth)
+        {
+            var overrideGetter = FindConcreteOverridePropertyGetter(ctx.ConcretePatchType, prop);
+            if (overrideGetter is not null)
+            {
+                if (ctx.SameClassMethods.TryGetValue(overrideGetter.OriginalDefinition, out var ovBlocks))
+                {
+                    return EvaluateMethodBlocks(
+                        ctx.Compilation,
+                        ovBlocks,
+                        ctx.SameClassMethods,
+                        ctx.SameClassInitializers,
+                        callArguments: null,
+                        ctx.Depth + 1,
+                        ctx.ConcretePatchType);
+                }
+
+                if (TryGetOperationForMethodSymbol(ctx.Compilation, overrideGetter, out var syntaxBlocks))
+                {
+                    return EvaluateMethodBlocks(
+                        ctx.Compilation,
+                        syntaxBlocks,
+                        ctx.SameClassMethods,
+                        ctx.SameClassInitializers,
+                        callArguments: null,
+                        ctx.Depth + 1,
+                        ctx.ConcretePatchType);
+                }
+            }
+        }
+
         if (propRef.Instance is not null &&
             string.Equals(prop.Name, "BaseType", StringComparison.Ordinal) &&
             IsSystemTypeOrTypeInfo(prop.ContainingType))
@@ -923,11 +1377,58 @@ internal static class PatchTargetResolver
         var target = invocation.TargetMethod;
         var orderedArgs = OrderArgumentsByParameterOrdinal(invocation);
 
-        // 1. Array.Empty<Type>()
-        if (string.Equals(target.Name, "Empty", StringComparison.Ordinal) &&
-            Il2CppSymbols.IsExactType(target.ContainingType, "System", "Array"))
+        // 1. Array.Empty<Type>() and Array.IndexOf(map.InterfaceMethods, ifaceMethod)
+        if (Il2CppSymbols.IsExactType(target.ContainingType, "System", "Array"))
         {
-            return new TypeArrayVal(ImmutableArray<PatchParamSpec>.Empty);
+            if (string.Equals(target.Name, "Empty", StringComparison.Ordinal))
+            {
+                return new TypeArrayVal(ImmutableArray<PatchParamSpec>.Empty);
+            }
+
+            if (string.Equals(target.Name, "IndexOf", StringComparison.Ordinal) &&
+                orderedArgs.Length >= 2 &&
+                orderedArgs[0] is not null &&
+                orderedArgs[1] is not null &&
+                EvaluateExpression(orderedArgs[0]!, ctx) is InterfaceMapMethodsVal { IsTargetMethods: false } ifaceMethods &&
+                EvaluateExpression(orderedArgs[1]!, ctx) is QueryVal ifaceMethodQuery)
+            {
+                return new InterfaceMapIndexVal(ifaceMethods.ImplType, ifaceMethods.InterfaceType, ifaceMethodQuery.Query);
+            }
+        }
+
+        // 1b. this.GetType() inside an inherited GetTargetMethod() resolves to ConcretePatchType
+        if (string.Equals(target.Name, "GetType", StringComparison.Ordinal) &&
+            target.Parameters.Length == 0 &&
+            invocation.Instance is IInstanceReferenceOperation &&
+            ctx.ConcretePatchType is not null)
+        {
+            return new TypeVal(ctx.ConcretePatchType);
+        }
+
+        // 1c. CustomAttributeExtensions.GetCustomAttribute<TAttr>(type) / type.GetCustomAttribute<TAttr>()
+        if (string.Equals(target.Name, "GetCustomAttribute", StringComparison.Ordinal))
+        {
+            var memberArgOp = invocation.Instance ?? (orderedArgs.Length >= 1 ? orderedArgs[0] : null);
+            INamedTypeSymbol? attrType = null;
+            if (target.IsGenericMethod && target.TypeArguments.Length == 1 && target.TypeArguments[0] is INamedTypeSymbol genAttr)
+            {
+                attrType = genAttr;
+            }
+            else if (orderedArgs.Length >= 2 && orderedArgs[1] is not null &&
+                     EvaluateExpression(orderedArgs[1]!, ctx) is TypeVal { Type: INamedTypeSymbol argAttr })
+            {
+                attrType = argAttr;
+            }
+
+            if (attrType is not null &&
+                memberArgOp is not null &&
+                EvaluateExpression(memberArgOp, ctx) is TypeVal { Type: INamedTypeSymbol targetAttributedType })
+            {
+                var foundAttr = FindAttributeOnTypeHierarchy(targetAttributedType, attrType);
+                return foundAttr is not null ? new AttributeVal(foundAttr) : NullVal.Instance;
+            }
+
+            return DynamicVal.Instance;
         }
 
         // 2. System.Type / System.Reflection.TypeInfo static or instance methods
@@ -1055,7 +1556,37 @@ internal static class PatchTargetResolver
                 ctx.SameClassMethods,
                 ctx.SameClassInitializers,
                 helperArgs,
-                ctx.Depth + 1);
+                ctx.Depth + 1,
+                ctx.ConcretePatchType);
+        }
+
+        // 7b. Fallback for same-compilation static/instance helper methods in base or sibling types (depth < 2)
+        if (ctx.Depth < MaxHelperCallDepth &&
+            !target.IsGenericMethod &&
+            SymbolEqualityComparer.Default.Equals(target.ContainingAssembly, ctx.Compilation.Assembly) &&
+            TryGetOperationForMethodSymbol(ctx.Compilation, target.OriginalDefinition, out var externalHelperBlocks))
+        {
+            var helperArgs = new Dictionary<IParameterSymbol, EvalVal>(SymbolEqualityComparer.Default);
+            for (var i = 0; i < target.Parameters.Length; i++)
+            {
+                var argOp = i < orderedArgs.Length ? orderedArgs[i] : null;
+                var val = argOp is not null ? EvaluateExpression(argOp, ctx) : DynamicVal.Instance;
+                if (val is DynamicVal)
+                {
+                    return DynamicVal.Instance;
+                }
+
+                helperArgs[target.OriginalDefinition.Parameters[i]] = val;
+            }
+
+            return EvaluateMethodBlocks(
+                ctx.Compilation,
+                externalHelperBlocks,
+                ctx.SameClassMethods,
+                ctx.SameClassInitializers,
+                helperArgs,
+                ctx.Depth + 1,
+                ctx.ConcretePatchType);
         }
 
         return DynamicVal.Instance;
@@ -1226,6 +1757,20 @@ internal static class PatchTargetResolver
                 return !string.IsNullOrEmpty(propName)
                     ? new PropertyVal(namedRecv, propName!)
                     : DynamicVal.Instance;
+            }
+
+            case "GetInterfaceMap":
+            {
+                if (recvTv.IsByRef ||
+                    recvTv.Type is not INamedTypeSymbol implNamed ||
+                    orderedArgs.Length != 1 ||
+                    orderedArgs[0] is null ||
+                    EvaluateExpression(orderedArgs[0]!, ctx) is not TypeVal { IsByRef: false, Type: INamedTypeSymbol ifaceNamed })
+                {
+                    return DynamicVal.Instance;
+                }
+
+                return new InterfaceMapVal(implNamed, ifaceNamed);
             }
 
             case "GetConstructor":
@@ -1676,6 +2221,144 @@ internal static class PatchTargetResolver
         public INamedTypeSymbol? EffectiveContainingType { get; }
         public ImmutableArray<ITypeSymbol> UnconstructedGenericMethodArgs { get; }
         public bool IsFromPrivateProbe { get; }
+    }
+
+    internal static bool TryGetOperationForMethodSymbol(
+        Compilation compilation,
+        IMethodSymbol method,
+        out ImmutableArray<IOperation> blocks)
+    {
+        blocks = default;
+        var original = method.OriginalDefinition;
+        foreach (var syntaxRef in original.DeclaringSyntaxReferences)
+        {
+            var syntax = syntaxRef.GetSyntax();
+            if (!compilation.SyntaxTrees.Contains(syntax.SyntaxTree))
+            {
+                continue;
+            }
+
+            var semanticModel = compilation.GetSemanticModel(syntax.SyntaxTree);
+            var op = semanticModel.GetOperation(syntax);
+            if (op is IMethodBodyOperation methodBody)
+            {
+                var b = methodBody.BlockBody ?? methodBody.ExpressionBody;
+                if (b is not null)
+                {
+                    blocks = ImmutableArray.Create<IOperation>(b);
+                    return true;
+                }
+            }
+            else if (op is IBlockOperation blockOp)
+            {
+                blocks = ImmutableArray.Create<IOperation>(blockOp);
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    private static AttributeData? FindAttributeOnTypeHierarchy(INamedTypeSymbol type, INamedTypeSymbol attrType)
+    {
+        for (var cur = type; cur is not null; cur = cur.BaseType)
+        {
+            foreach (var attr in cur.GetAttributes())
+            {
+                if (attr.AttributeClass is not null &&
+                    (SymbolEqualityComparer.Default.Equals(attr.AttributeClass, attrType) ||
+                     SymbolEqualityComparer.Default.Equals(attr.AttributeClass.OriginalDefinition, attrType.OriginalDefinition)))
+                {
+                    return attr;
+                }
+            }
+        }
+
+        return null;
+    }
+
+    private static EvalVal EvaluateAttributeProperty(AttributeData attr, string propertyName)
+    {
+        foreach (var named in attr.NamedArguments)
+        {
+            if (string.Equals(named.Key, propertyName, StringComparison.Ordinal))
+            {
+                return ConvertTypedConstant(named.Value);
+            }
+        }
+
+        if (attr.AttributeConstructor is { } ctor)
+        {
+            for (var i = 0; i < ctor.Parameters.Length && i < attr.ConstructorArguments.Length; i++)
+            {
+                if (string.Equals(ctor.Parameters[i].Name, propertyName, StringComparison.OrdinalIgnoreCase))
+                {
+                    return ConvertTypedConstant(attr.ConstructorArguments[i]);
+                }
+            }
+        }
+
+        return DynamicVal.Instance;
+    }
+
+    private static EvalVal ConvertTypedConstant(TypedConstant tc)
+    {
+        if (tc.IsNull)
+        {
+            return NullVal.Instance;
+        }
+
+        if (tc.Kind == TypedConstantKind.Type && tc.Value is ITypeSymbol ts)
+        {
+            return new TypeVal(ts);
+        }
+
+        if (tc.Kind == TypedConstantKind.Primitive)
+        {
+            return tc.Value switch
+            {
+                string s => new StringVal(s),
+                int i => new IntVal(i),
+                bool b => new BoolVal(b),
+                _ => DynamicVal.Instance,
+            };
+        }
+
+        if (tc.Kind == TypedConstantKind.Array)
+        {
+            var builder = ImmutableArray.CreateBuilder<PatchParamSpec>(tc.Values.Length);
+            foreach (var elem in tc.Values)
+            {
+                if (elem.Kind == TypedConstantKind.Type && elem.Value is ITypeSymbol elemType)
+                {
+                    builder.Add(new PatchParamSpec(elemType, isByRef: false));
+                }
+                else
+                {
+                    return DynamicVal.Instance;
+                }
+            }
+
+            return new TypeArrayVal(builder.MoveToImmutable());
+        }
+
+        return DynamicVal.Instance;
+    }
+
+    private static IMethodSymbol? FindConcreteOverridePropertyGetter(INamedTypeSymbol concreteType, IPropertySymbol baseProp)
+    {
+        for (var cur = concreteType; cur is not null; cur = cur.BaseType)
+        {
+            foreach (var m in cur.GetMembers(baseProp.Name))
+            {
+                if (m is IPropertySymbol p && p.GetMethod is not null && !p.IsAbstract)
+                {
+                    return p.GetMethod;
+                }
+            }
+        }
+
+        return null;
     }
 
     private static MethodResolution ResolveQueryToMethodSymbol(

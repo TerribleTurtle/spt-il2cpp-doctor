@@ -661,6 +661,25 @@ internal static class AnalyzerTestHarness
                     public HarmonyArgument(int index, string newName) { }
                 }
 
+                public sealed class HarmonyMethod
+                {
+                    public HarmonyMethod(MethodInfo? method) { }
+                    public HarmonyMethod(Delegate method) { }
+                    public HarmonyMethod(Type type, string name) { }
+                }
+
+                public sealed class Harmony
+                {
+                    public Harmony(string id) { }
+                    public MethodInfo? Patch(
+                        MethodBase? original,
+                        HarmonyMethod? prefix = null,
+                        HarmonyMethod? postfix = null,
+                        HarmonyMethod? transpiler = null,
+                        HarmonyMethod? finalizer = null,
+                        HarmonyMethod? ilmanipulator = null) => null;
+                }
+
                 public static class AccessTools
                 {
                     public delegate ref F FieldRef<in T, F>(T instance);

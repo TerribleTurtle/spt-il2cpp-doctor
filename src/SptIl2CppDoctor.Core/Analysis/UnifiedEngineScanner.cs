@@ -164,23 +164,6 @@ public static partial class UnifiedEngineScanner
                         combinedScanned.Add(builtDll);
                     }
                 }
-                else
-                {
-                    combinedDiagnostics.Add(new DoctorDiagnostic(
-                        RuleId: RuleIds.UnbuiltProjectAssembly,
-                        Severity: DoctorSeverity.Info,
-                        Certainty: DiagnosticCertainty.ManualCheck,
-                        Message: $"No compiled output assembly '{proj.AssemblyName}.dll' was found on disk for '{proj.ProjectName}'; ran manifest and in-memory C# source checks only.",
-                        RecommendedFix: $"Run 'dotnet build' on '{Path.GetFileName(proj.CsprojPath)}' (or pass the compiled .dll path directly if using a custom <BaseOutputPath> / <OutputPath>) to include binary RVA, .pdata, and API diff checks.",
-                        AssemblyName: proj.ProjectName,
-                        AssemblyPath: null,
-                        SourceType: null,
-                        SourceMember: null,
-                        TargetAssembly: null,
-                        TargetType: null,
-                        TargetMember: null,
-                        FilePath: proj.CsprojPath));
-                }
             }
 
             var capabilities = projectReport.Capabilities;
@@ -188,6 +171,20 @@ public static partial class UnifiedEngineScanner
             PatchResolutionSummary? patchSummary = null;
             var engineAPatchFindings = new HashSet<(string AssemblyName, string RuleId, string SourceType, string SourceMember)>();
             InteropUniverse? sharedUniverse = null;
+            var unbuiltProjects = new List<ProjectHealthAnalyzer.DiscoveredProject>();
+
+            foreach (var proj in projects)
+            {
+                if (proj.IsDedicatedServerMod || proj.IsTestOrBenchmarkProject || proj.IsStandaloneExecutableUtility || proj.SuppressesBuildOutput)
+                {
+                    continue;
+                }
+
+                if (!builtDllByCsproj.ContainsKey(proj.CsprojPath))
+                {
+                    unbuiltProjects.Add(proj);
+                }
+            }
 
             try
             {
@@ -235,10 +232,46 @@ public static partial class UnifiedEngineScanner
                         SymbolAnchorMapper.EnrichDiagnostics(combinedDiagnostics, sharedUniverse, spt4Dir);
                     }
                 }
+                else if (!string.IsNullOrWhiteSpace(spt5Dir) && unbuiltProjects.Count > 0)
+                {
+                    // BL-114: Open InteropUniverse on unbuilt SPT 5.0 projects so Roslyn patch discovery runs .db / .pdata checks
+                    sharedUniverse = InteropUniverse.Open(spt5Dir);
+                    capabilities = sharedUniverse.Capabilities;
+                    upstreamBaseline = sharedUniverse.UpstreamBaseline ?? upstreamBaseline;
+                }
 
-                // Engine B: In-memory Roslyn semantic analysis (SPTIL001-SPTIL030) for SPT 5.0 net10.0 client projects
+                // Emit honest UNBUILT_PROJECT_ASSEMBLY after InteropUniverse availability is known
+                var unbuiltRanNativeMaps = sharedUniverse is { Capabilities: { MethodAddressDbLoaded: true } } ||
+                                           sharedUniverse is { Capabilities: { PdataLoaded: true } };
+                foreach (var proj in unbuiltProjects)
+                {
+                    var unbuiltMsg = unbuiltRanNativeMaps
+                        ? $"No compiled output assembly '{proj.AssemblyName}.dll' was found on disk for '{proj.ProjectName}'; ran manifest, Roslyn source, and native .db/.pdata checks (compiled-IL, diff-api, and bin/-sibling shadow checks were skipped)."
+                        : $"No compiled output assembly '{proj.AssemblyName}.dll' was found on disk for '{proj.ProjectName}'; ran manifest and in-memory C# source checks only.";
+                    var unbuiltFix = unbuiltRanNativeMaps
+                        ? $"Run 'dotnet build' on '{Path.GetFileName(proj.CsprojPath)}' (or pass the compiled .dll path directly if using a custom <BaseOutputPath> / <OutputPath>) to include compiled-IL, diff-api, and bin/-sibling shadow checks."
+                        : $"Run 'dotnet build' on '{Path.GetFileName(proj.CsprojPath)}' (or pass the compiled .dll path directly if using a custom <BaseOutputPath> / <OutputPath>) to include compiled-IL, diff-api, and bin/-sibling shadow checks.";
+
+                    combinedDiagnostics.Add(new DoctorDiagnostic(
+                        RuleId: RuleIds.UnbuiltProjectAssembly,
+                        Severity: DoctorSeverity.Info,
+                        Certainty: DiagnosticCertainty.ManualCheck,
+                        Message: unbuiltMsg,
+                        RecommendedFix: unbuiltFix,
+                        AssemblyName: proj.ProjectName,
+                        AssemblyPath: null,
+                        SourceType: null,
+                        SourceMember: null,
+                        TargetAssembly: null,
+                        TargetType: null,
+                        TargetMember: null,
+                        FilePath: proj.CsprojPath));
+                }
+
+                // Engine B: In-memory Roslyn semantic analysis (SPTIL001-SPTIL037) + BL-114 unbuilt .db/.pdata patch discovery
                 var roslynAnalyzedIl2CppDlls = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
                 var roslynAnalyzedTaskDlls = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                var unbuiltPatchAccumulator = new UnbuiltPatchSummaryAccumulator();
                 var suppressedInSourceCount = 0;
                 foreach (var proj in projects)
                 {
@@ -254,6 +287,8 @@ public static partial class UnifiedEngineScanner
                         builtDllByCsproj,
                         engineAPatchFindings,
                         combinedDiagnostics,
+                        sharedUniverse,
+                        unbuiltPatchAccumulator,
                         out var roslynRanIl2Cpp,
                         out var roslynRanTask,
                         out var projectSuppressedCount);
@@ -273,6 +308,8 @@ public static partial class UnifiedEngineScanner
 
                     AppendUniqueDiagnostics(combinedDiagnostics, roslynDiagnostics);
                 }
+
+                patchSummary = unbuiltPatchAccumulator.MergeWith(patchSummary);
 
                 // Engine A compiled-IL trap parity (SPTIL023, SPTIL024, SPTIL026-SPTIL030): run only on built DLLs where Roslyn Engine B did not cover that rule
                 var dllsNeedingCompiledTraps = builtDlls
@@ -843,9 +880,11 @@ public static partial class UnifiedEngineScanner
         ProjectHealthAnalyzer.DiscoveredProject project,
         string workspaceBoundaryDir,
         string? spt5Dir,
-        IReadOnlyDictionary<string, string> builtDllByCsproj,
+        Dictionary<string, string> builtDllByCsproj,
         HashSet<(string AssemblyName, string RuleId, string SourceType, string SourceMember)> engineAPatchFindings,
         List<DoctorDiagnostic> existingDiagnostics,
+        InteropUniverse? sharedUniverse,
+        UnbuiltPatchSummaryAccumulator unbuiltPatchAccumulator,
         out bool roslynRanIl2Cpp,
         out bool roslynRanTask,
         out int suppressedInSourceCount)
@@ -1156,104 +1195,115 @@ public static partial class UnifiedEngineScanner
             hasBepInExIl2Cpp &&
             compilation.GetTypeByMetadataName("Il2CppSystem.Threading.Tasks.Task") is not null;
 
-        if (rawDiagnostics.IsEmpty)
+        var results = new List<DoctorDiagnostic>(rawDiagnostics.Length);
+        if (!rawDiagnostics.IsEmpty)
         {
-            return [];
-        }
+            var semanticModels = new Dictionary<SyntaxTree, SemanticModel>();
+            var orderedRaw = rawDiagnostics
+                .OrderBy(static d => d.Location.SourceTree?.FilePath ?? string.Empty, StringComparer.OrdinalIgnoreCase)
+                .ThenBy(static d => d.Location.SourceSpan.Start)
+                .ThenBy(static d => d.Id, StringComparer.Ordinal)
+                .ToArray();
 
-        var semanticModels = new Dictionary<SyntaxTree, SemanticModel>();
-        var orderedRaw = rawDiagnostics
-            .OrderBy(static d => d.Location.SourceTree?.FilePath ?? string.Empty, StringComparer.OrdinalIgnoreCase)
-            .ThenBy(static d => d.Location.SourceSpan.Start)
-            .ThenBy(static d => d.Id, StringComparer.Ordinal)
-            .ToArray();
+            var suppressedSharedPatchKeys = new HashSet<(string AssemblyName, string RuleId, string SourceType, string SourceMember)>();
+            var activeSharedPatchKeys = new HashSet<(string AssemblyName, string RuleId, string SourceType, string SourceMember)>();
 
-        var results = new List<DoctorDiagnostic>(orderedRaw.Length);
-        var suppressedSharedPatchKeys = new HashSet<(string AssemblyName, string RuleId, string SourceType, string SourceMember)>();
-        var activeSharedPatchKeys = new HashSet<(string AssemblyName, string RuleId, string SourceType, string SourceMember)>();
-
-        foreach (var diag in orderedRaw)
-        {
-            var (filePath, line, column, endLine) = ExtractRoslynProvenance(diag.Location, project.CsprojPath);
-            var (sourceType, sourceMember) = ResolveSourceSymbolContext(compilation, semanticModels, diag.Location);
-            var normalizedMember = NormalizeSharedPatchSourceMember(sourceMember);
-
-            if (diag.IsSuppressed)
+            foreach (var diag in orderedRaw)
             {
-                suppressedInSourceCount++;
-                if (IsSharedPatchRuleId(diag.Id) && sourceType is not null)
+                var (filePath, line, column, endLine) = ExtractRoslynProvenance(diag.Location, project.CsprojPath);
+                var (sourceType, sourceMember) = ResolveSourceSymbolContext(compilation, semanticModels, diag.Location);
+                var normalizedMember = NormalizeSharedPatchSourceMember(sourceMember);
+
+                if (diag.IsSuppressed)
                 {
-                    suppressedSharedPatchKeys.Add((project.AssemblyName, diag.Id, sourceType, normalizedMember));
+                    suppressedInSourceCount++;
+                    if (IsSharedPatchRuleId(diag.Id) && sourceType is not null)
+                    {
+                        suppressedSharedPatchKeys.Add((project.AssemblyName, diag.Id, sourceType, normalizedMember));
+                    }
+
+                    continue;
                 }
 
-                continue;
+                if (IsSharedPatchRuleId(diag.Id) && sourceType is not null)
+                {
+                    activeSharedPatchKeys.Add((project.AssemblyName, diag.Id, sourceType, normalizedMember));
+                }
+
+                if (IsSharedPatchRuleId(diag.Id) &&
+                    sourceType is not null &&
+                    engineAPatchFindings.Contains((project.AssemblyName, diag.Id, sourceType, normalizedMember)))
+                {
+                    TryEnrichEngineADiagnosticProvenance(
+                        existingDiagnostics,
+                        project.AssemblyName,
+                        diag.Id,
+                        sourceType,
+                        sourceMember,
+                        filePath,
+                        line,
+                        column,
+                        endLine);
+                    continue;
+                }
+
+                var severity = MapSeverity(diag.Severity);
+                var descriptor = RuleCatalog.GetOrCreate(diag.Id, severity, DiagnosticCertainty.ConfirmedTrap);
+                var recommendedFix =
+                    diag.Properties.TryGetValue("RecommendedFix", out var customFix) && !string.IsNullOrWhiteSpace(customFix)
+                        ? customFix
+                        : string.IsNullOrWhiteSpace(descriptor.DefaultRecommendedFix)
+                            ? null
+                            : descriptor.DefaultRecommendedFix;
+                var message = diag.GetMessage(CultureInfo.InvariantCulture);
+
+                if (string.Equals(diag.Id, RuleIds.Sptil003BepInDependencyRangeOrLegacyGuid, StringComparison.Ordinal) &&
+                    line.HasValue)
+                {
+                    RemoveDuplicateLegacySptGuidDiagnostics(existingDiagnostics, filePath, line.Value, endLine ?? line.Value, message);
+                }
+
+                results.Add(new DoctorDiagnostic(
+                    RuleId: diag.Id,
+                    Severity: severity,
+                    Certainty: descriptor.DefaultCertainty,
+                    Message: message,
+                    RecommendedFix: recommendedFix,
+                    AssemblyName: project.AssemblyName,
+                    AssemblyPath: null,
+                    SourceType: sourceType,
+                    SourceMember: sourceMember,
+                    TargetAssembly: null,
+                    TargetType: null,
+                    TargetMember: null,
+                    FilePath: filePath,
+                    Line: line,
+                    Column: column,
+                    EndLine: endLine,
+                    Category: descriptor.Category));
             }
 
-            if (IsSharedPatchRuleId(diag.Id) && sourceType is not null)
-            {
-                activeSharedPatchKeys.Add((project.AssemblyName, diag.Id, sourceType, normalizedMember));
-            }
-
-            if (IsSharedPatchRuleId(diag.Id) &&
-                sourceType is not null &&
-                engineAPatchFindings.Contains((project.AssemblyName, diag.Id, sourceType, normalizedMember)))
-            {
-                TryEnrichEngineADiagnosticProvenance(
-                    existingDiagnostics,
-                    project.AssemblyName,
-                    diag.Id,
-                    sourceType,
-                    sourceMember,
-                    filePath,
-                    line,
-                    column,
-                    endLine);
-                continue;
-            }
-
-            var severity = MapSeverity(diag.Severity);
-            var descriptor = RuleCatalog.GetOrCreate(diag.Id, severity, DiagnosticCertainty.ConfirmedTrap);
-            var recommendedFix =
-                diag.Properties.TryGetValue("RecommendedFix", out var customFix) && !string.IsNullOrWhiteSpace(customFix)
-                    ? customFix
-                    : string.IsNullOrWhiteSpace(descriptor.DefaultRecommendedFix)
-                        ? null
-                        : descriptor.DefaultRecommendedFix;
-            var message = diag.GetMessage(CultureInfo.InvariantCulture);
-
-            if (string.Equals(diag.Id, RuleIds.Sptil003BepInDependencyRangeOrLegacyGuid, StringComparison.Ordinal) &&
-                line.HasValue)
-            {
-                RemoveDuplicateLegacySptGuidDiagnostics(existingDiagnostics, filePath, line.Value, endLine ?? line.Value, message);
-            }
-
-            results.Add(new DoctorDiagnostic(
-                RuleId: diag.Id,
-                Severity: severity,
-                Certainty: descriptor.DefaultCertainty,
-                Message: message,
-                RecommendedFix: recommendedFix,
-                AssemblyName: project.AssemblyName,
-                AssemblyPath: null,
-                SourceType: sourceType,
-                SourceMember: sourceMember,
-                TargetAssembly: null,
-                TargetType: null,
-                TargetMember: null,
-                FilePath: filePath,
-                Line: line,
-                Column: column,
-                EndLine: endLine,
-                Category: descriptor.Category));
-        }
-
-        if (suppressedSharedPatchKeys.Count > 0)
-        {
-            suppressedSharedPatchKeys.ExceptWith(activeSharedPatchKeys);
             if (suppressedSharedPatchKeys.Count > 0)
             {
-                RemoveSuppressedEngineAPatchTwins(existingDiagnostics, suppressedSharedPatchKeys);
+                suppressedSharedPatchKeys.ExceptWith(activeSharedPatchKeys);
+                if (suppressedSharedPatchKeys.Count > 0)
+                {
+                    RemoveSuppressedEngineAPatchTwins(existingDiagnostics, suppressedSharedPatchKeys);
+                }
             }
+        }
+
+        // BL-114: Run .db (SHARED_NATIVE_BODY), .pdata (SPTIL008 leaf), and UNRESOLVED_DYNAMIC_TARGET on unbuilt SPT 5.0 projects
+        if (sharedUniverse is not null &&
+            roslynRanIl2Cpp &&
+            !builtDllByCsproj.ContainsKey(project.CsprojPath))
+        {
+            RoslynPatchDiscovery.AnalyzeUnbuiltCompilation(
+                compilation,
+                project,
+                sharedUniverse,
+                results,
+                unbuiltPatchAccumulator);
         }
 
         return results;
@@ -1638,7 +1688,7 @@ public static partial class UnifiedEngineScanner
         string? spt5Dir,
         IReadOnlyList<string> hintPaths,
         IReadOnlyList<string> projectRefPaths,
-        IReadOnlyDictionary<string, string> builtDllByCsproj,
+        Dictionary<string, string> builtDllByCsproj,
         ref bool referencesGameClassAnalyzers)
     {
         var references = new List<MetadataReference>(CoreFrameworkReferences.Value.Count + 64);

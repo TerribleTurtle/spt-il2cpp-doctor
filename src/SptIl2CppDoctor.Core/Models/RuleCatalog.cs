@@ -578,10 +578,10 @@ public static class RuleCatalog
         Create(
             RuleIds.UnbuiltProjectAssembly,
             "Environment",
-            "No compiled output assembly was found on disk for project; binary checks were skipped.",
+            "No compiled output assembly found; compiled-IL, diff-api, and bin/-sibling checks skipped.",
             DiagnosticSeverity.Info,
             DiagnosticCertainty.ManualCheck,
-            "Run dotnet build on the project (or pass the compiled .dll path) to include binary RVA, .pdata, and API diff checks.",
+            "Run dotnet build on the project (or pass the compiled .dll path) to include compiled-IL, diff-api, and bin/-sibling shadow checks.",
             "spt-il2cpp-doctor scan ./MyMod.csproj --spt-dir D:\\SPT5.0",
             "dotnet build ./MyMod.csproj -c Release\nspt-il2cpp-doctor scan ./MyMod.csproj --spt-dir D:\\SPT5.0"),
     ];
