@@ -35,6 +35,17 @@ public static class MarkdownReportRenderer
             $"- **Summary:** errors={report.ErrorCount}, warnings={report.WarningCount}, info={report.InfoCount} | " +
             $"ConfirmedTrap={report.ConfirmedTrapCount}, ApiDiffHandoff={report.ApiDiffHandoffCount}, ManualCheck={report.ManualCheckCount}");
 
+        if (ReportFormatter.BuildTopRulesSummary(report) is { } rulesSummary)
+        {
+            writer.WriteLine($"- **Rules:** {rulesSummary}");
+        }
+
+        if (report.BaselinedDiagnosticsCount > 0)
+        {
+            writer.WriteLine(
+                $"- **Baseline:** {report.BaselinedDiagnosticsCount} existing diagnostic(s) suppressed by `--baseline`.");
+        }
+
         if (report.SuppressedInSourceCount > 0)
         {
             writer.WriteLine(
@@ -44,7 +55,7 @@ public static class MarkdownReportRenderer
         if (report.FilteredOutDiagnostics > 0 && (report.Diagnostics.Count > 0 || report.OmittedDiagnostics > 0))
         {
             writer.WriteLine(
-                $"- **Filter:** {report.FilteredOutDiagnostics} other diagnostic(s) hidden by `--certainty`/`--rule`.");
+                $"- **Filter:** {report.FilteredOutDiagnostics} other diagnostic(s) hidden by `--certainty`/`--rule`/`--exclude-rule`.");
         }
 
         if (report.Diagnostics.Count == 0)
@@ -58,7 +69,12 @@ public static class MarkdownReportRenderer
             else if (report.FilteredOutDiagnostics > 0)
             {
                 writer.WriteLine(
-                    $"*0 matching diagnostic(s) shown ({report.FilteredOutDiagnostics} other diagnostic(s) hidden by `--certainty`/`--rule`).*");
+                    $"*0 matching diagnostic(s) shown ({report.FilteredOutDiagnostics} other diagnostic(s) hidden by `--certainty`/`--rule`/`--exclude-rule`).*");
+            }
+            else if (report.BaselinedDiagnosticsCount > 0)
+            {
+                writer.WriteLine(
+                    $"*0 new diagnostic(s) ({report.BaselinedDiagnosticsCount} existing diagnostic(s) matched `--baseline`).*");
             }
             else
             {
@@ -127,5 +143,10 @@ public static class MarkdownReportRenderer
         writer.WriteLine();
         writer.WriteLine($"**Status:** {status}");
         writer.WriteLine($"**Next:** {next}");
+        if (report.Diagnostics.Count > 0)
+        {
+            var sampleRuleId = report.Diagnostics[0].RuleId;
+            writer.WriteLine($"> Tip: run `spt-il2cpp-doctor explain {sampleRuleId}` for Before/After C# fix guidance.");
+        }
     }
 }

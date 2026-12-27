@@ -37,7 +37,8 @@ public sealed class InteropUniverse : IDisposable
         MethodAddressDb? methodAddressDb,
         PdataIndex pdataIndex,
         List<RegisteredAssemblyPath> priorityPaths,
-        UpstreamBaselineDrift? upstreamBaseline)
+        UpstreamBaselineDrift? upstreamBaseline,
+        SptInstallKind detectedInstallKind = SptInstallKind.Unknown)
     {
         MethodAddressDb = methodAddressDb;
         PdataIndex = pdataIndex;
@@ -83,7 +84,8 @@ public sealed class InteropUniverse : IDisposable
             InteropAssembliesLoaded: hasInterop,
             ReferenceStubsOnly: refStubsOnly,
             MethodAddressDbLoaded: methodAddressDb is not null,
-            PdataLoaded: pdataIndex.IsAvailable);
+            PdataLoaded: pdataIndex.IsAvailable,
+            DetectedInstallKind: hasInterop ? SptInstallKind.Spt5Il2Cpp : detectedInstallKind);
     }
 
     public MethodAddressDb? MethodAddressDb { get; }
@@ -100,6 +102,7 @@ public sealed class InteropUniverse : IDisposable
         MethodAddressDb? methodDb = null;
         var pdata = PdataIndex.Empty;
         UpstreamBaselineDrift? upstreamBaseline = null;
+        var detectedInstallKind = SptInstallKind.Unknown;
 
         if (additionalDirectories is not null)
         {
@@ -120,12 +123,36 @@ public sealed class InteropUniverse : IDisposable
             }
 
             var trimmedSptDir = Path.TrimEndingDirectorySeparator(Path.GetFullPath(spt5Dir));
+            var initialParent = Path.GetDirectoryName(trimmedSptDir);
+
+            // Normalize '--spt-dir .../BepInEx' up to its SPT root when it contains interop/core/plugins or parent holds GameAssembly.dll
+            if (initialParent is not null &&
+                Path.GetFileName(trimmedSptDir).Equals("BepInEx", StringComparison.OrdinalIgnoreCase) &&
+                (Directory.Exists(Path.Combine(trimmedSptDir, "interop")) ||
+                 Directory.Exists(Path.Combine(trimmedSptDir, "core")) ||
+                 Directory.Exists(Path.Combine(trimmedSptDir, "plugins")) ||
+                 File.Exists(Path.Combine(initialParent, "GameAssembly.dll"))))
+            {
+                trimmedSptDir = Path.TrimEndingDirectorySeparator(initialParent);
+            }
+
             var parent1 = Path.GetDirectoryName(trimmedSptDir);
             var parent2 = parent1 is not null ? Path.GetDirectoryName(parent1) : null;
             var isDirectBepInExInteropDir =
                 Path.GetFileName(trimmedSptDir).Equals("interop", StringComparison.OrdinalIgnoreCase) &&
                 parent1 is not null &&
                 Path.GetFileName(parent1).Equals("BepInEx", StringComparison.OrdinalIgnoreCase);
+
+            var hasGameAssemblyAtRoot = File.Exists(Path.Combine(trimmedSptDir, "GameAssembly.dll"));
+            var hasMonoManagedDir = Directory.Exists(Path.Combine(trimmedSptDir, "EscapeFromTarkov_Data", "Managed"));
+            if (hasMonoManagedDir && !hasGameAssemblyAtRoot)
+            {
+                detectedInstallKind = SptInstallKind.Spt4Mono;
+            }
+            else if (hasGameAssemblyAtRoot && !Directory.Exists(Path.Combine(trimmedSptDir, "BepInEx", "interop")))
+            {
+                detectedInstallKind = SptInstallKind.UnlaunchedSpt5Il2Cpp;
+            }
 
             upstreamBaseline = UpstreamBaselineChecker.CheckDirectory(trimmedSptDir);
             if (!upstreamBaseline.HasDrift && isDirectBepInExInteropDir && parent2 is not null)
@@ -213,7 +240,7 @@ public sealed class InteropUniverse : IDisposable
             }
         }
 
-        return new InteropUniverse(methodDb, pdata, discovered, upstreamBaseline);
+        return new InteropUniverse(methodDb, pdata, discovered, upstreamBaseline, detectedInstallKind);
     }
 
     public static InteropUniverse OpenSpt4(

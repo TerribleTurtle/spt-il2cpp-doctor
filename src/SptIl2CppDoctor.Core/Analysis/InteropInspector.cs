@@ -2467,7 +2467,19 @@ public static class InteropInspector
         IndexedType? CheckableClass,
         TypeSig? ObjectSig);
 
-    private static SharedBodyGuardStatus EvaluateSharedBodyGuard(
+    internal static string FormatSharedBodyGuardSuffix(SharedBodyGuardStatus status) =>
+        status switch
+        {
+            SharedBodyGuardStatus.Win64SlotGuarded =>
+                " [SharedBodyGuard: Win64SlotGuarded — disjoint Win64 reference-class slot(s) checked at runtime]",
+            SharedBodyGuardStatus.PartiallyCheckable =>
+                " [SharedBodyGuard: PartiallyCheckable — slot guard cannot distinguish all sharers; detour may still fire on sibling calls]",
+            SharedBodyGuardStatus.Unguarded =>
+                " [SharedBodyGuard: Unguarded — no distinct checkable reference-class slot survives across sharers]",
+            _ => string.Empty,
+        };
+
+    internal static SharedBodyGuardStatus EvaluateSharedBodyGuard(
         InteropUniverse universe,
         InteropAssemblyIndex definingAsm,
         IndexedType declaringType,

@@ -12,6 +12,7 @@ public static class InspectReportRenderer
     private const string AnsiRed = "\u001b[31m";
     private const string AnsiGreen = "\u001b[32m";
     private const string AnsiYellow = "\u001b[33m";
+    private const string AnsiCyan = "\u001b[36m";
 
     public static void RenderText(InspectReport report, TextWriter writer, bool? useAnsi = null)
     {
@@ -132,6 +133,11 @@ public static class InspectReportRenderer
                 writer.WriteLine($"Note: {report.Notes}");
             }
 
+            if (BuildActionableNextFooter(report, isDegradedScope) is { } notFoundNext)
+            {
+                writer.WriteLine($"{Style("Next:", AnsiCyan, ansi)} {notFoundNext}");
+            }
+
             return;
         }
 
@@ -175,6 +181,12 @@ public static class InspectReportRenderer
             if (!string.IsNullOrWhiteSpace(report.Notes))
             {
                 writer.WriteLine($"Note: {report.Notes}");
+            }
+
+            if (BuildActionableNextFooter(report, isDegradedScope) is { } emptyNext)
+            {
+                writer.WriteLine();
+                writer.WriteLine($"{Style("Next:", AnsiCyan, ansi)} {emptyNext}");
             }
 
             return;
@@ -272,6 +284,47 @@ public static class InspectReportRenderer
             writer.WriteLine();
             writer.WriteLine($"Note: {report.Notes}");
         }
+
+        if (BuildActionableNextFooter(report, isDegradedScope) is { } actionableNext)
+        {
+            writer.WriteLine();
+            writer.WriteLine($"{Style("Next:", AnsiCyan, ansi)} {actionableNext}");
+        }
+    }
+
+    private static string? BuildActionableNextFooter(InspectReport report, bool isDegradedScope)
+    {
+        if (!report.Found)
+        {
+            if (!report.Capabilities.InteropAssembliesLoaded)
+            {
+                return "Point --spt-dir (or $env:SPT_DIR) at a launched SPT 5.0 install directory and re-run.";
+            }
+
+            if (report.Notes.Contains("SPTIL035", StringComparison.Ordinal))
+            {
+                return "Inspect the declaring base type noted above and target it in Harmony.";
+            }
+
+            if (report.Notes.Contains("Did you mean:", StringComparison.Ordinal))
+            {
+                return "Re-run 'spt-il2cpp-doctor inspect' with one of the suggested symbol names above.";
+            }
+
+            return "Run 'spt-il2cpp-doctor find <keyword> --spt-dir <SPT root>' to search available SPT 5.0 types.";
+        }
+
+        if (report.Methods.Any(static m => m.IsInlined))
+        {
+            return "Inspect one of the 1-hop callers above (or pass --caller-depth 2) to find a safe non-inlined detour target.";
+        }
+
+        if (isDegradedScope)
+        {
+            return "Re-run with a full launched SPT 5.0 --spt-dir (or $env:SPT_DIR) to verify MethodAddressToToken.db and GameAssembly.dll .pdata.";
+        }
+
+        return null;
     }
 
     private static void RenderCallerResolutions(

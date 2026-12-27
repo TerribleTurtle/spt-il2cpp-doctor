@@ -160,10 +160,15 @@ public static class ReportFormatter
             return scopeState switch
             {
                 CheckScopeState.DegradedNoInterop => (
-                    "Degraded — no SPT 5.0 interop assemblies loaded; pass --spt-dir <SPT root> to diff against SPT 5.0 APIs.",
+                    cap.DetectedInstallKind switch
+                    {
+                        SptInstallKind.Spt4Mono => "Degraded — --spt-dir points to an SPT 4.1 Mono install (EscapeFromTarkov_Data/Managed found, no BepInEx/interop); pass that path to --spt4-dir and point --spt-dir (or $env:SPT_DIR) at your SPT 5.0 IL2CPP install.",
+                        SptInstallKind.UnlaunchedSpt5Il2Cpp => "Degraded — unlaunched SPT 5.0 IL2CPP install detected (GameAssembly.dll found, but BepInEx/interop has not been generated yet); launch SPT 5.0 once so Il2CppInterop generates BepInEx/interop DLLs, then re-run with --spt-dir (or $env:SPT_DIR).",
+                        _ => "Degraded — no SPT 5.0 interop assemblies loaded; pass --spt-dir <SPT root> (or $env:SPT_DIR) to diff against SPT 5.0 APIs.",
+                    },
                     isDegraded),
                 CheckScopeState.PartialReferenceStubs => (
-                    "Partial SPT 5.0 API diff (reference stubs only; pass full --spt-dir <SPT root> for runtime BepInEx/interop DLLs).",
+                    "Partial SPT 5.0 API diff (reference stubs only; pass full --spt-dir <SPT root> (or $env:SPT_DIR) for runtime BepInEx/interop DLLs).",
                     isDegraded),
                 _ => ("Full SPT 5.0 API diff (interop assemblies loaded).", isDegraded),
             };
@@ -172,7 +177,7 @@ public static class ReportFormatter
         if (scopeState == CheckScopeState.PartialUnbuiltProject)
         {
             return report.HasMatchedRule(RuleIds.UnbuiltProjectAssembly)
-                ? ("Partial SPT 5.0 checks (interop DLLs loaded; no compiled mod .dll found — run 'dotnet build' for compiled-IL, diff-api, and bin/-sibling shadow checks; pass full --spt-dir for MethodAddressToToken.db and GameAssembly.dll .pdata checks).", isDegraded)
+                ? ("Partial SPT 5.0 checks (interop DLLs loaded; no compiled mod .dll found — run 'dotnet build' for compiled-IL, diff-api, and bin/-sibling shadow checks; pass full --spt-dir (or $env:SPT_DIR) for MethodAddressToToken.db and GameAssembly.dll .pdata checks).", isDegraded)
                 : ("Partial SPT 5.0 checks (interop DLLs loaded; no compiled mod .dll scanned — build a client .dll for compiled-IL, diff-api, and bin/-sibling shadow checks).", isDegraded);
         }
 
@@ -183,10 +188,20 @@ public static class ReportFormatter
     {
         if (!cap.InteropAssembliesLoaded)
         {
+            if (cap.DetectedInstallKind == SptInstallKind.Spt4Mono)
+            {
+                return ("Degraded — --spt-dir points to an SPT 4.1 Mono install (EscapeFromTarkov_Data/Managed found, no BepInEx/interop); pass that path to --spt4-dir and point --spt-dir (or $env:SPT_DIR) at your SPT 5.0 IL2CPP install.", true);
+            }
+
+            if (cap.DetectedInstallKind == SptInstallKind.UnlaunchedSpt5Il2Cpp)
+            {
+                return ("Degraded — unlaunched SPT 5.0 IL2CPP install detected (GameAssembly.dll found, but BepInEx/interop has not been generated yet); launch SPT 5.0 once so Il2CppInterop generates BepInEx/interop DLLs, then re-run with --spt-dir (or $env:SPT_DIR).", true);
+            }
+
             var loadedMaps = FormatLoadedNativeMaps(cap.MethodAddressDbLoaded, cap.PdataLoaded);
             return loadedMaps is null
-                ? ("Degraded — no SPT 5.0 interop loaded; pass --spt-dir <SPT root> for interop, MethodAddressToToken.db, and GameAssembly.dll .pdata checks.", true)
-                : ($"Degraded — no SPT 5.0 interop assemblies loaded ({loadedMaps} found, but BepInEx/interop DLLs missing; launch SPT 5.0 once or pass --spt-dir with interop DLLs).", true);
+                ? ("Degraded — no SPT 5.0 interop loaded; pass --spt-dir <SPT root> (or $env:SPT_DIR) for interop, MethodAddressToToken.db, and GameAssembly.dll .pdata checks.", true)
+                : ($"Degraded — no SPT 5.0 interop assemblies loaded ({loadedMaps} found, but BepInEx/interop DLLs missing; launch SPT 5.0 once or pass --spt-dir (or $env:SPT_DIR) with interop DLLs).", true);
         }
 
         if (cap.ReferenceStubsOnly)
@@ -196,15 +211,15 @@ public static class ReportFormatter
 
             if (loadedMaps is null)
             {
-                return ("Partial SPT 5.0 checks (reference stubs only; MethodAddressToToken.db and GameAssembly.dll .pdata not loaded — pass full --spt-dir <SPT root> for runtime interop and inlining checks).", true);
+                return ("Partial SPT 5.0 checks (reference stubs only; MethodAddressToToken.db and GameAssembly.dll .pdata not loaded — pass full --spt-dir <SPT root> (or $env:SPT_DIR) for runtime interop and inlining checks).", true);
             }
 
             if (missingMaps is null)
             {
-                return ($"Partial SPT 5.0 checks (reference stubs only with {loadedMaps}; pass full --spt-dir <SPT root> for runtime BepInEx/interop DLLs).", true);
+                return ($"Partial SPT 5.0 checks (reference stubs only with {loadedMaps}; pass full --spt-dir <SPT root> (or $env:SPT_DIR) for runtime BepInEx/interop DLLs).", true);
             }
 
-            return ($"Partial SPT 5.0 checks (reference stubs only with {loadedMaps}; {missingMaps} not loaded — pass full --spt-dir <SPT root> for runtime interop and native checks).", true);
+            return ($"Partial SPT 5.0 checks (reference stubs only with {loadedMaps}; {missingMaps} not loaded — pass full --spt-dir <SPT root> (or $env:SPT_DIR) for runtime interop and native checks).", true);
         }
 
         if (cap.MethodAddressDbLoaded && cap.PdataLoaded)
@@ -222,7 +237,7 @@ public static class ReportFormatter
             return ("Partial SPT 5.0 checks (interop DLLs and GameAssembly.dll .pdata; MethodAddressToToken.db not loaded — shared native RVA checks skipped).", true);
         }
 
-        return ("Partial SPT 5.0 checks (interop DLLs only; MethodAddressToToken.db and GameAssembly.dll .pdata not loaded — pass full --spt-dir <SPT root> for RVA and inlining checks).", true);
+        return ("Partial SPT 5.0 checks (interop DLLs only; MethodAddressToToken.db and GameAssembly.dll .pdata not loaded — pass full --spt-dir <SPT root> (or $env:SPT_DIR) for RVA and inlining checks).", true);
     }
 
     internal static string BuildPatchResolutionSummary(PatchResolutionSummary pr, ScanCapabilities capabilities)
@@ -262,6 +277,44 @@ public static class ReportFormatter
             (true, false) => "GameAssembly.dll .pdata",
             _ => null,
         };
+
+    internal static string? BuildTopRulesSummary(DoctorReport report, int maxShown = 8)
+    {
+        if (report.TotalDiagnostics <= 0 || report.MatchedRuleCounts.Count == 0)
+        {
+            return null;
+        }
+
+        var ordered = report.MatchedRuleCounts
+            .OrderByDescending(static kv => kv.Value)
+            .ThenBy(static kv => GetRuleCertaintyDisplayOrder(kv.Key))
+            .ThenBy(static kv => kv.Key, StringComparer.Ordinal)
+            .ToArray();
+
+        var shown = ordered
+            .Take(maxShown)
+            .Select(static kv => $"{kv.Key} ({kv.Value.ToString(CultureInfo.InvariantCulture)})");
+
+        var remaining = ordered.Length - Math.Min(ordered.Length, maxShown);
+        return remaining > 0
+            ? $"{string.Join(", ", shown)} (+{remaining.ToString(CultureInfo.InvariantCulture)} more)"
+            : string.Join(", ", shown);
+    }
+
+    private static int GetRuleCertaintyDisplayOrder(string ruleId)
+    {
+        if (!RuleCatalog.TryGet(ruleId, out var desc))
+        {
+            return 3;
+        }
+
+        return desc.DefaultCertainty switch
+        {
+            DiagnosticCertainty.ConfirmedTrap => 0,
+            DiagnosticCertainty.ApiDiffHandoff => 1,
+            _ => 2,
+        };
+    }
 
     internal static string BuildOmittedPerRuleSummary(IReadOnlyList<DoctorDiagnostic> omitted)
     {
@@ -360,6 +413,21 @@ public static class ReportFormatter
             {
                 candidatePaths.Add(p);
             }
+        }
+
+        return ResolveEffectiveRootDirectoryFromPaths(candidatePaths, explicitBaseDirectory: null);
+    }
+
+    internal static string ResolveEffectiveRootDirectoryFromPaths(
+        IReadOnlyList<string> candidatePaths,
+        string? explicitBaseDirectory)
+    {
+        if (!string.IsNullOrWhiteSpace(explicitBaseDirectory))
+        {
+            var trimmedExplicit = explicitBaseDirectory.Trim();
+            return IsRootedCrossPlatformPath(trimmedExplicit)
+                ? NormalizeSlashPath(trimmedExplicit)
+                : NormalizeSlashPath(Path.GetFullPath(trimmedExplicit));
         }
 
         var cwdNorm = NormalizeSlashPath(Directory.GetCurrentDirectory());

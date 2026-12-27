@@ -1001,6 +1001,77 @@ public sealed class ReportFormatterTests
     }
 
     [Fact]
+    public void Wave3Ux_RulesSummary_ExplainTip_NumberedSpt4HintGate_AndActionableFooters_AreDeterministic()
+    {
+        // 1. Rules summary (top 8 + (+N more)) renders even with --limit 0, and is omitted on 0-diagnostic clean runs
+        var nineRuleDiags = new[]
+        {
+            RuleIds.Sptil001BaseUnityPluginOnIl2Cpp,
+            RuleIds.Sptil002StrandedUnityMessageOnBasePlugin,
+            RuleIds.Sptil004RemovedPatchKind,
+            RuleIds.Sptil005TripleUnderscoreField,
+            RuleIds.Sptil006PatchSignatureMismatch,
+            RuleIds.Sptil007SyntheticOrFieldAccessorTarget,
+            RuleIds.Sptil008InlinedTarget,
+            RuleIds.Sptil009GenericSharedBody,
+            RuleIds.MissingMember,
+        }.Select(id => new DoctorDiagnostic(
+            RuleId: id,
+            Severity: DiagnosticSeverity.Error,
+            Certainty: DiagnosticCertainty.ConfirmedTrap,
+            Message: $"Msg for {id}",
+            RecommendedFix: "Fix",
+            AssemblyName: "Mod",
+            AssemblyPath: @"C:\mods\Mod.dll",
+            SourceType: null,
+            SourceMember: null,
+            TargetAssembly: "Assembly-CSharp",
+            TargetType: "EFT.Player",
+            TargetMember: id == RuleIds.MissingMember ? "method_42" : "Run")).ToArray();
+
+        var nineReport = new DoctorReport(
+            Command: "scan",
+            ScannedAssemblies: [@"C:\mods\Mod.dll"],
+            Capabilities: new ScanCapabilities(true, false, true, true),
+            PatchResolution: null,
+            Diagnostics: nineRuleDiags,
+            Spt4EnrichmentActive: false);
+
+        var limitZero = nineReport.Slice(limit: 0);
+        var limitZeroText = Render(limitZero, ReportFormat.Text, baseDirectory: @"C:\mods");
+        Assert.Contains("Rules: ", limitZeroText, StringComparison.Ordinal);
+        Assert.Contains("(+1 more)", limitZeroText, StringComparison.Ordinal);
+        Assert.DoesNotContain("explain ", limitZeroText, StringComparison.Ordinal); // 0 visible diagnostics -> no explain tip
+
+        var fullText = Render(nineReport, ReportFormat.Text, baseDirectory: @"C:\mods");
+        Assert.Contains("explain SPTIL001", fullText, StringComparison.Ordinal);
+        Assert.Contains("--spt4-dir", fullText, StringComparison.Ordinal); // numbered method_42 + !Spt4EnrichmentActive
+
+        // When Spt4EnrichmentActive is true, suppress the --spt4-dir auto-map hint
+        var spt4Active = nineReport.WithSpt4EnrichmentActive(true);
+        var spt4ActiveText = Render(spt4Active, ReportFormat.Text, baseDirectory: @"C:\mods");
+        Assert.DoesNotContain("auto-map numbered", spt4ActiveText, StringComparison.Ordinal);
+
+        // Clean 0-diagnostic run omits Rules: line and explain tip
+        var cleanReport = new DoctorReport(
+            Command: "scan",
+            ScannedAssemblies: [@"C:\mods\Mod.dll"],
+            Capabilities: new ScanCapabilities(true, false, true, true),
+            PatchResolution: null,
+            Diagnostics: []);
+        var cleanText = Render(cleanReport, ReportFormat.Text, baseDirectory: @"C:\mods");
+        Assert.DoesNotContain("Rules:", cleanText, StringComparison.Ordinal);
+        Assert.DoesNotContain("explain ", cleanText, StringComparison.Ordinal);
+
+        // --exclude-rule excludes specified rule and updates FilteredOutDiagnostics
+        var excluded = nineReport.Slice(excludeRuleIds: new HashSet<string>(StringComparer.OrdinalIgnoreCase) { RuleIds.MissingMember });
+        Assert.Equal(8, excluded.TotalDiagnostics);
+        Assert.Equal(1, excluded.FilteredOutDiagnostics);
+        Assert.False(excluded.HasMatchedRule(RuleIds.MissingMember));
+        Assert.False(excluded.HasNumberedMissingMember);
+    }
+
+    [Fact]
     public void SymbolReportRenderer_StylesTitleAndConfidenceBandsWhenAnsiEnabled_AndEmitsZeroAnsiOnPlainWriter()
     {
         var report = new SymbolMappingReport(

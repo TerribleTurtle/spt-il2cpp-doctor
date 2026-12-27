@@ -12,6 +12,7 @@ public static class SymbolReportRenderer
     private const string AnsiRed = "\u001b[31m";
     private const string AnsiGreen = "\u001b[32m";
     private const string AnsiYellow = "\u001b[33m";
+    private const string AnsiCyan = "\u001b[36m";
 
     public static void RenderText(SymbolMappingReport report, TextWriter writer, bool? useAnsi = null)
     {
@@ -72,6 +73,28 @@ public static class SymbolReportRenderer
                 writer.WriteLine($"  Note: {entry.Notes}");
             }
         }
+
+        if (BuildActionableNextFooter(report) is { } nextAction)
+        {
+            writer.WriteLine();
+            writer.WriteLine($"{Style("Next:", AnsiCyan, ansi)} {nextAction}");
+        }
+    }
+
+    private static string? BuildActionableNextFooter(SymbolMappingReport report)
+    {
+        if (report.Entries.Count == 0)
+        {
+            return null;
+        }
+
+        var hasCandidates = report.Entries.Any(static e => e.BestMatch is not null || e.Candidates.Count > 0);
+        if (hasCandidates)
+        {
+            return "Verify mapped SPT 5.0 targets with 'spt-il2cpp-doctor inspect <Type.Method> --spt-dir <SPT root>' before patching.";
+        }
+
+        return "Run 'spt-il2cpp-doctor find <keyword> --spt-dir <SPT root>' to search renamed SPT 5.0 types manually.";
     }
 
     private static string Style(string text, string ansiCode, bool enabled) =>

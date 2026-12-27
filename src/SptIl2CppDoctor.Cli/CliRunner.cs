@@ -1,3 +1,4 @@
+using System.Runtime.InteropServices;
 using System.Text;
 using System.Text.Json;
 using SptIl2CppDoctor.Core.Analysis;
@@ -117,6 +118,15 @@ public static class CliRunner
                                    (ex is ArgumentException && ex is not ArgumentNullException))
         {
             stderr.WriteLine($"Analysis failed: {ex.Message}");
+            return 2;
+        }
+        catch (Exception ex) when (ex is not OutOfMemoryException)
+        {
+            stderr.WriteLine(
+                $"Unexpected error in spt-il2cpp-doctor v{DoctorReport.CurrentToolVersion} " +
+                $"({RuntimeInformation.OSDescription.Trim()} / {RuntimeInformation.ProcessArchitecture}):");
+            stderr.WriteLine(ex.ToString());
+            stderr.WriteLine("Please report this bug: https://github.com/TerribleTurtle/spt-il2cpp-doctor/issues/new?template=bug-report.yml");
             return 2;
         }
     }
@@ -330,10 +340,21 @@ public static class CliRunner
         var targetFull = ResolvePath(cmd.Target, baseDir);
         var spt5Full = cmd.Spt5Dir is not null ? ResolvePath(cmd.Spt5Dir, baseDir) : null;
         var spt4Full = cmd.Spt4Dir is not null ? ResolvePath(cmd.Spt4Dir, baseDir) : null;
+        var baselineFull = cmd.BaselinePath is not null ? ResolvePath(cmd.BaselinePath.Trim(), baseDir) : null;
 
         if (cmd.OutputPath is not null && cmd.SarifPath is not null)
         {
             EnsureDistinctOutputPaths(cmd.OutputPath, cmd.SarifPath, baseDir);
+        }
+
+        if (cmd.BaselinePath is not null && cmd.OutputPath is not null)
+        {
+            EnsureOutputDoesNotOverlapBaseline(cmd.OutputPath, "--out", cmd.BaselinePath, baseDir);
+        }
+
+        if (cmd.BaselinePath is not null && cmd.SarifPath is not null)
+        {
+            EnsureOutputDoesNotOverlapBaseline(cmd.SarifPath, "--sarif", cmd.BaselinePath, baseDir);
         }
 
         if (cmd.OutputPath is not null)
@@ -381,6 +402,19 @@ public static class CliRunner
             ? spt4Full
             : null;
 
+        BaselineSnapshot? baselineSnapshot = null;
+        if (baselineFull is not null)
+        {
+            try
+            {
+                baselineSnapshot = BaselineFilter.LoadFromFile(baselineFull);
+            }
+            catch (Exception ex) when (ex is FileNotFoundException or InvalidDataException or IOException or UnauthorizedAccessException)
+            {
+                throw new CliUsageException(ex.Message);
+            }
+        }
+
         DoctorReport rawReport;
         switch (cmd.CommandName)
         {
@@ -409,7 +443,17 @@ public static class CliRunner
                 break;
         }
 
-        var report = rawReport.Slice(cmd.Certainties, cmd.RuleIds, cmd.Limit);
+        if (effectiveSpt4Full is not null)
+        {
+            rawReport = rawReport.WithSpt4EnrichmentActive(true);
+        }
+
+        if (baselineSnapshot is not null)
+        {
+            rawReport = BaselineFilter.Apply(rawReport, baselineSnapshot);
+        }
+
+        var report = rawReport.Slice(cmd.Certainties, cmd.RuleIds, cmd.Limit, cmd.ExcludeRuleIds);
 
         string? writtenSarifPath = null;
         if (cmd.SarifPath is not null)
@@ -457,6 +501,27 @@ public static class CliRunner
         {
             throw new CliUsageException(
                 $"Options '--out' ('{rawOutputPath}') and '--sarif' ('{rawSarifPath}') must point to distinct report files.");
+        }
+    }
+
+    private static void EnsureOutputDoesNotOverlapBaseline(
+        string rawOutputPath,
+        string optionLabel,
+        string rawBaselinePath,
+        string baseDir)
+    {
+        var cmp = GetPlatformPathComparison();
+        var trimmedOut = rawOutputPath.Trim();
+        var trimmedBaseline = rawBaselinePath.Trim();
+        var fullOut = TrimNonRootTrailingSeparator(ResolvePath(trimmedOut, baseDir));
+        var fullBaseline = TrimNonRootTrailingSeparator(ResolvePath(trimmedBaseline, baseDir));
+        var canonOut = TrimNonRootTrailingSeparator(ResolveCanonicalPath(trimmedOut, baseDir));
+        var canonBaseline = TrimNonRootTrailingSeparator(ResolveCanonicalPath(trimmedBaseline, baseDir));
+
+        if (string.Equals(fullOut, fullBaseline, cmp) || string.Equals(canonOut, canonBaseline, cmp))
+        {
+            throw new CliUsageException(
+                $"Refusing to overwrite '--baseline' ('{rawBaselinePath}') via '{optionLabel}' ('{rawOutputPath}').");
         }
     }
 
@@ -1456,6 +1521,12 @@ public static class CliRunner
                 break;
 
             default:
+                writer.WriteLine("Quick Start:");
+                writer.WriteLine("  $env:SPT_DIR = \"D:\\SPT5.0\"                           # Set once per shell (optional; or pass --spt-dir)");
+                writer.WriteLine("  spt-il2cpp-doctor scan .                            # Audit project, .dll patches, API diffs, & C# IL2CPP rules");
+                writer.WriteLine("  spt-il2cpp-doctor inspect EFT.Player --limit 10     # Inspect type methods, RVAs, & 1-hop inlined callers");
+                writer.WriteLine("  spt-il2cpp-doctor find HealthController             # Search types/[ObfuscatedName] or --rva crash offsets");
+                writer.WriteLine();
                 writer.WriteLine("Commands:");
                 writer.WriteLine("  scan [path]              Unified SPT 5.0 manifest, binary detour/API, and Roslyn IL2CPP scan (defaults to '.')");
                 writer.WriteLine("  inspect <type|member>    Inspect SPT 5.0 type/method metadata, RVAs, SharedBodyGuard, & 1-hop callers");
@@ -1474,6 +1545,8 @@ public static class CliRunner
                 writer.WriteLine("  --sarif <file>               Also emit SARIF 2.1.0 report in the same analysis pass");
                 writer.WriteLine("  --certainty <tiers>          Filter by ConfirmedTrap, ManualCheck, ApiDiffHandoff (repeatable/comma-separated)");
                 writer.WriteLine("  --rule <ids>                 Filter by rule ID(s) (repeatable/comma-separated, case-insensitive)");
+                writer.WriteLine("  --exclude-rule <ids>         Exclude rule ID(s) (mutually exclusive with --rule; repeatable/comma-separated)");
+                writer.WriteLine("  --baseline <file.json>       Suppress diagnostics already present in a prior doctor-report v1 JSON");
                 writer.WriteLine("  --limit <N>                  Cap returned diagnostics/methods (0 = summary-only; preserves full summary & --fail-on)");
                 writer.WriteLine("  --include-field-accessors    Include unpatchable generated field accessors on whole-type inspect queries");
                 writer.WriteLine("  --members                    Include grouped properties, non-plumbing CLR fields, and nested types on inspect queries");
@@ -1527,6 +1600,8 @@ public static class CliRunner
         writer.WriteLine("  --sarif <file>           Also write SARIF 2.1.0 sidecar file in the same analysis pass");
         writer.WriteLine("  --certainty <tiers>      Filter by ConfirmedTrap, ManualCheck, ApiDiffHandoff (repeatable/comma-separated)");
         writer.WriteLine("  --rule <ids>             Filter by rule ID(s) (repeatable/comma-separated, case-insensitive)");
+        writer.WriteLine("  --exclude-rule <ids>     Exclude rule ID(s) (mutually exclusive with --rule; repeatable/comma-separated)");
+        writer.WriteLine("  --baseline <file.json>   Suppress diagnostics already present in a prior doctor-report v1 JSON");
         writer.WriteLine("  --limit <N>              Cap returned diagnostics (>= 0; 0 = summary-only, preserving --fail-on truth)");
         writer.WriteLine("  --full                   Disable 20-row ApiDiffHandoff display cap in text/markdown output");
         writer.WriteLine("  --fail-on <level>        Exit 1 threshold: error (default) | warn (warning) | none");

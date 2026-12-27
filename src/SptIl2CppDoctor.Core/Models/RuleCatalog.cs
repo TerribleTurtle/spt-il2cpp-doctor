@@ -602,6 +602,107 @@ public static class RuleCatalog
         return RulesById.TryGetValue(ruleId.Trim(), out descriptor);
     }
 
+    public static IReadOnlyList<string> SuggestSimilarRules(string? token, int max = 5)
+    {
+        if (string.IsNullOrWhiteSpace(token) || max <= 0)
+        {
+            return [];
+        }
+
+        var query = token.Trim().ToUpperInvariant();
+        var compactQuery = query.Replace("_", string.Empty, StringComparison.Ordinal).Replace("-", string.Empty, StringComparison.Ordinal);
+        var maxEditDistance = Math.Max(3, query.Length / 2);
+
+        // Numeric shorthand e.g. "15" or "015" or "SPTIL15" -> "SPTIL015"
+        string? normalizedNumericId = null;
+        var digitTail = query.StartsWith("SPTIL", StringComparison.Ordinal) ? query[5..] : query;
+        if (digitTail.Length is >= 1 and <= 3 && digitTail.All(char.IsAsciiDigit))
+        {
+            normalizedNumericId = $"SPTIL{digitTail.PadLeft(3, '0')}";
+        }
+
+        var scored = new List<(int Tier, int Distance, string Id)>();
+        foreach (var rule in OrderedRules)
+        {
+            var idUpper = rule.Id.ToUpperInvariant();
+            var compactId = idUpper.Replace("_", string.Empty, StringComparison.Ordinal);
+
+            if (normalizedNumericId is not null && string.Equals(idUpper, normalizedNumericId, StringComparison.Ordinal))
+            {
+                scored.Add((0, 0, rule.Id));
+                continue;
+            }
+
+            if (idUpper.Contains(query, StringComparison.Ordinal) ||
+                compactId.Contains(compactQuery, StringComparison.Ordinal) ||
+                (query.Length >= 4 && query.Contains(idUpper, StringComparison.Ordinal)))
+            {
+                scored.Add((1, Math.Abs(idUpper.Length - query.Length), rule.Id));
+                continue;
+            }
+
+            var dist = Math.Min(
+                ComputeLevenshteinDistance(query, idUpper),
+                ComputeLevenshteinDistance(compactQuery, compactId));
+            if (dist <= maxEditDistance)
+            {
+                scored.Add((2, dist, rule.Id));
+                continue;
+            }
+
+            if (query.Length >= 4 &&
+                (rule.Category.Contains(query, StringComparison.OrdinalIgnoreCase) ||
+                 rule.ShortDescription.Contains(query, StringComparison.OrdinalIgnoreCase)))
+            {
+                scored.Add((3, 0, rule.Id));
+            }
+        }
+
+        return scored
+            .OrderBy(static s => s.Tier)
+            .ThenBy(static s => s.Distance)
+            .ThenBy(static s => s.Id, StringComparer.Ordinal)
+            .Select(static s => s.Id)
+            .Take(max)
+            .ToArray();
+    }
+
+    private static int ComputeLevenshteinDistance(string a, string b)
+    {
+        if (a.Length == 0)
+        {
+            return b.Length;
+        }
+
+        if (b.Length == 0)
+        {
+            return a.Length;
+        }
+
+        var prev = new int[b.Length + 1];
+        var curr = new int[b.Length + 1];
+        for (var j = 0; j <= b.Length; j++)
+        {
+            prev[j] = j;
+        }
+
+        for (var i = 1; i <= a.Length; i++)
+        {
+            curr[0] = i;
+            for (var j = 1; j <= b.Length; j++)
+            {
+                var cost = a[i - 1] == b[j - 1] ? 0 : 1;
+                curr[j] = Math.Min(
+                    Math.Min(curr[j - 1] + 1, prev[j] + 1),
+                    prev[j - 1] + cost);
+            }
+
+            (prev, curr) = (curr, prev);
+        }
+
+        return prev[b.Length];
+    }
+
     public static RuleDescriptor GetOrCreate(string ruleId, DiagnosticSeverity severity, DiagnosticCertainty certainty)
     {
         if (RulesById.TryGetValue(ruleId, out var existing))

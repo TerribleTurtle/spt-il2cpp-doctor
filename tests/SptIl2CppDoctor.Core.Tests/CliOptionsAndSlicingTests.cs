@@ -2175,6 +2175,38 @@ public sealed class CliOptionsAndSlicingTests
             Assert.Equal("GameAssembly.dll+0x1A2B30", parsedFindRva.Rva);
             Assert.Equal(10, parsedFindRva.Limit);
 
+            // Wave 3: --exclude-rule, --baseline, Did you mean: rule suggestions, and Quick Start in overview --help
+            var parsedExclude = Assert.IsType<AnalyzeCliCommand>(
+                CliOptionsParser.Parse(["scan", ".", "--exclude-rule", "SPTIL008,SHARED_NATIVE_BODY", "--baseline", "prev.json"], static _ => null));
+            Assert.NotNull(parsedExclude.ExcludeRuleIds);
+            Assert.Contains(RuleIds.Sptil008InlinedTarget, parsedExclude.ExcludeRuleIds);
+            Assert.Contains(RuleIds.SharedNativeBody, parsedExclude.ExcludeRuleIds);
+            Assert.Equal("prev.json", parsedExclude.BaselinePath);
+
+            Assert.Throws<CliUsageException>(() =>
+                CliOptionsParser.Parse(["scan", ".", "--rule", "SPTIL008", "--exclude-rule", "SPTIL009"], static _ => null));
+            Assert.Throws<CliUsageException>(() =>
+                CliOptionsParser.Parse(["inspect", "EFT.Player", "--spt-dir", spt5Dir, "--exclude-rule", "SPTIL008"], static _ => null));
+            Assert.Throws<CliUsageException>(() =>
+                CliOptionsParser.Parse(["inspect", "EFT.Player", "--spt-dir", spt5Dir, "--baseline", "prev.json"], static _ => null));
+
+            var exExplainTypo = Assert.Throws<CliUsageException>(() =>
+                CliOptionsParser.Parse(["explain", "SPTIL15"], static _ => null));
+            Assert.Contains("Did you mean:", exExplainTypo.Message, StringComparison.Ordinal);
+            Assert.Contains("SPTIL015", exExplainTypo.Message, StringComparison.Ordinal);
+
+            var exRuleTypo = Assert.Throws<CliUsageException>(() =>
+                CliOptionsParser.Parse(["scan", ".", "--rule", "SHAREDNATIVEBODY"], static _ => null));
+            Assert.Contains("Did you mean:", exRuleTypo.Message, StringComparison.Ordinal);
+            Assert.Contains("SHARED_NATIVE_BODY", exRuleTypo.Message, StringComparison.Ordinal);
+
+            var exExcludeTypo = Assert.Throws<CliUsageException>(() =>
+                CliOptionsParser.Parse(["scan", ".", "--exclude-rule", "SPTIL08"], static _ => null));
+            Assert.Contains("Did you mean:", exExcludeTypo.Message, StringComparison.Ordinal);
+            Assert.Contains("SPTIL008", exExcludeTypo.Message, StringComparison.Ordinal);
+
+            Assert.Contains("Quick Start:", baselineOverview, StringComparison.Ordinal);
+
             Assert.Throws<CliUsageException>(() =>
                 CliOptionsParser.Parse(["scan", ".", "--members"], static _ => null));
             Assert.Throws<CliUsageException>(() =>

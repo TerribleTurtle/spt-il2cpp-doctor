@@ -11,6 +11,8 @@ CLI exit gating defaults to `--fail-on error`; pass `--fail-on warn` in CI to al
 
 > **CLI lookup:** Run `spt-il2cpp-doctor explain [RULE_ID]` for on-demand triggers and Before/After C# fixes, or `spt-il2cpp-doctor inspect <TypeOrMember> --spt-dir <dir>` to check RVA sharers, `SharedBodyGuard`, `.pdata` leaf status, and 1-hop `[InlinedInto]` callers offline.
 
+> **Suppressing & Reporting False Positives:** Waive intentional `SPTIL###` Roslyn rules inline with `#pragma warning disable SPTIL###` (or `[SuppressMessage("SptIl2CppDoctor", "SPTIL###", Justification = "...")]`), filter noisy rules in CLI runs via `--exclude-rule <ids>`, or gate only newly introduced findings with `--baseline <prev-report.json>`. Hit a genuine false positive or unexpected crash? File a bug report at https://github.com/TerribleTurtle/spt-il2cpp-doctor/issues/new?template=bug-report.yml with the minimal snippet and rule ID.
+
 ---
 
 ## Quick Index

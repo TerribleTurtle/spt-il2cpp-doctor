@@ -25,7 +25,9 @@ public sealed record AnalyzeCliCommand(
     IReadOnlySet<string>? RuleIds,
     int? Limit,
     string? Spt4Dir = null,
-    bool IsExplicitSpt4Dir = false) : ParsedCliCommand;
+    bool IsExplicitSpt4Dir = false,
+    IReadOnlySet<string>? ExcludeRuleIds = null,
+    string? BaselinePath = null) : ParsedCliCommand;
 
 public sealed record MapSymbolsCliCommand(
     string Target,
@@ -152,6 +154,8 @@ public static class CliOptionsParser
         string? sarifPath = null;
         HashSet<DiagnosticCertainty>? certainties = null;
         HashSet<string>? ruleIds = null;
+        HashSet<string>? excludeRuleIds = null;
+        string? baselinePath = null;
         int? limit = null;
         var includeFieldAccessors = false;
         var includeMembers = false;
@@ -305,7 +309,31 @@ public static class CliOptionsParser
 
                         var rawRule = ConsumeRequiredOptionValue(args, ref i, optName, inlineValue, "RULE_ID");
                         ruleIds ??= new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-                        ParseRuleIds(rawRule, ruleIds);
+                        ParseRuleIds(rawRule, ruleIds, "--rule");
+                        break;
+                    }
+
+                    case "--exclude-rule":
+                    {
+                        if (!isAnalyzeCommand)
+                        {
+                            throw new CliUsageException($"Option '--exclude-rule' is not supported for '{command}'.");
+                        }
+
+                        var rawExclude = ConsumeRequiredOptionValue(args, ref i, optName, inlineValue, "RULE_ID");
+                        excludeRuleIds ??= new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                        ParseRuleIds(rawExclude, excludeRuleIds, "--exclude-rule");
+                        break;
+                    }
+
+                    case "--baseline":
+                    {
+                        if (!isAnalyzeCommand)
+                        {
+                            throw new CliUsageException($"Option '--baseline' is not supported for '{command}'.");
+                        }
+
+                        baselinePath = ConsumeRequiredOptionValue(args, ref i, optName, inlineValue, "baseline JSON file path");
                         break;
                     }
 
@@ -458,8 +486,9 @@ public static class CliOptionsParser
 
                 if (!RuleCatalog.TryGet(targetArg, out var descriptor))
                 {
+                    var didYouMean = FormatDidYouMeanRules(targetArg);
                     throw new CliUsageException(
-                        $"Unknown rule ID '{targetArg}'. Run 'spt-il2cpp-doctor explain' to list all {RuleCatalog.All.Count} rules.");
+                        $"Unknown rule ID '{targetArg}'.{didYouMean} Run 'spt-il2cpp-doctor explain' to list all {RuleCatalog.All.Count} rules.");
                 }
 
                 canonicalRuleId = descriptor.Id;
@@ -585,6 +614,11 @@ public static class CliOptionsParser
             throw new CliUsageException("Command 'diff-api' requires '--spt-dir <dir>' (or $env:SPT_DIR; alias --spt5-dir).");
         }
 
+        if (ruleIds is not null && excludeRuleIds is not null)
+        {
+            throw new CliUsageException("Options '--rule' and '--exclude-rule' cannot be used together.");
+        }
+
         if (isExplicitSpt4Dir && string.IsNullOrWhiteSpace(spt5Dir))
         {
             throw new CliUsageException(
@@ -604,7 +638,9 @@ public static class CliOptionsParser
             RuleIds: ruleIds,
             Limit: limit,
             Spt4Dir: spt4Dir,
-            IsExplicitSpt4Dir: isExplicitSpt4Dir);
+            IsExplicitSpt4Dir: isExplicitSpt4Dir,
+            ExcludeRuleIds: excludeRuleIds,
+            BaselinePath: baselinePath);
     }
 
     public static bool IsKnownCommand(string? command) =>
@@ -685,6 +721,8 @@ public static class CliOptionsParser
             or "--fail-on"
             or "--certainty"
             or "--rule"
+            or "--exclude-rule"
+            or "--baseline"
             or "--limit"
             or "--include-field-accessors"
             or "--members"
@@ -854,23 +892,32 @@ public static class CliOptionsParser
         }
     }
 
-    private static void ParseRuleIds(string rawRule, HashSet<string> destination)
+    private static void ParseRuleIds(string rawRule, HashSet<string> destination, string optionName)
     {
         var parts = rawRule.Split(',', StringSplitOptions.TrimEntries);
         if (parts.Length == 0 || parts.Any(string.IsNullOrWhiteSpace))
         {
-            throw new CliUsageException("Option '--rule' requires one or more comma-separated rule IDs.");
+            throw new CliUsageException($"Option '{optionName}' requires one or more comma-separated rule IDs.");
         }
 
         foreach (var part in parts)
         {
             if (!RuleCatalog.TryGet(part, out var descriptor))
             {
+                var didYouMean = FormatDidYouMeanRules(part);
                 throw new CliUsageException(
-                    $"Unknown rule ID '{part}' in '--rule'. Run 'spt-il2cpp-doctor explain' to list valid rule IDs.");
+                    $"Unknown rule ID '{part}' in '{optionName}'.{didYouMean} Run 'spt-il2cpp-doctor explain' to list valid rule IDs.");
             }
 
             destination.Add(descriptor.Id);
         }
+    }
+
+    private static string FormatDidYouMeanRules(string unknownToken)
+    {
+        var suggestions = RuleCatalog.SuggestSimilarRules(unknownToken, max: 5);
+        return suggestions.Count > 0
+            ? $" Did you mean: {string.Join(", ", suggestions)}?"
+            : string.Empty;
     }
 }
