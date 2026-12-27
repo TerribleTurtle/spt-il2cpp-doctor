@@ -323,15 +323,12 @@ public static class PatchSafetyAnalyzer
                     {
                         var p = handler.Method.Parameters[paramIdx];
                         if (p.Name.Length > 3 &&
-                            p.Name.StartsWith("___", StringComparison.Ordinal) &&
-                            !char.IsDigit(p.Name[3]))
+                            p.Name.StartsWith("___", StringComparison.Ordinal))
                         {
                             var fieldName = p.Name[3..];
                             // Pass40GenerateFieldAccessors skips blittable struct instance fields (real CLR fields remain bindable).
-                            if (targetIsClrValueType &&
-                                targetType.HasField(fieldName) &&
-                                !targetType.HasField("NativeFieldInfoPtr_" + fieldName) &&
-                                !targetType.HasField("NativeFieldOffset_" + fieldName))
+                            // 0Harmony 2.16.1 HarmonyManipulator.cs:1091 routes all-digit ___N to AccessTools.DeclaredField(declaringType, int.Parse(N)).
+                            if (targetIsClrValueType && IsBindableClrFieldSpec(targetType, fieldName))
                             {
                                 continue;
                             }
@@ -751,14 +748,10 @@ public static class PatchSafetyAnalyzer
             foreach (var p in handler.Method.Parameters)
             {
                 if (p.Name.Length > 3 &&
-                    p.Name.StartsWith("___", StringComparison.Ordinal) &&
-                    !char.IsDigit(p.Name[3]))
+                    p.Name.StartsWith("___", StringComparison.Ordinal))
                 {
                     var fieldName = p.Name[3..];
-                    if (declaringIsClrValueType &&
-                        declaringType.HasField(fieldName) &&
-                        !declaringType.HasField("NativeFieldInfoPtr_" + fieldName) &&
-                        !declaringType.HasField("NativeFieldOffset_" + fieldName))
+                    if (declaringIsClrValueType && IsBindableClrFieldSpec(declaringType, fieldName))
                     {
                         continue;
                     }
@@ -814,8 +807,7 @@ public static class PatchSafetyAnalyzer
             foreach (var p in handler.Method.Parameters)
             {
                 if (p.Name.Length > 3 &&
-                    p.Name.StartsWith("___", StringComparison.Ordinal) &&
-                    !char.IsDigit(p.Name[3]))
+                    p.Name.StartsWith("___", StringComparison.Ordinal))
                 {
                     var fieldName = p.Name[3..];
                     diagnostics.Add(new DoctorDiagnostic(
@@ -837,6 +829,66 @@ public static class PatchSafetyAnalyzer
     }
 
     private sealed record HarmonyArgumentTarget(int? Index, string? OriginalName);
+
+    private static bool IsBindableClrFieldSpec(IndexedType type, string fieldSpec)
+    {
+        if (IsAllAsciiDigits(fieldSpec))
+        {
+            if (!int.TryParse(fieldSpec, System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out var fieldIndex) ||
+                fieldIndex < 0)
+            {
+                return false;
+            }
+
+            var declaredIndex = 0;
+            foreach (var field in type.AllFields)
+            {
+                if (field.IsLiteral)
+                {
+                    continue;
+                }
+
+                if (declaredIndex == fieldIndex)
+                {
+                    return !IsSyntheticIl2CppFieldName(field.Name);
+                }
+
+                declaredIndex++;
+            }
+
+            return false;
+        }
+
+        return type.HasField(fieldSpec) &&
+               !type.HasField("NativeFieldInfoPtr_" + fieldSpec) &&
+               !type.HasField("NativeFieldOffset_" + fieldSpec) &&
+               !IsSyntheticIl2CppFieldName(fieldSpec);
+    }
+
+    private static bool IsAllAsciiDigits(string text)
+    {
+        if (text.Length == 0)
+        {
+            return false;
+        }
+
+        for (var i = 0; i < text.Length; i++)
+        {
+            if (text[i] < '0' || text[i] > '9')
+            {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
+    private static bool IsSyntheticIl2CppFieldName(string name) =>
+        name.StartsWith("NativeFieldInfoPtr_", StringComparison.Ordinal) ||
+        name.StartsWith("NativeFieldOffset_", StringComparison.Ordinal) ||
+        name.StartsWith("NativeMethodInfoPtr_", StringComparison.Ordinal) ||
+        name.StartsWith("NativeInterfaceMethodInfoPtr_", StringComparison.Ordinal) ||
+        name.StartsWith("NativeDirectCallPtr_", StringComparison.Ordinal);
 
     private static bool TryResolveExpectedPatchParameterType(
         PatchTargetQuery query,

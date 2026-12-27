@@ -21,6 +21,9 @@ param(
     [string]$OutJson = (Join-Path ([System.IO.Path]::GetTempPath()) "spt-il2cpp-doctor-corpus-scorecard.json"),
 
     [Parameter()]
+    [string]$BaselineJson,
+
+    [Parameter()]
     [switch]$NoBuild
 )
 
@@ -169,6 +172,32 @@ try {
         throw "Compiled CLI assembly not found at '$cliDll'."
     }
 
+    $catalogRules = [ordered]@{}
+    $explainRun = Invoke-DoctorJson -CliDllPath $cliDll -CliArgs @("explain", "--format", "json")
+    if (-not $explainRun.Crashed -and $null -ne $explainRun.Report -and $null -ne $explainRun.Report.rules) {
+        foreach ($cr in @($explainRun.Report.rules)) {
+            $crId = [string]$cr.ruleId
+            if (-not [string]::IsNullOrWhiteSpace($crId)) {
+                $catalogRules[$crId] = [pscustomobject]@{
+                    ruleId    = $crId
+                    severity  = [string]$cr.severity
+                    certainty = [string]$cr.certainty
+                    category  = [string]$cr.category
+                }
+            }
+        }
+    }
+
+    $baselineObj = $null
+    $resolvedBaselineJson = $null
+    if (-not [string]::IsNullOrWhiteSpace($BaselineJson)) {
+        $resolvedBaselineJson = Resolve-FullPathFromPwd -RawPath $BaselineJson
+        if (-not (Test-Path -LiteralPath $resolvedBaselineJson -PathType Leaf)) {
+            throw "Baseline scorecard JSON not found at '$resolvedBaselineJson'."
+        }
+        $baselineObj = Get-Content -LiteralPath $resolvedBaselineJson -Raw -Encoding UTF8 | ConvertFrom-Json
+    }
+
     $processed = 0
     $skipped = 0
     $failed = 0
@@ -211,17 +240,37 @@ try {
                     diffApiHits      = 0
                     totalHits        = 0
                     mods             = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
+                    hitsByEntry      = @{}
                 }
             }
             $st = $ruleStats[$rid]
             $st.totalHits++
             [void]$st.mods.Add($EntryId)
+            if (-not $st.hitsByEntry.ContainsKey($EntryId)) {
+                $st.hitsByEntry[$EntryId] = @{
+                    id               = $EntryId
+                    era              = $Era
+                    totalHits        = 0
+                    scanHits         = 0
+                    checkPatchesHits = 0
+                    diffApiHits      = 0
+                }
+            }
+            $entryHit = $st.hitsByEntry[$EntryId]
+            $entryHit.totalHits++
             switch ($Bucket) {
                 "scan" {
+                    $entryHit.scanHits++
                     if ($Era -eq "spt50") { $st.spt50ScanHits++ } else { $st.spt41ScanHits++ }
                 }
-                "check-patches" { $st.checkPatchesHits++ }
-                "diff-api" { $st.diffApiHits++ }
+                "check-patches" {
+                    $entryHit.checkPatchesHits++
+                    $st.checkPatchesHits++
+                }
+                "diff-api" {
+                    $entryHit.diffApiHits++
+                    $st.diffApiHits++
+                }
             }
         }
     }
@@ -466,6 +515,203 @@ try {
         }
     )
 
+    $allRuleIdSet = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::Ordinal)
+    foreach ($cid in $catalogRules.Keys) { [void]$allRuleIdSet.Add($cid) }
+    foreach ($rid in $ruleStats.Keys) { [void]$allRuleIdSet.Add($rid) }
+
+    $perRuleBreakdown = @(
+        $allRuleIdSet |
+        ForEach-Object {
+            $rid = $_
+            $hasHits = $ruleStats.ContainsKey($rid)
+            $hasCat = $catalogRules.Contains($rid)
+            $st = if ($hasHits) { $ruleStats[$rid] } else { $null }
+            $cat = if ($hasCat) { $catalogRules[$rid] } else { $null }
+            $entryBreakdown = if ($hasHits) {
+                @(
+                    $st.hitsByEntry.Values |
+                    Sort-Object -Property @{ Expression = { $_.totalHits }; Descending = $true }, @{ Expression = { $_.id }; Descending = $false } |
+                    ForEach-Object {
+                        [pscustomobject]@{
+                            id               = $_.id
+                            era              = $_.era
+                            totalHits        = $_.totalHits
+                            scanHits         = $_.scanHits
+                            checkPatchesHits = $_.checkPatchesHits
+                            diffApiHits      = $_.diffApiHits
+                        }
+                    }
+                )
+            }
+            else {
+                @()
+            }
+
+            [pscustomobject]@{
+                ruleId           = $rid
+                category         = if ($null -ne $cat) { $cat.category } else { "Unknown" }
+                severity         = if ($null -ne $st) { $st.severity } elseif ($null -ne $cat) { $cat.severity } else { "Unknown" }
+                certainty        = if ($null -ne $st) { $st.certainty } elseif ($null -ne $cat) { $cat.certainty } else { "Unknown" }
+                totalHits        = if ($null -ne $st) { $st.totalHits } else { 0 }
+                distinctModsHit  = if ($null -ne $st) { $st.mods.Count } else { 0 }
+                spt50ScanHits    = if ($null -ne $st) { $st.spt50ScanHits } else { 0 }
+                spt41ScanHits    = if ($null -ne $st) { $st.spt41ScanHits } else { 0 }
+                checkPatchesHits = if ($null -ne $st) { $st.checkPatchesHits } else { 0 }
+                diffApiHits      = if ($null -ne $st) { $st.diffApiHits } else { 0 }
+                entriesHit       = $entryBreakdown
+            }
+        } |
+        Sort-Object -Property @{ Expression = { $_.totalHits }; Descending = $true }, @{ Expression = { $_.ruleId }; Descending = $false }
+    )
+
+    $zeroHitCatalogRules = @(
+        $catalogRules.Keys |
+        Where-Object { -not $ruleStats.ContainsKey($_) } |
+        Sort-Object
+    )
+
+    $baselineDelta = $null
+    if ($null -ne $baselineObj) {
+        $baseByRule = @{}
+        $baseRuleSource = $null
+        $basePerRuleProp = $baselineObj.PSObject.Properties["perRuleBreakdown"]
+        $baseDistProp = $baselineObj.PSObject.Properties["ruleHitDistribution"]
+        if ($null -ne $basePerRuleProp -and $null -ne $basePerRuleProp.Value) {
+            $baseRuleSource = @($basePerRuleProp.Value)
+        }
+        elseif ($null -ne $baseDistProp -and $null -ne $baseDistProp.Value) {
+            $baseRuleSource = @($baseDistProp.Value)
+        }
+
+        foreach ($br in @($baseRuleSource)) {
+            if ($null -eq $br) { continue }
+            $brid = [string]$br.ruleId
+            if (-not [string]::IsNullOrWhiteSpace($brid)) {
+                $baseByRule[$brid] = $br
+            }
+        }
+
+        $currByRule = @{}
+        foreach ($cr in $perRuleBreakdown) {
+            $currByRule[$cr.ruleId] = $cr
+        }
+
+        $deltaRuleIds = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::Ordinal)
+        foreach ($k in $currByRule.Keys) { [void]$deltaRuleIds.Add($k) }
+        foreach ($k in $baseByRule.Keys) { [void]$deltaRuleIds.Add($k) }
+
+        $deltaRows = [System.Collections.Generic.List[object]]::new()
+        $deltaNew = 0
+        $deltaIncreased = 0
+        $deltaDecreased = 0
+        $deltaCleared = 0
+        $deltaUnchanged = 0
+        $totalDeltaHits = 0
+        $spt50DeltaHits = 0
+
+        foreach ($rid in @($deltaRuleIds | Sort-Object)) {
+            $curr = if ($currByRule.ContainsKey($rid)) { $currByRule[$rid] } else { $null }
+            $base = if ($baseByRule.ContainsKey($rid)) { $baseByRule[$rid] } else { $null }
+
+            $bTotal = if ($null -ne $base) { [int]$base.totalHits } else { 0 }
+            $cTotal = if ($null -ne $curr) { [int]$curr.totalHits } else { 0 }
+            $b50 = if ($null -ne $base) { [int]$base.spt50ScanHits } else { 0 }
+            $c50 = if ($null -ne $curr) { [int]$curr.spt50ScanHits } else { 0 }
+            $b41 = if ($null -ne $base) { [int]$base.spt41ScanHits } else { 0 }
+            $c41 = if ($null -ne $curr) { [int]$curr.spt41ScanHits } else { 0 }
+            $bPatch = if ($null -ne $base) { [int]$base.checkPatchesHits } else { 0 }
+            $cPatch = if ($null -ne $curr) { [int]$curr.checkPatchesHits } else { 0 }
+            $bDiff = if ($null -ne $base) { [int]$base.diffApiHits } else { 0 }
+            $cDiff = if ($null -ne $curr) { [int]$curr.diffApiHits } else { 0 }
+
+            $dTotal = $cTotal - $bTotal
+            $d50 = $c50 - $b50
+            $d41 = $c41 - $b41
+            $dPatch = $cPatch - $bPatch
+            $dDiff = $cDiff - $bDiff
+            $totalDeltaHits += $dTotal
+            $spt50DeltaHits += $d50
+
+            $dStatus = if ($bTotal -eq 0 -and $cTotal -gt 0) {
+                $deltaNew++
+                "NEW_HITS"
+            }
+            elseif ($bTotal -gt 0 -and $cTotal -eq 0) {
+                $deltaCleared++
+                "CLEARED"
+            }
+            elseif ($dTotal -gt 0 -or $d50 -gt 0 -or $d41 -gt 0 -or $dPatch -gt 0 -or $dDiff -gt 0) {
+                $deltaIncreased++
+                "INCREASED"
+            }
+            elseif ($dTotal -lt 0 -or $d50 -lt 0 -or $d41 -lt 0 -or $dPatch -lt 0 -or $dDiff -lt 0) {
+                $deltaDecreased++
+                "DECREASED"
+            }
+            else {
+                $deltaUnchanged++
+                "UNCHANGED"
+            }
+
+            if ($dStatus -ne "UNCHANGED") {
+                $deltaRows.Add([pscustomobject]@{
+                    ruleId                   = $rid
+                    severity                 = if ($null -ne $curr) { [string]$curr.severity } elseif ($null -ne $base) { [string]$base.severity } else { "Unknown" }
+                    certainty                = if ($null -ne $curr) { [string]$curr.certainty } elseif ($null -ne $base) { [string]$base.certainty } else { "Unknown" }
+                    status                   = $dStatus
+                    baselineTotalHits        = $bTotal
+                    currentTotalHits         = $cTotal
+                    deltaTotalHits           = $dTotal
+                    baselineSpt50ScanHits    = $b50
+                    currentSpt50ScanHits     = $c50
+                    deltaSpt50ScanHits       = $d50
+                    baselineSpt41ScanHits    = $b41
+                    currentSpt41ScanHits     = $c41
+                    deltaSpt41ScanHits       = $d41
+                    baselineCheckPatchesHits = $bPatch
+                    currentCheckPatchesHits  = $cPatch
+                    deltaCheckPatchesHits    = $dPatch
+                    baselineDiffApiHits      = $bDiff
+                    currentDiffApiHits       = $cDiff
+                    deltaDiffApiHits         = $dDiff
+                })
+            }
+        }
+
+        $baseAllPct = $null
+        $base50Pct = $null
+        $basePrProp = $baselineObj.PSObject.Properties["patchResolution"]
+        if ($null -ne $basePrProp -and $null -ne $basePrProp.Value) {
+            if ($null -ne $basePrProp.Value.allEntries) { $baseAllPct = [double]$basePrProp.Value.allEntries.resolutionPct }
+            if ($null -ne $basePrProp.Value.spt50Entries) { $base50Pct = [double]$basePrProp.Value.spt50Entries.resolutionPct }
+        }
+
+        $orderedDeltaRows = @(
+            $deltaRows |
+            Sort-Object -Property @{ Expression = { [Math]::Abs($_.deltaSpt50ScanHits) }; Descending = $true }, @{ Expression = { [Math]::Abs($_.deltaTotalHits) }; Descending = $true }, @{ Expression = { $_.ruleId }; Descending = $false }
+        )
+
+        $baselineDelta = [ordered]@{
+            baselinePath           = $resolvedBaselineJson
+            baselineGeneratedAtUtc = [string]($baselineObj.generatedAtUtc)
+            patchResolutionDelta   = [ordered]@{
+                allEntriesDeltaPct = if ($null -ne $baseAllPct) { [math]::Round($overallPatchPct - $baseAllPct, 2) } else { $null }
+                spt50DeltaPct      = if ($null -ne $base50Pct) { [math]::Round($spt50PatchPct - $base50Pct, 2) } else { $null }
+            }
+            summary                = [ordered]@{
+                changedRules   = $orderedDeltaRows.Count
+                newHitRules    = $deltaNew
+                increasedRules = $deltaIncreased
+                decreasedRules = $deltaDecreased
+                clearedRules   = $deltaCleared
+                unchangedRules = $deltaUnchanged
+                totalDeltaHits = $totalDeltaHits
+                spt50DeltaHits = $spt50DeltaHits
+            }
+            changedRules           = $orderedDeltaRows
+        }
+    }
+
     $scanVals = $scanLatencies.ToArray()
     $patchVals = $patchLatencies.ToArray()
     $diffVals = $diffLatencies.ToArray()
@@ -502,7 +748,11 @@ try {
             allEntries   = [ordered]@{ resolved = $resolvedPatchesAll; total = $totalPatchesAll; unresolvedDynamic = $unresolvedDynamicAll; resolutionPct = $overallPatchPct }
             spt50Entries = [ordered]@{ resolved = $resolvedPatches50; total = $totalPatches50; resolutionPct = $spt50PatchPct; entriesBelow90Pct = @($lowRes50Entries | ForEach-Object { $_.id }) }
         }
+        catalogRuleCount    = $catalogRules.Count
+        zeroHitCatalogRules = $zeroHitCatalogRules
         ruleHitDistribution = $orderedRules
+        perRuleBreakdown    = $perRuleBreakdown
+        baselineDelta       = $baselineDelta
         entries             = $entryResults.ToArray()
     }
 
@@ -514,13 +764,22 @@ try {
     $scorecardObj | ConvertTo-Json -Depth 8 | Set-Content -LiteralPath $fullOutJson -Encoding UTF8
 
     $md = [System.Text.StringBuilder]::new()
-    [void]$md.AppendLine("# Corpus Scorecard — spt-il2cpp-doctor (Wave 6 Baseline)")
+    [void]$md.AppendLine("# Corpus Scorecard — spt-il2cpp-doctor")
     [void]$md.AppendLine()
     [void]$md.AppendLine("- **Generated (UTC):** ``$($scorecardObj.generatedAtUtc)``")
     [void]$md.AppendLine("- **External Corpus Root:** ``$resolvedCorpusDir``")
     [void]$md.AppendLine("- **SPT 5.0 Reference Root:** ``$(if ($resolvedSpt5Dir) { $resolvedSpt5Dir } else { 'none (offline mode)' })``")
     [void]$md.AppendLine("- **Hard Gate Verdict:** **$(if ($scorecardObj.hardGates.passed) { 'PASS' } else { 'FAIL' })** (unhandled crashes: ``$crashCount``, Tier-1 FPs: ``$tier1FalsePositiveCount``)")
     [void]$md.AppendLine("- **Coverage:** ``$($entries.Count)`` pinned entries (``$($scorecardObj.summary.spt50Entries)`` SPT 5.0 + ``$($scorecardObj.summary.spt41Entries)`` SPT 4.1; ``$($scorecardObj.summary.entriesWithDlls)`` with compiled client ``.dll`` sets; ``$totalInvocations`` CLI runs in ``$([math]::Round($suiteSw.Elapsed.TotalSeconds, 1))s``)")
+    if ($catalogRules.Count -gt 0) {
+        [void]$md.AppendLine("- **Catalog Coverage:** ``$($orderedRules.Count) / $($catalogRules.Count)`` rules hit across pinned corpus (``$($zeroHitCatalogRules.Count)`` zero-hit catalog rules)")
+    }
+    if ($null -ne $baselineDelta) {
+        $ds = $baselineDelta.summary
+        $signedTotal = if ($ds.totalDeltaHits -gt 0) { "+$($ds.totalDeltaHits)" } else { "$($ds.totalDeltaHits)" }
+        $signed50 = if ($ds.spt50DeltaHits -gt 0) { "+$($ds.spt50DeltaHits)" } else { "$($ds.spt50DeltaHits)" }
+        [void]$md.AppendLine("- **Baseline Delta (vs ``$resolvedBaselineJson``):** ``$($ds.changedRules)`` changed rules (``$($ds.newHitRules)`` new, ``$($ds.increasedRules)`` increased, ``$($ds.decreasedRules)`` decreased, ``$($ds.clearedRules)`` cleared; total delta ``$signedTotal``, SPT 5.0 ``scan`` delta ``$signed50``)")
+    }
     [void]$md.AppendLine()
     [void]$md.AppendLine("## 1. Latency & Patch-Target Resolution Summary")
     [void]$md.AppendLine()
@@ -533,12 +792,39 @@ try {
     [void]$md.AppendLine("- **Overall Static Patch Target Resolution (all compiled ``.dll`` sets):** ``$resolvedPatchesAll / $totalPatchesAll`` (``$overallPatchPct%``, dynamic unresolved: ``$unresolvedDynamicAll``)")
     [void]$md.AppendLine("- **SPT 5.0 Compiled ``.dll`` Patch Target Resolution:** ``$resolvedPatches50 / $totalPatches50`` (``$spt50PatchPct%``; entries ``< 90%``: ``$(if ($lowRes50Entries.Count -eq 0) { 'none' } else { ($lowRes50Entries.id -join ', ') })``)")
     [void]$md.AppendLine()
-    [void]$md.AppendLine("## 2. Rule Hit Distribution Across Corpus")
+    [void]$md.AppendLine("## 2. Per-Rule Hit Breakdown Across Corpus")
     [void]$md.AppendLine()
-    [void]$md.AppendLine("| Rule ID | Certainty | Severity | Total Hits | Distinct Entries | 5.0 ``scan`` | 4.1 ``scan`` | ``check-patches`` | ``diff-api`` |")
-    [void]$md.AppendLine("| :--- | :--- | :--- | ---: | ---: | ---: | ---: | ---: | ---: |")
-    foreach ($r in $orderedRules) {
-        [void]$md.AppendLine("| ``$($r.ruleId)`` | $($r.certainty) | $($r.severity) | $($r.totalHits) | $($r.distinctModsHit) | $($r.spt50ScanHits) | $($r.spt41ScanHits) | $($r.checkPatchesHits) | $($r.diffApiHits) |")
+    [void]$md.AppendLine("| Rule ID | Certainty | Severity | Total Hits | Distinct Entries | 5.0 ``scan`` | 4.1 ``scan`` | ``check-patches`` | ``diff-api`` | Top Entries |")
+    [void]$md.AppendLine("| :--- | :--- | :--- | ---: | ---: | ---: | ---: | ---: | ---: | :--- |")
+    foreach ($r in @($perRuleBreakdown | Where-Object { $_.totalHits -gt 0 })) {
+        $topEntries = @($r.entriesHit | Select-Object -First 3 | ForEach-Object { "$($_.id)($($_.totalHits))" }) -join ", "
+        if ($r.entriesHit.Count -gt 3) { $topEntries += ", +$($r.entriesHit.Count - 3) more" }
+        [void]$md.AppendLine("| ``$($r.ruleId)`` | $($r.certainty) | $($r.severity) | $($r.totalHits) | $($r.distinctModsHit) | $($r.spt50ScanHits) | $($r.spt41ScanHits) | $($r.checkPatchesHits) | $($r.diffApiHits) | $topEntries |")
+    }
+    if ($zeroHitCatalogRules.Count -gt 0) {
+        [void]$md.AppendLine()
+        [void]$md.AppendLine("- **Zero-hit catalog rules ($($zeroHitCatalogRules.Count)):** ``$($zeroHitCatalogRules -join '``, ``')``")
+    }
+    if ($null -ne $baselineDelta) {
+        [void]$md.AppendLine()
+        [void]$md.AppendLine("## 2b. Per-Rule Baseline Delta")
+        [void]$md.AppendLine()
+        if ($baselineDelta.changedRules.Count -eq 0) {
+            [void]$md.AppendLine("No per-rule hit count changes vs baseline.")
+        }
+        else {
+            [void]$md.AppendLine("| Rule ID | Status | Total (Base -> Curr, Δ) | 5.0 ``scan`` (Base -> Curr, Δ) | 4.1 ``scan`` Δ | ``check-patches`` Δ | ``diff-api`` Δ |")
+            [void]$md.AppendLine("| :--- | :--- | :--- | :--- | ---: | ---: | ---: |")
+            foreach ($dr in $baselineDelta.changedRules) {
+                $fmtDelta = { param([int]$v) if ($v -gt 0) { "+$v" } else { "$v" } }
+                $dTotStr = & $fmtDelta $dr.deltaTotalHits
+                $d50Str = & $fmtDelta $dr.deltaSpt50ScanHits
+                $d41Str = & $fmtDelta $dr.deltaSpt41ScanHits
+                $dPatchStr = & $fmtDelta $dr.deltaCheckPatchesHits
+                $dDiffStr = & $fmtDelta $dr.deltaDiffApiHits
+                [void]$md.AppendLine("| ``$($dr.ruleId)`` | ``$($dr.status)`` | $($dr.baselineTotalHits) -> $($dr.currentTotalHits) ($dTotStr) | $($dr.baselineSpt50ScanHits) -> $($dr.currentSpt50ScanHits) ($d50Str) | $d41Str | $dPatchStr | $dDiffStr |")
+            }
+        }
     }
     [void]$md.AppendLine()
     [void]$md.AppendLine("## 3. Per-Entry Results")
@@ -560,8 +846,13 @@ try {
 
     Set-Content -LiteralPath $fullOutMd -Value $md.ToString() -Encoding UTF8
 
-    Write-Host ("Corpus scorecard summary: processed={0}, skipped={1}, failed={2}, crashes={3}, tier1_fps={4}, elapsed={5}s" -f `
-        $processed, $skipped, $failed, $crashCount, $tier1FalsePositiveCount, [math]::Round($suiteSw.Elapsed.TotalSeconds, 1))
+    Write-Host ("Corpus scorecard summary: processed={0}, skipped={1}, failed={2}, crashes={3}, tier1_fps={4}, rules_hit={5}/{6}, elapsed={7}s" -f `
+        $processed, $skipped, $failed, $crashCount, $tier1FalsePositiveCount, $orderedRules.Count, $catalogRules.Count, [math]::Round($suiteSw.Elapsed.TotalSeconds, 1))
+    if ($null -ne $baselineDelta) {
+        $ds = $baselineDelta.summary
+        Write-Host ("Baseline delta summary: changed={0} (new={1}, increased={2}, decreased={3}, cleared={4}), total_delta={5}, spt50_delta={6}" -f `
+            $ds.changedRules, $ds.newHitRules, $ds.increasedRules, $ds.decreasedRules, $ds.clearedRules, $ds.totalDeltaHits, $ds.spt50DeltaHits)
+    }
     Write-Host "Scorecard written to '$fullOutMd' and '$fullOutJson'."
 
     if (-not $scorecardObj.hardGates.passed) {

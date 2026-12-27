@@ -469,18 +469,18 @@ public sealed class HarmonyPatchSafetyAnalyzer : DiagnosticAnalyzer
                 foreach (var parameter in handler.Method.Parameters)
                 {
                     if (parameter.Name.Length > 3 &&
-                        parameter.Name.StartsWith("___", StringComparison.Ordinal) &&
-                        !char.IsDigit(parameter.Name[3]))
+                        parameter.Name.StartsWith("___", StringComparison.Ordinal))
                     {
                         var fieldName = parameter.Name.Substring(3);
                         // Pass40GenerateFieldAccessors skips blittable struct instance fields (real CLR fields remain bindable).
+                        // 0Harmony 2.16.1 HarmonyManipulator.cs:1091 routes all-digit ___N to AccessTools.DeclaredField(declaringType, int.Parse(N)).
                         if (target.TargetType.IsValueType)
                         {
                             resolvedTargetTypeWithPrivates ??= Il2CppSymbols.ResolveTypeWithPrivateMembers(
                                 context.Compilation,
                                 lazyPrivateProbe.Value,
                                 target.TargetType);
-                            if (HasRealClrFieldNamed(resolvedTargetTypeWithPrivates, fieldName))
+                            if (IsBindableClrFieldSpec(resolvedTargetTypeWithPrivates, fieldName))
                             {
                                 continue;
                             }
@@ -558,11 +558,38 @@ public sealed class HarmonyPatchSafetyAnalyzer : DiagnosticAnalyzer
         }
     }
 
-    private static bool HasRealClrFieldNamed(INamedTypeSymbol type, string fieldName)
+    private static bool IsBindableClrFieldSpec(INamedTypeSymbol type, string fieldSpec)
     {
-        foreach (var member in type.GetMembers(fieldName))
+        if (IsAllAsciiDigits(fieldSpec))
         {
-            if (member is IFieldSymbol)
+            if (!int.TryParse(fieldSpec, System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out var fieldIndex) ||
+                fieldIndex < 0)
+            {
+                return false;
+            }
+
+            var declaredIndex = 0;
+            foreach (var member in type.GetMembers())
+            {
+                if (member is not IFieldSymbol field || field.IsConst)
+                {
+                    continue;
+                }
+
+                if (declaredIndex == fieldIndex)
+                {
+                    return !IsSyntheticIl2CppFieldName(field.Name);
+                }
+
+                declaredIndex++;
+            }
+
+            return false;
+        }
+
+        foreach (var member in type.GetMembers(fieldSpec))
+        {
+            if (member is IFieldSymbol field && !IsSyntheticIl2CppFieldName(field.Name))
             {
                 return true;
             }
@@ -570,6 +597,31 @@ public sealed class HarmonyPatchSafetyAnalyzer : DiagnosticAnalyzer
 
         return false;
     }
+
+    private static bool IsAllAsciiDigits(string text)
+    {
+        if (text.Length == 0)
+        {
+            return false;
+        }
+
+        for (var i = 0; i < text.Length; i++)
+        {
+            if (text[i] < '0' || text[i] > '9')
+            {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
+    private static bool IsSyntheticIl2CppFieldName(string name) =>
+        name.StartsWith("NativeFieldInfoPtr_", StringComparison.Ordinal) ||
+        name.StartsWith("NativeFieldOffset_", StringComparison.Ordinal) ||
+        name.StartsWith("NativeMethodInfoPtr_", StringComparison.Ordinal) ||
+        name.StartsWith("NativeInterfaceMethodInfoPtr_", StringComparison.Ordinal) ||
+        name.StartsWith("NativeDirectCallPtr_", StringComparison.Ordinal);
 
     private static void CheckPatchParameterSignature(
         SymbolAnalysisContext context,
