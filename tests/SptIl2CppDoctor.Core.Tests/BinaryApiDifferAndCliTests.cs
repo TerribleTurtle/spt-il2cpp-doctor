@@ -575,20 +575,22 @@ public sealed class BinaryApiDifferAndCliTests
                         public int UnchangedField;
                     }
 
-                    public class BaseHolder<T>
+                    public class BaseHolder<T> { }
+
+                    public class IntHolder : BaseHolder<int>
                     {
-                        public void SetItem(T item) { }
-                        public void DriftBase(T item) { }
+                        // Declared directly on IntHolder in oldAcsBytes so Roslyn emits MemberRef parented on IntHolder;
+                        // newAcsBytes moves them up to BaseHolder<T> so hierarchy walk + generic base substitution MUST execute!
+                        public void SetItem(int item) { }
+                        public void DriftBase(int item) { }
                     }
 
-                    public class IntHolder : BaseHolder<int> { }
+                    public class GenericPairBase<T, U> { }
 
-                    public class GenericPairBase<T, U>
+                    public class DerivedWithFixedSecond<T> : GenericPairBase<T, int>
                     {
-                        public void Combine(T a, U b) { }
+                        public void Combine(T a, int b) { }
                     }
-
-                    public class DerivedWithFixedSecond<T> : GenericPairBase<T, int> { }
 
                     public class Player
                     {
@@ -988,14 +990,22 @@ public sealed class BinaryApiDifferAndCliTests
                 """
                 namespace EFT
                 {
-                    public interface IBox<T>
-                    {
-                        T Peek();
-                    }
+                    public interface IBox<T> { }
+
+                    public interface IHandler<T> { }
 
                     public class StringBox : IBox<string>
                     {
+                        // Declared directly on StringBox in oldAcsBytes so MemberRef is parented on StringBox;
+                        // newAcsBytes moves Peek() up to IBox<T> (default interface method) so interface generic substitution MUST execute!
                         public string Peek() => "";
+                    }
+
+                    public class MultiHandler : IHandler<int>, IHandler<string>
+                    {
+                        // Declared on MultiHandler in oldAcsBytes; moved up to IHandler<T> in newAcsBytes so multi-instantiation visited keying MUST visit both IHandler<int> and IHandler<string>!
+                        public void Handle(int x) { }
+                        public void Handle(string s) { }
                     }
 
                     public class EdgeHost
@@ -1020,12 +1030,14 @@ public sealed class BinaryApiDifferAndCliTests
                 {
                     public static Il2CppObjectBase? Anchor;
 
-                    public string Run(EdgeHost host, IBox<string> box, StringBox concreteBox)
+                    public string Run(EdgeHost host, StringBox concreteBox, MultiHandler handler)
                     {
                         host.GenericArity<int>(1);
                         host.ArrayRank(new int[1]);
                         host.ByRefDrift(5);
-                        return box.Peek() + concreteBox.Peek();
+                        handler.Handle(1);
+                        handler.Handle("ok");
+                        return concreteBox.Peek();
                     }
                 }
                 """,
@@ -1035,7 +1047,7 @@ public sealed class BinaryApiDifferAndCliTests
             // - EdgeHost.GenericArity changed <T> -> <T, U> (generic arity drift -> MISSING_MEMBER)
             // - EdgeHost.ArrayRank changed int[] -> int[,] (array rank drift -> MISSING_MEMBER)
             // - EdgeHost.ByRefDrift changed int -> ref int (ByRef drift -> MISSING_MEMBER)
-            // - IBox<T>.Peek() & StringBox.Peek() unchanged -> 0 FPs!
+            // - StringBox.Peek moved up to IBox<T> & MultiHandler.Handle moved up to IHandler<T> (both int and string instantiations!) -> 0 FPs!
             SyntheticAssemblyCompiler.WriteAssembly(
                 newInteropDir,
                 "Assembly-CSharp",
@@ -1044,13 +1056,17 @@ public sealed class BinaryApiDifferAndCliTests
                 {
                     public interface IBox<T>
                     {
-                        T Peek();
+                        T Peek() => default!;
                     }
 
-                    public class StringBox : IBox<string>
+                    public interface IHandler<T>
                     {
-                        public string Peek() => "";
+                        void Handle(T value) { }
                     }
+
+                    public class StringBox : IBox<string> { }
+
+                    public class MultiHandler : IHandler<int>, IHandler<string> { }
 
                     public class EdgeHost
                     {
@@ -1066,7 +1082,7 @@ public sealed class BinaryApiDifferAndCliTests
             Assert.Contains(report.Diagnostics, static d => d.RuleId == RuleIds.MissingMember && d.TargetMember == "GenericArity" && d.SourceMember == "Run");
             Assert.Contains(report.Diagnostics, static d => d.RuleId == RuleIds.MissingMember && d.TargetMember == "ArrayRank" && d.SourceMember == "Run");
             Assert.Contains(report.Diagnostics, static d => d.RuleId == RuleIds.MissingMember && d.TargetMember == "ByRefDrift" && d.SourceMember == "Run");
-            Assert.DoesNotContain(report.Diagnostics, static d => d.TargetMember == "Peek");
+            Assert.DoesNotContain(report.Diagnostics, static d => d.TargetMember is "Peek" or "Handle");
         }
         finally
         {

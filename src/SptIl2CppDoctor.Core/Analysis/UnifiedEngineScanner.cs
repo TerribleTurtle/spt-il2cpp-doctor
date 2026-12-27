@@ -783,7 +783,7 @@ public static partial class UnifiedEngineScanner
 
     private static IEnumerable<string> ProbeSpt5CorePluginDirectories(string spt5Dir)
     {
-        var full = Path.GetFullPath(spt5Dir.Trim());
+        var full = Path.TrimEndingDirectorySeparator(Path.GetFullPath(spt5Dir.Trim()));
         var direct = Path.Combine(full, "BepInEx", "plugins", "sptushonka");
         if (Directory.Exists(direct))
         {
@@ -791,7 +791,7 @@ public static partial class UnifiedEngineScanner
             yield break;
         }
 
-        var leaf = Path.GetFileName(full.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar));
+        var leaf = Path.GetFileName(full);
         if (string.Equals(leaf, "BepInEx", StringComparison.OrdinalIgnoreCase))
         {
             var underBepInEx = Path.Combine(full, "plugins", "sptushonka");

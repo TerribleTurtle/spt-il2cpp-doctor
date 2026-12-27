@@ -1551,6 +1551,46 @@ public sealed class ReportFormatterTests
         // Filtering out the only trap via --exclude-rule updates Assemblies: summary to all-clean even under --limit 0
         var excludedAll = sameNameReport.Slice(excludeRuleIds: new HashSet<string>(StringComparer.OrdinalIgnoreCase) { RuleIds.Sptil004RemovedPatchKind }, limit: 0);
         Assert.Contains("Assemblies: 2 clean, 0 broken (2 assemblies)", Render(excludedAll, ReportFormat.Text), StringComparison.Ordinal);
+
+        // Stemless '.dll' file + --redact-paths must never leak raw local paths in Assemblies: text/Markdown or AssemblySummary.BrokenEntries
+        var stemlessPaths = new[]
+        {
+            @"C:\Users\alice\SPT\BepInEx\plugins\Clean.dll",
+            @"C:\Users\alice\SPT\BepInEx\plugins\.dll",
+        };
+        var stemlessReport = new DoctorReport(
+            Command: "scan",
+            ScannedAssemblies: stemlessPaths,
+            Capabilities: new ScanCapabilities(true, false, true, true),
+            PatchResolution: null,
+            Diagnostics:
+            [
+                new DoctorDiagnostic(
+                    RuleIds.Sptil004RemovedPatchKind,
+                    DiagnosticSeverity.Error,
+                    DiagnosticCertainty.ConfirmedTrap,
+                    "Trap in stemless dll",
+                    "Fix",
+                    ".dll",
+                    stemlessPaths[1],
+                    "Bad.Patch",
+                    "Transpile",
+                    null,
+                    null,
+                    null),
+            ]);
+        var redactor = PathRedactor.Create(sptDir: @"C:\Users\alice\SPT", userProfile: @"C:\Users\alice");
+        var redactedStemless = ReportFormatter.Redact(stemlessReport, redactor);
+        Assert.NotNull(redactedStemless.AssemblySummary);
+        var brokenEntry = Assert.Single(redactedStemless.AssemblySummary.BrokenEntries);
+        Assert.Equal(".dll", brokenEntry.AssemblyName);
+        Assert.Equal("<SPT_DIR>/BepInEx/plugins/.dll", brokenEntry.AssemblyPath);
+
+        using var redactedTextSw = new StringWriter();
+        ReportFormatter.Format(stemlessReport, ReportFormat.Text, redactedTextSw, redactor: redactor);
+        var redactedText = redactedTextSw.ToString();
+        Assert.Contains("Assemblies: 1 clean, 1 broken: .dll (1)", redactedText, StringComparison.Ordinal);
+        Assert.DoesNotContain("alice", redactedText, StringComparison.OrdinalIgnoreCase);
     }
 
     private static int CountOccurrences(string haystack, string needle)

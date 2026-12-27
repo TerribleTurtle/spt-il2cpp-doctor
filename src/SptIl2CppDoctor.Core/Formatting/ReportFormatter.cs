@@ -338,7 +338,22 @@ public static class ReportFormatter
             .Select(redactor.RedactText)
             .ToArray();
 
-        return report.WithRedactedContent(redactedScanned, redactedDiags, redactedNotices);
+        MultiAssemblySummary? redactedAssemblySummary = null;
+        if (report.AssemblySummary is { } summary)
+        {
+            var redactedEntries = summary.BrokenEntries
+                .Select(e => e with
+                {
+                    AssemblyName = redactor.RedactText(e.AssemblyName),
+                    AssemblyPath = e.AssemblyPath is not null
+                        ? redactor.RedactPath(e.AssemblyPath, preserveDllSuffix: true)
+                        : null,
+                })
+                .ToArray();
+            redactedAssemblySummary = summary with { BrokenEntries = redactedEntries };
+        }
+
+        return report.WithRedactedContent(redactedScanned, redactedDiags, redactedNotices, redactedAssemblySummary);
     }
 
     public static void Format(SymbolMappingReport report, ReportFormat format, TextWriter writer, PathRedactor? redactor = null)

@@ -594,7 +594,8 @@ public sealed class DoctorReport
     internal DoctorReport WithRedactedContent(
         IReadOnlyList<string> redactedScannedAssemblies,
         IReadOnlyList<DoctorDiagnostic> redactedDiagnostics,
-        IReadOnlyList<string> redactedFreshnessNotices) =>
+        IReadOnlyList<string> redactedFreshnessNotices,
+        MultiAssemblySummary? redactedAssemblySummary) =>
         new(
             command: Command,
             scannedAssemblies: redactedScannedAssemblies,
@@ -620,7 +621,7 @@ public sealed class DoctorReport
             spt4EnrichmentActive: Spt4EnrichmentActive,
             hasNumberedMissingMember: _hasNumberedMissingMember,
             freshnessNotices: redactedFreshnessNotices,
-            assemblySummary: AssemblySummary);
+            assemblySummary: redactedAssemblySummary);
 
     internal DoctorReport WithBaselineApplied(
         IReadOnlyList<DoctorDiagnostic> remainingDiagnostics,
@@ -844,7 +845,8 @@ public sealed class DoctorReport
         IReadOnlyList<DoctorDiagnostic> preLimitDiagnostics)
     {
         var dllPaths = new List<string>();
-        var byCanonicalPath = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+        var canonicalDllPaths = new List<string>();
+        var byCanonicalPath = new Dictionary<string, int>(Analysis.ProjectHealthAnalyzer.FileSystemPathComparer);
         var byAssemblyName = new Dictionary<string, List<int>>(StringComparer.OrdinalIgnoreCase);
 
         foreach (var path in scannedAssemblies)
@@ -862,9 +864,10 @@ public sealed class DoctorReport
 
             var idx = dllPaths.Count;
             dllPaths.Add(path);
+            canonicalDllPaths.Add(canonical);
             byCanonicalPath[canonical] = idx;
 
-            var stem = Path.GetFileNameWithoutExtension(path);
+            var stem = Path.GetFileNameWithoutExtension(canonical);
             if (!string.IsNullOrWhiteSpace(stem))
             {
                 if (!byAssemblyName.TryGetValue(stem, out var indices))
@@ -919,9 +922,14 @@ public sealed class DoctorReport
         {
             if (counts[i] > 0)
             {
-                var name = Path.GetFileNameWithoutExtension(dllPaths[i]);
+                var name = Path.GetFileNameWithoutExtension(canonicalDllPaths[i]);
+                if (string.IsNullOrWhiteSpace(name))
+                {
+                    name = Path.GetFileName(canonicalDllPaths[i]);
+                }
+
                 broken.Add(new AssemblyHealthEntry(
-                    string.IsNullOrWhiteSpace(name) ? dllPaths[i] : name,
+                    string.IsNullOrWhiteSpace(name) ? ".dll" : name,
                     dllPaths[i],
                     counts[i]));
             }

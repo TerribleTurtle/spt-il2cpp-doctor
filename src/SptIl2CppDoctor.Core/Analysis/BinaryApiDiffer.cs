@@ -365,7 +365,16 @@ public static class BinaryApiDiffer
             }
             else if (kind == MemberReferenceKind.Method)
             {
-                var sig = memRef.DecodeMethodSignature(modAsm.SignatureProvider, default);
+                MethodSignature<TypeSig> sig;
+                try
+                {
+                    sig = memRef.DecodeMethodSignature(modAsm.SignatureProvider, default);
+                }
+                catch (BadImageFormatException)
+                {
+                    continue;
+                }
+
                 var paramCount = sig.ParameterTypes.Length;
                 var methodLookup = MethodExistsInHierarchy(
                     targetType,
@@ -467,8 +476,16 @@ public static class BinaryApiDiffer
 
         if (parent.Kind == HandleKind.TypeSpecification)
         {
-            var specSig = mr.GetTypeSpecification((TypeSpecificationHandle)parent)
-                .DecodeSignature(modAsm.SignatureProvider, default);
+            TypeSig specSig;
+            try
+            {
+                specSig = mr.GetTypeSpecification((TypeSpecificationHandle)parent)
+                    .DecodeSignature(modAsm.SignatureProvider, default);
+            }
+            catch (BadImageFormatException)
+            {
+                return null;
+            }
 
             // Skip compiler array intrinsics (T[,].Get / Set / Address / .ctor)
             if (specSig.Kind == TypeSigKind.Array)
@@ -529,7 +546,7 @@ public static class BinaryApiDiffer
         {
             var (cur, curTypeArgs, depth) = queue.Dequeue();
             if (depth >= MaxHierarchyWalkDepth ||
-                !visited.Add($"{cur.Assembly.ShortAssemblyName}:{cur.FullName}"))
+                !visited.Add(BuildHierarchyVisitKey(cur, curTypeArgs)))
             {
                 continue;
             }
@@ -611,7 +628,7 @@ public static class BinaryApiDiffer
         {
             var (cur, curTypeArgs, depth) = queue.Dequeue();
             if (depth >= MaxHierarchyWalkDepth ||
-                !visited.Add($"{cur.Assembly.ShortAssemblyName}:{cur.FullName}"))
+                !visited.Add(BuildHierarchyVisitKey(cur, curTypeArgs)))
             {
                 continue;
             }
@@ -773,6 +790,16 @@ public static class BinaryApiDiffer
         return $"{returnType.ToDisplayString()} {methodName}{genericSuffix}({paramList})";
     }
 
+    private static string BuildHierarchyVisitKey(IndexedType type, IReadOnlyList<TypeSig> typeArgs)
+    {
+        if (typeArgs.Count == 0)
+        {
+            return $"{type.Assembly.ShortAssemblyName}:{type.FullName}";
+        }
+
+        return $"{type.Assembly.ShortAssemblyName}:{type.FullName}<{string.Join(",", typeArgs.Select(static a => a.ToDisplayString()))}>";
+    }
+
     private static void PopulateCallerProvenance(
         InteropAssemblyIndex modAsm,
         List<DoctorDiagnostic> diagnostics,
@@ -782,14 +809,9 @@ public static class BinaryApiDiffer
         var peReader = modAsm.PeReader;
 
         var neededHandles = new HashSet<EntityHandle>();
-        var neededTypeNames = new HashSet<string>(StringComparer.Ordinal);
         foreach (var entry in pendingCallers)
         {
             neededHandles.Add(entry.Handle);
-            if (!string.IsNullOrEmpty(entry.TypeFullName))
-            {
-                neededTypeNames.Add(entry.TypeFullName);
-            }
         }
 
         var handleToCaller = new Dictionary<EntityHandle, (string SourceType, string? SourceMember)>();
@@ -859,7 +881,7 @@ public static class BinaryApiDiffer
                         continue;
                     }
 
-                    if (targetHandle.Kind == HandleKind.MethodSpecification)
+                    if (targetHandle.Kind == HandleKind.MethodSpecification && !targetHandle.IsNil)
                     {
                         try
                         {
@@ -882,9 +904,18 @@ public static class BinaryApiDiffer
                     }
 
                     // Also attribute MemberReference parent TypeReferences (e.g. static calls or newobj on a missing/moved/legacy type)
-                    if (targetHandle.Kind == HandleKind.MemberReference)
+                    if (targetHandle.Kind == HandleKind.MemberReference && !targetHandle.IsNil)
                     {
-                        var parentHandle = mr.GetMemberReference((MemberReferenceHandle)targetHandle).Parent;
+                        EntityHandle parentHandle;
+                        try
+                        {
+                            parentHandle = mr.GetMemberReference((MemberReferenceHandle)targetHandle).Parent;
+                        }
+                        catch (BadImageFormatException)
+                        {
+                            continue;
+                        }
+
                         if (neededHandles.Contains(parentHandle) && !handleToCaller.ContainsKey(parentHandle))
                         {
                             normalizedOwner ??= NormalizeCallerOwner(rawTypeName, rawMethodName);

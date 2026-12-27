@@ -6077,8 +6077,10 @@ public sealed class UnifiedScanAndWave3CliTests
             var standaloneCoreReport = SptIl2CppDoctor.Core.Analysis.UnifiedEngineScanner.Scan(standaloneCoreDll, spt5Dir: tempRoot);
             Assert.DoesNotContain(standaloneCoreReport.Diagnostics, static d => d.RuleId == RuleIds.DuplicatePluginGuid);
 
-            // E. Standalone third-party mod DLL squatting on com.sptushonka.core with --spt-dir MUST collide with spt5Dir/BepInEx/plugins/sptushonka
-            var standaloneSquatterReport = SptIl2CppDoctor.Core.Analysis.UnifiedEngineScanner.Scan(squatterDll, spt5Dir: tempRoot);
+            // E. Standalone third-party mod DLL squatting on com.sptushonka.core with --spt-dir (including .../BepInEx/interop/ with trailing slash) MUST collide with sptushonka/SPTushonka.Core.dll
+            var interopDirWithTrailingSlash = Path.Combine(tempRoot, "BepInEx", "interop") + Path.DirectorySeparatorChar;
+            Directory.CreateDirectory(interopDirWithTrailingSlash);
+            var standaloneSquatterReport = SptIl2CppDoctor.Core.Analysis.UnifiedEngineScanner.Scan(squatterDll, spt5Dir: interopDirWithTrailingSlash);
             Assert.Contains(
                 standaloneSquatterReport.Diagnostics,
                 static d => d.RuleId == RuleIds.DuplicatePluginGuid &&
