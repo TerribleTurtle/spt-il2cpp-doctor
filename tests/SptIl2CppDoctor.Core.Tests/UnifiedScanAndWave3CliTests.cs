@@ -6076,6 +6076,62 @@ public sealed class UnifiedScanAndWave3CliTests
                 [bepCoreBytes, bepIl2CppBytes]);
             var standaloneCoreReport = SptIl2CppDoctor.Core.Analysis.UnifiedEngineScanner.Scan(standaloneCoreDll, spt5Dir: tempRoot);
             Assert.DoesNotContain(standaloneCoreReport.Diagnostics, static d => d.RuleId == RuleIds.DuplicatePluginGuid);
+
+            // E. Standalone third-party mod DLL squatting on com.sptushonka.core with --spt-dir MUST collide with spt5Dir/BepInEx/plugins/sptushonka
+            var standaloneSquatterReport = SptIl2CppDoctor.Core.Analysis.UnifiedEngineScanner.Scan(squatterDll, spt5Dir: tempRoot);
+            Assert.Contains(
+                standaloneSquatterReport.Diagnostics,
+                static d => d.RuleId == RuleIds.DuplicatePluginGuid &&
+                            d.AssemblyName == "CoreSquatter" &&
+                            d.Message.Contains("SPTushonka.Core.dll", StringComparison.Ordinal));
+
+            // F. Intra-assembly duplicate [BepInPlugin] GUID (two plugin classes in 1 DLL) MUST fire DUPLICATE_PLUGIN_GUID
+            var intraDupDir = Path.Combine(tempRoot, "intra_dup");
+            Directory.CreateDirectory(intraDupDir);
+            var intraDupDll = SyntheticAssemblyCompiler.WriteAssembly(
+                intraDupDir,
+                "IntraDupMod",
+                """
+                using BepInEx;
+                using BepInEx.Unity.IL2CPP;
+                namespace IntraDupMod
+                {
+                    [BepInPlugin("com.author.same", "One", "1.0.0")]
+                    public sealed class PluginOne : BasePlugin { public override void Load() { } }
+
+                    [BepInPlugin("com.author.same", "Two", "1.0.0")]
+                    public sealed class PluginTwo : BasePlugin { public override void Load() { } }
+                }
+                """,
+                [bepCoreBytes, bepIl2CppBytes]);
+            var intraDupReport = SptIl2CppDoctor.Core.Analysis.UnifiedEngineScanner.Scan(intraDupDll);
+            Assert.Equal(2, intraDupReport.Diagnostics.Count(static d => d.RuleId == RuleIds.DuplicatePluginGuid));
+
+            // G. Directory containing ONLY sptushonka/ core DLLs returns clean 0-target scan with redacted-safe notice, and check-patches returns exit 2 with helpful hint
+            var coreOnlyPluginsDir = Path.Combine(tempRoot, "core_only_root", "BepInEx", "plugins");
+            var coreOnlySubdir = Path.Combine(coreOnlyPluginsDir, "sptushonka");
+            Directory.CreateDirectory(coreOnlySubdir);
+            File.Copy(sptCoreDll, Path.Combine(coreOnlySubdir, "SPTushonka.Core.dll"));
+
+            var coreOnlyReport = SptIl2CppDoctor.Core.Analysis.UnifiedEngineScanner.Scan(coreOnlyPluginsDir);
+            Assert.Empty(coreOnlyReport.ScannedAssemblies);
+            Assert.Empty(coreOnlyReport.Diagnostics);
+            var coreNotice = Assert.Single(coreOnlyReport.FreshnessNotices);
+            Assert.Contains("Skipped core directory", coreNotice, StringComparison.Ordinal);
+
+            var redactor = SptIl2CppDoctor.Core.Formatting.PathRedactor.Create(workspaceRoot: coreOnlyPluginsDir);
+            using var redactedSw = new StringWriter();
+            SptIl2CppDoctor.Core.Formatting.ReportFormatter.Format(coreOnlyReport, ReportFormat.Text, redactedSw, redactor: redactor);
+            var redactedText = redactedSw.ToString();
+            Assert.Contains("<WORKSPACE>", redactedText, StringComparison.Ordinal);
+            Assert.Contains("sptushonka", redactedText, StringComparison.Ordinal);
+            Assert.DoesNotContain(tempRoot, redactedText, StringComparison.OrdinalIgnoreCase);
+
+            using var cpOut = new StringWriter();
+            using var cpErr = new StringWriter();
+            var cpExit = SptIl2CppDoctor.Cli.CliRunner.Run(["check-patches", coreOnlyPluginsDir], cpOut, cpErr, getEnvironmentVariable: static _ => null);
+            Assert.Equal(2, cpExit);
+            Assert.Contains("skipped core directory", cpErr.ToString(), StringComparison.OrdinalIgnoreCase);
         }
         finally
         {

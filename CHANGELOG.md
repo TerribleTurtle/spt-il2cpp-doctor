@@ -21,7 +21,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 - Replaced hardcoded EFT `1.3.5.1` / `in SPT 5.0` target phrasing in `BinaryApiDiffer`, `RuleCatalog`, and [docs/RULES.md](https://github.com/TerribleTurtle/spt-il2cpp-doctor/blob/main/docs/RULES.md) with version-agnostic target wording, and bumped package and CLI versions to `1.6.0`.
 
 ### Verification
-- `591/591` unit tests passing (`dotnet build -c Release -warnaserror`, `dotnet test -c Release --no-build`, `dotnet pack -c Release --no-build`, compressed single-file `win-x64` smoke publish verified `1.6.0`), Draft 2020-12 JSON schema parity verified (`0` schema edits across all 5 `v1` schemas), 34-repo corpus scan clean (`0` crashes, `0` new SPT 5.0 hits, `0` SPT 5.0 `diff-api` hits across 12 real compiled SPT 5.0 DLLs + 8 deployed `BepInEx/plugins/` DLLs), and `Microsoft.CodeAnalysis.CSharp.Workspaces` kept isolated to `SptIl2CppDoctor.CodeFixes`.
+- `592/592` unit tests passing (`dotnet build -c Release -warnaserror`, `dotnet test -c Release --no-build`, `dotnet pack -c Release --no-build`, compressed single-file `win-x64` smoke publish verified `1.6.0`), Draft 2020-12 JSON schema parity verified (`0` schema edits across all 5 `v1` schemas), 34-repo corpus scan clean (`0` crashes, `0` new SPT 5.0 hits, `0` SPT 5.0 `diff-api` hits across 12 real compiled SPT 5.0 DLLs + 8 deployed `BepInEx/plugins/` DLLs), and `Microsoft.CodeAnalysis.CSharp.Workspaces` kept isolated to `SptIl2CppDoctor.CodeFixes`.
 
 ## [1.5.0] - 2026-12-27
 

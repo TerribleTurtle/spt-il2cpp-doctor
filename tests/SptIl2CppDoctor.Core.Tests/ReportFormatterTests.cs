@@ -1517,6 +1517,40 @@ public sealed class ReportFormatterTests
         using var doc = JsonDocument.Parse(json);
         Assert.False(doc.RootElement.TryGetProperty("assemblySummary", out _));
         Assert.False(doc.RootElement.GetProperty("summary").TryGetProperty("assemblySummary", out _));
+
+        // Canonical AssemblyPath disambiguates two DLLs with the same filename in different subfolders
+        var sameNameDlls = new[]
+        {
+            @"C:\spt5\BepInEx\plugins\ModA\Plugin.dll",
+            @"C:\spt5\BepInEx\plugins\ModB\Plugin.dll",
+        };
+        var sameNameReport = new DoctorReport(
+            Command: "scan",
+            ScannedAssemblies: sameNameDlls,
+            Capabilities: new ScanCapabilities(true, false, true, true),
+            PatchResolution: null,
+            Diagnostics:
+            [
+                new DoctorDiagnostic(
+                    RuleIds.Sptil004RemovedPatchKind,
+                    DiagnosticSeverity.Error,
+                    DiagnosticCertainty.ConfirmedTrap,
+                    "Trap in ModB",
+                    "Fix",
+                    "Plugin",
+                    sameNameDlls[1],
+                    "ModB.Patch",
+                    "Transpile",
+                    null,
+                    null,
+                    null),
+            ]);
+        var sameNameLimitZero = sameNameReport.Slice(limit: 0);
+        Assert.Contains("Assemblies: 1 clean, 1 broken: Plugin (1)", Render(sameNameLimitZero, ReportFormat.Text), StringComparison.Ordinal);
+
+        // Filtering out the only trap via --exclude-rule updates Assemblies: summary to all-clean even under --limit 0
+        var excludedAll = sameNameReport.Slice(excludeRuleIds: new HashSet<string>(StringComparer.OrdinalIgnoreCase) { RuleIds.Sptil004RemovedPatchKind }, limit: 0);
+        Assert.Contains("Assemblies: 2 clean, 0 broken (2 assemblies)", Render(excludedAll, ReportFormat.Text), StringComparison.Ordinal);
     }
 
     private static int CountOccurrences(string haystack, string needle)

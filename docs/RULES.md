@@ -23,7 +23,7 @@ CLI exit gating defaults to `--fail-on error`; pass `--fail-on warn` in CI to al
 | :--- | :--- | :--- | :--- | :--- | :--- |
 | [`SPTIL001`](#sptil001) | `Lifecycle` | `Error` | `ConfirmedTrap` | Engine B | Mono `BaseUnityPlugin` cannot load under BepInEx 6 IL2CPP; inherit `BasePlugin` and override `Load()`. |
 | [`SPTIL002`](#sptil002) | `Lifecycle` | `Error` | `ConfirmedTrap` | Engine B | Unity `MonoBehaviour` lifecycle methods declared on `BasePlugin` are never invoked at runtime. |
-| [`SPTIL003`](#sptil003) | `Manifest` | `Warning` | `ConfirmedTrap` | Engine B | `[BepInDependency]` uses a bare exact-match version string or legacy `com.spt.*` / `com.aki.*` GUID. |
+| [`SPTIL003`](#sptil003) | `Manifest` | `Warning` | `ConfirmedTrap` | Engine A + B | `[BepInDependency]` uses a bare exact-match version string or legacy `com.spt.*` / `com.aki.*` GUID. |
 | [`SPTIL004`](#sptil004) | `Patching` | `Error` | `ConfirmedTrap` | Engine A + B | Removed IL transpiler or `ILManipulator` patch attribute targets an IL2CPP method. |
 | [`SPTIL005`](#sptil005) | `Patching` | `Error` | `ConfirmedTrap` | Engine A + B | Harmony triple-underscore (`___field`) injection fails on IL2CPP property-backed fields. |
 | [`SPTIL006`](#sptil006) | `Patching` | `Error` | `ConfirmedTrap` | Engine A + B | Patch parameter or return type conflicts with the IL2CPP target signature (`PatchSignatureCheck` parity). |
@@ -210,8 +210,8 @@ public sealed class HotkeyBehaviour : MonoBehaviour
 
 ### SPTIL003
 **`[BepInDependency]` uses bare exact-version string or legacy SPT GUID**
-- **Category:** `Manifest` · **Severity:** `Warning` · **Certainty:** `ConfirmedTrap` · **Engine:** `Engine B (Roslyn)`
-- **Trigger:** `[BepInDependency(guid, version)]` specifies a bare `Major.Minor.Patch` string without a BepInEx 6 npm-style SemVer range operator (`>=`, `>`, `<=`, `<`, `=`, `^`, `~`, `*`/`x`/`X`, `||`, or hyphen range; NuGet interval brackets `[` / `(` are rejected) or references a legacy official first-party SPT module GUID (`com.spt.{core,custom,singleplayer,debugging,common,reflection,prepatch}`, `com.aki.*` equivalents, or bare `com.spt` / `com.aki`, case-insensitive; third-party mod GUIDs starting with `com.spt.` are ignored).
+- **Category:** `Manifest` · **Severity:** `Warning` · **Certainty:** `ConfirmedTrap` · **Engine:** `Engine A (compiled IL2CPP DLLs) + Engine B (Roslyn)`
+- **Trigger:** `[BepInDependency(guid, version)]` specifies a bare `Major.Minor.Patch` string without a BepInEx 6 npm-style SemVer range operator (`>=`, `>`, `<=`, `<`, `=`, `^`, `~`, `*`/`x`/`X`, `||`, or hyphen range; NuGet interval brackets `[` / `(` are rejected) or references a legacy official first-party SPT module GUID (`com.spt.{core,custom,singleplayer,debugging,prepatch}`, `com.aki.*` equivalents, or bare `com.spt` / `com.aki`, case-insensitive; third-party mod GUIDs starting with `com.spt.` are ignored). Compiled-DLL checks run on IL2CPP-referencing assemblies when Roslyn Engine B did not already analyze the project.
 - **Why it breaks in SPT 5.0 IL2CPP:** BepInEx 5 treated `"5.0.0"` as a minimum version (`>= 5.0.0`), whereas BepInEx 6 `SemanticVersioning.Range` parses a bare `"5.0.0"` as an **exact-only** match, breaking your mod on `5.0.1` or `5.0.0-pre.*`. In addition, all first-party SPT 5.0 client plugins migrated from `com.spt.*` to `com.sptushonka.*`.
 - **IDE CodeFix (`Alt+Enter` / Fix All):** Rewrites legacy official `com.spt.*` / `com.aki.*` module GUIDs to `com.sptushonka.*` and normalizes bare or 4-part version strings to explicit 3-part SemVer ranges (`>=Major.Minor.Patch`, `BatchFixer`-enabled). CLI `scan` tailors `RecommendedFix` to match whether only the GUID, only the version string, or both failed.
 

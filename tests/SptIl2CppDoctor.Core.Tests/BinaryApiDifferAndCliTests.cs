@@ -968,6 +968,115 @@ public sealed class BinaryApiDifferAndCliTests
         }
     }
 
+    [Fact]
+    public void BinaryApiDiffer_Il2CppMod_DetectsGenericArity_ArrayRank_ByRefDrift_AndPreservesInterfaceGenericSubstitution()
+    {
+        var tempRoot = Path.Combine(Path.GetTempPath(), $"spt_diff_v160_sig_edges_{Guid.NewGuid():N}");
+        try
+        {
+            var newInteropDir = Path.Combine(tempRoot, "new_spt", "BepInEx", "interop");
+            var modDir = Path.Combine(tempRoot, "mod50");
+            Directory.CreateDirectory(newInteropDir);
+            Directory.CreateDirectory(modDir);
+
+            var il2cppRuntimeBytes = SyntheticAssemblyCompiler.CompileToBytes(
+                "Il2CppInterop.Runtime",
+                "namespace Il2CppInterop.Runtime.InteropTypes { public class Il2CppObjectBase { } }");
+
+            var oldAcsBytes = SyntheticAssemblyCompiler.CompileToBytes(
+                "Assembly-CSharp",
+                """
+                namespace EFT
+                {
+                    public interface IBox<T>
+                    {
+                        T Peek();
+                    }
+
+                    public class StringBox : IBox<string>
+                    {
+                        public string Peek() => "";
+                    }
+
+                    public class EdgeHost
+                    {
+                        public void GenericArity<T>(T value) { }
+                        public void ArrayRank(int[] grid) { }
+                        public void ByRefDrift(int value) { }
+                    }
+                }
+                """);
+
+            var modDll = SyntheticAssemblyCompiler.WriteAssembly(
+                modDir,
+                "SigEdgeMod",
+                """
+                using EFT;
+                using Il2CppInterop.Runtime.InteropTypes;
+
+                namespace SigEdgeMod;
+
+                public sealed class Caller
+                {
+                    public static Il2CppObjectBase? Anchor;
+
+                    public string Run(EdgeHost host, IBox<string> box, StringBox concreteBox)
+                    {
+                        host.GenericArity<int>(1);
+                        host.ArrayRank(new int[1]);
+                        host.ByRefDrift(5);
+                        return box.Peek() + concreteBox.Peek();
+                    }
+                }
+                """,
+                [il2cppRuntimeBytes, oldAcsBytes]);
+
+            // New wipe target:
+            // - EdgeHost.GenericArity changed <T> -> <T, U> (generic arity drift -> MISSING_MEMBER)
+            // - EdgeHost.ArrayRank changed int[] -> int[,] (array rank drift -> MISSING_MEMBER)
+            // - EdgeHost.ByRefDrift changed int -> ref int (ByRef drift -> MISSING_MEMBER)
+            // - IBox<T>.Peek() & StringBox.Peek() unchanged -> 0 FPs!
+            SyntheticAssemblyCompiler.WriteAssembly(
+                newInteropDir,
+                "Assembly-CSharp",
+                """
+                namespace EFT
+                {
+                    public interface IBox<T>
+                    {
+                        T Peek();
+                    }
+
+                    public class StringBox : IBox<string>
+                    {
+                        public string Peek() => "";
+                    }
+
+                    public class EdgeHost
+                    {
+                        public void GenericArity<T, U>(T value) { }
+                        public void ArrayRank(int[,] grid) { }
+                        public void ByRefDrift(ref int value) { }
+                    }
+                }
+                """);
+
+            var report = BinaryApiDiffer.Analyze([modDll], Path.Combine(tempRoot, "new_spt"));
+
+            Assert.Contains(report.Diagnostics, static d => d.RuleId == RuleIds.MissingMember && d.TargetMember == "GenericArity" && d.SourceMember == "Run");
+            Assert.Contains(report.Diagnostics, static d => d.RuleId == RuleIds.MissingMember && d.TargetMember == "ArrayRank" && d.SourceMember == "Run");
+            Assert.Contains(report.Diagnostics, static d => d.RuleId == RuleIds.MissingMember && d.TargetMember == "ByRefDrift" && d.SourceMember == "Run");
+            Assert.DoesNotContain(report.Diagnostics, static d => d.TargetMember == "Peek");
+        }
+        finally
+        {
+            if (Directory.Exists(tempRoot))
+            {
+                Directory.Delete(tempRoot, recursive: true);
+            }
+        }
+    }
+
     private static string FindDoctorReportSchemaPath()
     {
         var dir = new DirectoryInfo(AppContext.BaseDirectory);
