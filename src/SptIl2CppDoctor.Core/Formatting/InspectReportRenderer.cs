@@ -186,7 +186,8 @@ public static class InspectReportRenderer
 
             if (!string.IsNullOrWhiteSpace(report.Notes))
             {
-                writer.WriteLine($"Note: {report.Notes}");
+                var displayEmptyNotes = redactor is not null ? redactor.RedactText(report.Notes) : report.Notes;
+                writer.WriteLine($"Note: {displayEmptyNotes}");
             }
 
             if (BuildActionableNextFooter(report, isDegradedScope) is { } emptyNext)

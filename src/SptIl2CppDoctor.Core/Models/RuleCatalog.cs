@@ -611,6 +611,11 @@ public static class RuleCatalog
 
         var query = token.Trim().ToUpperInvariant();
         var compactQuery = query.Replace("_", string.Empty, StringComparison.Ordinal).Replace("-", string.Empty, StringComparison.Ordinal);
+        if (compactQuery.Length == 0 || !compactQuery.Any(char.IsLetterOrDigit))
+        {
+            return [];
+        }
+
         var maxEditDistance = Math.Max(3, query.Length / 2);
 
         // Numeric shorthand e.g. "15" or "015" or "SPTIL15" -> "SPTIL015"

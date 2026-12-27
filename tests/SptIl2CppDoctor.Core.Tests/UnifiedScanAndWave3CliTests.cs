@@ -5544,4 +5544,297 @@ public sealed class UnifiedScanAndWave3CliTests
             }
         }
     }
+
+    [Fact]
+    public void UnifiedScan_ConfinesCustomOutputPaths_SupportsMultiBranchOutputPaths_AndHonorsBuiltPdataOverloadAndLambdaWaivers()
+    {
+        var tempRoot = Path.Combine(Path.GetTempPath(), $"spt_opus_review_fixes_{Guid.NewGuid():N}");
+        try
+        {
+            var spt5Dir = Path.Combine(tempRoot, "spt5");
+            var coreDir = Path.Combine(spt5Dir, "BepInEx", "core");
+            var interopDir = Path.Combine(spt5Dir, "BepInEx", "interop");
+            var outsideEscapeDir = Path.Combine(tempRoot, "outside_secret");
+            var escapeRepoDir = Path.Combine(tempRoot, "escape_repo");
+            var multiOutRepoDir = Path.Combine(tempRoot, "multi_out_repo");
+            Directory.CreateDirectory(coreDir);
+            Directory.CreateDirectory(interopDir);
+            Directory.CreateDirectory(outsideEscapeDir);
+            Directory.CreateDirectory(Path.Combine(escapeRepoDir, ".git"));
+            Directory.CreateDirectory(Path.Combine(multiOutRepoDir, ".git"));
+
+            var bepinexBytes = SyntheticAssemblyCompiler.CompileToBytes(
+                "BepInEx.Unity.IL2CPP",
+                """
+                using System;
+                namespace BepInEx
+                {
+                    [AttributeUsage(AttributeTargets.Class)]
+                    public sealed class BepInPlugin : Attribute
+                    {
+                        public BepInPlugin(string g, string n, string v) { }
+                    }
+                }
+                namespace BepInEx.Unity.IL2CPP
+                {
+                    public abstract class BasePlugin { public virtual void Load() { } }
+                }
+                """);
+            File.WriteAllBytes(Path.Combine(coreDir, "BepInEx.Unity.IL2CPP.dll"), bepinexBytes);
+
+            var il2cppRuntimeBytes = SyntheticAssemblyCompiler.CompileToBytes(
+                "Il2CppInterop.Runtime",
+                """
+                using System;
+                namespace Il2CppInterop.Common.Attributes
+                {
+                    [AttributeUsage(AttributeTargets.Method)]
+                    public sealed class CallerCountAttribute : Attribute
+                    {
+                        public CallerCountAttribute(int count) { }
+                    }
+                }
+                namespace Il2CppInterop.Runtime.InteropTypes
+                {
+                    public class Il2CppObjectBase { public Il2CppObjectBase(IntPtr p) { } }
+                }
+                """);
+            File.WriteAllBytes(Path.Combine(coreDir, "Il2CppInterop.Runtime.dll"), il2cppRuntimeBytes);
+
+            var harmonyBytes = SyntheticAssemblyCompiler.CompileToBytes(
+                "0Harmony",
+                """
+                using System;
+                using System.Reflection;
+                namespace HarmonyLib
+                {
+                    [AttributeUsage(AttributeTargets.Class | AttributeTargets.Method)]
+                    public sealed class HarmonyPatch : Attribute
+                    {
+                        public HarmonyPatch() { }
+                        public HarmonyPatch(Type t, string m) { }
+                    }
+                    [AttributeUsage(AttributeTargets.Method)]
+                    public sealed class HarmonyPrefix : Attribute { }
+                    public sealed class HarmonyMethod
+                    {
+                        public HarmonyMethod(MethodInfo m) { }
+                    }
+                    public sealed class Harmony
+                    {
+                        public Harmony(string id) { }
+                        public void Patch(MethodBase original, HarmonyMethod? prefix = null) { }
+                    }
+                }
+                """);
+            File.WriteAllBytes(Path.Combine(coreDir, "0Harmony.dll"), harmonyBytes);
+
+            var acsBytes = SyntheticAssemblyCompiler.CompileToBytes(
+                "Assembly-CSharp",
+                """
+                using System;
+                using Il2CppInterop.Common.Attributes;
+                using Il2CppInterop.Runtime.InteropTypes;
+                namespace EFT
+                {
+                    public class RaidHost : Il2CppObjectBase
+                    {
+                        private static readonly IntPtr NativeMethodInfoPtr_Shared1 = new IntPtr(1);
+                        private static readonly IntPtr NativeMethodInfoPtr_Shared2 = new IntPtr(2);
+                        private static readonly IntPtr NativeMethodInfoPtr_Shared3 = new IntPtr(3);
+                        private static readonly IntPtr NativeMethodInfoPtr_PdataLeaf = new IntPtr(4);
+                        public RaidHost(IntPtr p) : base(p) { }
+                        public void Shared1() { _ = NativeMethodInfoPtr_Shared1; }
+                        public void Shared2() { _ = NativeMethodInfoPtr_Shared2; }
+                        public void Shared3() { _ = NativeMethodInfoPtr_Shared3; }
+                        [CallerCount(0)]
+                        public void PdataLeaf() { _ = NativeMethodInfoPtr_PdataLeaf; }
+                    }
+                }
+                """,
+                [il2cppRuntimeBytes]);
+            var acsPath = Path.Combine(interopDir, "Assembly-CSharp.dll");
+            File.WriteAllBytes(acsPath, acsBytes);
+
+            int tokS1;
+            int tokS2;
+            int tokS3;
+            int tokLeaf;
+            using (var idx = SptIl2CppDoctor.Core.Metadata.InteropAssemblyIndex.Load(acsPath))
+            {
+                var host = idx.FindType("EFT.RaidHost")!;
+                tokS1 = Assert.Single(host.FindMethods("Shared1")).MetadataToken;
+                tokS2 = Assert.Single(host.FindMethods("Shared2")).MetadataToken;
+                tokS3 = Assert.Single(host.FindMethods("Shared3")).MetadataToken;
+                tokLeaf = Assert.Single(host.FindMethods("PdataLeaf")).MetadataToken;
+            }
+
+            // RVA 0x2000 shared by Shared1 & Shared2; RVA 0x3000 shared by Shared3 & Shared2; RVA 0x4000 is PdataLeaf (absent from .pdata!)
+            File.WriteAllBytes(
+                Path.Combine(interopDir, "MethodAddressToToken.db"),
+                MetadataBinaryIndexesTests.BuildSyntheticMethodAddressDb(
+                    ["Assembly-CSharp"],
+                    [
+                        (0x2000L, tokS1, 0),
+                        (0x2000L, tokS2, 0),
+                        (0x3000L, tokS3, 0),
+                        (0x3000L, tokS2, 0),
+                        (0x4000L, tokLeaf, 0),
+                    ]));
+            File.WriteAllBytes(
+                Path.Combine(spt5Dir, "GameAssembly.dll"),
+                MetadataBinaryIndexesTests.BuildSyntheticPe64WithPdata(
+                [
+                    (0x2000u, 0x2040u, 0x6000u),
+                    (0x3000u, 0x3040u, 0x6020u),
+                ]));
+
+            // Part A: Untrusted <OutputPath>../outside_secret</OutputPath> and obj/ DLLs must NEVER be loaded!
+            const string minimalModSource = """
+                namespace EscapeMod
+                {
+                    public sealed class Dummy { }
+                }
+                """;
+            SyntheticAssemblyCompiler.WriteAssembly(
+                outsideEscapeDir,
+                "EscapeMod",
+                minimalModSource,
+                [bepinexBytes, il2cppRuntimeBytes]);
+            var escapeObjDir = Path.Combine(escapeRepoDir, "obj", "Release", "net10.0");
+            Directory.CreateDirectory(escapeObjDir);
+            SyntheticAssemblyCompiler.WriteAssembly(
+                escapeObjDir,
+                "EscapeMod",
+                minimalModSource,
+                [bepinexBytes, il2cppRuntimeBytes]);
+
+            var escapeCsproj = Path.Combine(escapeRepoDir, "EscapeMod.csproj");
+            File.WriteAllText(
+                escapeCsproj,
+                """
+                <Project Sdk="Microsoft.NET.Sdk">
+                  <PropertyGroup>
+                    <TargetFramework>net10.0</TargetFramework>
+                    <OutputPath>..\outside_secret</OutputPath>
+                  </PropertyGroup>
+                  <ItemGroup>
+                    <PackageReference Include="BepInEx.Unity.IL2CPP" Version="6.0.0-be.104" />
+                  </ItemGroup>
+                </Project>
+                """);
+            File.WriteAllText(Path.Combine(escapeRepoDir, "Dummy.cs"), minimalModSource);
+
+            var escapeReport = SptIl2CppDoctor.Core.Analysis.UnifiedEngineScanner.Scan(escapeCsproj, spt5Dir);
+            Assert.DoesNotContain(escapeReport.ScannedAssemblies, static p => p.EndsWith("EscapeMod.dll", StringComparison.OrdinalIgnoreCase));
+            Assert.Contains(escapeReport.Diagnostics, static d => d.RuleId == RuleIds.UnbuiltProjectAssembly);
+
+            // Part B: Conditional Release + Debug <OutputPath> branches + built .pdata SPTIL008 waiver + overloaded Prefix waiver isolation + lambda imperative waiver
+            const string multiModSource = """
+                using System;
+                using System.Diagnostics.CodeAnalysis;
+                using EFT;
+                using HarmonyLib;
+
+                namespace MultiOutMod
+                {
+                    // 1. Built .pdata leaf SPTIL008 suppressed via #pragma warning disable SPTIL008
+                    #pragma warning disable SPTIL008
+                    [HarmonyPatch(typeof(RaidHost), nameof(RaidHost.PdataLeaf))]
+                    public static class WaivedPdataLeafPatch
+                    {
+                        [HarmonyPrefix]
+                        public static void Prefix() { }
+                    }
+                    #pragma warning restore SPTIL008
+
+                    // 2. Overloaded [HarmonyPatch] methods sharing name 'Prefix':
+                    //    First overload is waived (Shared1), second overload is NOT waived (Shared3) and MUST still report!
+                    [HarmonyPatch]
+                    public static class OverloadedPatchContainer
+                    {
+                        [SuppressMessage("SptIl2CppDoctor", "SHARED_NATIVE_BODY")]
+                        [HarmonyPatch(typeof(RaidHost), nameof(RaidHost.Shared1))]
+                        [HarmonyPrefix]
+                        public static void Prefix(int a) { _ = a; }
+
+                        [HarmonyPatch(typeof(RaidHost), nameof(RaidHost.Shared3))]
+                        [HarmonyPrefix]
+                        public static void Prefix(string b) { _ = b; }
+                    }
+
+                    // 3. Imperative harmony.Patch inside a lambda inside a method carrying [SuppressMessage] MUST be waived
+                    public static class LambdaImperativeWaiver
+                    {
+                        [SuppressMessage("SptIl2CppDoctor", "SHARED_NATIVE_BODY")]
+                        public static void Install(Harmony h)
+                        {
+                            Action run = () =>
+                            {
+                                var target = typeof(RaidHost).GetMethod(nameof(RaidHost.Shared1))!;
+                                var prefix = typeof(LambdaImperativeWaiver).GetMethod(nameof(Hook))!;
+                                h.Patch(target, new HarmonyMethod(prefix));
+                            };
+                            run();
+                        }
+
+                        public static void Hook() { }
+                    }
+                }
+                """;
+
+            var multiCsproj = Path.Combine(multiOutRepoDir, "MultiOutMod.csproj");
+            File.WriteAllText(
+                multiCsproj,
+                """
+                <Project Sdk="Microsoft.NET.Sdk">
+                  <PropertyGroup>
+                    <TargetFramework>net10.0</TargetFramework>
+                  </PropertyGroup>
+                  <PropertyGroup Condition="'$(Configuration)'=='Release'">
+                    <OutputPath>dist\Release\</OutputPath>
+                  </PropertyGroup>
+                  <PropertyGroup Condition="'$(Configuration)'=='Debug'">
+                    <OutputPath>dist\Debug\</OutputPath>
+                  </PropertyGroup>
+                  <ItemGroup>
+                    <PackageReference Include="BepInEx.Unity.IL2CPP" Version="6.0.0-be.104" />
+                  </ItemGroup>
+                </Project>
+                """);
+            var multiCsPath = Path.Combine(multiOutRepoDir, "Patches.cs");
+            File.WriteAllText(multiCsPath, multiModSource);
+
+            var releaseDistDir = Path.Combine(multiOutRepoDir, "dist", "Release");
+            Directory.CreateDirectory(releaseDistDir);
+            SyntheticAssemblyCompiler.WriteAssembly(
+                releaseDistDir,
+                "MultiOutMod",
+                multiModSource,
+                [bepinexBytes, il2cppRuntimeBytes, harmonyBytes, acsBytes]);
+
+            var multiReport = SptIl2CppDoctor.Core.Analysis.UnifiedEngineScanner.Scan(multiCsproj, spt5Dir);
+
+            // Discovered Release-only build despite trailing Debug <PropertyGroup>
+            Assert.Contains(multiReport.ScannedAssemblies, static p => p.EndsWith("MultiOutMod.dll", StringComparison.OrdinalIgnoreCase));
+            Assert.DoesNotContain(multiReport.Diagnostics, static d => d.RuleId == RuleIds.UnbuiltProjectAssembly);
+
+            // Built .pdata SPTIL008 waived!
+            Assert.DoesNotContain(multiReport.Diagnostics, static d => d.RuleId == RuleIds.Sptil008InlinedTarget);
+
+            // Overloaded Prefix(int) (Shared1) + LambdaImperativeWaiver (Shared1) waived, while unwaived Prefix(string) (Shared3) STILL fires with exact line!
+            var remainingShared = multiReport.Diagnostics.Where(static d => d.RuleId == RuleIds.SharedNativeBody).ToList();
+            var survivingOverload = Assert.Single(remainingShared);
+            Assert.Equal("MultiOutMod.OverloadedPatchContainer", survivingOverload.SourceType);
+            Assert.Equal("Shared3", survivingOverload.TargetMember);
+            Assert.Equal(multiCsPath, survivingOverload.FilePath);
+        }
+        finally
+        {
+            if (Directory.Exists(tempRoot))
+            {
+                Directory.Delete(tempRoot, recursive: true);
+            }
+        }
+    }
 }

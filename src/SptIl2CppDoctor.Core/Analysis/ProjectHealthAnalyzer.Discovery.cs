@@ -11,14 +11,14 @@ public static partial class ProjectHealthAnalyzer
     internal sealed record ProjectOutputPathSpec(string RawValue, string DefiningDirectory);
 
     internal sealed record ProjectOutputLayout(
-        ProjectOutputPathSpec? OutputPath,
-        ProjectOutputPathSpec? BaseOutputPath,
+        IReadOnlyList<ProjectOutputPathSpec> OutputPaths,
+        IReadOnlyList<ProjectOutputPathSpec> BaseOutputPaths,
         bool UseArtifactsOutput,
         string? UseArtifactsOutputDirectory,
-        ProjectOutputPathSpec? ArtifactsPath,
+        IReadOnlyList<ProjectOutputPathSpec> ArtifactsPaths,
         IReadOnlyList<string> XmlChainPaths)
     {
-        public static ProjectOutputLayout Empty { get; } = new(null, null, false, null, null, []);
+        public static ProjectOutputLayout Empty { get; } = new([], [], false, null, [], []);
     }
 
     private static readonly ConditionalWeakTable<DiscoveredProject, ProjectOutputLayout> ProjectOutputLayouts = new();
@@ -306,11 +306,11 @@ public static partial class ProjectHealthAnalyzer
         var hasClientRef = false;
         var hasInvalidXml = false;
         var tfms = new List<string>();
-        ProjectOutputPathSpec? outputPathSpec = null;
-        ProjectOutputPathSpec? baseOutputPathSpec = null;
+        var outputPathSpecs = new List<ProjectOutputPathSpec>();
+        var baseOutputPathSpecs = new List<ProjectOutputPathSpec>();
         var useArtifactsOutput = false;
         string? useArtifactsOutputDir = null;
-        ProjectOutputPathSpec? artifactsPathSpec = null;
+        var artifactsPathSpecs = new List<ProjectOutputPathSpec>();
         IReadOnlyList<string> xmlChainPaths = [fullPath];
 
         try
@@ -450,7 +450,12 @@ public static partial class ProjectHealthAnalyzer
                         var val = ExpandSimpleProperties(el.Value.Trim(), msbuildProps);
                         if (!string.IsNullOrWhiteSpace(val))
                         {
-                            outputPathSpec = new ProjectOutputPathSpec(val, xmlDir);
+                            if (!HasMsBuildCondition(el))
+                            {
+                                outputPathSpecs.Clear();
+                            }
+
+                            AddUniqueOutputSpec(outputPathSpecs, new ProjectOutputPathSpec(val, xmlDir));
                         }
                     }
                     else if (local.Equals("BaseOutputPath", StringComparison.OrdinalIgnoreCase))
@@ -458,7 +463,12 @@ public static partial class ProjectHealthAnalyzer
                         var val = ExpandSimpleProperties(el.Value.Trim(), msbuildProps);
                         if (!string.IsNullOrWhiteSpace(val))
                         {
-                            baseOutputPathSpec = new ProjectOutputPathSpec(val, xmlDir);
+                            if (!HasMsBuildCondition(el))
+                            {
+                                baseOutputPathSpecs.Clear();
+                            }
+
+                            AddUniqueOutputSpec(baseOutputPathSpecs, new ProjectOutputPathSpec(val, xmlDir));
                         }
                     }
                     else if (local.Equals("UseArtifactsOutput", StringComparison.OrdinalIgnoreCase))
@@ -466,8 +476,16 @@ public static partial class ProjectHealthAnalyzer
                         var val = ExpandSimpleProperties(el.Value.Trim(), msbuildProps);
                         if (bool.TryParse(val, out var parsedArtifacts))
                         {
-                            useArtifactsOutput = parsedArtifacts;
-                            useArtifactsOutputDir = parsedArtifacts ? xmlDir : null;
+                            if (!HasMsBuildCondition(el))
+                            {
+                                useArtifactsOutput = parsedArtifacts;
+                                useArtifactsOutputDir = parsedArtifacts ? xmlDir : null;
+                            }
+                            else if (parsedArtifacts)
+                            {
+                                useArtifactsOutput = true;
+                                useArtifactsOutputDir ??= xmlDir;
+                            }
                         }
                     }
                     else if (local.Equals("ArtifactsPath", StringComparison.OrdinalIgnoreCase))
@@ -475,7 +493,12 @@ public static partial class ProjectHealthAnalyzer
                         var val = ExpandSimpleProperties(el.Value.Trim(), msbuildProps);
                         if (!string.IsNullOrWhiteSpace(val))
                         {
-                            artifactsPathSpec = new ProjectOutputPathSpec(val, xmlDir);
+                            if (!HasMsBuildCondition(el))
+                            {
+                                artifactsPathSpecs.Clear();
+                            }
+
+                            AddUniqueOutputSpec(artifactsPathSpecs, new ProjectOutputPathSpec(val, xmlDir));
                         }
                     }
                     else if (isTfmElement)
@@ -777,14 +800,28 @@ public static partial class ProjectHealthAnalyzer
         ProjectOutputLayouts.AddOrUpdate(
             discoveredProject,
             new ProjectOutputLayout(
-                outputPathSpec,
-                baseOutputPathSpec,
+                outputPathSpecs,
+                baseOutputPathSpecs,
                 useArtifactsOutput,
                 useArtifactsOutputDir,
-                artifactsPathSpec,
+                artifactsPathSpecs,
                 xmlChainPaths));
 
         return discoveredProject;
+    }
+
+    private static void AddUniqueOutputSpec(List<ProjectOutputPathSpec> list, ProjectOutputPathSpec candidate)
+    {
+        foreach (var existing in list)
+        {
+            if (string.Equals(existing.RawValue, candidate.RawValue, StringComparison.OrdinalIgnoreCase) &&
+                string.Equals(existing.DefiningDirectory, candidate.DefiningDirectory, StringComparison.OrdinalIgnoreCase))
+            {
+                return;
+            }
+        }
+
+        list.Add(candidate);
     }
 
     private static string? TryResolveProjectReferencePath(

@@ -1330,6 +1330,114 @@ public sealed class ReportFormatterTests
         Assert.DoesNotContain("Suppressed in source", Render(zeroReport, ReportFormat.Markdown), StringComparison.Ordinal);
     }
 
+    [Fact]
+    public void RedactPaths_FixesSameDriveSarifLeak_PrefixBoundaries_SymbolQuery_AndMultiDriveEffectiveRoot()
+    {
+        // 1. Same-drive SARIF redaction with baseDirectory: null (real CliRunner path!) must NEVER leak username or SPT install paths
+        var workspaceRoot = @"C:\Users\alice\dev\MyMod";
+        var sameDriveSptDir = @"C:\Games\SPT5.0";
+        var redactor = PathRedactor.Create(
+            sptDir: sameDriveSptDir,
+            spt4Dir: @"C:\Games\SPT4.1",
+            workspaceRoot: workspaceRoot,
+            userProfile: @"C:\Users\alice");
+
+        var sameDriveReport = new DoctorReport(
+            Command: "scan",
+            ScannedAssemblies: [@"C:\Users\alice\dev\MyMod\MyMod.csproj"],
+            Capabilities: new ScanCapabilities(true, false, false, false),
+            PatchResolution: null,
+            Diagnostics:
+            [
+                new DoctorDiagnostic(
+                    RuleId: "SPTIL008",
+                    Severity: DiagnosticSeverity.Warning,
+                    Certainty: DiagnosticCertainty.ConfirmedTrap,
+                    Message: @"Check `C:\Users\alice\dev\MyMod\src\Patch.cs` against C:\Games\SPT5.0.",
+                    RecommendedFix: @"Inspect C:\Games\SPT5.0: or C:\Users\alice.smith\OtherMod\KeepSiblingIntact.cs",
+                    AssemblyName: "MyMod",
+                    AssemblyPath: null,
+                    SourceType: "MyMod.Patch",
+                    SourceMember: "Prefix",
+                    TargetAssembly: "Assembly-CSharp",
+                    TargetType: "EFT.Player",
+                    TargetMember: "Init",
+                    FilePath: @"C:\Users\alice\dev\MyMod\src\Patch.cs",
+                    Line: 10),
+                new DoctorDiagnostic(
+                    RuleId: RuleIds.InteropAssemblyShadow,
+                    Severity: DiagnosticSeverity.Error,
+                    Certainty: DiagnosticCertainty.ConfirmedTrap,
+                    Message: "Shadow DLL.",
+                    RecommendedFix: "Remove.",
+                    AssemblyName: "Newtonsoft.Json",
+                    AssemblyPath: @"C:\Games\SPT5.0\BepInEx\plugins\Newtonsoft.Json.dll",
+                    SourceType: null,
+                    SourceMember: null,
+                    TargetAssembly: "Newtonsoft.Json",
+                    TargetType: null,
+                    TargetMember: null),
+            ]);
+
+        using var sarifSw = new StringWriter();
+        ReportFormatter.Format(sameDriveReport, ReportFormat.Sarif, sarifSw, baseDirectory: null, redactor: redactor);
+        var sarifJson = sarifSw.ToString();
+        Assert.DoesNotContain("Users/alice", sarifJson, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain(@"Users\alice", sarifJson, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain("Games/SPT5.0", sarifJson, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain(@"Games\SPT5.0", sarifJson, StringComparison.OrdinalIgnoreCase);
+        // Ensure sibling user 'alice.smith' was NOT half-corrupted into '<USER_HOME>.smith'
+        Assert.DoesNotContain("<USER_HOME>.smith", sarifJson, StringComparison.Ordinal);
+
+        using (var doc = JsonDocument.Parse(sarifJson))
+        {
+            var results = doc.RootElement.GetProperty("runs")[0].GetProperty("results");
+            var uri0 = results[0].GetProperty("locations")[0].GetProperty("physicalLocation").GetProperty("artifactLocation").GetProperty("uri").GetString();
+            var uri1 = results[1].GetProperty("locations")[0].GetProperty("physicalLocation").GetProperty("artifactLocation").GetProperty("uri").GetString();
+            Assert.Equal("src/Patch.cs", uri0);
+            Assert.Equal("SPT_DIR/BepInEx/plugins/Newtonsoft.Json.dll", uri1);
+
+            var msg0 = results[0].GetProperty("message").GetProperty("text").GetString()!;
+            Assert.Contains(@"`<WORKSPACE>\src\Patch.cs`", msg0, StringComparison.Ordinal);
+            Assert.Contains("against <SPT_DIR>.", msg0, StringComparison.Ordinal);
+            Assert.Contains("Inspect <SPT_DIR>:", msg0, StringComparison.Ordinal);
+        }
+
+        // 2. Start-boundary check on Unix '/root' userProfile must NOT corrupt '/var/data/root/MyMod/Plugin.cs'
+        var rootHomeRedactor = PathRedactor.Create(
+            sptDir: "/opt/spt5",
+            workspaceRoot: "/var/data/root/MyMod",
+            userProfile: "/root");
+        var uncorrupted = rootHomeRedactor.RedactText("Path /var/data/extra_root/file.cs and /var/data/root/other.cs vs /root/secret.txt");
+        Assert.Contains("/var/data/extra_root/file.cs", uncorrupted, StringComparison.Ordinal);
+        Assert.Contains("/var/data/root/other.cs", uncorrupted, StringComparison.Ordinal);
+        Assert.DoesNotContain("<USER_HOME>/other.cs", uncorrupted, StringComparison.Ordinal);
+        Assert.Contains("<USER_HOME>/secret.txt", uncorrupted, StringComparison.Ordinal);
+
+        // 3. SymbolReportRenderer redacts external rooted TargetQuery in both Text and JSON
+        var symReport = new SymbolMappingReport(
+            TargetQuery: @"E:\SecretPrivateMods\Legacy41Mod.dll",
+            Entries: []);
+        using (var symTextSw = new StringWriter())
+        using (var symJsonSw = new StringWriter())
+        {
+            SymbolReportRenderer.RenderText(symReport, symTextSw, useAnsi: false, redactor: redactor);
+            SymbolReportRenderer.RenderJson(symReport, symJsonSw, redactor: redactor);
+            Assert.DoesNotContain("SecretPrivateMods", symTextSw.ToString(), StringComparison.OrdinalIgnoreCase);
+            Assert.Contains("<REDACTED>/Legacy41Mod.dll", symTextSw.ToString(), StringComparison.Ordinal);
+            Assert.DoesNotContain("SecretPrivateMods", symJsonSw.ToString(), StringComparison.OrdinalIgnoreCase);
+            using var symDoc = JsonDocument.Parse(symJsonSw.ToString());
+            Assert.Equal("<REDACTED>/Legacy41Mod.dll", symDoc.RootElement.GetProperty("query").GetString());
+        }
+
+        // 4. Multi-drive ResolveEffectiveRootDirectoryFromPaths continues narrowing same-drive candidates past a cross-drive entry
+        var commonRoot = ReportFormatter.ResolveEffectiveRootDirectoryFromPaths(
+            [@"C:\dev\MyMod\ProjA\PatchA.cs", @"D:\SPT5\BepInEx\plugins\Shadow.dll", @"C:\dev\MyMod\ProjB\PatchB.cs"],
+            explicitBaseDirectory: null,
+            preferCurrentWorkingDirectory: false);
+        Assert.Equal("C:/dev/MyMod", commonRoot);
+    }
+
     private static int CountOccurrences(string haystack, string needle)
     {
         var count = 0;

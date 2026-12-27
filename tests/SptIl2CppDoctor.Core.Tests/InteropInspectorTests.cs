@@ -2066,4 +2066,50 @@ public sealed class InteropInspectorTests
             }
         }
     }
+
+    [Fact]
+    public void Inspect_NormalizeQueryPrefix_ExtractsDeclaredSymbolFromPastedTypeAndPropertyHeaders()
+    {
+        var tempRoot = Path.Combine(Path.GetTempPath(), $"spt_inspect_hdr_{Guid.NewGuid():N}");
+        try
+        {
+            var interopDir = Path.Combine(tempRoot, "BepInEx", "interop");
+            Directory.CreateDirectory(interopDir);
+
+            const string acsSource = """
+                namespace EFT
+                {
+                    public class BaseFighter
+                    {
+                        public virtual void Attack() { }
+                    }
+
+                    public sealed class DerivedFighter : BaseFighter
+                    {
+                        public bool IsReady => true;
+                    }
+                }
+                """;
+            SyntheticAssemblyCompiler.WriteAssembly(interopDir, "Assembly-CSharp", acsSource);
+
+            using var universe = InteropUniverse.Open(tempRoot, loadNativeMaps: false);
+
+            var classHeader = InteropInspector.Inspect("public sealed class EFT.DerivedFighter : EFT.BaseFighter", universe);
+            Assert.True(classHeader.Found);
+            Assert.Equal(InspectTargetKind.Type, classHeader.TargetKind);
+            Assert.Equal("EFT.DerivedFighter", classHeader.Type!.FullName);
+
+            var propHeader = InteropInspector.Inspect("public bool EFT.DerivedFighter.get_IsReady => true", universe);
+            Assert.True(propHeader.Found);
+            Assert.Equal(InspectTargetKind.Member, propHeader.TargetKind);
+            Assert.Equal("get_IsReady", Assert.Single(propHeader.Methods).Name);
+        }
+        finally
+        {
+            if (Directory.Exists(tempRoot))
+            {
+                Directory.Delete(tempRoot, recursive: true);
+            }
+        }
+    }
 }

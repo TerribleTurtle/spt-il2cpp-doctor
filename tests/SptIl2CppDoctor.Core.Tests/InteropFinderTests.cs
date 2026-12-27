@@ -231,6 +231,18 @@ public sealed class InteropFinderTests
             Assert.True(leafMethod.IsPdataLeaf);
             Assert.Contains("Approximate floor", approx.Notes, StringComparison.Ordinal);
 
+            // 4b. Non-.pdata offset AFTER an already-ended .pdata function (0x1000 ended at 0x1080 -> query 0x1200;
+            //     and native sub_2000 ended at 0x2090 -> query 0x2500) must NOT falsely attribute to 0x1000!
+            var pastManagedPdata = InteropFinder.FindByRva("0x1200", universe);
+            Assert.False(pastManagedPdata.Found);
+            Assert.Equal(RvaMatchKind.None, pastManagedPdata.RvaLookup!.MatchKind);
+            Assert.Empty(pastManagedPdata.RvaLookup.Methods);
+
+            var pastNativePdata = InteropFinder.FindByRva("0x2500", universe);
+            Assert.False(pastNativePdata.Found);
+            Assert.Equal(RvaMatchKind.None, pastNativePdata.RvaLookup!.MatchKind);
+            Assert.Empty(pastNativePdata.RvaLookup.Methods);
+
             // 5. Absolute virtual address (> uint.MaxValue) emits actionable VA hint
             var absVa = InteropFinder.FindByRva("0x7FF812345678", universe);
             Assert.False(absVa.Found);

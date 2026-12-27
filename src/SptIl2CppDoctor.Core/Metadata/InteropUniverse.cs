@@ -149,7 +149,7 @@ public sealed class InteropUniverse : IDisposable
             {
                 detectedInstallKind = SptInstallKind.Spt4Mono;
             }
-            else if (hasGameAssemblyAtRoot && !Directory.Exists(Path.Combine(trimmedSptDir, "BepInEx", "interop")))
+            else if (hasGameAssemblyAtRoot)
             {
                 detectedInstallKind = SptInstallKind.UnlaunchedSpt5Il2Cpp;
             }

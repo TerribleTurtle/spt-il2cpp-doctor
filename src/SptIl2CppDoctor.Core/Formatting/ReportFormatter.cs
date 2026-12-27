@@ -6,10 +6,14 @@ namespace SptIl2CppDoctor.Core.Formatting;
 public sealed class PathRedactor
 {
     private readonly (string ForwardPrefix, string BackslashPrefix, string Placeholder, string UriSafePlaceholder)[] _rules;
+    private readonly string? _workspaceForwardPrefix;
 
-    private PathRedactor((string ForwardPrefix, string BackslashPrefix, string Placeholder, string UriSafePlaceholder)[] rules)
+    private PathRedactor(
+        (string ForwardPrefix, string BackslashPrefix, string Placeholder, string UriSafePlaceholder)[] rules,
+        string? workspaceForwardPrefix)
     {
         _rules = rules;
+        _workspaceForwardPrefix = workspaceForwardPrefix;
     }
 
     public static PathRedactor Create(
@@ -19,6 +23,16 @@ public sealed class PathRedactor
         string? userProfile = null)
     {
         var resolvedUserProfile = userProfile ?? Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+        string? normalizedWorkspacePrefix = null;
+        if (!string.IsNullOrWhiteSpace(workspaceRoot))
+        {
+            var wsNorm = ReportFormatter.NormalizeSlashPath(workspaceRoot).TrimEnd('/');
+            if (!string.IsNullOrEmpty(wsNorm) && wsNorm != "/" && !(wsNorm.Length == 2 && ReportFormatter.IsWindowsDrivePath(wsNorm)))
+            {
+                normalizedWorkspacePrefix = wsNorm;
+            }
+        }
+
         var rawEntries = new (string? Path, string Placeholder, string UriSafe)[]
         {
             (sptDir, "<SPT_DIR>", "SPT_DIR"),
@@ -49,7 +63,7 @@ public sealed class PathRedactor
             .ThenBy(static e => e.Placeholder, StringComparer.Ordinal)
             .ToArray();
 
-        return new PathRedactor(ordered);
+        return new PathRedactor(ordered, normalizedWorkspacePrefix);
     }
 
     public string RedactText(string text)
@@ -101,6 +115,24 @@ public sealed class PathRedactor
         }
 
         return norm;
+    }
+
+    public bool TryGetWorkspaceRelativeUri(string rawPath, out string relativeUri)
+    {
+        relativeUri = string.Empty;
+        if (string.IsNullOrWhiteSpace(rawPath) || string.IsNullOrEmpty(_workspaceForwardPrefix))
+        {
+            return false;
+        }
+
+        var norm = ReportFormatter.NormalizeSlashPath(rawPath);
+        if (TryMatchPrefix(norm, _workspaceForwardPrefix, out var tail) && !string.IsNullOrEmpty(tail))
+        {
+            relativeUri = EscapeUriSegments(tail);
+            return true;
+        }
+
+        return false;
     }
 
     public string RedactUriSafePath(string rawPath)
@@ -172,11 +204,7 @@ public sealed class PathRedactor
         while (idx >= 0)
         {
             var end = idx + prefix.Length;
-            var validEndBoundary =
-                end >= input.Length ||
-                input[end] is '/' or '\\' or '\'' or '"' or ')' or ']' or ',' or ';' or ' ' or '\t' or '\r' or '\n';
-
-            if (validEndBoundary)
+            if (IsValidPrefixStartBoundary(input, idx) && IsValidPrefixEndBoundary(input, end))
             {
                 sb.Append(input, cursor, idx - cursor);
                 sb.Append(replacement);
@@ -191,6 +219,53 @@ public sealed class PathRedactor
 
         sb.Append(input, cursor, input.Length - cursor);
         return sb.ToString();
+    }
+
+    private static bool IsValidPrefixStartBoundary(string input, int idx)
+    {
+        if (idx == 0)
+        {
+            return true;
+        }
+
+        var prev = input[idx - 1];
+        if (prev is ' ' or '\t' or '\r' or '\n' or '\'' or '"' or '`' or '(' or '[' or '{' or '<' or '=' or ':' or ',' or ';')
+        {
+            return true;
+        }
+
+        // Allow 'file:///C:/...' and 'file:///root/...' URI prefixes while rejecting mid-path '/var/data/root/...'
+        if (prev == '/')
+        {
+            return (idx >= 7 && input.AsSpan(idx - 7, 7).Equals("file://", StringComparison.OrdinalIgnoreCase)) ||
+                   (idx >= 8 && input.AsSpan(idx - 8, 8).Equals("file:///", StringComparison.OrdinalIgnoreCase));
+        }
+
+        return false;
+    }
+
+    private static bool IsValidPrefixEndBoundary(string input, int end)
+    {
+        if (end >= input.Length)
+        {
+            return true;
+        }
+
+        var next = input[end];
+        if (next is '/' or '\\' or '\'' or '"' or '`' or ')' or ']' or '}' or '>' or ',' or ';' or ':' or ' ' or '\t' or '\r' or '\n')
+        {
+            return true;
+        }
+
+        // Sentence-ending period ("Inspect D:\Games\SPT5.0.") is a boundary, whereas '.smith' in 'C:\Users\alice.smith' is NOT
+        if (next == '.')
+        {
+            return end + 1 >= input.Length ||
+                   char.IsWhiteSpace(input[end + 1]) ||
+                   input[end + 1] is '\'' or '"' or '`' or ')' or ']' or '}' or '>' or ',' or ';';
+        }
+
+        return false;
     }
 }
 
@@ -685,7 +760,7 @@ public static class ReportFormatter
         {
             if (!TryGetCommonRootedDirectory(common, candidateDirs[i], out var narrowed))
             {
-                break;
+                continue;
             }
 
             common = narrowed;

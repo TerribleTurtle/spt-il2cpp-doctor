@@ -432,4 +432,122 @@ public sealed class BaselineFilterTests
             }
         }
     }
+
+    [Fact]
+    public void BaselineFilter_RejectsNonNumericAndOverflowingFieldsWithExit2_AndSupportsRedactedWorkspacePaths()
+    {
+        string[] malformedBaselines =
+        [
+            """{"schemaVersion":"1","diagnostics":[]}""",
+            """{"schemaVersion":null,"diagnostics":[]}""",
+            """{"schemaVersion":true,"diagnostics":[]}""",
+            """{"schemaVersion":1.5,"diagnostics":[]}""",
+            """{"schemaVersion":1,"summary":"bad","diagnostics":[]}""",
+            """{"schemaVersion":1,"summary":{"omittedDiagnostics":null},"diagnostics":[]}""",
+            """{"schemaVersion":1,"summary":{"omittedDiagnostics":"0"},"diagnostics":[]}""",
+            """{"schemaVersion":1,"summary":{"omittedDiagnostics":1.5},"diagnostics":[]}""",
+            """{"schemaVersion":1,"summary":{"omittedDiagnostics":-1},"diagnostics":[]}""",
+            """{"schemaVersion":1,"summary":{"omittedDiagnostics":9999999999999},"diagnostics":[]}""",
+        ];
+
+        foreach (var badJson in malformedBaselines)
+        {
+            Assert.Throws<InvalidDataException>(() => BaselineFilter.Parse(badJson));
+        }
+
+        // End-to-end CLI must return clean exit 2 without falling into the unhandled exception crash banner
+        var tempRoot = Path.Combine(Path.GetTempPath(), $"spt_baseline_untrusted_{Guid.NewGuid():N}");
+        Directory.CreateDirectory(tempRoot);
+        try
+        {
+            var modDir = Path.Combine(tempRoot, "mod");
+            Directory.CreateDirectory(modDir);
+            var csproj = Path.Combine(modDir, "Mod.csproj");
+            File.WriteAllText(
+                csproj,
+                """
+                <Project Sdk="Microsoft.NET.Sdk">
+                  <PropertyGroup>
+                    <TargetFramework>netstandard2.1</TargetFramework>
+                  </PropertyGroup>
+                </Project>
+                """);
+
+            foreach (var badJson in new[]
+                     {
+                         """{"schemaVersion":"1","diagnostics":[]}""",
+                         """{"schemaVersion":1,"summary":{"omittedDiagnostics":null},"diagnostics":[]}""",
+                         """{"schemaVersion":1,"summary":{"omittedDiagnostics":9999999999999},"diagnostics":[]}""",
+                     })
+            {
+                var badBaselinePath = Path.Combine(tempRoot, $"bad_{Guid.NewGuid():N}.json");
+                File.WriteAllText(badBaselinePath, badJson);
+
+                using var stdout = new StringWriter();
+                using var stderr = new StringWriter();
+                var exit = CliRunner.Run(
+                    ["check-project", csproj, "--baseline", badBaselinePath],
+                    stdout,
+                    stderr,
+                    getEnvironmentVariable: static _ => null);
+                Assert.Equal(2, exit);
+                Assert.DoesNotContain("Unexpected error", stderr.ToString(), StringComparison.Ordinal);
+                Assert.DoesNotContain("bug-report.yml", stderr.ToString(), StringComparison.Ordinal);
+            }
+
+            // Redacted baseline JSON (<WORKSPACE>/Patches/PatchA.cs) matches live workspace-relative diagnostics
+            const string redactedBaselineJson = """
+                {
+                  "schemaVersion": 1,
+                  "diagnostics": [
+                    {
+                      "ruleId": "SPTIL008",
+                      "filePath": "<WORKSPACE>/Patches/PatchA.cs",
+                      "assemblyName": "MyMod",
+                      "sourceType": "MyMod.PatchA",
+                      "sourceMember": "GetTargetMethod",
+                      "targetAssembly": "Assembly-CSharp",
+                      "targetType": "EFT.AbstractGame",
+                      "targetMember": "get_InRaid"
+                    }
+                  ]
+                }
+                """;
+            var snapshot = BaselineFilter.Parse(redactedBaselineJson);
+            var liveReport = new DoctorReport(
+                Command: "scan",
+                ScannedAssemblies: [@"C:\repo\MyMod.csproj"],
+                Capabilities: new ScanCapabilities(true, false, true, true),
+                PatchResolution: null,
+                Diagnostics:
+                [
+                    new DoctorDiagnostic(
+                        RuleId: "SPTIL008",
+                        Severity: DiagnosticSeverity.Warning,
+                        Certainty: DiagnosticCertainty.ConfirmedTrap,
+                        Message: "Inlined.",
+                        RecommendedFix: "Fix.",
+                        AssemblyName: "MyMod",
+                        AssemblyPath: null,
+                        SourceType: "MyMod.PatchA",
+                        SourceMember: "GetTargetMethod",
+                        TargetAssembly: "Assembly-CSharp",
+                        TargetType: "EFT.AbstractGame",
+                        TargetMember: "get_InRaid",
+                        FilePath: @"C:\repo\Patches\PatchA.cs",
+                        Line: 25),
+                ]);
+
+            var applied = BaselineFilter.Apply(liveReport, snapshot, baseDirectory: @"C:\repo");
+            Assert.Empty(applied.Diagnostics);
+            Assert.Equal(1, applied.BaselinedDiagnosticsCount);
+        }
+        finally
+        {
+            if (Directory.Exists(tempRoot))
+            {
+                Directory.Delete(tempRoot, recursive: true);
+            }
+        }
+    }
 }

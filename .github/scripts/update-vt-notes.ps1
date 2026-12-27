@@ -82,6 +82,10 @@ function Expand-ReleaseExecutableToTemp {
             throw "Expected exact root entry 'spt-il2cpp-doctor.exe' inside '$($ZipAsset.Name)'."
         }
 
+        if ($matchedEntry.Length -le 0 -or $matchedEntry.Length -gt 512MB) {
+            throw "Refusing unexpected uncompressed size ($($matchedEntry.Length) bytes) for 'spt-il2cpp-doctor.exe' inside '$($ZipAsset.Name)'."
+        }
+
         $destExePath = [System.IO.Path]::GetFullPath((Join-Path $resolvedDestDir 'spt-il2cpp-doctor.exe'))
         if (-not $destExePath.StartsWith($resolvedDestDir, $pathComparison)) {
             throw "Resolved extraction path escaped isolated temp directory for '$($ZipAsset.Name)'."

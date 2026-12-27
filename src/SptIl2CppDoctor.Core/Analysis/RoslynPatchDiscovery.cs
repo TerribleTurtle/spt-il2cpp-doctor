@@ -209,8 +209,8 @@ internal static class RoslynPatchDiscovery
         }
 
         // 2. Share (SourceType, SourceMember) symbol lookup to:
-        //    (a) honor inline [SuppressMessage("SptIl2CppDoctor", "SHARED_NATIVE_BODY"|"UNRESOLVED_DYNAMIC_TARGET")] waivers on built scans, and
-        //    (b) backfill FilePath:Line:Column provenance on built-project SHARED_NATIVE_BODY, MISSING_TARGET, and UNRESOLVED_DYNAMIC_TARGET diagnostics.
+        //    (a) honor inline [SuppressMessage("SptIl2CppDoctor", "SHARED_NATIVE_BODY"|"UNRESOLVED_DYNAMIC_TARGET")] and built .pdata SPTIL008 waivers, and
+        //    (b) backfill FilePath:Line:Column provenance on built-project SHARED_NATIVE_BODY, MISSING_TARGET, UNRESOLVED_DYNAMIC_TARGET, and .pdata SPTIL008 diagnostics.
         var typeLookup = BuildSourceTypeLookup(compilation);
         for (var i = existingDiagnostics.Count - 1; i >= 0; i--)
         {
@@ -221,9 +221,13 @@ internal static class RoslynPatchDiscovery
                 continue;
             }
 
+            var isUnenrichedBuiltPdataSptil008 =
+                d.FilePath is null &&
+                string.Equals(d.RuleId, RuleIds.Sptil008InlinedTarget, StringComparison.Ordinal);
             var isWaivableBinaryRule =
                 string.Equals(d.RuleId, RuleIds.SharedNativeBody, StringComparison.Ordinal) ||
-                string.Equals(d.RuleId, RuleIds.UnresolvedDynamicTarget, StringComparison.Ordinal);
+                string.Equals(d.RuleId, RuleIds.UnresolvedDynamicTarget, StringComparison.Ordinal) ||
+                isUnenrichedBuiltPdataSptil008;
             var isProvenanceBackfillRule =
                 isWaivableBinaryRule ||
                 string.Equals(d.RuleId, RuleIds.MissingTarget, StringComparison.Ordinal);
@@ -233,7 +237,17 @@ internal static class RoslynPatchDiscovery
                 continue;
             }
 
-            if (!TryLookupSourcePatchSymbol(typeLookup, d.SourceType!, d.SourceMember, out var enclosingType, out var enclosingMember, out var providerLocation))
+            if (!TryLookupSourcePatchSymbol(
+                    compilation,
+                    lazyPrivateProbe,
+                    typeLookup,
+                    d.SourceType!,
+                    d.SourceMember,
+                    d.TargetType,
+                    d.TargetMember,
+                    out var enclosingType,
+                    out var enclosingMember,
+                    out var providerLocation))
             {
                 continue;
             }
@@ -302,9 +316,13 @@ internal static class RoslynPatchDiscovery
     }
 
     private static bool TryLookupSourcePatchSymbol(
+        CSharpCompilation compilation,
+        Lazy<CSharpCompilation> lazyPrivateProbe,
         Dictionary<string, INamedTypeSymbol> typeLookup,
         string sourceTypeName,
         string? sourceMemberName,
+        string? targetTypeName,
+        string? targetMemberName,
         out INamedTypeSymbol? enclosingType,
         out ISymbol? enclosingMember,
         out Location? providerLocation)
@@ -331,28 +349,161 @@ internal static class RoslynPatchDiscovery
             return true;
         }
 
-        foreach (var member in namedType.GetMembers(sourceMemberName))
+        // Disambiguate ModulePatch GetTargetMethod() against overloaded helper GetTargetMethod(...) methods
+        if (string.Equals(sourceMemberName, "GetTargetMethod", StringComparison.Ordinal))
         {
-            if (member.IsImplicitlyDeclared)
+            if (HarmonyPatchSafetyAnalyzer.FindDeclaredGetTargetMethod(namedType) is { } declaredGtm)
             {
-                continue;
+                enclosingMember = declaredGtm;
+                providerLocation = Il2CppSymbols.GetPrimaryLocation(declaredGtm);
+                return true;
             }
 
-            enclosingMember = member;
-            providerLocation = Il2CppSymbols.GetPrimaryLocation(member);
+            if (HarmonyPatchSafetyAnalyzer.FindInheritedGetTargetMethod(namedType) is { } inherited)
+            {
+                enclosingMember = inherited;
+                providerLocation = Il2CppSymbols.GetPrimaryLocation(namedType);
+                return true;
+            }
+        }
+
+        var candidates = namedType.GetMembers(sourceMemberName)
+            .Where(static m => !m.IsImplicitlyDeclared)
+            .ToList();
+
+        if (candidates.Count == 1)
+        {
+            enclosingMember = candidates[0];
+            providerLocation = GetMemberPatchLocation(candidates[0]);
             return true;
         }
 
-        // Fall back to inherited GetTargetMethod if declared on a base ModulePatch helper class
-        if (string.Equals(sourceMemberName, "GetTargetMethod", StringComparison.Ordinal) &&
-            HarmonyPatchSafetyAnalyzer.FindInheritedGetTargetMethod(namedType) is { } inherited)
+        if (candidates.Count > 1)
         {
-            enclosingMember = inherited;
-            providerLocation = Il2CppSymbols.GetPrimaryLocation(namedType);
+            var patchMethods = candidates
+                .OfType<IMethodSymbol>()
+                .Where(static m => CollectHarmonyPatchAttrs(m).Count > 0 || IsClassScopedHarmonyHandlerMethod(m))
+                .ToList();
+            if (patchMethods.Count == 1)
+            {
+                enclosingMember = patchMethods[0];
+                providerLocation = GetMemberPatchLocation(patchMethods[0]);
+                return true;
+            }
+
+            var pool = patchMethods.Count > 1 ? patchMethods : candidates.OfType<IMethodSymbol>().ToList();
+            if (pool.Count > 1 && (!string.IsNullOrWhiteSpace(targetTypeName) || !string.IsNullOrWhiteSpace(targetMemberName)))
+            {
+                var classHarmonyAttrs = CollectHarmonyPatchAttrs(namedType);
+                var targetMatched = new List<IMethodSymbol>();
+                foreach (var m in pool)
+                {
+                    var methodAttrs = CollectHarmonyPatchAttrs(m);
+                    var combined = new List<AttributeData>(methodAttrs.Count + classHarmonyAttrs.Count);
+                    combined.AddRange(methodAttrs);
+                    combined.AddRange(classHarmonyAttrs);
+                    if (combined.Count == 0)
+                    {
+                        continue;
+                    }
+
+                    var loc = GetMemberPatchLocation(m) ?? Location.None;
+                    var resolved = PatchTargetResolver.ResolveFromHarmonyAttributes(
+                        compilation,
+                        lazyPrivateProbe,
+                        combined,
+                        isMethodLevel: methodAttrs.Count > 0,
+                        loc,
+                        CancellationToken.None);
+
+                    if (MatchesDiagnosticTarget(resolved, combined, targetTypeName, targetMemberName))
+                    {
+                        targetMatched.Add(m);
+                    }
+                }
+
+                if (targetMatched.Count == 1)
+                {
+                    enclosingMember = targetMatched[0];
+                    providerLocation = GetMemberPatchLocation(targetMatched[0]);
+                    return true;
+                }
+            }
+
+            // Ambiguous overloads: do NOT guess the first overload (prevents cross-overload waiver transfer and wrong line numbers);
+            // keep enclosingType so class-level / assembly-level [SuppressMessage] waivers still apply cleanly.
             return true;
         }
 
         providerLocation = Il2CppSymbols.GetPrimaryLocation(namedType);
+        return true;
+    }
+
+    private static Location? GetMemberPatchLocation(ISymbol member)
+    {
+        if (member is IMethodSymbol m)
+        {
+            var attrs = CollectHarmonyPatchAttrs(m);
+            if (attrs.Count > 0 && attrs[0].ApplicationSyntaxReference?.GetSyntax().GetLocation() is { } attrLoc)
+            {
+                return attrLoc;
+            }
+        }
+
+        return Il2CppSymbols.GetPrimaryLocation(member);
+    }
+
+    private static bool MatchesDiagnosticTarget(
+        ResolvedPatchTarget resolved,
+        IReadOnlyList<AttributeData> harmonyAttrs,
+        string? targetTypeName,
+        string? targetMemberName)
+    {
+        if (!string.IsNullOrWhiteSpace(targetTypeName))
+        {
+            if (resolved.TargetType is null)
+            {
+                return false;
+            }
+
+            var clrType = Il2CppSymbols.BuildClrMetadataTypeName(resolved.TargetType.OriginalDefinition);
+            if (!string.Equals(clrType, targetTypeName, StringComparison.Ordinal))
+            {
+                return false;
+            }
+        }
+
+        if (!string.IsNullOrWhiteSpace(targetMemberName))
+        {
+            if (resolved.TargetMethod is not null)
+            {
+                var resolvedName = resolved.TargetMethod.MethodKind switch
+                {
+                    MethodKind.Constructor => ".ctor",
+                    MethodKind.StaticConstructor => ".cctor",
+                    _ => resolved.TargetMethod.MetadataName,
+                };
+                return string.Equals(resolvedName, targetMemberName, StringComparison.Ordinal);
+            }
+
+            foreach (var attr in harmonyAttrs)
+            {
+                foreach (var arg in attr.ConstructorArguments)
+                {
+                    if (arg.Value is string rawName &&
+                        !string.IsNullOrWhiteSpace(rawName) &&
+                        (string.Equals(rawName, targetMemberName, StringComparison.Ordinal) ||
+                         string.Equals($"get_{rawName}", targetMemberName, StringComparison.Ordinal) ||
+                         string.Equals($"set_{rawName}", targetMemberName, StringComparison.Ordinal)))
+                    {
+                        return true;
+                    }
+                }
+            }
+
+            return false;
+        }
+
         return true;
     }
 
@@ -991,9 +1142,20 @@ internal static class RoslynPatchDiscovery
     {
         var requireDoctorCategory = !ruleId.StartsWith("SPTIL", StringComparison.OrdinalIgnoreCase);
 
-        if (HasSuppressMessageAttribute(enclosingMember, ruleId, requireDoctorCategory, isAssemblyLevel: false))
+        for (var sym = enclosingMember;
+             sym is not null && sym is not INamedTypeSymbol and not INamespaceSymbol;
+             sym = sym.ContainingSymbol)
         {
-            return true;
+            if (HasSuppressMessageAttribute(sym, ruleId, requireDoctorCategory, isAssemblyLevel: false))
+            {
+                return true;
+            }
+
+            if (sym is IMethodSymbol { AssociatedSymbol: { } associated } &&
+                HasSuppressMessageAttribute(associated, ruleId, requireDoctorCategory, isAssemblyLevel: false))
+            {
+                return true;
+            }
         }
 
         for (var cur = enclosingType; cur is not null; cur = cur.ContainingType)

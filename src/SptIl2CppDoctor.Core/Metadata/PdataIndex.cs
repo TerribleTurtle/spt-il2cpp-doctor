@@ -127,4 +127,42 @@ public sealed class PdataIndex
 
         return false;
     }
+
+    public bool TryGetPrecedingFunctionRange(long rva, out uint begin, out uint end)
+    {
+        begin = 0;
+        end = 0;
+        if (!IsAvailable || rva <= 0 || rva > uint.MaxValue || _ranges.Length == 0)
+        {
+            return false;
+        }
+
+        var target = (uint)rva;
+        var low = 0;
+        var high = _ranges.Length - 1;
+        var candidate = -1;
+
+        while (low <= high)
+        {
+            var mid = low + ((high - low) >> 1);
+            if (_ranges[mid].Begin <= target)
+            {
+                candidate = mid;
+                low = mid + 1;
+            }
+            else
+            {
+                high = mid - 1;
+            }
+        }
+
+        if (candidate >= 0)
+        {
+            begin = _ranges[candidate].Begin;
+            end = _ranges[candidate].End;
+            return true;
+        }
+
+        return false;
+    }
 }

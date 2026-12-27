@@ -17,10 +17,14 @@ public static class InteropInspector
 
     private static readonly HashSet<string> CSharpQueryLeadingModifiers = new(StringComparer.Ordinal)
     {
-        "public", "private", "protected", "internal",
+        "public", "private", "protected", "internal", "file",
         "static", "virtual", "override", "abstract", "sealed", "extern", "unsafe", "async",
-        "readonly", "new", "partial", "ref", "const", "volatile",
-        "class", "struct", "interface", "enum", "delegate", "record",
+        "readonly", "new", "partial", "ref", "const", "volatile", "required",
+    };
+
+    private static readonly HashSet<string> CSharpTypeDeclarationKeywords = new(StringComparer.Ordinal)
+    {
+        "class", "struct", "interface", "enum", "record",
     };
 
     private static readonly HashSet<string> UnityEngineMessageNames = new(StringComparer.Ordinal)
@@ -1629,13 +1633,44 @@ public static class InteropInspector
             idx++;
         }
 
-        // If a return type token still precedes the symbol token (e.g. 'void EFT.Player.Shoot' or 'List<int> EFT.Player.Get'), keep the symbol token
-        if (idx < tokens.Count - 1)
+        var sawTypeKeyword = false;
+        while (idx < tokens.Count - 1 && CSharpTypeDeclarationKeywords.Contains(tokens[idx]))
         {
-            return tokens[^1];
+            sawTypeKeyword = true;
+            idx++;
         }
 
-        return tokens[idx];
+        // Type declaration headers ('public sealed class EFT.Derived : EFT.Base') take the declared type token immediately after the keyword
+        if (sawTypeKeyword)
+        {
+            return tokens[idx].TrimEnd(':', ';');
+        }
+
+        if (idx < tokens.Count - 1 && string.Equals(tokens[idx], "delegate", StringComparison.Ordinal))
+        {
+            idx++;
+            while (idx < tokens.Count - 1 && CSharpQueryLeadingModifiers.Contains(tokens[idx]))
+            {
+                idx++;
+            }
+        }
+
+        // Truncate before C# body/inheritance/constraint clauses (':', '=>', '=', '{', 'where')
+        var end = idx + 1;
+        while (end < tokens.Count)
+        {
+            var tok = tokens[end];
+            if (tok is ":" or "=>" or "=" or "{" or "where" ||
+                tok.StartsWith("=>", StringComparison.Ordinal) ||
+                tok.StartsWith('{'))
+            {
+                break;
+            }
+
+            end++;
+        }
+
+        return tokens[end - 1].TrimEnd(':', ';');
     }
 
     private static List<string> SplitWhitespaceOutsideBrackets(string input)

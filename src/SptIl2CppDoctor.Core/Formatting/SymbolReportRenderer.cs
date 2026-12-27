@@ -26,7 +26,7 @@ public static class SymbolReportRenderer
         var ansi = useAnsi ?? TextReportRenderer.ShouldUseAnsiColor(writer);
 
         writer.WriteLine(Style($"spt-il2cpp-doctor v{report.ToolVersion} :: {report.Command}", AnsiBold, ansi));
-        var displayQuery = redactor is not null ? redactor.RedactText(report.TargetQuery) : report.TargetQuery;
+        var displayQuery = FormatTargetQuery(report.TargetQuery, redactor);
         writer.WriteLine($"Query: {displayQuery}");
         writer.WriteLine(
             $"Summary: total={report.TotalEntries} | High={report.HighCount}, Medium={report.MediumCount}, " +
@@ -103,6 +103,19 @@ public static class SymbolReportRenderer
         return "Run 'spt-il2cpp-doctor find <keyword> --spt-dir <SPT root>' to search renamed SPT 5.0 types manually.";
     }
 
+    private static string FormatTargetQuery(string query, PathRedactor? redactor)
+    {
+        if (redactor is null || string.IsNullOrWhiteSpace(query))
+        {
+            return query;
+        }
+
+        var normalized = ReportFormatter.NormalizeSlashPath(query);
+        return ReportFormatter.IsRootedCrossPlatformPath(normalized)
+            ? redactor.RedactPath(query, preserveDllSuffix: query.EndsWith(".dll", StringComparison.OrdinalIgnoreCase))
+            : redactor.RedactText(query);
+    }
+
     private static string Style(string text, string ansiCode, bool enabled) =>
         enabled ? $"{ansiCode}{text}{AnsiReset}" : text;
 
@@ -131,7 +144,7 @@ public static class SymbolReportRenderer
             writer.WriteNumber("schemaVersion", report.SchemaVersion);
             writer.WriteString("toolVersion", report.ToolVersion);
             writer.WriteString("command", report.Command);
-            writer.WriteString("query", redactor is not null ? redactor.RedactText(report.TargetQuery) : report.TargetQuery);
+            writer.WriteString("query", FormatTargetQuery(report.TargetQuery, redactor));
 
             writer.WriteStartObject("summary");
             writer.WriteNumber("totalEntries", report.TotalEntries);

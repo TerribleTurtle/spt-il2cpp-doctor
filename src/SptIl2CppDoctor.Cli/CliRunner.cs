@@ -205,15 +205,21 @@ public static class CliRunner
         }
 
         var candidateTargetPath = ResolvePath(cmd.Target, baseDir);
-        var effectiveQuery = (File.Exists(candidateTargetPath) &&
-                              candidateTargetPath.EndsWith(".dll", StringComparison.OrdinalIgnoreCase)) ||
-                             Directory.Exists(candidateTargetPath)
+        var isPathTarget = (File.Exists(candidateTargetPath) &&
+                            candidateTargetPath.EndsWith(".dll", StringComparison.OrdinalIgnoreCase)) ||
+                           Directory.Exists(candidateTargetPath);
+        var effectiveQuery = isPathTarget
             ? candidateTargetPath
             : cmd.Target;
 
         var symReport = SymbolAnchorMapper.Map(effectiveQuery, spt4Full, spt5Full);
+        var mapWorkspaceRoot = isPathTarget
+            ? (Directory.Exists(candidateTargetPath)
+                ? candidateTargetPath
+                : Path.GetDirectoryName(candidateTargetPath) ?? baseDir)
+            : baseDir;
         var redactor = cmd.RedactPaths
-            ? PathRedactor.Create(sptDir: spt5Full, spt4Dir: spt4Full, workspaceRoot: baseDir)
+            ? PathRedactor.Create(sptDir: spt5Full, spt4Dir: spt4Full, workspaceRoot: mapWorkspaceRoot)
             : null;
 
         if (cmd.OutputPath is not null)
@@ -1560,7 +1566,7 @@ public static class CliRunner
                 writer.WriteLine("Common Options:");
                 writer.WriteLine("  --spt-dir <dir>              Target SPT IL2CPP root or BepInEx/interop directory (alias: --spt5-dir, mutually exclusive; falls back to $env:SPT_DIR / $env:SPT5_DIR)");
                 writer.WriteLine("  --spt4-dir <dir>             SPT 4.1 root directory for map-symbols & inline enrichment on scan/check-patches/diff-api (falls back to $env:SPT4_DIR)");
-                writer.WriteLine("  -f, --format <fmt>           text | markdown (md) | json | sarif (text | json for inspect, map-symbols & explain)");
+                writer.WriteLine("  -f, --format <fmt>           text | markdown (md) | json | sarif (text | json for inspect, find, map-symbols & explain)");
                 writer.WriteLine("  -o, --out <file>             Write report to file (inferred format from .md/.json/.sarif; overlap-guarded)");
                 writer.WriteLine("  --sarif <file>               Also emit SARIF 2.1.0 report in the same analysis pass");
                 writer.WriteLine("  --certainty <tiers>          Filter by ConfirmedTrap, ManualCheck, ApiDiffHandoff (repeatable/comma-separated)");

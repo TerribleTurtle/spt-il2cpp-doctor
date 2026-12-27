@@ -2242,6 +2242,44 @@ public sealed class CliOptionsAndSlicingTests
                 using var doc = JsonDocument.Parse(stdout.ToString());
                 Assert.Equal("TickRaidTimer", doc.RootElement.GetProperty("entries")[0].GetProperty("bestMatch").GetProperty("targetMethod").GetString());
             }
+
+            // External .dll target passed to map-symbols --redact-paths from another CWD must redact Query / "query"
+            var externalModDir = Path.Combine(tempRoot, "ExternalSecretMod");
+            var unrelatedCwd = Path.Combine(tempRoot, "WorkCwd");
+            Directory.CreateDirectory(externalModDir);
+            Directory.CreateDirectory(unrelatedCwd);
+            var externalDllPath = SyntheticAssemblyCompiler.WriteAssembly(
+                externalModDir,
+                "ExternalLegacyMod",
+                "namespace ExternalLegacyMod { public sealed class Dummy { } }");
+
+            using (var stdout = new StringWriter())
+            using (var stderr = new StringWriter())
+            {
+                var exit = CliRunner.Run(
+                    ["map-symbols", externalDllPath, "--spt4-dir", spt4Dir, "--spt-dir", spt5Dir, "--redact-paths", "--format", "json"],
+                    stdout,
+                    stderr,
+                    getEnvironmentVariable: static _ => null,
+                    workingDirectory: unrelatedCwd);
+                Assert.Equal(0, exit);
+                Assert.DoesNotContain("ExternalSecretMod", stdout.ToString(), StringComparison.OrdinalIgnoreCase);
+            }
+
+            // Empty BepInEx/interop/ folder alongside GameAssembly.dll still detects UnlaunchedSpt5Il2Cpp
+            var emptyInteropRoot = Path.Combine(tempRoot, "EmptyInteropSpt5");
+            Directory.CreateDirectory(Path.Combine(emptyInteropRoot, "BepInEx", "interop"));
+            File.WriteAllBytes(Path.Combine(emptyInteropRoot, "GameAssembly.dll"), CreateMinimalNativePe64WithoutClrMetadata());
+            using (var emptyInteropUniv = SptIl2CppDoctor.Core.Metadata.InteropUniverse.Open(emptyInteropRoot))
+            {
+                Assert.False(emptyInteropUniv.Capabilities.InteropAssembliesLoaded);
+                Assert.Equal(SptIl2CppDoctor.Core.Models.SptInstallKind.UnlaunchedSpt5Il2Cpp, emptyInteropUniv.Capabilities.DetectedInstallKind);
+            }
+
+            // Punctuation-only rule typos return zero bogus suggestions
+            Assert.Empty(RuleCatalog.SuggestSimilarRules("---"));
+            Assert.Empty(RuleCatalog.SuggestSimilarRules("_"));
+            Assert.Empty(RuleCatalog.SuggestSimilarRules("???"));
         }
         finally
         {

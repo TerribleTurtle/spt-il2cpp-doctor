@@ -56,6 +56,7 @@ public static class BaselineFilter
             }
 
             if (!root.TryGetProperty("schemaVersion", out var schemaProp) ||
+                schemaProp.ValueKind != JsonValueKind.Number ||
                 !schemaProp.TryGetInt32(out var schemaVersion) ||
                 schemaVersion != SchemaConstants.CurrentSchemaVersion)
             {
@@ -64,13 +65,29 @@ public static class BaselineFilter
             }
 
             if (root.TryGetProperty("summary", out var summaryProp) &&
-                summaryProp.ValueKind == JsonValueKind.Object &&
-                summaryProp.TryGetProperty("omittedDiagnostics", out var omittedProp) &&
-                omittedProp.TryGetInt32(out var omitted) &&
-                omitted > 0)
+                summaryProp.ValueKind != JsonValueKind.Null)
             {
-                throw new InvalidDataException(
-                    $"Baseline {label} is incomplete (summary.omittedDiagnostics == {omitted}; generated with --limit). Regenerate the baseline without --limit.");
+                if (summaryProp.ValueKind != JsonValueKind.Object)
+                {
+                    throw new InvalidDataException($"Baseline {label} has an invalid 'summary' object.");
+                }
+
+                if (summaryProp.TryGetProperty("omittedDiagnostics", out var omittedProp))
+                {
+                    if (omittedProp.ValueKind != JsonValueKind.Number ||
+                        !omittedProp.TryGetInt32(out var omitted) ||
+                        omitted < 0)
+                    {
+                        throw new InvalidDataException(
+                            $"Baseline {label} has an invalid 'summary.omittedDiagnostics' value (expected non-negative integer 0).");
+                    }
+
+                    if (omitted > 0)
+                    {
+                        throw new InvalidDataException(
+                            $"Baseline {label} is incomplete (summary.omittedDiagnostics == {omitted}; generated with --limit). Regenerate the baseline without --limit.");
+                    }
+                }
             }
 
             if (!root.TryGetProperty("diagnostics", out var diagsProp) ||
@@ -222,12 +239,22 @@ public static class BaselineFilter
             return string.Empty;
         }
 
+        var normalized = ReportFormatter.NormalizeSlashPath(rawFilePath);
+        if (normalized.StartsWith("<WORKSPACE>/", StringComparison.OrdinalIgnoreCase))
+        {
+            return normalized["<WORKSPACE>/".Length..];
+        }
+
+        if (normalized.StartsWith("WORKSPACE/", StringComparison.OrdinalIgnoreCase))
+        {
+            return normalized["WORKSPACE/".Length..];
+        }
+
         if (ReportFormatter.TryGetRelativeForwardSlashPath(rawFilePath, normalizedRootDir, out var relative))
         {
             return relative;
         }
 
-        var normalized = ReportFormatter.NormalizeSlashPath(rawFilePath);
         var lastSlash = normalized.LastIndexOf('/');
         return lastSlash >= 0 && lastSlash + 1 < normalized.Length
             ? normalized[(lastSlash + 1)..]

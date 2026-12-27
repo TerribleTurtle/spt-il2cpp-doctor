@@ -31,7 +31,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 - Prevent scoped `[assembly: SuppressMessage(..., Scope = ..., Target = ...)]` attributes from globally suppressing patch diagnostics across unrelated members in the assembly.
 
 ### Verification
-- `582/582` unit tests passing (`dotnet build -c Release -warnaserror`, `dotnet test -c Release --no-build`, `dotnet pack -c Release --no-build`, compressed single-file `win-x64` Engine B smoke publish verified `1.5.0`), Draft 2020-12 JSON schema parity verified (`doctor-report`, `symbol-mapping`, `inspect`, `find`, `explain`), and `Microsoft.CodeAnalysis.CSharp.Workspaces` kept isolated to `SptIl2CppDoctor.CodeFixes`.
+- `586/586` unit tests passing (`dotnet build -c Release -warnaserror`, `dotnet test -c Release --no-build`, `dotnet pack -c Release --no-build`, compressed single-file `win-x64` Engine B smoke publish verified `1.5.0`), Draft 2020-12 JSON schema parity verified (`doctor-report`, `symbol-mapping`, `inspect`, `find`, `explain`), and `Microsoft.CodeAnalysis.CSharp.Workspaces` kept isolated to `SptIl2CppDoctor.CodeFixes`.
 
 ## [1.4.0] - 2026-12-26
 

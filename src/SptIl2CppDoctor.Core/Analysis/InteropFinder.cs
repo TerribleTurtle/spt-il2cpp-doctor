@@ -405,6 +405,44 @@ public static class InteropFinder
         // 4. ApproximateFloor: .pdata unavailable OR RVA has no .pdata entry (leaf function)
         if (db.TryFindFloorRva(rva, out var floorRva))
         {
+            // When .pdata is available and a .pdata function [precBegin, precEnd) already ended in (floorRva, rva],
+            // floorRva has provably terminated before rva — never falsely attribute rva to that earlier managed method!
+            if (hasPdataTable &&
+                pdata.TryGetPrecedingFunctionRange(rva, out var precBegin, out var precEnd) &&
+                precEnd > floorRva)
+            {
+                var endedNote = precBegin <= floorRva
+                    ? string.Create(
+                        CultureInfo.InvariantCulture,
+                        $"No exact or .pdata-bounded match for {queriedHex}: nearest preceding mapped method at {FormatHex(floorRva)} already ended at .pdata boundary {FormatHex(precEnd)} (unmapped native leaf helper or padding).")
+                    : string.Create(
+                        CultureInfo.InvariantCulture,
+                        $"No exact or .pdata-bounded match for {queriedHex}: native .pdata function [{FormatHex(precBegin)}, {FormatHex(precEnd)}) lies after preceding mapped method {FormatHex(floorRva)} (unmapped native leaf helper or padding).");
+
+                return new FindReport(
+                    Mode: FindMode.RvaLookup,
+                    Query: rawRva,
+                    Found: false,
+                    Capabilities: universe.Capabilities,
+                    TotalMatches: 0,
+                    ReturnedMatches: 0,
+                    OmittedByLimit: 0,
+                    RvaLookup: new FindRvaLookupResult(
+                        QueriedRva: queriedHex,
+                        MatchKind: RvaMatchKind.None,
+                        ResolvedRva: null,
+                        OffsetFromStart: null,
+                        PdataBegin: null,
+                        PdataEnd: null,
+                        HasPdataUnwindEntry: false,
+                        IsPdataLeaf: true,
+                        NativeSubroutine: null,
+                        SharedRvaCount: 0,
+                        Methods: []),
+                    Notes: endedNote,
+                    UpstreamBaseline: universe.UpstreamBaseline);
+            }
+
             var offset = rva - floorRva;
             var floorCount = db.GetSharedCount(floorRva);
             var entries = limit > 0 ? db.GetSharers(floorRva, maxResults: limit) : [];

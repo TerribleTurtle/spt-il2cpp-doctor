@@ -174,9 +174,11 @@ public static class SarifReportRenderer
                 if (redactor is not null)
                 {
                     emitBaseId = false;
-                    if (!useSrcRootBaseId && !string.IsNullOrWhiteSpace(rawPhysicalPath))
+                    if (!string.IsNullOrWhiteSpace(rawPhysicalPath))
                     {
-                        emittedUri = redactor.RedactUriSafePath(rawPhysicalPath);
+                        emittedUri = redactor.TryGetWorkspaceRelativeUri(rawPhysicalPath, out var workspaceRelativeUri)
+                            ? workspaceRelativeUri
+                            : redactor.RedactUriSafePath(rawPhysicalPath);
                     }
                 }
 
