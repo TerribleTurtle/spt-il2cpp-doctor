@@ -564,6 +564,11 @@ public sealed class BinaryApiDifferAndCliTests
                 {
                     public enum EPlayerSide { Usec, Bear }
 
+                    public static class RemovedStaticApi
+                    {
+                        public static void Ping() { }
+                    }
+
                     public struct BlittableStats
                     {
                         public float Stamina;
@@ -592,6 +597,7 @@ public sealed class BinaryApiDifferAndCliTests
                         public void ApplyDamage(int amount) { }
                         public int GetScore() => 1;
                         public void SetSide(EPlayerSide side) { }
+                        public static void StaticFlipped(int x) { }
                     }
                 }
                 """);
@@ -612,6 +618,8 @@ public sealed class BinaryApiDifferAndCliTests
                         p.ApplyDamage(10);
                         var score = p.GetScore();
                         p.SetSide(side);
+                        Player.StaticFlipped(1);
+                        RemovedStaticApi.Ping();
                         ih.SetItem(42);
                         ih.DriftBase(42);
                         dp.Combine("ok", 7);
@@ -682,6 +690,7 @@ public sealed class BinaryApiDifferAndCliTests
                         public void ApplyDamage(float amount) { }
                         public float GetScore() => 1f;
                         public void SetSide(EPlayerSide side) { }
+                        public void StaticFlipped(int x) { }
                     }
                 }
                 """,
@@ -740,6 +749,19 @@ public sealed class BinaryApiDifferAndCliTests
             Assert.DoesNotContain("1.3.5.1", moved.RecommendedFix!, StringComparison.Ordinal);
             Assert.DoesNotContain("in SPT 5.0", moved.Message, StringComparison.Ordinal);
             Assert.Equal("WipeTestMod.ModWorker", moved.SourceType);
+
+            // 6. Static <-> instance calling convention flip detected, and static-call-only MISSING_TYPE resolves caller provenance
+            var staticFlip = Assert.Single(
+                report.Diagnostics,
+                static d => d.RuleId == RuleIds.MissingMember && d.TargetMember == "StaticFlipped");
+            Assert.Equal("WipeTestMod.ModWorker", staticFlip.SourceType);
+            Assert.Equal("SyncCaller", staticFlip.SourceMember);
+
+            var missingStaticType = Assert.Single(
+                report.Diagnostics,
+                static d => d.RuleId == RuleIds.MissingType && d.TargetType == "EFT.RemovedStaticApi");
+            Assert.Equal("WipeTestMod.ModWorker", missingStaticType.SourceType);
+            Assert.Equal("SyncCaller", missingStaticType.SourceMember);
         }
         finally
         {

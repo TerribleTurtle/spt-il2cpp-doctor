@@ -4,6 +4,25 @@ All notable changes to `spt-il2cpp-doctor` are documented in this file.
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.6.0] - 2026-12-27
+
+### Added
+- **Wipe-proof `diff-api` signature/field type-drift detection, caller provenance, & surviving overloads:**
+  - Strict IL2CPP-gated type-drift detection in `BinaryApiDiffer` catches arity-preserving parameter, return, generic-arity, and real CLR field type changes across EFT / SPT updates (using structural normalized `FullName` matching with base/interface generic substitution so `MOVED_ASSEMBLY` relocations never cascade into false `MISSING_MEMBER` errors, never comparing field types against `NativeFieldInfoPtr_*`/`NativeFieldOffset_*`, and keeping 4.1 Mono DLLs arity-only to avoid `System.*`/`Il2CppSystem.*` false positives).
+  - Lazy reverse caller lookup populates `SourceType` and `SourceMember` on `MISSING_TYPE`, `MOVED_ASSEMBLY`, `MISSING_MEMBER`, and legacy type-ref diagnostics (unwrapping `MethodSpecification` tokens, normalizing `async` state-machine callers, and falling back to base/interface/field/method metadata with zero overhead on clean assemblies and zero `v1` JSON schema changes).
+  - `MISSING_MEMBER` `RecommendedFix` hints now list up to 3 deterministically sorted surviving same-name overloads (filtering synthetic `.ctor(IntPtr)` unless queried and de-prioritizing `[OverloadResolutionPriority(-1)]` adapters, with `(+N more)` when truncated).
+- **Deployed `BepInEx/plugins/` hygiene & multi-DLL wipe-day summary (`53` total rules):**
+  - Added IL2CPP-gated compiled-DLL `SPTIL003` (`[BepInDependency]` SemVer range and legacy `com.spt.*`/`com.aki.*` GUID checks) reusing `BepInDependencyAnalyzer` helpers and respecting Roslyn Engine B deduplication on built C# projects.
+  - Added `DUPLICATE_PLUGIN_GUID` (`Manifest`, `Error`, `ConfirmedTrap`) to detect duplicate `[BepInPlugin]` GUIDs across deployed mod `.dll`s and collisions against core `BepInEx/plugins/sptushonka/` modules.
+  - Separated `sptushonka/` core directories automatically when scanning a broader `BepInEx/plugins/` folder (with a transparent non-diagnostic header notice while still reading core GUIDs for collision checks; explicitly targeting `sptushonka/` still scans it normally).
+  - Added a compact pre-`--limit` `Assemblies:` clean/broken summary line in text and Markdown reports on scans with `>= 2` compiled `.dll`s (excluding `ManualCheck` / `Info`-only notices such as `CI_DEGRADED_MODE`, attributing via canonical `AssemblyPath` then `AssemblyName`, and capping displayed broken DLLs to top 5 + `(+N more)` with zero `v1` JSON/SARIF schema diff).
+
+### Changed
+- Replaced hardcoded EFT `1.3.5.1` / `in SPT 5.0` target phrasing in `BinaryApiDiffer`, `RuleCatalog`, and [docs/RULES.md](https://github.com/TerribleTurtle/spt-il2cpp-doctor/blob/main/docs/RULES.md) with version-agnostic target wording, and bumped package and CLI versions to `1.6.0`.
+
+### Verification
+- `591/591` unit tests passing (`dotnet build -c Release -warnaserror`, `dotnet test -c Release --no-build`, `dotnet pack -c Release --no-build`, compressed single-file `win-x64` smoke publish verified `1.6.0`), Draft 2020-12 JSON schema parity verified (`0` schema edits across all 5 `v1` schemas), 34-repo corpus scan clean (`0` crashes, `0` new SPT 5.0 hits, `0` SPT 5.0 `diff-api` hits across 12 real compiled SPT 5.0 DLLs + 8 deployed `BepInEx/plugins/` DLLs), and `Microsoft.CodeAnalysis.CSharp.Workspaces` kept isolated to `SptIl2CppDoctor.CodeFixes`.
+
 ## [1.5.0] - 2026-12-27
 
 ### Added

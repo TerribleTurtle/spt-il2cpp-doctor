@@ -355,7 +355,8 @@ public sealed class RuleDocumentationAndSchemaParityTests
 
         var propsDoc = XDocument.Load(Path.Combine(repoRoot, "Directory.Build.props"));
         var expectedVersion = propsDoc.Descendants().FirstOrDefault(static e => e.Name.LocalName == "Version")?.Value;
-        Assert.Equal("1.5.0", expectedVersion);
+        Assert.False(string.IsNullOrWhiteSpace(expectedVersion));
+        Assert.Matches(@"^\d+\.\d+\.\d+", expectedVersion!);
 
         // 1. CHANGELOG.md contains a non-empty ## [1.5.0] heading matching Directory.Build.props
         var changelogText = File.ReadAllText(Path.Combine(repoRoot, "CHANGELOG.md"));

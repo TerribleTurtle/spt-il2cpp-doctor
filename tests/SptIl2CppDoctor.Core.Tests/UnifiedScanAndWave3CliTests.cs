@@ -6057,6 +6057,25 @@ public sealed class UnifiedScanAndWave3CliTests
                 static d => d.RuleId == RuleIds.Sptil003BepInDependencyRangeOrLegacyGuid);
             Assert.Equal(builtCsPath, builtSptil003.FilePath);
             Assert.True(builtSptil003.Line > 0);
+
+            // D. Scanning a standalone SPTushonka.Core.dll built outside BepInEx/plugins with --spt-dir must NOT self-collide with spt5Dir/BepInEx/plugins/sptushonka/SPTushonka.Core.dll
+            var standaloneCoreOutDir = Path.Combine(tempRoot, "core_build_out");
+            Directory.CreateDirectory(standaloneCoreOutDir);
+            var standaloneCoreDll = SyntheticAssemblyCompiler.WriteAssembly(
+                standaloneCoreOutDir,
+                "SPTushonka.Core",
+                """
+                using BepInEx;
+                using BepInEx.Unity.IL2CPP;
+                namespace SPTushonka.Core
+                {
+                    [BepInPlugin("com.sptushonka.core", "SPTushonka Core", "5.0.0")]
+                    public sealed class SPTCorePlugin : BasePlugin { public override void Load() { } }
+                }
+                """,
+                [bepCoreBytes, bepIl2CppBytes]);
+            var standaloneCoreReport = SptIl2CppDoctor.Core.Analysis.UnifiedEngineScanner.Scan(standaloneCoreDll, spt5Dir: tempRoot);
+            Assert.DoesNotContain(standaloneCoreReport.Diagnostics, static d => d.RuleId == RuleIds.DuplicatePluginGuid);
         }
         finally
         {

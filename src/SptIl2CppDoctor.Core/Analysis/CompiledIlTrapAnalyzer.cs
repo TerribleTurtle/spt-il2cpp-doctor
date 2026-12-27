@@ -154,7 +154,7 @@ public static partial class CompiledIlTrapAnalyzer
         }
     }
 
-    private static bool IsExactCustomAttributeType(
+    internal static bool IsExactCustomAttributeType(
         MetadataReader mr,
         EntityHandle ctorHandle,
         string expectedNamespace,

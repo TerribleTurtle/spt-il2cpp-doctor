@@ -651,13 +651,25 @@ public static partial class UnifiedEngineScanner
 
         var entries = new List<DiscoveredPluginGuid>();
         var seenPaths = new HashSet<string>(ProjectHealthAnalyzer.FileSystemPathComparer);
+        var scannedAssemblyNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
 
         foreach (var dll in scannedDlls)
         {
             var full = Path.GetFullPath(dll);
             if (seenPaths.Add(full))
             {
+                var beforeCount = entries.Count;
                 CollectPluginGuidsFromAssembly(full, isCorePlugin: false, entries);
+                for (var i = beforeCount; i < entries.Count; i++)
+                {
+                    scannedAssemblyNames.Add(entries[i].AssemblyName);
+                }
+
+                var stem = Path.GetFileNameWithoutExtension(full);
+                if (!string.IsNullOrWhiteSpace(stem))
+                {
+                    scannedAssemblyNames.Add(stem);
+                }
             }
         }
 
@@ -670,7 +682,7 @@ public static partial class UnifiedEngineScanner
             }
         }
 
-        if (!string.IsNullOrWhiteSpace(spt5Dir))
+        if (skippedCoreDlls.Length == 0 && !string.IsNullOrWhiteSpace(spt5Dir))
         {
             foreach (var coreDir in ProbeSpt5CorePluginDirectories(spt5Dir))
             {
@@ -687,6 +699,12 @@ public static partial class UnifiedEngineScanner
                 foreach (var coreDll in coreFiles)
                 {
                     var full = Path.GetFullPath(coreDll);
+                    var coreStem = Path.GetFileNameWithoutExtension(full);
+                    if (!string.IsNullOrWhiteSpace(coreStem) && scannedAssemblyNames.Contains(coreStem))
+                    {
+                        continue;
+                    }
+
                     if (seenPaths.Add(full) && HasEcma335Metadata(full))
                     {
                         CollectPluginGuidsFromAssembly(full, isCorePlugin: true, entries);
@@ -828,7 +846,7 @@ public static partial class UnifiedEngineScanner
                 foreach (var caHandle in td.GetCustomAttributes())
                 {
                     var ca = mr.GetCustomAttribute(caHandle);
-                    if (!IsBepInPluginAttribute(mr, ca.Constructor) || ca.Value.IsNil)
+                    if (!CompiledIlTrapAnalyzer.IsExactCustomAttributeType(mr, ca.Constructor, "BepInEx", "BepInPlugin") || ca.Value.IsNil)
                     {
                         continue;
                     }
@@ -867,40 +885,6 @@ public static partial class UnifiedEngineScanner
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or BadImageFormatException)
         {
         }
-    }
-
-    private static bool IsBepInPluginAttribute(MetadataReader mr, EntityHandle ctorHandle)
-    {
-        if (ctorHandle.Kind == HandleKind.MemberReference)
-        {
-            var memRef = mr.GetMemberReference((MemberReferenceHandle)ctorHandle);
-            if (memRef.Parent.Kind == HandleKind.TypeReference)
-            {
-                var tr = mr.GetTypeReference((TypeReferenceHandle)memRef.Parent);
-                return string.Equals(mr.GetString(tr.Namespace), "BepInEx", StringComparison.Ordinal) &&
-                       string.Equals(mr.GetString(tr.Name), "BepInPlugin", StringComparison.Ordinal);
-            }
-
-            if (memRef.Parent.Kind == HandleKind.TypeDefinition)
-            {
-                var td = mr.GetTypeDefinition((TypeDefinitionHandle)memRef.Parent);
-                return string.Equals(mr.GetString(td.Namespace), "BepInEx", StringComparison.Ordinal) &&
-                       string.Equals(mr.GetString(td.Name), "BepInPlugin", StringComparison.Ordinal);
-            }
-        }
-        else if (ctorHandle.Kind == HandleKind.MethodDefinition)
-        {
-            var md = mr.GetMethodDefinition((MethodDefinitionHandle)ctorHandle);
-            var decl = md.GetDeclaringType();
-            if (!decl.IsNil)
-            {
-                var td = mr.GetTypeDefinition(decl);
-                return string.Equals(mr.GetString(td.Namespace), "BepInEx", StringComparison.Ordinal) &&
-                       string.Equals(mr.GetString(td.Name), "BepInPlugin", StringComparison.Ordinal);
-            }
-        }
-
-        return false;
     }
 
     private static List<DoctorDiagnostic> ScanDirectoryForInteropShadows(

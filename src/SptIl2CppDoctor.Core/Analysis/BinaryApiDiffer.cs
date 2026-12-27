@@ -634,7 +634,7 @@ public static class BinaryApiDiffer
                 {
                     hadArityMatch = true;
                     if (!strictTypeDrift ||
-                        MethodSignatureMatchesStrict(queriedSig, cand.GenericArity, substitutedReturn, substitutedParams))
+                        MethodSignatureMatchesStrict(queriedSig, cand.GenericArity, cand.IsStatic, substitutedReturn, substitutedParams))
                     {
                         return new MethodLookupResult(MethodLookupOutcome.Matched, [], 0);
                     }
@@ -730,10 +730,12 @@ public static class BinaryApiDiffer
     private static bool MethodSignatureMatchesStrict(
         MethodSignature<TypeSig> queriedSig,
         int candidateGenericArity,
+        bool candidateIsStatic,
         TypeSig candidateReturn,
         TypeSig[] candidateParams)
     {
-        if (queriedSig.GenericParameterCount != candidateGenericArity ||
+        if (queriedSig.Header.IsInstance == candidateIsStatic ||
+            queriedSig.GenericParameterCount != candidateGenericArity ||
             queriedSig.ParameterTypes.Length != candidateParams.Length)
         {
             return false;
@@ -876,6 +878,21 @@ public static class BinaryApiDiffer
                         if (handleToCaller.Count == neededHandles.Count)
                         {
                             break;
+                        }
+                    }
+
+                    // Also attribute MemberReference parent TypeReferences (e.g. static calls or newobj on a missing/moved/legacy type)
+                    if (targetHandle.Kind == HandleKind.MemberReference)
+                    {
+                        var parentHandle = mr.GetMemberReference((MemberReferenceHandle)targetHandle).Parent;
+                        if (neededHandles.Contains(parentHandle) && !handleToCaller.ContainsKey(parentHandle))
+                        {
+                            normalizedOwner ??= NormalizeCallerOwner(rawTypeName, rawMethodName);
+                            handleToCaller[parentHandle] = (normalizedOwner.Value.SourceType, normalizedOwner.Value.SourceMember);
+                            if (handleToCaller.Count == neededHandles.Count)
+                            {
+                                break;
+                            }
                         }
                     }
                 }
