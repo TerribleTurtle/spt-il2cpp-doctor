@@ -26,7 +26,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ### Fixed
 - `SPTIL005`: flag all-digit `___0` field-by-index lookups on non-blittable IL2CPP wrapper classes while still exempting valid CLR field indices on blittable structs (`0Harmony 2.16.1` `HarmonyManipulator.cs:1091` parity).
-- `UnifiedEngineScanner`: include `SPTIL035` and `SPTIL037` in shared-patch Engine A/B deduplication and `#pragma` / `[SuppressMessage]` source-suppression propagation on built projects.
+- `UnifiedEngineScanner` & `RoslynPatchDiscovery`: include `SPTIL035`, `SPTIL037`, inherited `GetTargetMethod()`, and unbuilt `.pdata` `SPTIL008` in Engine A/B deduplication and `#pragma` / `[SuppressMessage]` source-suppression propagation, and report accurate 3-state `UNBUILT_PROJECT_ASSEMBLY` check coverage when IL2CPP references are unrestored.
+- `PatchTargetResolver`, `NullValueTypeSetterCodeFixProvider`, & tools hardening: support 5-parameter HarmonyX `HarmonyMethod` constructors and block-nested imperative `Harmony.Patch` local seeding, strip outer `#nullable enable` `?` annotations in `SPTIL031` `new T()` CodeFixes, guard sparse baseline JSONs and classify zero-sum bucket moves as `SHIFTED` in `tools/run-corpus-scorecard.ps1`, and match exact upstream filenames in `tools/refresh-upstream.ps1`.
 - `docs/RULES.md`, `CONTRIBUTING.md`, `ReportFormatter`, `DiagnosticModels`, & `RuleCatalog`: update `SPTIL010` prose to reflect `Il2CppInterop 1.6.30` mechanisms and align `UNBUILT_PROJECT_ASSEMBLY` / `PartialUnbuiltProject` wording now that `.db`/`.pdata` run on unbuilt source.
 
 ### Verification

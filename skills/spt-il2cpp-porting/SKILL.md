@@ -35,7 +35,7 @@ Once the `net10.0` `.dll` builds, run an unfiltered `scan` to check `MethodAddre
 spt-il2cpp-doctor scan ./MyMod.sln --format json --fail-on warn
 ```
 - Save reports outside mod and game folders if needed (`-o ../doctor-report.md --sarif ../doctor-report.sarif`).
-- Intentionally guarded shared-generic patches waived with `#pragma warning disable SPTIL009` or `[SuppressMessage]` in C# source are honored by CLI `scan` (raw compiled-DLL-only scans stay strict).
+- Intentionally guarded shared-generic or patch findings waived with `#pragma warning disable` (e.g., `SPTIL008`, `SPTIL009`) or `[SuppressMessage]` in C# source are honored by CLI `scan` across built and unbuilt projects (raw compiled-DLL-only scans stay strict).
 - **Done when:** `scan` reports `confirmedTrapCount == 0`, `apiDiffHandoffCount == 0`, and exits `0`.
 
 ## 4. Complete the 6-Item Runtime Checklist in BepInXDX
