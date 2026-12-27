@@ -399,7 +399,8 @@ public static class PatchSafetyAnalyzer
                     }
                 }
 
-                // SPTIL007: strictly [OverloadResolutionPriority(-1)] synthetic overloads and [FieldAccessor] / NativeFieldInfoPtr_*/NativeFieldOffset_* field accessors
+                // SPTIL007: strictly [OverloadResolutionPriority(-1)] synthetic overloads, synthetic T(IntPtr) pointer constructors,
+                // and [FieldAccessor] / NativeFieldInfoPtr_*/NativeFieldOffset_* field accessors
                 if (targetMethod.HasNegativeOverloadPriority)
                 {
                     diagnostics.Add(new DoctorDiagnostic(
@@ -408,6 +409,22 @@ public static class PatchSafetyAnalyzer
                         Certainty: DiagnosticCertainty.ConfirmedTrap,
                         Message: $"Target '{targetType.FullName}.{targetMethod.Name}' is a synthetic [OverloadResolutionPriority(-1)] managed-argument adapter; native C++ calls bypass detours on this wrapper.",
                         RecommendedFix: "Specify the native IL2CPP parameter types (e.g., Il2CppSystem.*) in GetTargetMethod() to resolve the native-backed overload.",
+                        AssemblyName: modAsm.ShortAssemblyName,
+                        AssemblyPath: modAsm.FilePath,
+                        SourceType: unit.PatchType.FullName,
+                        SourceMember: unit.TargetProviderMemberName,
+                        TargetAssembly: definingAsm.ShortAssemblyName,
+                        TargetType: targetType.FullName,
+                        TargetMember: targetMethod.Name));
+                }
+                else if (InteropInspector.IsSyntheticPointerConstructor(universe, targetType, targetMethod))
+                {
+                    diagnostics.Add(new DoctorDiagnostic(
+                        RuleId: RuleIds.Sptil007SyntheticOrFieldAccessorTarget,
+                        Severity: DiagnosticSeverity.Error,
+                        Certainty: DiagnosticCertainty.ConfirmedTrap,
+                        Message: $"Target '{targetType.FullName}..ctor(System.IntPtr)' is Il2CppInterop's synthetic pointer wrapper constructor with no native IL2CPP method body; native construction bypasses detours on it.",
+                        RecommendedFix: "Pass explicit native parameter types to AccessTools.Constructor(...) or filter out single-IntPtr constructors.",
                         AssemblyName: modAsm.ShortAssemblyName,
                         AssemblyPath: modAsm.FilePath,
                         SourceType: unit.PatchType.FullName,

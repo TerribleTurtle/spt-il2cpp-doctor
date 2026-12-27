@@ -522,12 +522,27 @@ public sealed class HarmonyPatchSafetyAnalyzer : DiagnosticAnalyzer
         var targetMethod = target.TargetMethod;
         var declaringType = target.TargetType;
 
-        // 2. SPTIL007: strictly [OverloadResolutionPriority(-1)] synthetic overloads and [FieldAccessor] / NativeFieldInfoPtr_*/NativeFieldOffset_* field accessors
-        // In deferred mode, skip generated field accessors (covered by upstream SPT0010) while keeping synthetic adapters.
+        // 2. SPTIL007: strictly [OverloadResolutionPriority(-1)] synthetic overloads, synthetic T(IntPtr) pointer constructors,
+        // and [FieldAccessor] / NativeFieldInfoPtr_*/NativeFieldOffset_* field accessors.
+        // In deferred mode, skip generated field accessors (covered by upstream SPT0010) while keeping synthetic adapters & T(IntPtr) ctors.
         if (PatchTargetResolver.HasNegativeOverloadResolutionPriority(targetMethod))
         {
             var msg =
                 $"Target '{targetDisplay}' is a synthetic [OverloadResolutionPriority(-1)] managed-argument adapter; native C++ game calls bypass detours on this wrapper — specify native Il2CppSystem.* parameter types in GetTargetMethod() / [HarmonyPatch]";
+            context.ReportDiagnostic(
+                Diagnostic.Create(
+                    DiagnosticDescriptors.Sptil007SyntheticOrFieldAccessorTarget,
+                    target.ProviderLocation,
+                    msg));
+        }
+        else if (IsSyntheticIl2CppPointerConstructor(
+                     context.Compilation,
+                     lazyPrivateProbe.Value,
+                     declaringType,
+                     targetMethod))
+        {
+            var msg =
+                $"Target '{targetDisplay}' is Il2CppInterop's synthetic '{declaringType.Name}(IntPtr)' pointer wrapper constructor with no native IL2CPP method body; native construction bypasses detours on it — pass explicit native parameter types or filter out single-IntPtr constructors";
             context.ReportDiagnostic(
                 Diagnostic.Create(
                     DiagnosticDescriptors.Sptil007SyntheticOrFieldAccessorTarget,
@@ -556,6 +571,21 @@ public sealed class HarmonyPatchSafetyAnalyzer : DiagnosticAnalyzer
             // 4. SPTIL009: generic method or reference-type generic Il2CppObjectBase class shared body
             CheckGenericSharedBody(context, target.ProviderLocation, declaringType, targetMethod, targetDisplay);
         }
+    }
+
+    private static bool IsSyntheticIl2CppPointerConstructor(
+        Compilation compilation,
+        CSharpCompilation privateMetadataProbe,
+        INamedTypeSymbol declaringType,
+        IMethodSymbol targetMethod)
+    {
+        return targetMethod.MethodKind == MethodKind.Constructor &&
+               !targetMethod.IsStatic &&
+               targetMethod.Parameters.Length == 1 &&
+               targetMethod.Parameters[0].RefKind == RefKind.None &&
+               targetMethod.Parameters[0].Type.SpecialType == SpecialType.System_IntPtr &&
+               Il2CppSymbols.InheritsFrom(declaringType, "Il2CppInterop.Runtime.InteropTypes", "Il2CppObjectBase") &&
+               Il2CppSymbols.IsIl2CppGeneratedWrapper(declaringType, compilation, privateMetadataProbe);
     }
 
     private static bool IsBindableClrFieldSpec(INamedTypeSymbol type, string fieldSpec)

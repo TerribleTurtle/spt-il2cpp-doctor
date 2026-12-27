@@ -1414,6 +1414,10 @@ public static partial class UnifiedEngineScanner
         new Il2CppConditionalWeakTableAnalyzer(),
         new Il2CppReflectionTypeArrayAnalyzer(),
         new Il2CppInterfaceEqualityAnalyzer(),
+        new Il2CppNullValueTypeSetterAnalyzer(),
+        new PlainClassImplementsIl2CppInterfaceAnalyzer(),
+        new Il2CppManagedLockAnalyzer(),
+        new Il2CppConstructorLookupAnalyzer(),
     ];
 
     private static readonly string[] DefaultSdkImplicitGlobalUsings =

@@ -684,6 +684,7 @@ internal static class AnalyzerTestHarness
                     public static MethodInfo? DeclaredPropertySetter(Type type, string name) => null;
                     public static ConstructorInfo? Constructor(Type type, Type[]? parameters = null, bool searchForStatic = false) => null;
                     public static ConstructorInfo? DeclaredConstructor(Type type, Type[]? parameters = null, bool searchForStatic = false) => null;
+                    public static System.Collections.Generic.List<ConstructorInfo> GetDeclaredConstructors(Type type, bool? searchForStatic = null) => new();
                     public static MethodInfo? EnumeratorMoveNext(MethodBase method) => null;
                     public static FieldInfo? Field(Type type, string name) => null;
                     public static FieldInfo? Field(string typeColonFieldname) => null;
