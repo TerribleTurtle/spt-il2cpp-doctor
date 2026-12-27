@@ -209,8 +209,13 @@ public sealed class HarmonyPatchSafetyAnalyzer : DiagnosticAnalyzer
                 ReportRemovedSptAttributes(context, namedType, handlers);
             }
 
-            // Abstract base ModulePatch helpers without GetTargetMethod() do not execute directly;
-            // concrete subclasses may inherit GetTargetMethod() from an abstract base class.
+            // Abstract base ModulePatch classes do not execute directly; concrete subclasses are analyzed
+            // individually (with inherited GetTargetMethod() resolved against ConcretePatchType).
+            if (namedType.IsAbstract)
+            {
+                return;
+            }
+
             var getTargetMethod = FindDeclaredGetTargetMethod(namedType);
             ImmutableArray<IOperation> targetBlocks;
             Location? providerLocOverride = null;
@@ -219,7 +224,7 @@ public sealed class HarmonyPatchSafetyAnalyzer : DiagnosticAnalyzer
             {
                 methodBlocks.TryGetValue(getTargetMethod.OriginalDefinition, out targetBlocks);
             }
-            else if (!namedType.IsAbstract)
+            else
             {
                 getTargetMethod = FindInheritedGetTargetMethod(namedType);
                 if (getTargetMethod is null ||
@@ -229,10 +234,6 @@ public sealed class HarmonyPatchSafetyAnalyzer : DiagnosticAnalyzer
                 }
 
                 providerLocOverride = Il2CppSymbols.GetPrimaryLocation(namedType);
-            }
-            else
-            {
-                return;
             }
 
             var target = PatchTargetResolver.ResolveFromMethodBody(
@@ -603,9 +604,6 @@ public sealed class HarmonyPatchSafetyAnalyzer : DiagnosticAnalyzer
         TryAddHandler(ilManipulatorArg, isPrefix: false, isUnsupportedIl: true, badName: "HarmonyILManipulator");
 
         var patchOwner = enclosingType ?? target.TargetType;
-        var targetDisplay = target.TargetMethod is not null
-            ? FormatMethodDisplay(target.TargetType, target.TargetMethod)
-            : FormatTypeDisplay(target.TargetType);
 
         void ReportDiag(Diagnostic diag) => context.ReportDiagnostic(diag);
 
@@ -1009,7 +1007,7 @@ public sealed class HarmonyPatchSafetyAnalyzer : DiagnosticAnalyzer
 
                 if (declaredIndex == fieldIndex)
                 {
-                    return !IsSyntheticIl2CppFieldName(field.Name);
+                    return !Il2CppSymbols.IsIl2CppGeneratedFieldName(field.Name);
                 }
 
                 declaredIndex++;
@@ -1020,7 +1018,7 @@ public sealed class HarmonyPatchSafetyAnalyzer : DiagnosticAnalyzer
 
         foreach (var member in type.GetMembers(fieldSpec))
         {
-            if (member is IFieldSymbol field && !IsSyntheticIl2CppFieldName(field.Name))
+            if (member is IFieldSymbol field && !field.IsConst && !Il2CppSymbols.IsIl2CppGeneratedFieldName(field.Name))
             {
                 return true;
             }
@@ -1046,13 +1044,6 @@ public sealed class HarmonyPatchSafetyAnalyzer : DiagnosticAnalyzer
 
         return true;
     }
-
-    private static bool IsSyntheticIl2CppFieldName(string name) =>
-        name.StartsWith("NativeFieldInfoPtr_", StringComparison.Ordinal) ||
-        name.StartsWith("NativeFieldOffset_", StringComparison.Ordinal) ||
-        name.StartsWith("NativeMethodInfoPtr_", StringComparison.Ordinal) ||
-        name.StartsWith("NativeInterfaceMethodInfoPtr_", StringComparison.Ordinal) ||
-        name.StartsWith("NativeDirectCallPtr_", StringComparison.Ordinal);
 
     private static void CheckPatchParameterSignature(
         Compilation compilation,

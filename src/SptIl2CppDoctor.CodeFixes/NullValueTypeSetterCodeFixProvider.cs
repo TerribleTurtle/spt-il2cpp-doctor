@@ -56,7 +56,8 @@ public sealed class NullValueTypeSetterCodeFixProvider : CodeFixProvider
             return;
         }
 
-        var typeDisplay = boxedValueType.ToMinimalDisplayString(semanticModel, assignmentSyntax.Right.SpanStart);
+        var nonNullableType = boxedValueType.WithNullableAnnotation(NullableAnnotation.NotAnnotated);
+        var typeDisplay = nonNullableType.ToMinimalDisplayString(semanticModel, assignmentSyntax.Right.SpanStart);
         context.RegisterCodeFix(
             CodeAction.Create(
                 title: $"Replace with 'new {typeDisplay}()'",

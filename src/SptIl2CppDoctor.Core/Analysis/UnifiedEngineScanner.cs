@@ -240,37 +240,10 @@ public static partial class UnifiedEngineScanner
                     upstreamBaseline = sharedUniverse.UpstreamBaseline ?? upstreamBaseline;
                 }
 
-                // Emit honest UNBUILT_PROJECT_ASSEMBLY after InteropUniverse availability is known
-                var unbuiltRanNativeMaps = sharedUniverse is { Capabilities: { MethodAddressDbLoaded: true } } ||
-                                           sharedUniverse is { Capabilities: { PdataLoaded: true } };
-                foreach (var proj in unbuiltProjects)
-                {
-                    var unbuiltMsg = unbuiltRanNativeMaps
-                        ? $"No compiled output assembly '{proj.AssemblyName}.dll' was found on disk for '{proj.ProjectName}'; ran manifest, Roslyn source, and native .db/.pdata checks (compiled-IL, diff-api, and bin/-sibling shadow checks were skipped)."
-                        : $"No compiled output assembly '{proj.AssemblyName}.dll' was found on disk for '{proj.ProjectName}'; ran manifest and in-memory C# source checks only.";
-                    var unbuiltFix = unbuiltRanNativeMaps
-                        ? $"Run 'dotnet build' on '{Path.GetFileName(proj.CsprojPath)}' (or pass the compiled .dll path directly if using a custom <BaseOutputPath> / <OutputPath>) to include compiled-IL, diff-api, and bin/-sibling shadow checks."
-                        : $"Run 'dotnet build' on '{Path.GetFileName(proj.CsprojPath)}' (or pass --spt-dir / the compiled .dll path directly if using a custom <BaseOutputPath> / <OutputPath>) to include native .db/.pdata, compiled-IL, diff-api, and bin/-sibling shadow checks.";
-
-                    combinedDiagnostics.Add(new DoctorDiagnostic(
-                        RuleId: RuleIds.UnbuiltProjectAssembly,
-                        Severity: DoctorSeverity.Info,
-                        Certainty: DiagnosticCertainty.ManualCheck,
-                        Message: unbuiltMsg,
-                        RecommendedFix: unbuiltFix,
-                        AssemblyName: proj.ProjectName,
-                        AssemblyPath: null,
-                        SourceType: null,
-                        SourceMember: null,
-                        TargetAssembly: null,
-                        TargetType: null,
-                        TargetMember: null,
-                        FilePath: proj.CsprojPath));
-                }
-
                 // Engine B: In-memory Roslyn semantic analysis (SPTIL001-SPTIL037) + BL-114 unbuilt .db/.pdata patch discovery
                 var roslynAnalyzedIl2CppDlls = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
                 var roslynAnalyzedTaskDlls = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                var roslynRanIl2CppByCsproj = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
                 var unbuiltPatchAccumulator = new UnbuiltPatchSummaryAccumulator();
                 var suppressedInSourceCount = 0;
                 foreach (var proj in projects)
@@ -293,6 +266,11 @@ public static partial class UnifiedEngineScanner
                         out var roslynRanTask,
                         out var projectSuppressedCount);
                     suppressedInSourceCount += projectSuppressedCount;
+                    if (roslynRanIl2Cpp)
+                    {
+                        roslynRanIl2CppByCsproj.Add(proj.CsprojPath);
+                    }
+
                     if (builtDllByCsproj.TryGetValue(proj.CsprojPath, out var analyzedDll))
                     {
                         if (roslynRanIl2Cpp)
@@ -307,6 +285,38 @@ public static partial class UnifiedEngineScanner
                     }
 
                     AppendUniqueDiagnostics(combinedDiagnostics, roslynDiagnostics);
+                }
+
+                // Emit honest UNBUILT_PROJECT_ASSEMBLY after Roslyn + InteropUniverse execution is known per project
+                var universeHasNativeMaps = sharedUniverse is { Capabilities: { MethodAddressDbLoaded: true } } ||
+                                            sharedUniverse is { Capabilities: { PdataLoaded: true } };
+                foreach (var proj in unbuiltProjects)
+                {
+                    var projRanIl2CppRoslyn = roslynRanIl2CppByCsproj.Contains(proj.CsprojPath);
+                    var unbuiltRanNativeMaps = projRanIl2CppRoslyn && universeHasNativeMaps;
+                    var unbuiltMsg = unbuiltRanNativeMaps
+                        ? $"No compiled output assembly '{proj.AssemblyName}.dll' was found on disk for '{proj.ProjectName}'; ran manifest, Roslyn source, and native .db/.pdata checks (compiled-IL, diff-api, and bin/-sibling shadow checks were skipped)."
+                        : projRanIl2CppRoslyn
+                            ? $"No compiled output assembly '{proj.AssemblyName}.dll' was found on disk for '{proj.ProjectName}'; ran manifest and in-memory C# source checks only."
+                            : $"No compiled output assembly '{proj.AssemblyName}.dll' was found on disk for '{proj.ProjectName}'; ran manifest checks only (build or restore net10.0 IL2CPP references for C# source and native .db/.pdata checks).";
+                    var unbuiltFix = unbuiltRanNativeMaps
+                        ? $"Run 'dotnet build' on '{Path.GetFileName(proj.CsprojPath)}' (or pass the compiled .dll path directly if using a custom <BaseOutputPath> / <OutputPath>) to include compiled-IL, diff-api, and bin/-sibling shadow checks."
+                        : $"Run 'dotnet build' on '{Path.GetFileName(proj.CsprojPath)}' (or pass --spt-dir / the compiled .dll path directly if using a custom <BaseOutputPath> / <OutputPath>) to include native .db/.pdata, compiled-IL, diff-api, and bin/-sibling shadow checks.";
+
+                    combinedDiagnostics.Add(new DoctorDiagnostic(
+                        RuleId: RuleIds.UnbuiltProjectAssembly,
+                        Severity: DoctorSeverity.Info,
+                        Certainty: DiagnosticCertainty.ManualCheck,
+                        Message: unbuiltMsg,
+                        RecommendedFix: unbuiltFix,
+                        AssemblyName: proj.ProjectName,
+                        AssemblyPath: null,
+                        SourceType: null,
+                        SourceMember: null,
+                        TargetAssembly: null,
+                        TargetType: null,
+                        TargetMember: null,
+                        FilePath: proj.CsprojPath));
                 }
 
                 patchSummary = unbuiltPatchAccumulator.MergeWith(patchSummary);
@@ -1303,7 +1313,8 @@ public static partial class UnifiedEngineScanner
                 project,
                 sharedUniverse,
                 results,
-                unbuiltPatchAccumulator);
+                unbuiltPatchAccumulator,
+                ref suppressedInSourceCount);
         }
 
         return results;
@@ -1364,7 +1375,8 @@ public static partial class UnifiedEngineScanner
 
     private static string NormalizeSharedPatchSourceMember(string? sourceMember) =>
         string.IsNullOrWhiteSpace(sourceMember) ||
-        string.Equals(sourceMember, "[HarmonyPatch]", StringComparison.Ordinal)
+        string.Equals(sourceMember, "[HarmonyPatch]", StringComparison.Ordinal) ||
+        string.Equals(sourceMember, "GetTargetMethod", StringComparison.Ordinal)
             ? string.Empty
             : sourceMember;
 

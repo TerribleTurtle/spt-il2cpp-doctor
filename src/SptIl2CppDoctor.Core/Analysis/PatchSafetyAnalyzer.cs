@@ -706,44 +706,179 @@ public static class PatchSafetyAnalyzer
 
     private static bool MethodWritesByRefArgument(InteropAssemblyIndex modAsm, List<IlInstruction> instructions, int argIndex)
     {
+        // Track whether each evaluation-stack slot holds the address of the target byref argument (&__result).
+        // This avoids breaking on unrelated ldind.* reads (e.g., __result = Build(__instance)) and removes arbitrary instruction caps.
+        var stack = new List<bool>(16);
+        var branchTargets = new HashSet<int>();
+        foreach (var inst in instructions)
+        {
+            if (inst.OpCode.OperandType is OperandType.ShortInlineBrTarget or OperandType.InlineBrTarget)
+            {
+                branchTargets.Add(inst.OperandInt32);
+            }
+            else if (inst.OpCode.OperandType == OperandType.InlineSwitch && inst.SwitchTargets is not null)
+            {
+                foreach (var targetOffset in inst.SwitchTargets)
+                {
+                    branchTargets.Add(targetOffset);
+                }
+            }
+        }
+
         for (var i = 0; i < instructions.Count; i++)
         {
-            if (!IsLoadArgInstruction(instructions[i], argIndex))
+            var inst = instructions[i];
+            if (branchTargets.Contains(inst.Offset))
+            {
+                stack.Clear();
+            }
+
+            var op = inst.OpCode;
+            if (op == OpCodes.Nop)
             {
                 continue;
             }
 
-            // Look ahead in the same basic block for stind.ref / stobj / call whose signature takes a byref parameter.
-            // Stop immediately if ldind.* / ldobj dereferences the address (that consumes the ref for a read, not a store).
-            for (var j = i + 1; j < instructions.Count && j <= i + 12; j++)
+            if (IsLoadArgInstruction(inst, argIndex))
             {
-                var inst = instructions[j];
-                var op = inst.OpCode;
-                if (op == OpCodes.Stind_Ref || op == OpCodes.Stobj)
+                stack.Add(true);
+                continue;
+            }
+
+            if (op == OpCodes.Dup)
+            {
+                stack.Add(stack.Count > 0 && stack[^1]);
+                continue;
+            }
+
+            if (op == OpCodes.Stind_Ref || op == OpCodes.Stobj)
+            {
+                var addrIsTarget = stack.Count >= 2 && stack[^2];
+                PopBoolStack(stack, 2);
+                if (addrIsTarget)
                 {
                     return true;
                 }
 
-                if (IsIndirectLoadOpCode(op))
-                {
-                    break;
-                }
+                continue;
+            }
 
-                if ((op == OpCodes.Call || op == OpCodes.Callvirt) &&
-                    CalledMethodHasByRefParameter(modAsm, inst.OperandToken))
+            if (op == OpCodes.Initobj)
+            {
+                var addrIsTarget = stack.Count >= 1 && stack[^1];
+                PopBoolStack(stack, 1);
+                if (addrIsTarget)
                 {
                     return true;
                 }
 
-                if (op == OpCodes.Ret || op == OpCodes.Throw)
+                continue;
+            }
+
+            if (IsIndirectLoadOpCode(op))
+            {
+                // Dereferencing consumes the address on top of stack and pushes the loaded value (never &__result).
+                PopBoolStack(stack, 1);
+                stack.Add(false);
+                continue;
+            }
+
+            if (op == OpCodes.Call || op == OpCodes.Callvirt || op == OpCodes.Newobj)
+            {
+                if (TryDecodeCallSignatureForByRefCheck(modAsm, inst.OperandToken, out var sig))
                 {
-                    break;
+                    var hasThis = op != OpCodes.Newobj && sig.Header.IsInstance;
+                    var paramCount = sig.ParameterTypes.Length;
+                    var totalPop = paramCount + (hasThis ? 1 : 0);
+
+                    if (op != OpCodes.Newobj && stack.Count >= totalPop)
+                    {
+                        var argBase = stack.Count - paramCount;
+                        for (var p = 0; p < paramCount; p++)
+                        {
+                            if (sig.ParameterTypes[p].Kind == TypeSigKind.ByRef && stack[argBase + p])
+                            {
+                                return true;
+                            }
+                        }
+                    }
+
+                    PopBoolStack(stack, totalPop);
+                    if (op == OpCodes.Newobj || !string.Equals(sig.ReturnType.FullName, "System.Void", StringComparison.Ordinal))
+                    {
+                        stack.Add(false);
+                    }
                 }
+                else
+                {
+                    stack.Clear();
+                }
+
+                continue;
+            }
+
+            if (op == OpCodes.Ret || op == OpCodes.Throw || op == OpCodes.Rethrow || op == OpCodes.Endfinally || op == OpCodes.Leave || op == OpCodes.Leave_S)
+            {
+                stack.Clear();
+                continue;
+            }
+
+            var popCount = GetStackPopCount(op.StackBehaviourPop);
+            if (popCount < 0)
+            {
+                stack.Clear();
+                continue;
+            }
+
+            PopBoolStack(stack, popCount);
+            var pushCount = GetStackPushCount(op.StackBehaviourPush);
+            for (var p = 0; p < pushCount; p++)
+            {
+                stack.Add(false);
             }
         }
 
         return false;
     }
+
+    private static void PopBoolStack(List<bool> stack, int count)
+    {
+        if (count <= 0)
+        {
+            return;
+        }
+
+        if (count >= stack.Count)
+        {
+            stack.Clear();
+        }
+        else
+        {
+            stack.RemoveRange(stack.Count - count, count);
+        }
+    }
+
+    private static int GetStackPopCount(StackBehaviour pop) => pop switch
+    {
+        StackBehaviour.Pop0 => 0,
+        StackBehaviour.Pop1 or StackBehaviour.Popi or StackBehaviour.Popref => 1,
+        StackBehaviour.Pop1_pop1 or StackBehaviour.Popi_pop1 or StackBehaviour.Popi_popi
+            or StackBehaviour.Popi_popi8 or StackBehaviour.Popi_popr4 or StackBehaviour.Popi_popr8
+            or StackBehaviour.Popref_pop1 or StackBehaviour.Popref_popi => 2,
+        StackBehaviour.Popi_popi_popi or StackBehaviour.Popref_popi_popi or StackBehaviour.Popref_popi_popi8
+            or StackBehaviour.Popref_popi_popr4 or StackBehaviour.Popref_popi_popr8 or StackBehaviour.Popref_popi_popref
+            or StackBehaviour.Popref_popi_pop1 => 3,
+        _ => -1,
+    };
+
+    private static int GetStackPushCount(StackBehaviour push) => push switch
+    {
+        StackBehaviour.Push0 => 0,
+        StackBehaviour.Push1 or StackBehaviour.Pushi or StackBehaviour.Pushi8
+            or StackBehaviour.Pushr4 or StackBehaviour.Pushr8 or StackBehaviour.Pushref => 1,
+        StackBehaviour.Push1_push1 => 2,
+        _ => 0,
+    };
 
     private static bool IsIndirectLoadOpCode(OpCode op) =>
         op == OpCodes.Ldind_Ref ||
@@ -759,8 +894,12 @@ public static class PatchSafetyAnalyzer
         op == OpCodes.Ldind_R4 ||
         op == OpCodes.Ldind_R8;
 
-    private static bool CalledMethodHasByRefParameter(InteropAssemblyIndex modAsm, int token)
+    private static bool TryDecodeCallSignatureForByRefCheck(
+        InteropAssemblyIndex modAsm,
+        int token,
+        out MethodSignature<TypeSig> decoded)
     {
+        decoded = default;
         if (token == 0)
         {
             return false;
@@ -775,13 +914,14 @@ public static class PatchSafetyAnalyzer
                 handle = mr.GetMethodSpecification((MethodSpecificationHandle)handle).Method;
             }
 
-            MethodSignature<TypeSig> decoded;
             if (handle.Kind == HandleKind.MethodDefinition)
             {
                 decoded = mr.GetMethodDefinition((MethodDefinitionHandle)handle)
                     .DecodeSignature(modAsm.SignatureProvider, default);
+                return true;
             }
-            else if (handle.Kind == HandleKind.MemberReference)
+
+            if (handle.Kind == HandleKind.MemberReference)
             {
                 var memRef = mr.GetMemberReference((MemberReferenceHandle)handle);
                 if (memRef.GetKind() != MemberReferenceKind.Method)
@@ -790,23 +930,12 @@ public static class PatchSafetyAnalyzer
                 }
 
                 decoded = memRef.DecodeMethodSignature(modAsm.SignatureProvider, default);
-            }
-            else
-            {
-                return false;
-            }
-
-            foreach (var p in decoded.ParameterTypes)
-            {
-                if (p.Kind == TypeSigKind.ByRef)
-                {
-                    return true;
-                }
+                return true;
             }
 
             return false;
         }
-        catch (BadImageFormatException)
+        catch (Exception ex) when (ex is ArgumentException or BadImageFormatException)
         {
             return false;
         }
@@ -1255,6 +1384,7 @@ public static class PatchSafetyAnalyzer
     }
 
     private static bool IsSyntheticIl2CppFieldName(string name) =>
+        string.Equals(name, "NativeClassPtr", StringComparison.Ordinal) ||
         name.StartsWith("NativeFieldInfoPtr_", StringComparison.Ordinal) ||
         name.StartsWith("NativeFieldOffset_", StringComparison.Ordinal) ||
         name.StartsWith("NativeMethodInfoPtr_", StringComparison.Ordinal) ||
@@ -1445,9 +1575,27 @@ public static class PatchSafetyAnalyzer
                 var isDeclaredOnly = query.ExplicitBindingFlags.HasValue &&
                                      (query.ExplicitBindingFlags.Value & BindingFlags.DeclaredOnly) != 0;
                 var queriedFullName = query.TargetType.FullName;
+                var canonicalQueriedFullName = queriedFullName;
+                if (!string.IsNullOrWhiteSpace(queriedFullName))
+                {
+                    var resolvedQueried = universe.ResolveType(query.TargetType.AssemblyName, queriedFullName, out _);
+                    if (resolvedQueried is not null)
+                    {
+                        canonicalQueriedFullName = resolvedQueried.FullName;
+                    }
+                    else
+                    {
+                        canonicalQueriedFullName = queriedFullName.Replace('/', '+');
+                    }
+                }
+
                 var resolvedViaInherited = !isDeclaredOnly &&
-                                           !string.IsNullOrWhiteSpace(queriedFullName) &&
-                                           !string.Equals(queriedFullName, exactMethod.DeclaringType.FullName, StringComparison.Ordinal);
+                                           !string.IsNullOrWhiteSpace(canonicalQueriedFullName) &&
+                                           !string.Equals(canonicalQueriedFullName, exactMethod.DeclaringType.FullName, StringComparison.Ordinal) &&
+                                           !string.Equals(
+                                               canonicalQueriedFullName.Replace('+', '.'),
+                                               exactMethod.DeclaringType.FullName.Replace('+', '.'),
+                                               StringComparison.Ordinal);
                 return new QueryResolution(
                     QueryResolutionStatus.Resolved,
                     exactAsm,

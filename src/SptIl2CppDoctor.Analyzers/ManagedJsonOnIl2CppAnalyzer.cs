@@ -101,8 +101,8 @@ public sealed class ManagedJsonOnIl2CppAnalyzer : DiagnosticAnalyzer
         ITypeSymbol? matchedIl2CppType = null;
         foreach (var candidate in candidateTypes)
         {
-            var visited = new HashSet<ITypeSymbol>(SymbolEqualityComparer.Default);
-            var il2CppType = TryFindIl2CppType(candidate, serializerKind, context.Compilation, lazyPrivateProbe, visited, depth: 0);
+            var minVisitedDepth = new Dictionary<ITypeSymbol, int>(SymbolEqualityComparer.Default);
+            var il2CppType = TryFindIl2CppType(candidate, serializerKind, context.Compilation, lazyPrivateProbe, minVisitedDepth, depth: 0);
             if (il2CppType is not null)
             {
                 matchedContainerType = candidate;
@@ -317,13 +317,20 @@ public sealed class ManagedJsonOnIl2CppAnalyzer : DiagnosticAnalyzer
         SerializerKind kind,
         Compilation compilation,
         Lazy<CSharpCompilation> lazyPrivateProbe,
-        HashSet<ITypeSymbol> visited,
+        Dictionary<ITypeSymbol, int> minVisitedDepth,
         int depth)
     {
-        if (type is null || type.TypeKind == TypeKind.Error || depth > MaxTypeTraversalDepth || !visited.Add(type))
+        if (type is null || type.TypeKind == TypeKind.Error || depth > MaxTypeTraversalDepth)
         {
             return null;
         }
+
+        if (minVisitedDepth.TryGetValue(type, out var prevDepth) && prevDepth <= depth)
+        {
+            return null;
+        }
+
+        minVisitedDepth[type] = depth;
 
         if (type.SpecialType == SpecialType.System_String)
         {
@@ -349,7 +356,7 @@ public sealed class ManagedJsonOnIl2CppAnalyzer : DiagnosticAnalyzer
 
         if (type is IArrayTypeSymbol arrayType)
         {
-            return TryFindIl2CppType(arrayType.ElementType, kind, compilation, lazyPrivateProbe, visited, depth + 1);
+            return TryFindIl2CppType(arrayType.ElementType, kind, compilation, lazyPrivateProbe, minVisitedDepth, depth + 1);
         }
 
         if (type is INamedTypeSymbol namedType)
@@ -358,7 +365,7 @@ public sealed class ManagedJsonOnIl2CppAnalyzer : DiagnosticAnalyzer
             if (namedType.OriginalDefinition.SpecialType == SpecialType.System_Nullable_T &&
                 namedType.TypeArguments.Length == 1)
             {
-                return TryFindIl2CppType(namedType.TypeArguments[0], kind, compilation, lazyPrivateProbe, visited, depth + 1);
+                return TryFindIl2CppType(namedType.TypeArguments[0], kind, compilation, lazyPrivateProbe, minVisitedDepth, depth + 1);
             }
 
             // Generated Unity math structs (e.g., UnityEngine.Vector3, Quaternion, Matrix4x4, Color):
@@ -374,14 +381,14 @@ public sealed class ManagedJsonOnIl2CppAnalyzer : DiagnosticAnalyzer
                 namedType.TypeArguments.Length == 2 &&
                 Il2CppSymbols.IsExactType(namedType.OriginalDefinition, "System.Collections.Generic", "KeyValuePair`2"))
             {
-                return TryFindIl2CppType(namedType.TypeArguments[0], kind, compilation, lazyPrivateProbe, visited, depth + 1)
-                    ?? TryFindIl2CppType(namedType.TypeArguments[1], kind, compilation, lazyPrivateProbe, visited, depth + 1);
+                return TryFindIl2CppType(namedType.TypeArguments[0], kind, compilation, lazyPrivateProbe, minVisitedDepth, depth + 1)
+                    ?? TryFindIl2CppType(namedType.TypeArguments[1], kind, compilation, lazyPrivateProbe, minVisitedDepth, depth + 1);
             }
 
             if (Il2CppSymbols.IsExactType(namedType.OriginalDefinition, "System.Collections.Generic", "IEnumerable`1") &&
                 namedType.TypeArguments.Length == 1)
             {
-                return TryFindIl2CppType(namedType.TypeArguments[0], kind, compilation, lazyPrivateProbe, visited, depth + 1);
+                return TryFindIl2CppType(namedType.TypeArguments[0], kind, compilation, lazyPrivateProbe, minVisitedDepth, depth + 1);
             }
 
             foreach (var iface in namedType.AllInterfaces)
@@ -389,7 +396,7 @@ public sealed class ManagedJsonOnIl2CppAnalyzer : DiagnosticAnalyzer
                 if (Il2CppSymbols.IsExactType(iface.OriginalDefinition, "System.Collections.Generic", "IEnumerable`1") &&
                     iface.TypeArguments.Length == 1)
                 {
-                    var inner = TryFindIl2CppType(iface.TypeArguments[0], kind, compilation, lazyPrivateProbe, visited, depth + 1);
+                    var inner = TryFindIl2CppType(iface.TypeArguments[0], kind, compilation, lazyPrivateProbe, minVisitedDepth, depth + 1);
                     if (inner is not null)
                     {
                         return inner;
@@ -403,6 +410,8 @@ public sealed class ManagedJsonOnIl2CppAnalyzer : DiagnosticAnalyzer
                 namedType.SpecialType == SpecialType.None &&
                 !IsFrameworkNamespace(namedType.ContainingNamespace))
             {
+                var seenPropertyNames = new HashSet<string>(StringComparer.Ordinal);
+                var overriddenProps = new HashSet<IPropertySymbol>(SymbolEqualityComparer.Default);
                 for (var cur = namedType; cur is not null && cur.SpecialType != SpecialType.System_Object; cur = cur.BaseType)
                 {
                     if (IsFrameworkNamespace(cur.ContainingNamespace))
@@ -424,6 +433,16 @@ public sealed class ManagedJsonOnIl2CppAnalyzer : DiagnosticAnalyzer
                                 continue;
                             }
 
+                            if (prop.OverriddenProperty is { } overridden)
+                            {
+                                overriddenProps.Add(overridden);
+                            }
+
+                            if (overriddenProps.Contains(prop) || !seenPropertyNames.Add(prop.Name))
+                            {
+                                continue;
+                            }
+
                             var isIncluded = prop.DeclaredAccessibility == Accessibility.Public ||
                                              HasMemberJsonIncludeAttribute(prop, kind);
                             if (!isIncluded || HasMemberJsonIgnoreOrConverterAttribute(prop, kind))
@@ -431,7 +450,7 @@ public sealed class ManagedJsonOnIl2CppAnalyzer : DiagnosticAnalyzer
                                 continue;
                             }
 
-                            var inner = TryFindIl2CppType(prop.Type, kind, compilation, lazyPrivateProbe, visited, depth + 1);
+                            var inner = TryFindIl2CppType(prop.Type, kind, compilation, lazyPrivateProbe, minVisitedDepth, depth + 1);
                             if (inner is not null)
                             {
                                 return inner;
@@ -453,7 +472,7 @@ public sealed class ManagedJsonOnIl2CppAnalyzer : DiagnosticAnalyzer
                                 continue;
                             }
 
-                            var inner = TryFindIl2CppType(field.Type, kind, compilation, lazyPrivateProbe, visited, depth + 1);
+                            var inner = TryFindIl2CppType(field.Type, kind, compilation, lazyPrivateProbe, minVisitedDepth, depth + 1);
                             if (inner is not null)
                             {
                                 return inner;

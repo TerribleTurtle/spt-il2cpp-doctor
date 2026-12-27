@@ -184,14 +184,22 @@ internal static class PatchTargetResolver
 
     private sealed class PropertyVal : EvalVal
     {
-        public PropertyVal(INamedTypeSymbol declaringType, string propertyName)
+        public PropertyVal(
+            INamedTypeSymbol declaringType,
+            string propertyName,
+            bool isDeclaredOnly = false,
+            int? constantBindingFlags = null)
         {
             DeclaringType = declaringType;
             PropertyName = propertyName;
+            IsDeclaredOnly = isDeclaredOnly;
+            ConstantBindingFlags = constantBindingFlags;
         }
 
         public INamedTypeSymbol DeclaringType { get; }
         public string PropertyName { get; }
+        public bool IsDeclaredOnly { get; }
+        public int? ConstantBindingFlags { get; }
     }
 
     private sealed class QueryVal : EvalVal
@@ -489,7 +497,27 @@ internal static class PatchTargetResolver
             Il2CppSymbols.IsExactType(objCreation.Type, "HarmonyLib", "HarmonyMethod"))
         {
             var ordered = OrderArgumentsByParameterOrdinal(objCreation.Arguments);
-            if (ordered.Length == 1 && ordered[0] is not null)
+            var ctorParams = objCreation.Constructor?.Parameters ?? ImmutableArray<IParameterSymbol>.Empty;
+            var isTypeAndNameCtor =
+                ctorParams.Length >= 2 &&
+                Il2CppSymbols.IsExactType(ctorParams[0].Type, "System", "Type") &&
+                ctorParams[1].Type.SpecialType == SpecialType.System_String;
+
+            if (isTypeAndNameCtor && ordered.Length >= 2 && ordered[0] is not null && ordered[1] is not null)
+            {
+                if (EvaluateExpression(ordered[0]!, ctx) is TypeVal { IsByRef: false, Type: INamedTypeSymbol handlerType } &&
+                    EvaluateExpression(ordered[1]!, ctx) is StringVal handlerName)
+                {
+                    var q = new PatchTargetQuery(handlerType, PatchMemberKind.NormalMethod, handlerName.Value);
+                    return ResolveQueryToMethodSymbol(compilation, lazyPrivateProbe, q).Method;
+                }
+
+                return null;
+            }
+
+            // Real HarmonyX 2.16.1 declares 5-parameter HarmonyMethod(MethodInfo/Delegate, int priority = -1, ...)
+            // constructors with optional trailing parameters, so accept ordered.Length >= 1 when param 0 is MethodInfo/Delegate.
+            if (ordered.Length >= 1 && ordered[0] is not null)
             {
                 var arg0 = UnwrapTrivialConversions(ordered[0]!);
                 if (arg0 is IDelegateCreationOperation { Target: IMethodReferenceOperation delMethodRef })
@@ -503,16 +531,6 @@ internal static class PatchTargetResolver
                 }
 
                 return ResolveMethodFromEvalVal(compilation, lazyPrivateProbe, EvaluateExpression(arg0, ctx));
-            }
-
-            if (ordered.Length >= 2 && ordered[0] is not null && ordered[1] is not null)
-            {
-                if (EvaluateExpression(ordered[0]!, ctx) is TypeVal { IsByRef: false, Type: INamedTypeSymbol handlerType } &&
-                    EvaluateExpression(ordered[1]!, ctx) is StringVal handlerName)
-                {
-                    var q = new PatchTargetQuery(handlerType, PatchMemberKind.NormalMethod, handlerName.Value);
-                    return ResolveQueryToMethodSymbol(compilation, lazyPrivateProbe, q).Method;
-                }
             }
         }
 
@@ -598,9 +616,37 @@ internal static class PatchTargetResolver
 
             if (child is IConditionalOperation condOp)
             {
-                // Do not pretend assignments inside conditional branches executed unconditionally;
-                // invalidate any local assigned inside a branch before targetStart.
-                InvalidateBranchAssignedLocals(condOp, targetStart, ctx, ref budget);
+                if (condOp.Syntax.Span.Contains(targetStart))
+                {
+                    if (condOp.WhenTrue is not null && condOp.WhenTrue.Syntax.Span.Contains(targetStart))
+                    {
+                        SeedLocalsBeforePosition(condOp.WhenTrue, targetStart, ctx, ref budget);
+                    }
+                    else if (condOp.WhenFalse is not null && condOp.WhenFalse.Syntax.Span.Contains(targetStart))
+                    {
+                        SeedLocalsBeforePosition(condOp.WhenFalse, targetStart, ctx, ref budget);
+                    }
+                }
+                else
+                {
+                    // Completed sibling branch before targetStart: invalidate any local it may have reassigned.
+                    InvalidateBranchAssignedLocals(condOp, targetStart, ctx, ref budget);
+                }
+
+                continue;
+            }
+
+            if (child is ITryOperation or ICatchClauseOperation or IUsingOperation or IUsingDeclarationOperation or ILoopOperation)
+            {
+                if (child.Syntax.Span.Contains(targetStart))
+                {
+                    SeedLocalsBeforePosition(child, targetStart, ctx, ref budget);
+                }
+                else
+                {
+                    InvalidateBranchAssignedLocals(child, targetStart, ctx, ref budget);
+                }
+
                 continue;
             }
 
@@ -817,6 +863,12 @@ internal static class PatchTargetResolver
             }
 
             paramSpecs = builder.MoveToImmutable();
+        }
+
+        else if (kind == PatchMemberKind.Constructor)
+        {
+            // [HarmonyPatch(typeof(T), MethodType.Constructor)] without argumentTypes targets parameterless .ctor() only.
+            paramSpecs = ImmutableArray<PatchParamSpec>.Empty;
         }
 
         var query = new PatchTargetQuery(declaringType, kind, effectiveName!, paramSpecs);
@@ -1380,12 +1432,24 @@ internal static class PatchTargetResolver
             {
                 if (string.Equals(prop.Name, "GetMethod", StringComparison.Ordinal))
                 {
-                    return new QueryVal(new PatchTargetQuery(pv.DeclaringType, PatchMemberKind.PropertyGetter, pv.PropertyName));
+                    return new QueryVal(new PatchTargetQuery(
+                        pv.DeclaringType,
+                        PatchMemberKind.PropertyGetter,
+                        pv.PropertyName,
+                        constantBindingFlags: pv.ConstantBindingFlags,
+                        isDeclaredOnly: pv.IsDeclaredOnly,
+                        normalizedToDeclaredMember: pv.IsDeclaredOnly));
                 }
 
                 if (string.Equals(prop.Name, "SetMethod", StringComparison.Ordinal))
                 {
-                    return new QueryVal(new PatchTargetQuery(pv.DeclaringType, PatchMemberKind.PropertySetter, pv.PropertyName));
+                    return new QueryVal(new PatchTargetQuery(
+                        pv.DeclaringType,
+                        PatchMemberKind.PropertySetter,
+                        pv.PropertyName,
+                        constantBindingFlags: pv.ConstantBindingFlags,
+                        isDeclaredOnly: pv.IsDeclaredOnly,
+                        normalizedToDeclaredMember: pv.IsDeclaredOnly));
                 }
             }
 
@@ -1605,12 +1669,24 @@ internal static class PatchTargetResolver
 
             if (string.Equals(target.Name, "GetGetMethod", StringComparison.Ordinal))
             {
-                return new QueryVal(new PatchTargetQuery(propVal.DeclaringType, PatchMemberKind.PropertyGetter, propVal.PropertyName));
+                return new QueryVal(new PatchTargetQuery(
+                    propVal.DeclaringType,
+                    PatchMemberKind.PropertyGetter,
+                    propVal.PropertyName,
+                    constantBindingFlags: propVal.ConstantBindingFlags,
+                    isDeclaredOnly: propVal.IsDeclaredOnly,
+                    normalizedToDeclaredMember: propVal.IsDeclaredOnly));
             }
 
             if (string.Equals(target.Name, "GetSetMethod", StringComparison.Ordinal))
             {
-                return new QueryVal(new PatchTargetQuery(propVal.DeclaringType, PatchMemberKind.PropertySetter, propVal.PropertyName));
+                return new QueryVal(new PatchTargetQuery(
+                    propVal.DeclaringType,
+                    PatchMemberKind.PropertySetter,
+                    propVal.PropertyName,
+                    constantBindingFlags: propVal.ConstantBindingFlags,
+                    isDeclaredOnly: propVal.IsDeclaredOnly,
+                    normalizedToDeclaredMember: propVal.IsDeclaredOnly));
             }
 
             return DynamicVal.Instance;
@@ -1678,61 +1754,42 @@ internal static class PatchTargetResolver
             return DynamicVal.Instance;
         }
 
-        // 7. Bounded same-class helper method call (depth < 2)
-        if (ctx.Depth < MaxHelperCallDepth &&
-            !target.IsGenericMethod &&
-            ctx.SameClassMethods.TryGetValue(target.OriginalDefinition, out var helperBlocks))
+        // 7. Bounded same-class or same-compilation helper method call (depth < 2)
+        if (ctx.Depth < MaxHelperCallDepth && !target.IsGenericMethod)
         {
-            var helperArgs = new Dictionary<IParameterSymbol, EvalVal>(SymbolEqualityComparer.Default);
-            for (var i = 0; i < target.Parameters.Length; i++)
+            ImmutableArray<IOperation> helperBlocks = default;
+            var hasHelperBlocks = ctx.SameClassMethods.TryGetValue(target.OriginalDefinition, out helperBlocks);
+            if (!hasHelperBlocks &&
+                SymbolEqualityComparer.Default.Equals(target.ContainingAssembly, ctx.Compilation.Assembly))
             {
-                var argOp = i < orderedArgs.Length ? orderedArgs[i] : null;
-                var val = argOp is not null ? EvaluateExpression(argOp, ctx) : DynamicVal.Instance;
-                if (val is DynamicVal)
-                {
-                    return DynamicVal.Instance;
-                }
-
-                helperArgs[target.Parameters[i]] = val;
+                hasHelperBlocks = TryGetOperationForMethodSymbol(ctx.Compilation, target.OriginalDefinition, out helperBlocks);
             }
 
-            return EvaluateMethodBlocks(
-                ctx.Compilation,
-                helperBlocks,
-                ctx.SameClassMethods,
-                ctx.SameClassInitializers,
-                helperArgs,
-                ctx.Depth + 1,
-                ctx.ConcretePatchType);
-        }
-
-        // 7b. Fallback for same-compilation static/instance helper methods in base or sibling types (depth < 2)
-        if (ctx.Depth < MaxHelperCallDepth &&
-            !target.IsGenericMethod &&
-            SymbolEqualityComparer.Default.Equals(target.ContainingAssembly, ctx.Compilation.Assembly) &&
-            TryGetOperationForMethodSymbol(ctx.Compilation, target.OriginalDefinition, out var externalHelperBlocks))
-        {
-            var helperArgs = new Dictionary<IParameterSymbol, EvalVal>(SymbolEqualityComparer.Default);
-            for (var i = 0; i < target.Parameters.Length; i++)
+            if (hasHelperBlocks && !helperBlocks.IsDefaultOrEmpty)
             {
-                var argOp = i < orderedArgs.Length ? orderedArgs[i] : null;
-                var val = argOp is not null ? EvaluateExpression(argOp, ctx) : DynamicVal.Instance;
-                if (val is DynamicVal)
+                var origParams = target.OriginalDefinition.Parameters;
+                var helperArgs = new Dictionary<IParameterSymbol, EvalVal>(SymbolEqualityComparer.Default);
+                for (var i = 0; i < origParams.Length; i++)
                 {
-                    return DynamicVal.Instance;
+                    var argOp = i < orderedArgs.Length ? orderedArgs[i] : null;
+                    var val = argOp is not null ? EvaluateExpression(argOp, ctx) : DynamicVal.Instance;
+                    if (val is DynamicVal)
+                    {
+                        return DynamicVal.Instance;
+                    }
+
+                    helperArgs[origParams[i]] = val;
                 }
 
-                helperArgs[target.OriginalDefinition.Parameters[i]] = val;
+                return EvaluateMethodBlocks(
+                    ctx.Compilation,
+                    helperBlocks,
+                    ctx.SameClassMethods,
+                    ctx.SameClassInitializers,
+                    helperArgs,
+                    ctx.Depth + 1,
+                    ctx.ConcretePatchType);
             }
-
-            return EvaluateMethodBlocks(
-                ctx.Compilation,
-                externalHelperBlocks,
-                ctx.SameClassMethods,
-                ctx.SameClassInitializers,
-                helperArgs,
-                ctx.Depth + 1,
-                ctx.ConcretePatchType);
         }
 
         return DynamicVal.Instance;
@@ -1776,7 +1833,7 @@ internal static class PatchTargetResolver
 
             case "MakeGenericType":
                 if (recvTv.IsByRef ||
-                    recvTv.Type is not INamedTypeSymbol { IsGenericType: true } genericType ||
+                    recvTv.Type is not INamedTypeSymbol { IsGenericType: true, Arity: > 0 } genericType ||
                     orderedArgs.Length != 1 ||
                     orderedArgs[0] is null ||
                     EvaluateExpression(orderedArgs[0]!, ctx) is not TypeArrayVal genArgsArr ||
@@ -1872,6 +1929,7 @@ internal static class PatchTargetResolver
                 }
 
                 string? propName = null;
+                int? constantBindingFlags = null;
                 for (var i = 0; i < target.Parameters.Length && i < orderedArgs.Length; i++)
                 {
                     var pType = target.Parameters[i].Type;
@@ -1890,6 +1948,13 @@ internal static class PatchTargetResolver
 
                         propName = sv.Value;
                     }
+                    else if (Il2CppSymbols.IsExactType(pType, "System.Reflection", "BindingFlags"))
+                    {
+                        if (EvaluateExpression(argOp, ctx) is IntVal bfVal)
+                        {
+                            constantBindingFlags = bfVal.Value;
+                        }
+                    }
                     else if (IsSystemTypeArray(pType))
                     {
                         var arrEval = EvaluateExpression(argOp, ctx);
@@ -1900,8 +1965,10 @@ internal static class PatchTargetResolver
                     }
                 }
 
+                var isDeclaredOnly = string.Equals(target.Name, "GetDeclaredProperty", StringComparison.Ordinal) ||
+                                     (constantBindingFlags.HasValue && (constantBindingFlags.Value & BindingFlagsDeclaredOnly) != 0);
                 return !string.IsNullOrEmpty(propName)
-                    ? new PropertyVal(namedRecv, propName!)
+                    ? new PropertyVal(namedRecv, propName!, isDeclaredOnly, constantBindingFlags)
                     : DynamicVal.Instance;
             }
 
@@ -2156,11 +2223,14 @@ internal static class PatchTargetResolver
 
             case "Property":
             case "DeclaredProperty":
+            {
+                var isDeclaredOnly = string.Equals(target.Name, "DeclaredProperty", StringComparison.Ordinal);
                 return orderedArgs.Length >= 2 &&
                        orderedArgs[1] is not null &&
                        EvaluateExpression(orderedArgs[1]!, ctx) is StringVal propName
-                    ? new PropertyVal(targetType, propName.Value)
+                    ? new PropertyVal(targetType, propName.Value, isDeclaredOnly)
                     : DynamicVal.Instance;
+            }
 
             case "Constructor":
             case "DeclaredConstructor":
@@ -2181,11 +2251,16 @@ internal static class PatchTargetResolver
                     isStaticCtor = bv.Value;
                 }
 
+                // AccessTools.Constructor / DeclaredConstructor coerce omitted/null parameters to Type.EmptyTypes (.ctor()).
+                var effectiveCtorParams = !isStaticCtor && cParams.IsDefault
+                    ? ImmutableArray<PatchParamSpec>.Empty
+                    : cParams;
+
                 return new QueryVal(new PatchTargetQuery(
                     targetType,
                     isStaticCtor ? PatchMemberKind.StaticConstructor : PatchMemberKind.Constructor,
                     isStaticCtor ? ".cctor" : ".ctor",
-                    cParams));
+                    effectiveCtorParams));
             }
 
             default:

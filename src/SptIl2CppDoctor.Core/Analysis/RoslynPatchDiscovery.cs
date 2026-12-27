@@ -16,7 +16,6 @@ internal sealed class UnbuiltPatchSummaryAccumulator
     public int TotalPatches { get; set; }
     public int ResolvedPatches { get; set; }
     public int UnresolvedDynamicPatches { get; set; }
-    public int MissingTargetPatches { get; set; }
     public int MatchedMethodAddressDbPatches { get; set; }
 
     public PatchResolutionSummary? MergeWith(PatchResolutionSummary? existing)
@@ -32,7 +31,7 @@ internal sealed class UnbuiltPatchSummaryAccumulator
                 TotalPatches,
                 ResolvedPatches,
                 UnresolvedDynamicPatches,
-                MissingTargetPatches,
+                0,
                 MatchedMethodAddressDbPatches);
         }
 
@@ -40,7 +39,7 @@ internal sealed class UnbuiltPatchSummaryAccumulator
             existing.TotalPatches + TotalPatches,
             existing.ResolvedPatches + ResolvedPatches,
             existing.UnresolvedDynamicPatches + UnresolvedDynamicPatches,
-            existing.MissingTargetPatches + MissingTargetPatches,
+            existing.MissingTargetPatches,
             existing.MatchedMethodAddressDbPatches + MatchedMethodAddressDbPatches);
     }
 }
@@ -52,18 +51,34 @@ internal static class RoslynPatchDiscovery
         ProjectHealthAnalyzer.DiscoveredProject project,
         InteropUniverse universe,
         List<DoctorDiagnostic> results,
-        UnbuiltPatchSummaryAccumulator accumulator)
+        UnbuiltPatchSummaryAccumulator accumulator,
+        ref int suppressedInSourceCount)
     {
         var lazyPrivateProbe = new Lazy<CSharpCompilation>(
             () => Il2CppSymbols.CreatePrivateMetadataProbe(compilation),
             LazyThreadSafetyMode.ExecutionAndPublication);
 
-        var existingInlinedKeys = new HashSet<(string SourceType, string TargetMember)>(
-            results
-                .Where(static d =>
-                    string.Equals(d.RuleId, RuleIds.Sptil008InlinedTarget, StringComparison.Ordinal) &&
-                    !string.IsNullOrWhiteSpace(d.SourceType))
-                .Select(static d => (d.SourceType!, d.TargetMember ?? string.Empty)));
+        var existingInlinedByTarget = new HashSet<(string SourceType, string SourceMember, string TargetType, string TargetMember)>();
+        var existingInlinedByLocation = new HashSet<(string FilePath, int Line)>();
+        foreach (var d in results)
+        {
+            if (!string.Equals(d.RuleId, RuleIds.Sptil008InlinedTarget, StringComparison.Ordinal))
+            {
+                continue;
+            }
+
+            if (!string.IsNullOrWhiteSpace(d.FilePath) && d.Line.HasValue)
+            {
+                existingInlinedByLocation.Add((d.FilePath!, d.Line.Value));
+            }
+
+            if (!string.IsNullOrWhiteSpace(d.SourceType) &&
+                !string.IsNullOrWhiteSpace(d.TargetType) &&
+                !string.IsNullOrWhiteSpace(d.TargetMember))
+            {
+                existingInlinedByTarget.Add((d.SourceType!, d.SourceMember ?? string.Empty, d.TargetType!, d.TargetMember!));
+            }
+        }
 
         var visitedTypes = new HashSet<INamedTypeSymbol>(SymbolEqualityComparer.Default);
         CollectAllSourceClasses(compilation.Assembly.GlobalNamespace, visitedTypes);
@@ -84,9 +99,11 @@ internal static class RoslynPatchDiscovery
                     namedType,
                     universe,
                     lazyPrivateProbe,
-                    existingInlinedKeys,
+                    existingInlinedByTarget,
+                    existingInlinedByLocation,
                     results,
-                    accumulator);
+                    accumulator,
+                    ref suppressedInSourceCount);
                 continue;
             }
 
@@ -96,9 +113,11 @@ internal static class RoslynPatchDiscovery
                 namedType,
                 universe,
                 lazyPrivateProbe,
-                existingInlinedKeys,
+                existingInlinedByTarget,
+                existingInlinedByLocation,
                 results,
-                accumulator);
+                accumulator,
+                ref suppressedInSourceCount);
         }
 
         // Imperative Harmony.Patch(...) calls across all source trees
@@ -107,9 +126,11 @@ internal static class RoslynPatchDiscovery
             project,
             universe,
             lazyPrivateProbe,
-            existingInlinedKeys,
+            existingInlinedByTarget,
+            existingInlinedByLocation,
             results,
-            accumulator);
+            accumulator,
+            ref suppressedInSourceCount);
     }
 
     private static void CollectAllSourceClasses(INamespaceSymbol ns, HashSet<INamedTypeSymbol> results)
@@ -144,9 +165,11 @@ internal static class RoslynPatchDiscovery
         INamedTypeSymbol namedType,
         InteropUniverse universe,
         Lazy<CSharpCompilation> lazyPrivateProbe,
-        HashSet<(string SourceType, string TargetMember)> existingInlinedKeys,
+        HashSet<(string SourceType, string SourceMember, string TargetType, string TargetMember)> existingInlinedByTarget,
+        HashSet<(string FilePath, int Line)> existingInlinedByLocation,
         List<DoctorDiagnostic> results,
-        UnbuiltPatchSummaryAccumulator accumulator)
+        UnbuiltPatchSummaryAccumulator accumulator,
+        ref int suppressedInSourceCount)
     {
         var getTargetMethod = HarmonyPatchSafetyAnalyzer.FindDeclaredGetTargetMethod(namedType);
         Location? providerLocOverride = null;
@@ -185,17 +208,23 @@ internal static class RoslynPatchDiscovery
             overrideProviderLocation: providerLocOverride);
 
         var isReverseOnly = IsReverseOnlyPatchType(namedType);
+        var sourceTypeName = Il2CppSymbols.BuildClrMetadataTypeName(namedType.OriginalDefinition);
         EvaluateResolvedOrDynamicTarget(
+            compilation,
             project,
-            namedType.ToDisplayString(),
+            namedType,
+            getTargetMethod,
+            sourceTypeName,
             getTargetMethod.Name,
             target,
             targetBlocks,
             isReverseOnly,
             universe,
-            existingInlinedKeys,
+            existingInlinedByTarget,
+            existingInlinedByLocation,
             results,
-            accumulator);
+            accumulator,
+            ref suppressedInSourceCount);
     }
 
     private static void AnalyzeHarmonyPatchType(
@@ -204,15 +233,19 @@ internal static class RoslynPatchDiscovery
         INamedTypeSymbol namedType,
         InteropUniverse universe,
         Lazy<CSharpCompilation> lazyPrivateProbe,
-        HashSet<(string SourceType, string TargetMember)> existingInlinedKeys,
+        HashSet<(string SourceType, string SourceMember, string TargetType, string TargetMember)> existingInlinedByTarget,
+        HashSet<(string FilePath, int Line)> existingInlinedByLocation,
         List<DoctorDiagnostic> results,
-        UnbuiltPatchSummaryAccumulator accumulator)
+        UnbuiltPatchSummaryAccumulator accumulator,
+        ref int suppressedInSourceCount)
     {
         var classHarmonyAttrs = CollectHarmonyPatchAttrs(namedType);
         var isClassReverse = HasReversePatchAttr(namedType);
         IMethodSymbol? harmonyTargetMethod = null;
         IMethodSymbol? harmonyTargetMethods = null;
         var hasMethodLevelPatch = false;
+        var hasClassScopedHandler = false;
+        var sourceTypeName = Il2CppSymbols.BuildClrMetadataTypeName(namedType.OriginalDefinition);
 
         foreach (var member in namedType.GetMembers())
         {
@@ -239,16 +272,25 @@ internal static class RoslynPatchDiscovery
                     CancellationToken.None);
 
                 EvaluateResolvedOrDynamicTarget(
+                    compilation,
                     project,
-                    namedType.ToDisplayString(),
+                    namedType,
+                    method,
+                    sourceTypeName,
                     method.Name,
                     target,
                     default,
                     isClassReverse || HasReversePatchAttr(method),
                     universe,
-                    existingInlinedKeys,
+                    existingInlinedByTarget,
+                    existingInlinedByLocation,
                     results,
-                    accumulator);
+                    accumulator,
+                    ref suppressedInSourceCount);
+            }
+            else if (IsClassScopedHarmonyHandlerMethod(method))
+            {
+                hasClassScopedHandler = true;
             }
 
             foreach (var attr in method.GetAttributes())
@@ -285,11 +327,11 @@ internal static class RoslynPatchDiscovery
                 RuleId: RuleIds.UnresolvedDynamicTarget,
                 Severity: DoctorSeverity.Info,
                 Certainty: DiagnosticCertainty.ManualCheck,
-                Message: $"Patch '{namedType.ToDisplayString()}.{harmonyTargetMethods.Name}' uses dynamic plural TargetMethods(); verify resolved targets in BepInEx/LogOutput.log at startup.",
+                Message: $"Patch '{sourceTypeName}.{harmonyTargetMethods.Name}' uses dynamic plural TargetMethods(); verify resolved targets in BepInEx/LogOutput.log at startup.",
                 RecommendedFix: "Verify the dynamically resolved targets at runtime in BepInEx/LogOutput.log or inspect candidate methods with 'spt-il2cpp-doctor inspect'.",
                 AssemblyName: project.AssemblyName,
                 AssemblyPath: null,
-                SourceType: namedType.ToDisplayString(),
+                SourceType: sourceTypeName,
                 SourceMember: harmonyTargetMethods.Name,
                 TargetAssembly: null,
                 TargetType: null,
@@ -314,20 +356,25 @@ internal static class RoslynPatchDiscovery
                 sameClassInitializers,
                 concretePatchType: namedType);
             EvaluateResolvedOrDynamicTarget(
+                compilation,
                 project,
-                namedType.ToDisplayString(),
+                namedType,
+                harmonyTargetMethod,
+                sourceTypeName,
                 harmonyTargetMethod.Name,
                 target,
                 tmBlocks,
                 isClassReverse || IsReverseOnlyPatchType(namedType),
                 universe,
-                existingInlinedKeys,
+                existingInlinedByTarget,
+                existingInlinedByLocation,
                 results,
-                accumulator);
+                accumulator,
+                ref suppressedInSourceCount);
             return;
         }
 
-        if (classHarmonyAttrs.Count > 0 && !hasMethodLevelPatch)
+        if (classHarmonyAttrs.Count > 0 && (!hasMethodLevelPatch || hasClassScopedHandler))
         {
             var loc = classHarmonyAttrs[0].ApplicationSyntaxReference?.GetSyntax().GetLocation()
                       ?? Il2CppSymbols.GetPrimaryLocation(namedType);
@@ -339,17 +386,40 @@ internal static class RoslynPatchDiscovery
                 loc,
                 CancellationToken.None);
             EvaluateResolvedOrDynamicTarget(
+                compilation,
                 project,
-                namedType.ToDisplayString(),
+                namedType,
+                null,
+                sourceTypeName,
                 "[HarmonyPatch]",
                 target,
                 default,
                 isClassReverse || IsReverseOnlyPatchType(namedType),
                 universe,
-                existingInlinedKeys,
+                existingInlinedByTarget,
+                existingInlinedByLocation,
                 results,
-                accumulator);
+                accumulator,
+                ref suppressedInSourceCount);
         }
+    }
+
+    private static bool IsClassScopedHarmonyHandlerMethod(IMethodSymbol method)
+    {
+        foreach (var attr in method.GetAttributes())
+        {
+            if (Il2CppSymbols.IsExactType(attr.AttributeClass, "HarmonyLib", "HarmonyPrefix") ||
+                Il2CppSymbols.IsExactType(attr.AttributeClass, "HarmonyLib", "HarmonyPostfix") ||
+                Il2CppSymbols.IsExactType(attr.AttributeClass, "HarmonyLib", "HarmonyFinalizer") ||
+                Il2CppSymbols.IsExactType(attr.AttributeClass, "HarmonyLib", "HarmonyTranspiler") ||
+                Il2CppSymbols.IsExactType(attr.AttributeClass, "HarmonyLib", "HarmonyILManipulator") ||
+                Il2CppSymbols.IsExactType(attr.AttributeClass, "HarmonyLib", "HarmonyReversePatch"))
+            {
+                return true;
+            }
+        }
+
+        return method.Name is "Prefix" or "Postfix" or "Finalizer" or "Transpiler" or "ILManipulator";
     }
 
     private static void AnalyzeImperativeHarmonyPatchCalls(
@@ -357,9 +427,11 @@ internal static class RoslynPatchDiscovery
         ProjectHealthAnalyzer.DiscoveredProject project,
         InteropUniverse universe,
         Lazy<CSharpCompilation> lazyPrivateProbe,
-        HashSet<(string SourceType, string TargetMember)> existingInlinedKeys,
+        HashSet<(string SourceType, string SourceMember, string TargetType, string TargetMember)> existingInlinedByTarget,
+        HashSet<(string FilePath, int Line)> existingInlinedByLocation,
         List<DoctorDiagnostic> results,
-        UnbuiltPatchSummaryAccumulator accumulator)
+        UnbuiltPatchSummaryAccumulator accumulator,
+        ref int suppressedInSourceCount)
     {
         foreach (var tree in compilation.SyntaxTrees)
         {
@@ -375,6 +447,7 @@ internal static class RoslynPatchDiscovery
                 var nameText = invSyntax.Expression switch
                 {
                     MemberAccessExpressionSyntax ma => ma.Name.Identifier.ValueText,
+                    MemberBindingExpressionSyntax mb => mb.Name.Identifier.ValueText,
                     IdentifierNameSyntax id => id.Identifier.ValueText,
                     _ => null,
                 };
@@ -441,19 +514,26 @@ internal static class RoslynPatchDiscovery
                     continue;
                 }
 
-                var sourceTypeName = enclosingType?.ToDisplayString() ?? project.AssemblyName;
+                var sourceTypeName = enclosingType is not null
+                    ? Il2CppSymbols.BuildClrMetadataTypeName(enclosingType.OriginalDefinition)
+                    : project.AssemblyName;
                 var sourceMemberName = enclosing?.Name ?? "Patch";
                 EvaluateResolvedOrDynamicTarget(
+                    compilation,
                     project,
+                    enclosingType,
+                    enclosing,
                     sourceTypeName,
                     sourceMemberName,
                     target,
                     ImmutableArray.Create(originalArg.Value),
                     isReverseOnly: false,
                     universe,
-                    existingInlinedKeys,
+                    existingInlinedByTarget,
+                    existingInlinedByLocation,
                     results,
-                    accumulator);
+                    accumulator,
+                    ref suppressedInSourceCount);
             }
         }
     }
@@ -470,16 +550,21 @@ internal static class RoslynPatchDiscovery
     }
 
     private static void EvaluateResolvedOrDynamicTarget(
+        CSharpCompilation compilation,
         ProjectHealthAnalyzer.DiscoveredProject project,
+        INamedTypeSymbol? enclosingType,
+        ISymbol? enclosingMember,
         string sourceTypeName,
         string sourceMemberName,
         ResolvedPatchTarget target,
         ImmutableArray<IOperation> providerOps,
         bool isReverseOnly,
         InteropUniverse universe,
-        HashSet<(string SourceType, string TargetMember)> existingInlinedKeys,
+        HashSet<(string SourceType, string SourceMember, string TargetType, string TargetMember)> existingInlinedByTarget,
+        HashSet<(string FilePath, int Line)> existingInlinedByLocation,
         List<DoctorDiagnostic> results,
-        UnbuiltPatchSummaryAccumulator accumulator)
+        UnbuiltPatchSummaryAccumulator accumulator,
+        ref int suppressedInSourceCount)
     {
         if (target.TargetType is null || target.TargetMethod is null)
         {
@@ -592,6 +677,8 @@ internal static class RoslynPatchDiscovery
         }
 
         // 2. GameAssembly.dll .pdata unmarked leaf-function SPTIL008 fallback
+        var targetKey = (sourceTypeName, sourceMemberName, indexedType.FullName, indexedMethod.Name);
+        var alreadyCoveredByEngineB = diagLine.HasValue && existingInlinedByLocation.Contains((diagFile, diagLine.Value));
         if (indexedMethod.InlinedInto is null &&
             targetRva > 0 &&
             universe.PdataIndex.IsAvailable &&
@@ -601,27 +688,128 @@ internal static class RoslynPatchDiscovery
             indexedMethod.CallerCount == 0 &&
             !PatchSafetyAnalyzer.IsUnityEngineMessage(indexedMethod, universe) &&
             !universe.PdataIndex.Contains(targetRva) &&
-            !existingInlinedKeys.Contains((sourceTypeName, indexedMethod.Name)))
+            !alreadyCoveredByEngineB &&
+            !existingInlinedByTarget.Contains(targetKey))
         {
-            existingInlinedKeys.Add((sourceTypeName, indexedMethod.Name));
-            results.Add(new DoctorDiagnostic(
-                RuleId: RuleIds.Sptil008InlinedTarget,
-                Severity: DoctorSeverity.Warning,
-                Certainty: DiagnosticCertainty.ConfirmedTrap,
-                Message: $"Target '{indexedType.FullName}.{indexedMethod.Name}' (RVA 0x{targetRva:X}) has CallerCount(0) and no GameAssembly.dll .pdata unwind entry; native callers likely inlined this leaf function.",
-                RecommendedFix: "Inspect callers with 'spt-il2cpp-doctor inspect' and patch a higher-level non-inlined EFT/game caller instead.",
-                AssemblyName: project.AssemblyName,
-                AssemblyPath: null,
-                SourceType: sourceTypeName,
-                SourceMember: sourceMemberName,
-                TargetAssembly: definingAsm.ShortAssemblyName,
-                TargetType: indexedType.FullName,
-                TargetMember: indexedMethod.Name,
-                FilePath: diagFile,
-                Line: diagLine,
-                Column: diagCol,
-                EndLine: diagEndLine));
+            if (IsRuleSuppressedInSource(compilation, target.ProviderLocation, enclosingMember, enclosingType, RuleIds.Sptil008InlinedTarget))
+            {
+                suppressedInSourceCount++;
+            }
+            else
+            {
+                existingInlinedByTarget.Add(targetKey);
+                if (diagLine.HasValue)
+                {
+                    existingInlinedByLocation.Add((diagFile, diagLine.Value));
+                }
+
+                results.Add(new DoctorDiagnostic(
+                    RuleId: RuleIds.Sptil008InlinedTarget,
+                    Severity: DoctorSeverity.Warning,
+                    Certainty: DiagnosticCertainty.ConfirmedTrap,
+                    Message: $"Target '{indexedType.FullName}.{indexedMethod.Name}' (RVA 0x{targetRva:X}) has CallerCount(0) and no GameAssembly.dll .pdata unwind entry; native callers likely inlined this leaf function.",
+                    RecommendedFix: "Inspect callers with 'spt-il2cpp-doctor inspect' and patch a higher-level non-inlined EFT/game caller instead.",
+                    AssemblyName: project.AssemblyName,
+                    AssemblyPath: null,
+                    SourceType: sourceTypeName,
+                    SourceMember: sourceMemberName,
+                    TargetAssembly: definingAsm.ShortAssemblyName,
+                    TargetType: indexedType.FullName,
+                    TargetMember: indexedMethod.Name,
+                    FilePath: diagFile,
+                    Line: diagLine,
+                    Column: diagCol,
+                    EndLine: diagEndLine));
+            }
         }
+    }
+
+    private static bool IsRuleSuppressedInSource(
+        CSharpCompilation compilation,
+        Location location,
+        ISymbol? enclosingMember,
+        INamedTypeSymbol? enclosingType,
+        string ruleId)
+    {
+        if (HasSuppressMessageAttribute(enclosingMember, ruleId))
+        {
+            return true;
+        }
+
+        for (var cur = enclosingType; cur is not null; cur = cur.ContainingType)
+        {
+            if (HasSuppressMessageAttribute(cur, ruleId))
+            {
+                return true;
+            }
+        }
+
+        if (HasSuppressMessageAttribute(compilation.Assembly, ruleId))
+        {
+            return true;
+        }
+
+        if (!location.IsInSource || location.SourceTree is null)
+        {
+            return false;
+        }
+
+        var spanStart = location.SourceSpan.Start;
+        var isDisabled = false;
+        var root = location.SourceTree.GetRoot();
+        foreach (var directive in root.DescendantTrivia().Select(static t => t.GetStructure()).OfType<PragmaWarningDirectiveTriviaSyntax>())
+        {
+            if (directive.SpanStart >= spanStart)
+            {
+                break;
+            }
+
+            var appliesToRule = directive.ErrorCodes.Count == 0;
+            if (!appliesToRule)
+            {
+                foreach (var code in directive.ErrorCodes)
+                {
+                    if (string.Equals(code.ToString().Trim(), ruleId, StringComparison.OrdinalIgnoreCase))
+                    {
+                        appliesToRule = true;
+                        break;
+                    }
+                }
+            }
+
+            if (appliesToRule)
+            {
+                isDisabled = directive.DisableOrRestoreKeyword.IsKind(SyntaxKind.DisableKeyword);
+            }
+        }
+
+        return isDisabled;
+    }
+
+    private static bool HasSuppressMessageAttribute(ISymbol? symbol, string ruleId)
+    {
+        if (symbol is null)
+        {
+            return false;
+        }
+
+        foreach (var attr in symbol.GetAttributes())
+        {
+            if (!Il2CppSymbols.IsExactType(attr.AttributeClass, "System.Diagnostics.CodeAnalysis", "SuppressMessageAttribute") ||
+                attr.ConstructorArguments.Length < 2 ||
+                attr.ConstructorArguments[1].Value is not string checkId)
+            {
+                continue;
+            }
+
+            if (string.Equals(checkId, ruleId, StringComparison.OrdinalIgnoreCase) ||
+                checkId.StartsWith(ruleId + ":", StringComparison.OrdinalIgnoreCase))
+            {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     private static bool TryMapRoslynMethodToUniverse(
@@ -676,8 +864,16 @@ internal static class RoslynPatchDiscovery
                 var allMatch = true;
                 for (var i = 0; i < expectedParams.Length; i++)
                 {
+                    var expectedIsByRef = expectedParams[i].RefKind != RefKind.None;
+                    var actualIsByRef = c.Parameters[i].Type.Kind == TypeSigKind.ByRef;
+                    if (expectedIsByRef != actualIsByRef)
+                    {
+                        allMatch = false;
+                        break;
+                    }
+
                     var expectedParamName = FormatRoslynTypeForUniverseMatch(expectedParams[i].Type);
-                    var actualParamName = c.Parameters[i].Type.Kind == TypeSigKind.ByRef && c.Parameters[i].Type.ElementType is not null
+                    var actualParamName = actualIsByRef && c.Parameters[i].Type.ElementType is not null
                         ? c.Parameters[i].Type.ElementType!.FullName
                         : c.Parameters[i].Type.FullName;
                     if (!string.Equals(expectedParamName, actualParamName, StringComparison.Ordinal))
@@ -710,7 +906,13 @@ internal static class RoslynPatchDiscovery
     {
         if (type is IArrayTypeSymbol arr)
         {
-            return FormatRoslynTypeForUniverseMatch(arr.ElementType) + "[]";
+            var suffix = arr.Rank == 1 ? "[]" : "[" + new string(',', arr.Rank - 1) + "]";
+            return FormatRoslynTypeForUniverseMatch(arr.ElementType) + suffix;
+        }
+
+        if (type is IPointerTypeSymbol ptr)
+        {
+            return FormatRoslynTypeForUniverseMatch(ptr.PointedAtType) + "*";
         }
 
         if (type is INamedTypeSymbol named)

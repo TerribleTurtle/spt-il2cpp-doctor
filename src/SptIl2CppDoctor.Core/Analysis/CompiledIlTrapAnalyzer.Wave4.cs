@@ -71,16 +71,7 @@ public static partial class CompiledIlTrapAnalyzer
             return;
         }
 
-        string? matchedIface = null;
-        foreach (var iface in info.Interfaces)
-        {
-            if (IsIl2CppInterfaceSig(iface, localTypeMap, universe, depth: 0))
-            {
-                matchedIface = iface.ToDisplayString();
-                break;
-            }
-        }
-
+        var matchedIface = FindImplementedIl2CppInterface(info, localTypeMap, universe);
         if (matchedIface is null)
         {
             return;
@@ -99,6 +90,66 @@ public static partial class CompiledIlTrapAnalyzer
             TargetAssembly: null,
             TargetType: matchedIface,
             TargetMember: null));
+    }
+
+    private static string? FindImplementedIl2CppInterface(
+        LocalTypeInfo startInfo,
+        Dictionary<string, LocalTypeInfo> localTypeMap,
+        InteropUniverse? universe)
+    {
+        foreach (var iface in startInfo.Interfaces)
+        {
+            if (IsIl2CppInterfaceSig(iface, localTypeMap, universe, depth: 0))
+            {
+                return iface.ToDisplayString();
+            }
+        }
+
+        var visited = new HashSet<string>(StringComparer.Ordinal);
+        var curBase = startInfo.BaseType;
+        var depth = 0;
+        while (curBase is not null && depth++ < 16)
+        {
+            var baseName = GetUninstantiatedFullName(curBase);
+            if (string.IsNullOrWhiteSpace(baseName) ||
+                string.Equals(baseName, "System.Object", StringComparison.Ordinal) ||
+                !visited.Add(baseName))
+            {
+                break;
+            }
+
+            if (localTypeMap.TryGetValue(baseName, out var localBase))
+            {
+                foreach (var iface in localBase.Interfaces)
+                {
+                    if (IsIl2CppInterfaceSig(iface, localTypeMap, universe, depth: 0))
+                    {
+                        return iface.ToDisplayString();
+                    }
+                }
+
+                curBase = localBase.BaseType;
+                continue;
+            }
+
+            var resolvedBase = universe?.ResolveType(curBase.AssemblyName, baseName, out _);
+            if (resolvedBase is null)
+            {
+                break;
+            }
+
+            foreach (var iface in resolvedBase.Interfaces)
+            {
+                if (IsIl2CppInterfaceSig(iface, localTypeMap, universe, depth: 0))
+                {
+                    return iface.ToDisplayString();
+                }
+            }
+
+            curBase = resolvedBase.BaseType;
+        }
+
+        return null;
     }
 
     // =========================================================================
@@ -190,7 +241,7 @@ public static partial class CompiledIlTrapAnalyzer
                 continue;
             }
 
-            var valueTypeSig = methodSig.ParameterTypes[0];
+            var valueTypeSig = methodSig.ParameterTypes[0].Substitute(targetTypeSig.GenericArguments, null);
             if (!IsIl2CppBoxedValueTypeSig(valueTypeSig, localTypeMap, universe))
             {
                 continue;
@@ -381,7 +432,7 @@ public static partial class CompiledIlTrapAnalyzer
         var hasMonitorCandidate = false;
         foreach (var inst in instructions)
         {
-            if (inst.OpCode is { } op && (op == OpCodes.Call || op == OpCodes.Callvirt) &&
+            if ((inst.OpCode == OpCodes.Call || inst.OpCode == OpCodes.Callvirt) &&
                 TryGetCallMethodName(mr, inst.OperandToken) is { } name &&
                 MonitorSyncMethodNames.Contains(name))
             {
@@ -482,13 +533,16 @@ public static partial class CompiledIlTrapAnalyzer
             {
                 var popped = PopTypeStack(stack, 1);
                 var valType = popped[0];
-                if (valType is not null && !string.Equals(valType.FullName, "System.Object", StringComparison.Ordinal))
+                var isGenericParam = valType is { Kind: TypeSigKind.TypeParameter or TypeSigKind.MethodParameter };
+                if (valType is not null &&
+                    !isGenericParam &&
+                    !string.Equals(valType.FullName, "System.Object", StringComparison.Ordinal))
                 {
                     localStoredTypes[stLocIdx] = valType;
                 }
                 else if (localTypes.IsDefaultOrEmpty || stLocIdx >= localTypes.Length)
                 {
-                    localStoredTypes[stLocIdx] = valType;
+                    localStoredTypes[stLocIdx] = isGenericParam ? null : valType;
                 }
                 else
                 {
@@ -558,7 +612,8 @@ public static partial class CompiledIlTrapAnalyzer
                         genericContext,
                         out var targetTypeSig,
                         out var targetMethodName,
-                        out var methodSig))
+                        out var methodSig,
+                        out var methodSpecArgs))
                 {
                     stack.Clear();
                     continue;
@@ -619,7 +674,10 @@ public static partial class CompiledIlTrapAnalyzer
                 }
                 else if (!string.Equals(methodSig.ReturnType.FullName, "System.Void", StringComparison.Ordinal))
                 {
-                    stack.Add(methodSig.ReturnType);
+                    var substitutedReturn = methodSig.ReturnType.Substitute(
+                        targetTypeSig.GenericArguments,
+                        methodSpecArgs.IsDefaultOrEmpty ? null : methodSpecArgs);
+                    stack.Add(substitutedReturn);
                 }
 
                 continue;
@@ -844,7 +902,8 @@ public static partial class CompiledIlTrapAnalyzer
                         genericContext,
                         out var targetTypeSig,
                         out var targetMethodName,
-                        out var methodSig))
+                        out var methodSig,
+                        out var methodSpecArgs))
                 {
                     stack.Clear();
                     continue;

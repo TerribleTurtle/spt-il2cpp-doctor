@@ -663,9 +663,9 @@ internal static class AnalyzerTestHarness
 
                 public sealed class HarmonyMethod
                 {
-                    public HarmonyMethod(MethodInfo? method) { }
-                    public HarmonyMethod(Delegate method) { }
-                    public HarmonyMethod(Type type, string name) { }
+                    public HarmonyMethod(MethodInfo? method, int priority = -1, string[]? before = null, string[]? after = null, bool? debug = null) { }
+                    public HarmonyMethod(Delegate method, int priority = -1, string[]? before = null, string[]? after = null, bool? debug = null) { }
+                    public HarmonyMethod(Type type, string name, Type[]? parameters = null) { }
                 }
 
                 public sealed class Harmony

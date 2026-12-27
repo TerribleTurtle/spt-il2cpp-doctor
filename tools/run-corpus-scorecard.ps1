@@ -570,22 +570,30 @@ try {
         Sort-Object
     )
 
+    $getOptionalProp = {
+        param([object]$Obj, [string]$Name, [object]$Default = $null)
+        if ($null -eq $Obj) { return $Default }
+        $p = $Obj.PSObject.Properties[$Name]
+        if ($null -eq $p -or $null -eq $p.Value) { return $Default }
+        return $p.Value
+    }
+
     $baselineDelta = $null
     if ($null -ne $baselineObj) {
         $baseByRule = @{}
         $baseRuleSource = $null
-        $basePerRuleProp = $baselineObj.PSObject.Properties["perRuleBreakdown"]
-        $baseDistProp = $baselineObj.PSObject.Properties["ruleHitDistribution"]
-        if ($null -ne $basePerRuleProp -and $null -ne $basePerRuleProp.Value) {
-            $baseRuleSource = @($basePerRuleProp.Value)
+        $basePerRuleVal = & $getOptionalProp $baselineObj "perRuleBreakdown" $null
+        $baseDistVal = & $getOptionalProp $baselineObj "ruleHitDistribution" $null
+        if ($null -ne $basePerRuleVal) {
+            $baseRuleSource = @($basePerRuleVal)
         }
-        elseif ($null -ne $baseDistProp -and $null -ne $baseDistProp.Value) {
-            $baseRuleSource = @($baseDistProp.Value)
+        elseif ($null -ne $baseDistVal) {
+            $baseRuleSource = @($baseDistVal)
         }
 
         foreach ($br in @($baseRuleSource)) {
             if ($null -eq $br) { continue }
-            $brid = [string]$br.ruleId
+            $brid = [string](& $getOptionalProp $br "ruleId" "")
             if (-not [string]::IsNullOrWhiteSpace($brid)) {
                 $baseByRule[$brid] = $br
             }
@@ -604,6 +612,7 @@ try {
         $deltaNew = 0
         $deltaIncreased = 0
         $deltaDecreased = 0
+        $deltaShifted = 0
         $deltaCleared = 0
         $deltaUnchanged = 0
         $totalDeltaHits = 0
@@ -613,16 +622,16 @@ try {
             $curr = if ($currByRule.ContainsKey($rid)) { $currByRule[$rid] } else { $null }
             $base = if ($baseByRule.ContainsKey($rid)) { $baseByRule[$rid] } else { $null }
 
-            $bTotal = if ($null -ne $base) { [int]$base.totalHits } else { 0 }
-            $cTotal = if ($null -ne $curr) { [int]$curr.totalHits } else { 0 }
-            $b50 = if ($null -ne $base) { [int]$base.spt50ScanHits } else { 0 }
-            $c50 = if ($null -ne $curr) { [int]$curr.spt50ScanHits } else { 0 }
-            $b41 = if ($null -ne $base) { [int]$base.spt41ScanHits } else { 0 }
-            $c41 = if ($null -ne $curr) { [int]$curr.spt41ScanHits } else { 0 }
-            $bPatch = if ($null -ne $base) { [int]$base.checkPatchesHits } else { 0 }
-            $cPatch = if ($null -ne $curr) { [int]$curr.checkPatchesHits } else { 0 }
-            $bDiff = if ($null -ne $base) { [int]$base.diffApiHits } else { 0 }
-            $cDiff = if ($null -ne $curr) { [int]$curr.diffApiHits } else { 0 }
+            $bTotal = [int](& $getOptionalProp $base "totalHits" 0)
+            $cTotal = [int](& $getOptionalProp $curr "totalHits" 0)
+            $b50 = [int](& $getOptionalProp $base "spt50ScanHits" 0)
+            $c50 = [int](& $getOptionalProp $curr "spt50ScanHits" 0)
+            $b41 = [int](& $getOptionalProp $base "spt41ScanHits" 0)
+            $c41 = [int](& $getOptionalProp $curr "spt41ScanHits" 0)
+            $bPatch = [int](& $getOptionalProp $base "checkPatchesHits" 0)
+            $cPatch = [int](& $getOptionalProp $curr "checkPatchesHits" 0)
+            $bDiff = [int](& $getOptionalProp $base "diffApiHits" 0)
+            $cDiff = [int](& $getOptionalProp $curr "diffApiHits" 0)
 
             $dTotal = $cTotal - $bTotal
             $d50 = $c50 - $b50
@@ -648,13 +657,9 @@ try {
                 $deltaDecreased++
                 "DECREASED"
             }
-            elseif ($d50 -gt 0 -or $d41 -gt 0 -or $dPatch -gt 0 -or $dDiff -gt 0) {
-                $deltaIncreased++
-                "INCREASED"
-            }
-            elseif ($d50 -lt 0 -or $d41 -lt 0 -or $dPatch -lt 0 -or $dDiff -lt 0) {
-                $deltaDecreased++
-                "DECREASED"
+            elseif ($d50 -ne 0 -or $d41 -ne 0 -or $dPatch -ne 0 -or $dDiff -ne 0) {
+                $deltaShifted++
+                "SHIFTED"
             }
             else {
                 $deltaUnchanged++
@@ -662,10 +667,12 @@ try {
             }
 
             if ($dStatus -ne "UNCHANGED") {
+                $sev = [string](& $getOptionalProp $curr "severity" (& $getOptionalProp $base "severity" "Unknown"))
+                $cert = [string](& $getOptionalProp $curr "certainty" (& $getOptionalProp $base "certainty" "Unknown"))
                 $deltaRows.Add([pscustomobject]@{
                     ruleId                   = $rid
-                    severity                 = if ($null -ne $curr) { [string]$curr.severity } elseif ($null -ne $base) { [string]$base.severity } else { "Unknown" }
-                    certainty                = if ($null -ne $curr) { [string]$curr.certainty } elseif ($null -ne $base) { [string]$base.certainty } else { "Unknown" }
+                    severity                 = $sev
+                    certainty                = $cert
                     status                   = $dStatus
                     baselineTotalHits        = $bTotal
                     currentTotalHits         = $cTotal
@@ -688,10 +695,14 @@ try {
 
         $baseAllPct = $null
         $base50Pct = $null
-        $basePrProp = $baselineObj.PSObject.Properties["patchResolution"]
-        if ($null -ne $basePrProp -and $null -ne $basePrProp.Value) {
-            if ($null -ne $basePrProp.Value.allEntries) { $baseAllPct = [double]$basePrProp.Value.allEntries.resolutionPct }
-            if ($null -ne $basePrProp.Value.spt50Entries) { $base50Pct = [double]$basePrProp.Value.spt50Entries.resolutionPct }
+        $basePrVal = & $getOptionalProp $baselineObj "patchResolution" $null
+        if ($null -ne $basePrVal) {
+            $baseAllObj = & $getOptionalProp $basePrVal "allEntries" $null
+            $base50Obj = & $getOptionalProp $basePrVal "spt50Entries" $null
+            $baseAllPctRaw = & $getOptionalProp $baseAllObj "resolutionPct" $null
+            $base50PctRaw = & $getOptionalProp $base50Obj "resolutionPct" $null
+            if ($null -ne $baseAllPctRaw) { $baseAllPct = [double]$baseAllPctRaw }
+            if ($null -ne $base50PctRaw) { $base50Pct = [double]$base50PctRaw }
         }
 
         $orderedDeltaRows = @(
@@ -701,7 +712,7 @@ try {
 
         $baselineDelta = [ordered]@{
             baselinePath           = $resolvedBaselineJson
-            baselineGeneratedAtUtc = [string]($baselineObj.generatedAtUtc)
+            baselineGeneratedAtUtc = [string](& $getOptionalProp $baselineObj "generatedAtUtc" "")
             patchResolutionDelta   = [ordered]@{
                 allEntriesDeltaPct = if ($null -ne $baseAllPct) { [math]::Round($overallPatchPct - $baseAllPct, 2) } else { $null }
                 spt50DeltaPct      = if ($null -ne $base50Pct) { [math]::Round($spt50PatchPct - $base50Pct, 2) } else { $null }
@@ -711,6 +722,7 @@ try {
                 newHitRules    = $deltaNew
                 increasedRules = $deltaIncreased
                 decreasedRules = $deltaDecreased
+                shiftedRules   = $deltaShifted
                 clearedRules   = $deltaCleared
                 unchangedRules = $deltaUnchanged
                 totalDeltaHits = $totalDeltaHits
@@ -786,7 +798,7 @@ try {
         $ds = $baselineDelta.summary
         $signedTotal = if ($ds.totalDeltaHits -gt 0) { "+$($ds.totalDeltaHits)" } else { "$($ds.totalDeltaHits)" }
         $signed50 = if ($ds.spt50DeltaHits -gt 0) { "+$($ds.spt50DeltaHits)" } else { "$($ds.spt50DeltaHits)" }
-        [void]$md.AppendLine("- **Baseline Delta (vs ``$resolvedBaselineJson``):** ``$($ds.changedRules)`` changed rules (``$($ds.newHitRules)`` new, ``$($ds.increasedRules)`` increased, ``$($ds.decreasedRules)`` decreased, ``$($ds.clearedRules)`` cleared; total delta ``$signedTotal``, SPT 5.0 ``scan`` delta ``$signed50``)")
+        [void]$md.AppendLine("- **Baseline Delta (vs ``$resolvedBaselineJson``):** ``$($ds.changedRules)`` changed rules (``$($ds.newHitRules)`` new, ``$($ds.increasedRules)`` increased, ``$($ds.decreasedRules)`` decreased, ``$($ds.shiftedRules)`` shifted, ``$($ds.clearedRules)`` cleared; total delta ``$signedTotal``, SPT 5.0 ``scan`` delta ``$signed50``)")
     }
     [void]$md.AppendLine()
     [void]$md.AppendLine("## 1. Latency & Patch-Target Resolution Summary")

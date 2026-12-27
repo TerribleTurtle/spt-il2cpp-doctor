@@ -1106,59 +1106,70 @@ function Get-AffectedRuleIdsForSurface {
         }
     }
 
+    $coexistenceRuleIds = @(
+        "SPTIL001", "SPTIL004", "SPTIL005", "SPTIL006", "SPTIL007", "SPTIL008", "SPTIL009",
+        "SPTIL010", "SPTIL011", "SPTIL013", "SPTIL014", "SPTIL016", "SPTIL017", "SPTIL018",
+        "SPTIL019", "SPTIL020", "SPTIL021", "SPTIL025", "SPTIL030", "SPTIL031"
+    )
+
     foreach ($file in @($ChangedFiles)) {
         $f = ([string]$file).Replace('\', '/')
-        switch -Wildcard ($f) {
-            "*Pass20GenerateStaticConstructors.cs" { & $addRules @("SPTIL007") }
-            "*Pass23GeneratePointerConstructors.cs" { & $addRules @("SPTIL007", "SPTIL034") }
-            "*Pass24GenerateInterfaceProxies.cs" { & $addRules @("SPTIL029", "SPTIL032") }
-            "*Pass25GenerateNonBlittableValueTypeDefaultCtors.cs" { & $addRules @("SPTIL015", "SPTIL031") }
-            "*Pass40GenerateFieldAccessors.cs" { & $addRules @("SPTIL005", "SPTIL007", "SPTIL021", "SPTIL031") }
-            "*Pass61ImplementAwaiters.cs" { & $addRules @("SPTIL023") }
-            "*Pass91GenerateMethodPointerMap.cs" { & $addRules @("SHARED_NATIVE_BODY") }
-            "*PassSptArgumentExtensions.cs" { & $addRules @("SPTIL007", "SPTIL014", "SPTIL028") }
-            "*PassSptBoxingConversions.cs" { & $addRules @("SPTIL013") }
-            "*PassSptBridgeSystemInterfaces.cs" { & $addRules @("SPTIL013") }
-            "*PassSptInlineMarks.cs" { & $addRules @("SPTIL008") }
-            "*PassSptSharedBodyMarks.cs" { & $addRules @("SHARED_NATIVE_BODY") }
-            "*PassSptUnsealClasses.cs" { & $addRules @("SPTIL013") }
-            "*PassSptValueTypeHelpers.cs" { & $addRules @("SPTIL015", "SPTIL031") }
-            "*FieldAccessorAttribute.cs" { & $addRules @("SPTIL007", "SPTIL031") }
-            "*InlinedIntoAttribute.cs" { & $addRules @("SPTIL008") }
-            "*SharedBodyAttribute.cs" { & $addRules @("SHARED_NATIVE_BODY") }
-            "*MethodAddressToTokenMap*" { & $addRules @("SHARED_NATIVE_BODY") }
-            "*Il2CppDetourMethodPatcher.cs" { & $addRules @("SPTIL004", "SPTIL006", "SPTIL007", "SPTIL008", "SPTIL009", "SPTIL037") }
-            "*PatchSignatureCheck.cs" { & $addRules @("SPTIL006") }
-            "*SharedBodyCheck.cs" { & $addRules @("SHARED_NATIVE_BODY") }
-            "*SharedBodyGuard.cs" { & $addRules @("SHARED_NATIVE_BODY") }
-            "*ClassInjector.Constructors.cs" { & $addRules @("SPTIL011", "SPTIL017", "SPTIL020") }
-            "*ClassInjector.cs" { & $addRules @("SPTIL010", "SPTIL011", "SPTIL012", "SPTIL016", "SPTIL017", "SPTIL020", "SPTIL024", "SPTIL030") }
-            "*EnumInjector.cs" { & $addRules @("SPTIL025") }
-            "*ClassInterfaces.cs" { & $addRules @("SPTIL024") }
-            "*Il2CppObjectPool.cs" { & $addRules @("SPTIL013", "SPTIL027", "SPTIL029") }
-            "*Il2CppWrapperTypes.cs" { & $addRules @("SPTIL013") }
-            "*Il2CppObjectBase.cs" { & $addRules @("SPTIL010", "SPTIL017", "SPTIL018", "SPTIL032") }
-            "*Il2CppObjectBase.Lifetime.cs" { & $addRules @("SPTIL027") }
-            "*Il2CppObjectBase.Semantics.cs" { & $addRules @("SPTIL029") }
-            "*IIl2CppObjectBase.cs" { & $addRules @("SPTIL029", "SPTIL032", "SPTIL033") }
-            "*Il2CppReferenceArray.cs" { & $addRules @("SPTIL015", "SPTIL026", "SPTIL031") }
-            "*Il2CppStructArray.cs" { & $addRules @("SPTIL026") }
-            "*Il2CppStringArray.cs" { & $addRules @("SPTIL026") }
-            "*StartupChecks.cs" { & $addRules @("PREPATCH_VERSION_GATE") }
-            "*TushonkaPrePatcher.cs" { & $addRules @("PREPATCH_VERSION_GATE", "LEGACY_SPT_GUID") }
-            "*Il2CppTaskExtensions.cs" { & $addRules @("SPTIL023") }
-            "*MainThread.cs" { & $addRules @("SPTIL019", "SPTIL023") }
-            "*Il2CppInjection.cs" { & $addRules @("SPTIL025", "SPTIL030") }
-            "*Il2CppMethods.cs" { & $addRules @("MISSING_TARGET", "UNRESOLVED_DYNAMIC_TARGET") }
-            "*ModulePatch.cs" { & $addRules @("SPTIL004", "SPTIL008", "SPTIL009", "SPTIL035", "SPTIL037", "MISSING_TARGET", "UNRESOLVED_DYNAMIC_TARGET") }
-            "*PatchAttributes.cs" { & $addRules @("SPTIL004", "SPTIL037") }
-            "*BasePlugin.cs" { & $addRules @("SPTIL001", "SPTIL002") }
-            "*IL2CPPChainloader.cs" { & $addRules @("SPTIL001", "SPTIL002", "SPTIL022") }
-            "*Il2CppInteropManager.cs" { & $addRules @("INTEROP_ASSEMBLY_SHADOW") }
-            "*UnityPreloadRunner.cs" { & $addRules @("INTEROP_ASSEMBLY_SHADOW") }
-            "*NuGet_Packages.md" { & $addRules @("NUGET_SOURCE_MAPPING", "SERVER_PACKAGE_TRAP", "LEGACY_FRAMEWORK", "MOVED_ASSEMBLY", "TARGET_FRAMEWORK_MISMATCH") }
-            "*Working_With_IL2CPP.md" { & $addRules @("SPTIL009", "SPTIL016", "SPTIL018", "SPTIL019", "SPTIL020", "SPTIL028") }
-            "*Porting_Client_Mods_41_to_50.md" { & $addRules @("SPTIL022", "LEGACY_FRAMEWORK", "LEGACY_SPT_GUID", "LEGACY_SPT_DATA_PATH", "MOVED_ASSEMBLY", "MISSING_TYPE", "MISSING_MEMBER") }
+        $leaf = [System.IO.Path]::GetFileName($f)
+        if ($leaf -like "MethodAddressToTokenMap*") {
+            & $addRules @("SHARED_NATIVE_BODY")
+            continue
+        }
+
+        switch -Exact ($leaf) {
+            "Pass20GenerateStaticConstructors.cs" { & $addRules @("SPTIL007") }
+            "Pass23GeneratePointerConstructors.cs" { & $addRules @("SPTIL007", "SPTIL034") }
+            "Pass24GenerateInterfaceProxies.cs" { & $addRules @("SPTIL029", "SPTIL032") }
+            "Pass25GenerateNonBlittableValueTypeDefaultCtors.cs" { & $addRules @("SPTIL015", "SPTIL031") }
+            "Pass40GenerateFieldAccessors.cs" { & $addRules @("SPTIL005", "SPTIL007", "SPTIL021", "SPTIL031") }
+            "Pass61ImplementAwaiters.cs" { & $addRules @("SPTIL023") }
+            "Pass91GenerateMethodPointerMap.cs" { & $addRules @("SHARED_NATIVE_BODY") }
+            "PassSptArgumentExtensions.cs" { & $addRules @("SPTIL007", "SPTIL014", "SPTIL028") }
+            "PassSptBoxingConversions.cs" { & $addRules @("SPTIL013") }
+            "PassSptBridgeSystemInterfaces.cs" { & $addRules @("SPTIL013") }
+            "PassSptInlineMarks.cs" { & $addRules @("SPTIL008") }
+            "PassSptSharedBodyMarks.cs" { & $addRules @("SHARED_NATIVE_BODY") }
+            "PassSptUnsealClasses.cs" { & $addRules @("SPTIL013") }
+            "PassSptValueTypeHelpers.cs" { & $addRules @("SPTIL015", "SPTIL031") }
+            "FieldAccessorAttribute.cs" { & $addRules @("SPTIL007", "SPTIL031") }
+            "InlinedIntoAttribute.cs" { & $addRules @("SPTIL008") }
+            "SharedBodyAttribute.cs" { & $addRules @("SHARED_NATIVE_BODY") }
+            "Il2CppDetourMethodPatcher.cs" { & $addRules @("SPTIL004", "SPTIL006", "SPTIL007", "SPTIL008", "SPTIL009", "SPTIL037") }
+            "PatchSignatureCheck.cs" { & $addRules @("SPTIL006") }
+            "SharedBodyCheck.cs" { & $addRules @("SHARED_NATIVE_BODY") }
+            "SharedBodyGuard.cs" { & $addRules @("SHARED_NATIVE_BODY") }
+            "ClassInjector.Constructors.cs" { & $addRules @("SPTIL011", "SPTIL017", "SPTIL020") }
+            "ClassInjector.cs" { & $addRules @("SPTIL010", "SPTIL011", "SPTIL012", "SPTIL016", "SPTIL017", "SPTIL020", "SPTIL024", "SPTIL030") }
+            "EnumInjector.cs" { & $addRules @("SPTIL025") }
+            "ClassInterfaces.cs" { & $addRules @("SPTIL024") }
+            "Il2CppObjectPool.cs" { & $addRules @("SPTIL013", "SPTIL027", "SPTIL029") }
+            "Il2CppWrapperTypes.cs" { & $addRules @("SPTIL013") }
+            "Il2CppObjectBase.cs" { & $addRules @("SPTIL010", "SPTIL017", "SPTIL018", "SPTIL032", "SPTIL033") }
+            "Il2CppObjectBase.Lifetime.cs" { & $addRules @("SPTIL027") }
+            "Il2CppObjectBase.Semantics.cs" { & $addRules @("SPTIL029") }
+            "IIl2CppObjectBase.cs" { & $addRules @("SPTIL029", "SPTIL032", "SPTIL033") }
+            "Il2CppReferenceArray.cs" { & $addRules @("SPTIL015", "SPTIL026", "SPTIL031") }
+            "Il2CppStructArray.cs" { & $addRules @("SPTIL026") }
+            "Il2CppStringArray.cs" { & $addRules @("SPTIL026") }
+            "StartupChecks.cs" { & $addRules @("PREPATCH_VERSION_GATE") }
+            "TushonkaPrePatcher.cs" { & $addRules @("PREPATCH_VERSION_GATE", "LEGACY_SPT_GUID") }
+            "Il2CppTaskExtensions.cs" { & $addRules @("SPTIL023") }
+            "MainThread.cs" { & $addRules @("SPTIL019", "SPTIL023") }
+            "Il2CppInjection.cs" { & $addRules @("SPTIL025", "SPTIL030") }
+            "Il2CppMethods.cs" { & $addRules @("MISSING_TARGET", "UNRESOLVED_DYNAMIC_TARGET") }
+            "ModulePatch.cs" { & $addRules @("SPTIL004", "SPTIL008", "SPTIL009", "SPTIL035", "SPTIL037", "MISSING_TARGET", "UNRESOLVED_DYNAMIC_TARGET") }
+            "PatchAttributes.cs" { & $addRules @("SPTIL004", "SPTIL037") }
+            "BasePlugin.cs" { & $addRules @("SPTIL001", "SPTIL002") }
+            "IL2CPPChainloader.cs" { & $addRules @("SPTIL001", "SPTIL002", "SPTIL022") }
+            "Il2CppInteropManager.cs" { & $addRules @("INTEROP_ASSEMBLY_SHADOW") }
+            "UnityPreloadRunner.cs" { & $addRules @("INTEROP_ASSEMBLY_SHADOW") }
+            "NuGet_Packages.md" { & $addRules @("NUGET_SOURCE_MAPPING", "SERVER_PACKAGE_TRAP", "LEGACY_FRAMEWORK", "MOVED_ASSEMBLY", "TARGET_FRAMEWORK_MISMATCH") }
+            "Working_With_IL2CPP.md" { & $addRules @("SPTIL009", "SPTIL016", "SPTIL018", "SPTIL019", "SPTIL020", "SPTIL028") }
+            "Porting_Client_Mods_41_to_50.md" { & $addRules @("SPTIL022", "LEGACY_FRAMEWORK", "LEGACY_SPT_GUID", "LEGACY_SPT_DATA_PATH", "MOVED_ASSEMBLY", "MISSING_TYPE", "MISSING_MEMBER") }
         }
     }
 
@@ -1174,14 +1185,14 @@ function Get-AffectedRuleIdsForSurface {
             "Il2CppInterop:ManagedArguments.cs" { & $addRules @("SPTIL014", "SPTIL028", "SPTIL037") }
             "modules:PrePatch+Reflection" { & $addRules @("SPTIL004", "SPTIL008", "SPTIL009", "SPTIL019", "SPTIL023", "SPTIL025", "SPTIL030", "SPTIL035", "SPTIL037", "PREPATCH_VERSION_GATE", "LEGACY_SPT_GUID", "MISSING_TARGET", "UNRESOLVED_DYNAMIC_TARGET") }
             "BepInXDX:BepInEx.Unity.IL2CPP" { & $addRules @("SPTIL001", "SPTIL002", "SPTIL003", "SPTIL022", "INTEROP_ASSEMBLY_SHADOW") }
-            "Analyzers:README+Rules" { & $addRules @("SPTIL001", "SPTIL004", "SPTIL005", "SPTIL006", "SPTIL007", "SPTIL008", "SPTIL009", "SPTIL010", "SPTIL011", "SPTIL013", "SPTIL014", "SPTIL016", "SPTIL017", "SPTIL018", "SPTIL019", "SPTIL020", "SPTIL021", "SPTIL025", "SPTIL030", "SPTIL031") }
+            "Analyzers:README+Rules" { & $addRules $coexistenceRuleIds }
             "Analyzers:GameClassAttributes.g.cs" { & $addRules @("SPTIL010", "SPTIL011", "SPTIL016", "SPTIL017", "SPTIL020", "SPTIL030") }
             "Wiki:SP-Tushonka/wiki" { & $addRules @("SPTIL022", "NUGET_SOURCE_MAPPING", "SERVER_PACKAGE_TRAP", "LEGACY_FRAMEWORK", "LEGACY_SPT_GUID", "LEGACY_SPT_DATA_PATH") }
-            "NuGet:Il2CppInterop.Runtime" { & $addRules @("SPTIL010", "SPTIL012", "SPTIL013", "SPTIL015", "SPTIL024", "SPTIL025", "SPTIL026", "SPTIL027", "SPTIL029", "SPTIL030", "SPTIL031", "SPTIL032", "SHARED_NATIVE_BODY") }
+            "NuGet:Il2CppInterop.Runtime" { & $addRules @("SPTIL010", "SPTIL011", "SPTIL012", "SPTIL013", "SPTIL015", "SPTIL016", "SPTIL017", "SPTIL018", "SPTIL020", "SPTIL024", "SPTIL025", "SPTIL026", "SPTIL027", "SPTIL029", "SPTIL030", "SPTIL031", "SPTIL032", "SPTIL033", "SHARED_NATIVE_BODY") }
             "NuGet:BepInEx.Unity.IL2CPP" { & $addRules @("SPTIL001", "SPTIL002", "SPTIL003", "SPTIL022", "TARGET_FRAMEWORK_MISMATCH", "INTEROP_ASSEMBLY_SHADOW") }
-            "NuGet:SPTushonka.Modules" { & $addRules @("SPTIL004", "SPTIL019", "SPTIL023", "PREPATCH_VERSION_GATE", "LEGACY_SPT_GUID", "NUGET_SOURCE_MAPPING") }
+            "NuGet:SPTushonka.Modules" { & $addRules @("SPTIL004", "SPTIL008", "SPTIL009", "SPTIL019", "SPTIL023", "SPTIL025", "SPTIL030", "SPTIL035", "SPTIL037", "PREPATCH_VERSION_GATE", "LEGACY_SPT_GUID", "NUGET_SOURCE_MAPPING", "MISSING_TARGET", "UNRESOLVED_DYNAMIC_TARGET") }
             "NuGet:EscapeFromTushonka.GameLibs" { & $addRules @("SPTIL007", "SPTIL008", "SPTIL018", "SPTIL021", "SPTIL034", "SPTIL035", "MOVED_ASSEMBLY", "MISSING_TYPE", "MISSING_MEMBER") }
-            "NuGet:SPTushonka.Analyzers.IL2CPP" { & $addRules @("SPTIL004", "SPTIL005", "SPTIL006", "SPTIL008", "SPTIL009", "SPTIL010", "SPTIL013", "SPTIL014", "SPTIL018", "SPTIL019", "SPTIL020", "SPTIL021", "SPTIL030", "SPTIL031") }
+            "NuGet:SPTushonka.Analyzers.IL2CPP" { & $addRules $coexistenceRuleIds }
             "NuGet:UnityEngine.Modules.IL2CPP" { & $addRules @("SPTIL018", "SPTIL026", "SPTIL037", "MISSING_TYPE", "MISSING_MEMBER") }
         }
     }

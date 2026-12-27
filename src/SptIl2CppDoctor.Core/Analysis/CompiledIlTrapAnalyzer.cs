@@ -970,29 +970,44 @@ public static partial class CompiledIlTrapAnalyzer
         GenericSigContext genericContext,
         out TypeSig declaringTypeSig,
         out string methodName,
-        out MethodSignature<TypeSig> methodSignature)
+        out MethodSignature<TypeSig> methodSignature) =>
+        TryDecodeCallTarget(
+            mr,
+            sigProvider,
+            currentAssemblyName,
+            metadataToken,
+            genericContext,
+            out declaringTypeSig,
+            out methodName,
+            out methodSignature,
+            out _);
+
+    private static bool TryDecodeCallTarget(
+        MetadataReader mr,
+        EcmaTypeSigProvider sigProvider,
+        string currentAssemblyName,
+        int metadataToken,
+        GenericSigContext genericContext,
+        out TypeSig declaringTypeSig,
+        out string methodName,
+        out MethodSignature<TypeSig> methodSignature,
+        out System.Collections.Immutable.ImmutableArray<TypeSig> methodSpecArgs)
     {
         declaringTypeSig = default!;
         methodName = string.Empty;
         methodSignature = default;
-
-        EntityHandle handle;
-        try
-        {
-            handle = MetadataTokens.EntityHandle(metadataToken);
-        }
-        catch (ArgumentException)
-        {
-            return false;
-        }
-
-        if (handle.Kind == HandleKind.MethodSpecification)
-        {
-            handle = mr.GetMethodSpecification((MethodSpecificationHandle)handle).Method;
-        }
+        methodSpecArgs = System.Collections.Immutable.ImmutableArray<TypeSig>.Empty;
 
         try
         {
+            var handle = MetadataTokens.EntityHandle(metadataToken);
+            if (handle.Kind == HandleKind.MethodSpecification)
+            {
+                var spec = mr.GetMethodSpecification((MethodSpecificationHandle)handle);
+                methodSpecArgs = spec.DecodeSignature(sigProvider, genericContext);
+                handle = spec.Method;
+            }
+
             if (handle.Kind == HandleKind.MemberReference)
             {
                 var memberRef = mr.GetMemberReference((MemberReferenceHandle)handle);
@@ -1027,7 +1042,7 @@ public static partial class CompiledIlTrapAnalyzer
                 return true;
             }
         }
-        catch (BadImageFormatException)
+        catch (Exception ex) when (ex is ArgumentException or BadImageFormatException)
         {
             return false;
         }

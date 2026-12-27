@@ -181,10 +181,16 @@ public sealed class V140Wave2CoreTests
                     protected override MethodBase? GetTargetMethod() =>
                         AccessTools.Method(typeof(Minefield), nameof(Minefield.FireCoroutine));
 
-                    [PatchPrefix]
-                    private static bool Prefix(ref Il2CppSystem.Collections.IEnumerator __result)
+                    private static Il2CppSystem.Collections.IEnumerator BuildEmpty(Minefield owner)
                     {
-                        __result = null!;
+                        _ = owner;
+                        return null!;
+                    }
+
+                    [PatchPrefix]
+                    private static bool Prefix(ref Minefield __instance, ref Il2CppSystem.Collections.IEnumerator __result)
+                    {
+                        __result = BuildEmpty(__instance);
                         return false;
                     }
                 }

@@ -176,6 +176,15 @@ public sealed class Il2CppConstructorLookupAnalyzer : DiagnosticAnalyzer
                 inv.Instance is not null &&
                 IsSystemTypeOrReflect(m.ContainingType))
             {
+                // Synthetic T(IntPtr) is always public + instance; skip queries whose BindingFlags omit Public (16) or Instance (4).
+                var flagsArg = FindArgumentByOrdinal(inv, 0);
+                if (flagsArg is not null &&
+                    flagsArg.Value.ConstantValue is { HasValue: true, Value: int bindingFlags } &&
+                    ((bindingFlags & 4) == 0 || (bindingFlags & 16) == 0))
+                {
+                    return false;
+                }
+
                 if (TryExtractGeneratedIl2CppTypeFromTypeExpression(inv.Instance, compilation, lazyPrivateProbe, out targetType))
                 {
                     lookupDisplay = "GetConstructors(...)";
@@ -190,6 +199,15 @@ public sealed class Il2CppConstructorLookupAnalyzer : DiagnosticAnalyzer
                 Il2CppSymbols.IsExactType(m.ContainingType, "HarmonyLib", "AccessTools") &&
                 inv.Arguments.Length > 0)
             {
+                // AccessTools.GetDeclaredConstructors(type, searchForStatic: true) returns only .cctor, never T(IntPtr).
+                var staticArg = FindArgumentByOrdinal(inv, 1);
+                if (staticArg is not null &&
+                    TryGetNullableBoolConstant(staticArg.Value, out var searchForStatic) &&
+                    searchForStatic == true)
+                {
+                    return false;
+                }
+
                 var typeArg = FindArgumentByOrdinal(inv, 0);
                 if (typeArg is not null &&
                     TryExtractGeneratedIl2CppTypeFromTypeExpression(typeArg.Value, compilation, lazyPrivateProbe, out targetType))
@@ -269,6 +287,33 @@ public sealed class Il2CppConstructorLookupAnalyzer : DiagnosticAnalyzer
         }
 
         return null;
+    }
+
+    private static bool TryGetNullableBoolConstant(IOperation op, out bool? value)
+    {
+        var current = op;
+        while (current is IConversionOperation { IsImplicit: true } conv)
+        {
+            current = conv.Operand;
+        }
+
+        if (current.ConstantValue is { HasValue: true })
+        {
+            if (current.ConstantValue.Value is bool b)
+            {
+                value = b;
+                return true;
+            }
+
+            if (current.ConstantValue.Value is null)
+            {
+                value = null;
+                return true;
+            }
+        }
+
+        value = null;
+        return false;
     }
 
     private static IOperation? UnwrapConversionsAndSingleAssignedLocal(IOperation operation, int depth)

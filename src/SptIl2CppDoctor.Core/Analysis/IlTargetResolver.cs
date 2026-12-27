@@ -75,7 +75,8 @@ public static class IlTargetResolver
         InteropAssemblyIndex DefiningAssembly,
         IndexedMethod Method,
         IReadOnlyList<TypeSig>? GenericMethodArguments = null,
-        IReadOnlyList<TypeSig>? DeclaringTypeArguments = null) : EvalValue
+        IReadOnlyList<TypeSig>? DeclaringTypeArguments = null,
+        BindingFlags? ExplicitBindingFlags = null) : EvalValue
     {
         public IReadOnlyList<TypeSig>? EffectiveTypeArguments =>
             DeclaringTypeArguments ?? QueriedTargetType.GenericArguments;
@@ -90,6 +91,7 @@ public static class IlTargetResolver
             MemberName: Method.Name,
             ParameterTypes: Method.Parameters.Select(p => p.Type.Substitute(EffectiveTypeArguments, null)).ToArray(),
             GenericMethodArguments: GenericMethodArguments,
+            ExplicitBindingFlags: ExplicitBindingFlags,
             ExactAssemblyName: DefiningAssembly.ShortAssemblyName,
             ExactMetadataToken: Method.MetadataToken,
             DeclaringTypeArguments: EffectiveTypeArguments);
@@ -1819,7 +1821,7 @@ public static class IlTargetResolver
                     return new DynamicVal($"Type '{targetTypeSig.ToDisplayString()}' exceeded static GetMethods() candidate bound ({MaxSequenceElements}).");
                 }
 
-                list.Add(new ConcreteMethodVal(targetTypeSig, curAsm, method, DeclaringTypeArguments: curTypeArgs));
+                list.Add(new ConcreteMethodVal(targetTypeSig, curAsm, method, DeclaringTypeArguments: curTypeArgs, ExplicitBindingFlags: flags));
             }
 
             depth++;
@@ -1901,7 +1903,8 @@ public static class IlTargetResolver
                 defAsm,
                 targetMethod,
                 query.GenericMethodArguments,
-                effectiveDeclaringTypeArgs);
+                effectiveDeclaringTypeArgs,
+                query.ExplicitBindingFlags);
         }
 
         return new MissingMethodVal(query);

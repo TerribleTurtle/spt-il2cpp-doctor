@@ -245,6 +245,14 @@ public sealed class V140Wave3CoreTests
                         h.Patch(leaf, prefix: new HarmonyMethod(typeof(ImperativeLeafInstaller).GetMethod(nameof(Prefix))));
                     }
 
+                    public static void InstallSuppressed(Harmony h)
+                    {
+                        var leaf = AccessTools.Method(typeof(Player), nameof(Player.UnmarkedLeaf));
+                #pragma warning disable SPTIL008
+                        h?.Patch(leaf, prefix: new HarmonyMethod(typeof(ImperativeLeafInstaller).GetMethod(nameof(Prefix))));
+                #pragma warning restore SPTIL008
+                    }
+
                     public static void HelperWrapper(Harmony h, MethodBase target)
                     {
                         h.Patch(target, prefix: new HarmonyMethod(typeof(ImperativeLeafInstaller).GetMethod(nameof(Prefix))));
@@ -260,10 +268,11 @@ public sealed class V140Wave3CoreTests
             Assert.True(report.Capabilities.MethodAddressDbLoaded);
             Assert.True(report.Capabilities.PdataLoaded);
             Assert.NotNull(report.PatchResolution);
-            Assert.Equal(4, report.PatchResolution!.TotalPatches);
-            Assert.Equal(3, report.PatchResolution.ResolvedPatches);
+            Assert.Equal(5, report.PatchResolution!.TotalPatches);
+            Assert.Equal(4, report.PatchResolution.ResolvedPatches);
             Assert.Equal(1, report.PatchResolution.UnresolvedDynamicPatches);
-            Assert.Equal(3, report.PatchResolution.MatchedMethodAddressDbPatches);
+            Assert.Equal(4, report.PatchResolution.MatchedMethodAddressDbPatches);
+            Assert.Equal(1, report.SuppressedInSourceCount);
 
             var sharedDiags = report.Diagnostics.Where(static d => d.RuleId == RuleIds.SharedNativeBody).ToArray();
             Assert.Equal(2, sharedDiags.Length);

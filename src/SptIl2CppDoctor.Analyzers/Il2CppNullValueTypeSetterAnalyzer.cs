@@ -71,7 +71,9 @@ public sealed class Il2CppNullValueTypeSetterAnalyzer : DiagnosticAnalyzer
                 IsIl2CppReferenceOrBaseArray(indexerOwner))
             {
                 var literalKind = isDefaultExpression ? "default" : "null";
-                var valueDisplay = boxedValueType.ToDisplayString(SymbolDisplayFormat.MinimallyQualifiedFormat);
+                var valueDisplay = boxedValueType
+                    .WithNullableAnnotation(NullableAnnotation.NotAnnotated)
+                    .ToDisplayString(SymbolDisplayFormat.MinimallyQualifiedFormat);
                 var message =
                     $"Assigning '{literalKind}' to '{indexerOwner.Name}[...]' (element type '{valueDisplay}') throws NullReferenceException at runtime because Il2CppReferenceArray<T>.StoreValue rejects IntPtr.Zero for Il2CppSystem.ValueType elements; assign 'new {valueDisplay}()' instead";
 
@@ -107,7 +109,9 @@ public sealed class Il2CppNullValueTypeSetterAnalyzer : DiagnosticAnalyzer
             }
 
             var kindLabel = isDefaultExpression ? "default" : "null";
-            var typeDisplay = boxedValueType.ToDisplayString(SymbolDisplayFormat.MinimallyQualifiedFormat);
+            var typeDisplay = boxedValueType
+                .WithNullableAnnotation(NullableAnnotation.NotAnnotated)
+                .ToDisplayString(SymbolDisplayFormat.MinimallyQualifiedFormat);
             var fieldMessage =
                 $"Assigning '{kindLabel}' to IL2CPP field accessor '{prop.ContainingType.Name}.{prop.Name}' (type '{typeDisplay}') throws NullReferenceException at runtime because instance Il2CppSystem.ValueType field setters unbox via Il2CppObjectBaseToPtrNotNull; assign 'new {typeDisplay}()' instead";
 
@@ -182,23 +186,20 @@ public sealed class Il2CppNullValueTypeSetterAnalyzer : DiagnosticAnalyzer
         var nativeInfoName = "NativeFieldInfoPtr_" + property.Name;
         var nativeOffsetName = "NativeFieldOffset_" + property.Name;
 
-        for (var current = resolvedOwner; current is not null; current = current.BaseType)
+        foreach (var member in resolvedOwner.GetMembers())
         {
-            foreach (var member in current.GetMembers())
+            if (member is IFieldSymbol { IsStatic: true } field &&
+                (string.Equals(field.Name, nativeInfoName, StringComparison.Ordinal) ||
+                 string.Equals(field.Name, nativeOffsetName, StringComparison.Ordinal)))
             {
-                if (member is IFieldSymbol { IsStatic: true } field &&
-                    (string.Equals(field.Name, nativeInfoName, StringComparison.Ordinal) ||
-                     string.Equals(field.Name, nativeOffsetName, StringComparison.Ordinal)))
-                {
-                    return true;
-                }
+                return true;
+            }
 
-                if (member is IPropertySymbol candidateProp &&
-                    string.Equals(candidateProp.Name, property.Name, StringComparison.Ordinal) &&
-                    Il2CppSymbols.HasAttribute(candidateProp, "Il2CppInterop.Common.Attributes", "FieldAccessorAttribute"))
-                {
-                    return true;
-                }
+            if (member is IPropertySymbol candidateProp &&
+                string.Equals(candidateProp.Name, property.Name, StringComparison.Ordinal) &&
+                Il2CppSymbols.HasAttribute(candidateProp, "Il2CppInterop.Common.Attributes", "FieldAccessorAttribute"))
+            {
+                return true;
             }
         }
 

@@ -38,11 +38,10 @@ public sealed class V140Wave1AnalyzerTests
                 public BotControllerSettings() : base(IntPtr.Zero) { }
             }
 
-            public class BoxedNullableInt : Il2CppSystem.ValueType
+            public class OnlyIntPtrCtorType : Il2CppSystem.Object
             {
                 private static readonly IntPtr NativeClassPtr = new IntPtr(2);
-                public BoxedNullableInt(IntPtr ptr) : base(ptr) { }
-                public BoxedNullableInt() : base(IntPtr.Zero) { }
+                public OnlyIntPtrCtorType(IntPtr ptr) : base(ptr) { }
             }
 
             public interface IBasePriceSource : IIl2CppObjectBase
@@ -292,6 +291,18 @@ public sealed class V140Wave1AnalyzerTests
                     typeof(Player).GetConstructors().Where(c => c.GetParameters().Length > 0).First();
                 public static ConstructorInfo Good3() =>
                     AccessTools.GetDeclaredConstructors(typeof(ManagedHelper)).Single();
+                public static ConstructorInfo Good4() =>
+                    AccessTools.GetDeclaredConstructors(typeof(Player), searchForStatic: true).Single();
+                public static ConstructorInfo Good5() =>
+                    typeof(Player).GetConstructors(BindingFlags.Static | BindingFlags.NonPublic).Single();
+            }
+
+            // Omitted parameter array on MethodType.Constructor targets .ctor(), NOT T(IntPtr) (0 SPTIL007)
+            [HarmonyPatch(typeof(OnlyIntPtrCtorType), MethodType.Constructor)]
+            public static class PatchOmittedCtorParams
+            {
+                [HarmonyPostfix]
+                public static void Postfix() { }
             }
             """;
 
@@ -310,5 +321,72 @@ public sealed class V140Wave1AnalyzerTests
         Assert.Contains("IntPtr", d007.GetMessage(CultureInfo.InvariantCulture), StringComparison.Ordinal);
 
         Assert.Equal(4, diags.Count(static d => d.Id == "SPTIL034"));
+    }
+
+    [Fact]
+    public async Task Sptil031_NullableAnnotatedProperty_CodeFixEmitsNonNullableNewT_AndShadowedPropertyIsExempt()
+    {
+        const string source = """
+            #nullable enable
+            using System;
+            using EFT;
+            using Il2CppInterop.Runtime.InteropTypes.Arrays;
+
+            namespace Mod;
+
+            public sealed class DerivedShadowPlayer : Player
+            {
+                public DerivedShadowPlayer(IntPtr ptr) : base(ptr) { }
+                public new BotControllerSettings? BotSettings { get; set; }
+            }
+
+            public static class NullableSetterCases
+            {
+                public static void Apply(Il2CppReferenceArray<BotControllerSettings?> arr, DerivedShadowPlayer shadow)
+                {
+                    arr[0] = null;
+                    arr[1] = default;
+                    shadow.BotSettings = null;
+                }
+            }
+            """;
+
+        var fixedSource = await CodeFixTestHarness.ApplyBatchFixAllAsync(
+            source,
+            new Il2CppNullValueTypeSetterAnalyzer(),
+            new NullValueTypeSetterCodeFixProvider(),
+            extraReferences: [Wave1StubRef.Value]);
+
+        Assert.Contains("arr[0] = new BotControllerSettings();", fixedSource, StringComparison.Ordinal);
+        Assert.Contains("arr[1] = new BotControllerSettings();", fixedSource, StringComparison.Ordinal);
+        Assert.DoesNotContain("new BotControllerSettings?()", fixedSource, StringComparison.Ordinal);
+        Assert.Contains("shadow.BotSettings = null;", fixedSource, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task Sptil032_MultiHopUnrestoredBaseChain_DoesNotFalsePositive()
+    {
+        const string source = """
+            using EFT;
+
+            namespace Mod;
+
+            public class MidBase : MissingUnrestoredEftBase { }
+            public sealed class DerivedFromUnrestored : MidBase, IBasePriceSource
+            {
+                public double GetPrice() => 0;
+            }
+            """;
+
+        var comp = AnalyzerTestHarness.CreateModCompilation(
+            source,
+            includeBepInExIl2Cpp: true,
+            extraReferences: [Wave1StubRef.Value]);
+
+        var diags = await AnalyzerTestHarness.RunAnalyzersAsync(
+            comp,
+            [new PlainClassImplementsIl2CppInterfaceAnalyzer()]);
+
+        Assert.DoesNotContain(diags, static d => d.Id == "SPTIL032");
     }
 }

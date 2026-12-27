@@ -802,11 +802,25 @@ public static class InteropInspector
         IndexedType declaringType,
         IndexedMethod method)
     {
-        return string.Equals(method.Name, ".ctor", StringComparison.Ordinal) &&
-               !method.IsStatic &&
-               method.Parameters.Count == 1 &&
-               string.Equals(method.Parameters[0].Type.FullName, "System.IntPtr", StringComparison.Ordinal) &&
-               universe.IsIl2CppObjectType(declaringType);
+        if (!string.Equals(method.Name, ".ctor", StringComparison.Ordinal) ||
+            method.IsStatic ||
+            method.Parameters.Count != 1 ||
+            !string.Equals(method.Parameters[0].Type.FullName, "System.IntPtr", StringComparison.Ordinal))
+        {
+            return false;
+        }
+
+        if (string.Equals(declaringType.FullName, "Il2CppInterop.Runtime.InteropTypes.Il2CppObjectBase", StringComparison.Ordinal))
+        {
+            return false;
+        }
+
+        var isGeneratedWrapper =
+            universe.GetAssemblyTier(declaringType.Assembly.ShortAssemblyName) == AssemblyOriginTier.Interop ||
+            declaringType.HasField("NativeClassPtr") ||
+            declaringType.ObfuscatedName is not null;
+
+        return isGeneratedWrapper && universe.IsIl2CppObjectType(declaringType);
     }
 
     private static List<string> BuildPatchNotes(

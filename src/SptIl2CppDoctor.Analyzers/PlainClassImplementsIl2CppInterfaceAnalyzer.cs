@@ -38,9 +38,12 @@ public sealed class PlainClassImplementsIl2CppInterfaceAnalyzer : DiagnosticAnal
             return;
         }
 
-        if (type.BaseType?.TypeKind == TypeKind.Error)
+        for (var b = type.BaseType; b is not null; b = b.BaseType)
         {
-            return;
+            if (b.TypeKind == TypeKind.Error)
+            {
+                return;
+            }
         }
 
         if (Il2CppSymbols.IsExactType(type, "Il2CppInterop.Runtime.InteropTypes", "Il2CppObjectBase") ||

@@ -322,4 +322,107 @@ public sealed class V140Wave2AnalyzerTests
 
         Assert.Equal(2, autoDiags.Count(static d => d.Id == "SPTIL018"));
     }
+
+    [Fact]
+    public async Task Sptil018_DiamondDepthVisitAndOverriddenJsonIgnore_NoFnOrFp()
+    {
+        const string source = """
+            using EFT;
+            using Newtonsoft.Json;
+
+            namespace Mod;
+
+            public sealed class SharedLeafDto { public Minefield? Field { get; set; } }
+            public sealed class Level3Dto { public SharedLeafDto? Leaf { get; set; } }
+            public sealed class Level2Dto { public Level3Dto? L3 { get; set; } }
+            public sealed class Level1Dto { public Level2Dto? L2 { get; set; } }
+            public sealed class DiamondRootDto
+            {
+                public Level1Dto? Deep { get; set; }     // visits SharedLeafDto at depth 4 first
+                public SharedLeafDto? Shallow { get; set; } // visits SharedLeafDto at depth 1 second
+            }
+
+            public class BaseDto { public virtual Minefield? Target { get; set; } }
+            public sealed class IgnoredOverrideDto : BaseDto
+            {
+                [JsonIgnore]
+                public override Minefield? Target { get; set; }
+            }
+
+            public static class Cases
+            {
+                public static void Run(DiamondRootDto diamond, IgnoredOverrideDto safe)
+                {
+                    _ = JsonConvert.SerializeObject(diamond);
+                    _ = JsonConvert.SerializeObject(safe);
+                }
+            }
+            """;
+
+        var comp = AnalyzerTestHarness.CreateModCompilation(
+            source,
+            includeBepInExIl2Cpp: true,
+            extraReferences: [Wave2StubRef.Value]);
+
+        var diags = await AnalyzerTestHarness.RunAnalyzersAsync(
+            comp,
+            [new ManagedJsonOnIl2CppAnalyzer()]);
+
+        var hit = Assert.Single(diags, static d => d.Id == "SPTIL018");
+        Assert.Contains("DiamondRootDto", hit.GetMessage(CultureInfo.InvariantCulture), StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task PatchTargetResolver_NestedInGenericMakeGenericType_DoesNotCrash_AndConditionalImperativeSeedsLocal()
+    {
+        const string source = """
+            using System;
+            using System.Reflection;
+            using EFT;
+            using HarmonyLib;
+            using SPTushonka.Reflection.Patching;
+
+            namespace Mod;
+
+            public sealed class Outer<T>
+            {
+                public sealed class Inner { }
+            }
+
+            public sealed class MakeGenericZeroArityPatch : ModulePatch
+            {
+                protected override MethodBase? GetTargetMethod() =>
+                    typeof(Outer<int>.Inner).MakeGenericType(Type.EmptyTypes).GetMethod("Foo");
+
+                [PatchPrefix]
+                private static void Prefix() { }
+            }
+
+            public static class ConditionalImperativePatch
+            {
+                public static void Install(Harmony h, bool enabled)
+                {
+                    if (enabled)
+                    {
+                        var m = AccessTools.Method(typeof(Minefield), nameof(Minefield.FireCoroutine));
+                        h.Patch(m, prefix: new HarmonyMethod(typeof(ConditionalImperativePatch).GetMethod(nameof(BadPrefix)), priority: 100));
+                    }
+                }
+
+                public static bool BadPrefix() => false;
+            }
+            """;
+
+        var comp = AnalyzerTestHarness.CreateModCompilation(
+            source,
+            includeBepInExIl2Cpp: true,
+            extraReferences: [Wave2StubRef.Value]);
+
+        var diags = await AnalyzerTestHarness.RunAnalyzersAsync(
+            comp,
+            [new HarmonyPatchSafetyAnalyzer()]);
+
+        var hit = Assert.Single(diags, static d => d.Id == "SPTIL037");
+        Assert.Contains("BadPrefix", hit.GetMessage(CultureInfo.InvariantCulture), StringComparison.Ordinal);
+    }
 }
