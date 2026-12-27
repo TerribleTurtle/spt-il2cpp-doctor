@@ -7,7 +7,7 @@
 [![Analyzers NuGet](https://img.shields.io/nuget/v/SptIl2CppDoctor.Analyzers?label=Analyzers%20NuGet)](https://www.nuget.org/packages/SptIl2CppDoctor.Analyzers)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](https://github.com/TerribleTurtle/spt-il2cpp-doctor/blob/main/LICENSE)
 
-Offline, read-only `.NET 10` CLI for **porting SPT 4.1 client mods to SPT 5.0** (`BepInXDX`, Unity 6 IL2CPP), **inspecting EFT IL2CPP methods before patching**, and **auditing SPT 5.0 mods across game updates**.
+Offline, read-only `.NET 10` CLI for porting SPT 4.1 client mods to SPT 5.0 (`BepInXDX`, Unity 6 IL2CPP), inspecting EFT IL2CPP methods before patching, and auditing SPT 5.0 mods across game updates.
 
 **Verified against SPT 5.0 baseline:** `SPTushonka.Modules` `5.0.0` · `Il2CppInterop.Runtime` `1.6.30` · `BepInEx.Unity.IL2CPP` `6.0.0-be.104` · `EscapeFromTushonka.GameLibs` `1.3.5.1-48982.8` · `SPTushonka.Analyzers.IL2CPP` `1.3.5.1-48982.8` (text and Markdown reports warn offline if local `Il2CppInterop.Runtime` or `BepInEx.Unity.IL2CPP` DLLs drift).
 
@@ -21,11 +21,11 @@ dnx SptIl2CppDoctor.Cli@1.4.0 -- scan ./MyMod41.dll --spt4-dir D:\SPT --spt-dir 
 
 | Goal | What to run | What you get |
 | :--- | :--- | :--- |
-| **Port an SPT 4.1 mod to 5.0** | `spt-il2cpp-doctor scan ./MyMod41.dll --spt4-dir D:\SPT --spt-dir D:\SPT5.0` | Moved/removed EFT APIs, broken transpilers, inlined detours, and inline `method_N` rename matches in under a second |
-| **Find a renamed `method_N` / `smethod_N`** | `spt-il2cpp-doctor map-symbols EFT.LocalGame.smethod_8 --spt4-dir D:\SPT --spt-dir D:\SPT5.0` | Ranked SPT 5.0 method rename candidates anchored by neighboring methods and signatures |
-| **Check an EFT method before patching** | `spt-il2cpp-doctor inspect EFT.AbstractGame.get_InRaid --spt-dir D:\SPT5.0` | Inlining status, safe 1-hop `[InlinedInto]` replacement callers, shared native RVAs, `SharedBodyGuard`, and `.pdata` leaf status |
-| **Audit an SPT 5.0 `.sln` or `.dll`** | `dotnet build` then `spt-il2cpp-doctor scan --spt-dir D:\SPT5.0` | Full 52-rule manifest, compiled `.dll`, and C# check grouped by certainty (`ConfirmedTrap` first) |
-| **Optional IDE companion (VS / Rider)** | Keep official `SPTushonka.Analyzers.IL2CPP` (bundled with `EscapeFromTushonka.GameLibs`); optionally add `SptIl2CppDoctor.Analyzers` (`1.4.0`) | Adds gap-filling IDE rules, extra `Alt+Enter` CodeFixes, and 2 suppressors (`SPTSUP01`–`SPTSUP02`); overlapping rules auto-defer by default |
+| Port an SPT 4.1 mod to 5.0 | `spt-il2cpp-doctor scan ./MyMod41.dll --spt4-dir D:\SPT --spt-dir D:\SPT5.0` | Moved/removed EFT APIs, broken transpilers, inlined detours, and inline `method_N` rename matches in under a second |
+| Find a renamed `method_N` / `smethod_N` | `spt-il2cpp-doctor map-symbols EFT.LocalGame.smethod_8 --spt4-dir D:\SPT --spt-dir D:\SPT5.0` | Ranked SPT 5.0 method rename candidates anchored by neighboring methods and signatures |
+| Check an EFT method before patching | `spt-il2cpp-doctor inspect EFT.AbstractGame.get_InRaid --spt-dir D:\SPT5.0` | Inlining status, safe 1-hop `[InlinedInto]` replacement callers, shared native RVAs, `SharedBodyGuard`, and `.pdata` leaf status |
+| Audit an SPT 5.0 `.sln` or `.dll` | `dotnet build` then `spt-il2cpp-doctor scan --spt-dir D:\SPT5.0` | Full 52-rule manifest, compiled `.dll`, and C# check grouped by certainty (`ConfirmedTrap` first) |
+| Optional IDE companion (VS / Rider) | Keep official `SPTushonka.Analyzers.IL2CPP` (bundled with `EscapeFromTushonka.GameLibs`); optionally add `SptIl2CppDoctor.Analyzers` (`1.4.0`) | Adds gap-filling IDE rules, extra `Alt+Enter` CodeFixes, and 2 suppressors (`SPTSUP01`–`SPTSUP02`); overlapping rules auto-defer by default |
 
 ## Porting & Inspection Examples
 
@@ -64,14 +64,14 @@ Check scope: Full SPT 5.0 checks (interop DLLs, MethodAddressToToken.db, and Gam
 
 ## Install & Clean Uninstall (`1.4.0`)
 
-> **Standalone developer tool — not a game mod.** Never extract `spt-il2cpp-doctor-1.4.0-win-x64.zip` into `BepInEx/plugins/` or `user/mods/`. Both NuGet packages install from `nuget.org` and never require `nuget.sp-tushonka.com`.
+> Standalone developer tool, not a game mod. Never extract `spt-il2cpp-doctor-1.4.0-win-x64.zip` into `BepInEx/plugins/` or `user/mods/`. Both NuGet packages install from `nuget.org` and never require `nuget.sp-tushonka.com`.
 
-**Requirements:** Point `--spt-dir` (or `$env:SPT_DIR`) at an SPT 5.0 install (or its `BepInEx/interop` directory) that has been launched once so `BepInEx/interop/*.dll` and `MethodAddressToToken.db` exist. Pass `--spt4-dir` (or `$env:SPT4_DIR`) alongside it for 4.1 `map-symbols` and inline `method_N` hints. Without `--spt-dir`, `scan` runs in degraded mode (`CI_DEGRADED_MODE`) and skips binary RVA/`.pdata`/`diff-api` checks.
+Requirements: point `--spt-dir` (or `$env:SPT_DIR`) at an SPT 5.0 install (or its `BepInEx/interop` directory) that has been launched once so `BepInEx/interop/*.dll` and `MethodAddressToToken.db` exist. Pass `--spt4-dir` (or `$env:SPT4_DIR`) alongside it for 4.1 `map-symbols` and inline `method_N` hints. Without `--spt-dir`, `scan` runs in degraded mode (`CI_DEGRADED_MODE`) and skips binary RVA/`.pdata`/`diff-api` checks.
 
 ### 1. Standalone Windows Zip (No `.NET` SDK Required)
 1. Download `spt-il2cpp-doctor-1.4.0-win-x64.zip` from [GitHub Releases (`v1.4.0`)](https://github.com/TerribleTurtle/spt-il2cpp-doctor/releases/tag/v1.4.0) (includes `README.md`, `LICENSE`, SHA-256 `checksums.txt`, SLSA provenance, and VirusTotal links).
 2. Extract to a standalone tools folder (for example `C:\tools\spt-il2cpp-doctor\`) and run `.\spt-il2cpp-doctor.exe scan <path> --spt-dir D:\SPT5.0`.
-3. **Uninstall:** Delete the extracted folder.
+3. To uninstall, delete the extracted folder.
 
 ### 2. `.NET 10` Global CLI Tool or One-Shot `dnx`
 ```powershell
@@ -93,11 +93,11 @@ dotnet tool uninstall --global SptIl2CppDoctor.Cli
   <PackageReference Include="SptIl2CppDoctor.Analyzers" Version="1.4.0" PrivateAssets="all" />
 </ItemGroup>
 ```
-- **Default (`<SptIl2CppDoctorCoexistenceMode>auto</SptIl2CppDoctorCoexistenceMode>`):** Overlapping rules auto-defer when `SPTushonka.Analyzers.IL2CPP` is active, preventing duplicate squiggles. Dormant on non-IL2CPP projects; CodeFixes run only on `Alt+Enter`.
-- **Full fidelity:** Set `<SptIl2CppDoctorCoexistenceMode>full</SptIl2CppDoctorCoexistenceMode>` (or elevate upstream IDs with `<WarningsAsErrors>`) to run all 36 rules + 10 CodeFixes or override `.editorconfig` disables. See the [coexistence matrix](https://github.com/TerribleTurtle/spt-il2cpp-doctor/blob/main/docs/RULES.md#coexistence-with-sptushonkaanalyzersil2cpp).
-- **Uninstall:** Remove the `<PackageReference>` line.
+- Default (`<SptIl2CppDoctorCoexistenceMode>auto</SptIl2CppDoctorCoexistenceMode>`): overlapping rules auto-defer when `SPTushonka.Analyzers.IL2CPP` is active, preventing duplicate squiggles. Dormant on non-IL2CPP projects; CodeFixes run only on `Alt+Enter`.
+- Full mode: set `<SptIl2CppDoctorCoexistenceMode>full</SptIl2CppDoctorCoexistenceMode>` (or elevate upstream IDs with `<WarningsAsErrors>`) to run all 36 rules + 10 CodeFixes or override `.editorconfig` disables. See the [coexistence matrix](https://github.com/TerribleTurtle/spt-il2cpp-doctor/blob/main/docs/RULES.md#coexistence-with-sptushonkaanalyzersil2cpp).
+- To uninstall, remove the `<PackageReference>` line.
 
-## CLI Commands & CI / Agent Output
+## CLI Commands & Output Formats
 
 ```powershell
 # Default SPT 5.0 root for --spt-dir
@@ -112,15 +112,15 @@ spt-il2cpp-doctor inspect EFT.AbstractGame.get_InRaid
 spt-il2cpp-doctor inspect EFT.Player --limit 10
 spt-il2cpp-doctor inspect 'EFT.HealthSystem.BaseHealthController`1+BodyPartHealHelper' --members
 
-# Full 52-rule scans, agent JSON, SARIF, and rule explanations
+# Full 52-rule scans, JSON, SARIF, and rule explanations
 spt-il2cpp-doctor scan
 spt-il2cpp-doctor scan ./MyMod.sln --certainty ConfirmedTrap --limit 15 -f json
 spt-il2cpp-doctor scan ./MyMod.sln -o ../report.md --sarif ../report.sarif
 spt-il2cpp-doctor explain SPTIL018
 ```
-- **Exit codes:** `0` below `--fail-on` (default `error`), `1` threshold breached, `2` invalid usage/input (`inspect`, `map-symbols`, `explain` exit `0` or `2`). Pass `--fail-on warn` in CI to fail on warnings too.
-- **Waivers & filtering:** CLI `scan` honors `#pragma warning disable` / `[SuppressMessage]` for shared patch rules (`SPTIL004`–`SPTIL009`, `SPTIL035`, `SPTIL037`, including unbuilt `.pdata` `SPTIL008`) in `.sln`/`.csproj` source (raw `.dll` scans stay strict). `--certainty ConfirmedTrap` omits `ApiDiffHandoff` rules, so keep an unfiltered `--fail-on error` check for API diffs. Individual stages: `check-project`, `check-patches`, `diff-api` (`<command> --help`).
-- **Agents & schemas:** Drop-in workflow in [skills/spt-il2cpp-porting/SKILL.md](https://github.com/TerribleTurtle/spt-il2cpp-doctor/blob/main/skills/spt-il2cpp-porting/SKILL.md); JSON conforms to Draft 2020-12 ([doctor-report](https://github.com/TerribleTurtle/spt-il2cpp-doctor/blob/main/schemas/doctor-report.v1.schema.json), [symbol-mapping](https://github.com/TerribleTurtle/spt-il2cpp-doctor/blob/main/schemas/symbol-mapping.v1.schema.json), [inspect](https://github.com/TerribleTurtle/spt-il2cpp-doctor/blob/main/schemas/inspect.v1.schema.json), [explain](https://github.com/TerribleTurtle/spt-il2cpp-doctor/blob/main/schemas/explain.v1.schema.json)).
+- Exit codes: `0` below `--fail-on` (default `error`), `1` threshold breached, `2` invalid usage/input (`inspect`, `map-symbols`, `explain` exit `0` or `2`). Pass `--fail-on warn` in CI to fail on warnings too.
+- Waivers & filtering: CLI `scan` honors `#pragma warning disable` / `[SuppressMessage]` for shared patch rules (`SPTIL004`–`SPTIL009`, `SPTIL035`, `SPTIL037`, including unbuilt `.pdata` `SPTIL008`) in `.sln`/`.csproj` source (raw `.dll` scans stay strict). `--certainty ConfirmedTrap` omits `ApiDiffHandoff` rules, so keep an unfiltered `--fail-on error` check for API diffs. Individual stages: `check-project`, `check-patches`, `diff-api` (`<command> --help`).
+- Schemas & automation: JSON output conforms to Draft 2020-12 ([doctor-report](https://github.com/TerribleTurtle/spt-il2cpp-doctor/blob/main/schemas/doctor-report.v1.schema.json), [symbol-mapping](https://github.com/TerribleTurtle/spt-il2cpp-doctor/blob/main/schemas/symbol-mapping.v1.schema.json), [inspect](https://github.com/TerribleTurtle/spt-il2cpp-doctor/blob/main/schemas/inspect.v1.schema.json), [explain](https://github.com/TerribleTurtle/spt-il2cpp-doctor/blob/main/schemas/explain.v1.schema.json)); an optional porting skill lives in [skills/spt-il2cpp-porting/SKILL.md](https://github.com/TerribleTurtle/spt-il2cpp-doctor/blob/main/skills/spt-il2cpp-porting/SKILL.md).
 
 ## Rule Categories (52 Rules · 10 IDE CodeFixes · 2 Suppressors)
 
@@ -150,7 +150,7 @@ AI writes the code; I handle the design, testing, and maintenance.
 
 ## Privacy, Security & Build from Source
 
-`spt-il2cpp-doctor` is a free, open-source ([MIT](https://github.com/TerribleTurtle/spt-il2cpp-doctor/blob/main/LICENSE)), independent community tool—not affiliated with the SPT (`SP-Tushonka`) or `BepInEx` teams. It runs completely offline with zero network calls or telemetry, and the CLI is strictly read-only on mod and game files. See [CHANGELOG.md](https://github.com/TerribleTurtle/spt-il2cpp-doctor/blob/main/CHANGELOG.md), [CONTRIBUTING.md](https://github.com/TerribleTurtle/spt-il2cpp-doctor/blob/main/CONTRIBUTING.md), or open a [GitHub Issue](https://github.com/TerribleTurtle/spt-il2cpp-doctor/issues).
+`spt-il2cpp-doctor` is a free, open-source ([MIT](https://github.com/TerribleTurtle/spt-il2cpp-doctor/blob/main/LICENSE)), independent community tool, not affiliated with the SPT (`SP-Tushonka`) or `BepInEx` teams. It runs completely offline with zero network calls or telemetry, and the CLI is strictly read-only on mod and game files. See [CHANGELOG.md](https://github.com/TerribleTurtle/spt-il2cpp-doctor/blob/main/CHANGELOG.md), [CONTRIBUTING.md](https://github.com/TerribleTurtle/spt-il2cpp-doctor/blob/main/CONTRIBUTING.md), or open a [GitHub Issue](https://github.com/TerribleTurtle/spt-il2cpp-doctor/issues).
 
 ```powershell
 dotnet build -warnaserror
