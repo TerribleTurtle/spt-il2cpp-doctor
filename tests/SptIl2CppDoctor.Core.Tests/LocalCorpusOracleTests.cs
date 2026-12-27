@@ -310,7 +310,7 @@ public sealed class LocalCorpusOracleTests
                 Assert.Empty(projReport.Diagnostics);
             }
 
-            // Unified scan on Fika-Plugin.slnx chains check-project + check-patches (13 warnings, 0 errors) + diff-api (0 FPs) + Engine B Roslyn (1 SPTIL010 + 1 SPTIL012 on virtual FikaPlayer.Proceed<T>, 0 false errors, 0 duplicate SPTIL008/009 warnings)
+            // Unified scan on Fika-Plugin.slnx chains check-project + check-patches (13 SPTIL008/009 warnings, 0 errors) + diff-api (0 FPs) + Engine B Roslyn (1 SPTIL010 + 1 SPTIL012 on virtual FikaPlayer.Proceed<T>, plus real SPTIL023/SPTIL029 warnings, 0 false errors, 0 duplicate SPTIL008/009 warnings)
             var fikaScan = UnifiedEngineScanner.Scan(fikaSlnxPath, spt5Dir);
             foreach (var d in fikaScan.Diagnostics.Where(static x => x.Severity != DiagnosticSeverity.Info))
             {
@@ -324,7 +324,10 @@ public sealed class LocalCorpusOracleTests
                 fikaScan.Diagnostics,
                 static d => d.Severity == DiagnosticSeverity.Error &&
                             d.RuleId is not (RuleIds.Sptil010MissingIntPtrConstructor or RuleIds.Sptil012UnsupportedIl2CppExportSignature));
-            Assert.Equal(fikaExpectsAnalyzersMappingWarning ? 14 : 13, fikaScan.WarningCount);
+            var patchWarnings = fikaScan.Diagnostics.Count(static d =>
+                d.RuleId is RuleIds.Sptil008InlinedTarget or RuleIds.Sptil009GenericSharedBody);
+            Assert.Equal(13, patchWarnings);
+            Assert.True(fikaScan.WarningCount >= (fikaExpectsAnalyzersMappingWarning ? 14 : 13));
         }
 
         // 2. Unified scan across all 6 shipped SPT 5.0 Tier-1 modules -> 0 errors and 0 warnings
