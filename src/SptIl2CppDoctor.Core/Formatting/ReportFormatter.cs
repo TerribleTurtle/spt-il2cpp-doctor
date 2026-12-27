@@ -172,8 +172,8 @@ public static class ReportFormatter
         if (scopeState == CheckScopeState.PartialUnbuiltProject)
         {
             return report.HasMatchedRule(RuleIds.UnbuiltProjectAssembly)
-                ? ("Partial SPT 5.0 checks (interop DLLs loaded; no compiled mod .dll found — run 'dotnet build' for MethodAddressToToken.db and GameAssembly.dll .pdata checks).", isDegraded)
-                : ("Partial SPT 5.0 checks (interop DLLs loaded; no compiled mod .dll scanned — build a client .dll for MethodAddressToToken.db and GameAssembly.dll .pdata checks).", isDegraded);
+                ? ("Partial SPT 5.0 checks (interop DLLs loaded; no compiled mod .dll found — run 'dotnet build' for compiled-IL, diff-api, and bin/-sibling shadow checks; pass full --spt-dir for MethodAddressToToken.db and GameAssembly.dll .pdata checks).", isDegraded)
+                : ("Partial SPT 5.0 checks (interop DLLs loaded; no compiled mod .dll scanned — build a client .dll for compiled-IL, diff-api, and bin/-sibling shadow checks).", isDegraded);
         }
 
         return BuildInteropCheckScopeSummary(cap);

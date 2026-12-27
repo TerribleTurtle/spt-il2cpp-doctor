@@ -525,7 +525,14 @@ public sealed class Phase3HardeningCoreTests
                 public static class BlittableFieldPatch
                 {
                     [HarmonyPostfix]
-                    public static void Postfix(ref float ___X, int ___0) => _ = (___X, ___0);
+                    public static void Postfix(ref float ___X, float ___0) => _ = (___X, ___0);
+                }
+
+                [HarmonyPatch(typeof(Player), nameof(Player.ApplyItems))]
+                public static class Il2CppDigitIndexFieldPatch
+                {
+                    [HarmonyPostfix]
+                    public static void Postfix(int ___0) => _ = ___0;
                 }
                 """,
                 [il2cppRtBytes, harmonyBytes, acsBytes]);
@@ -541,6 +548,7 @@ public sealed class Phase3HardeningCoreTests
             Assert.DoesNotContain(patchReport.Diagnostics, static d => d.SourceType == "EngineAParityMod.HarmonyArgAndInvariantGenericPatch" && d.Message.Contains("renamedCount", StringComparison.Ordinal));
             Assert.Contains(patchReport.Diagnostics, static d => d.SourceType == "EngineAParityMod.BadCtorResultPatch" && d.RuleId == RuleIds.Sptil006PatchSignatureMismatch && d.Message.Contains("returns void", StringComparison.Ordinal));
             Assert.DoesNotContain(patchReport.Diagnostics, static d => d.SourceType == "EngineAParityMod.BlittableFieldPatch" && d.RuleId == RuleIds.Sptil005TripleUnderscoreField);
+            Assert.Contains(patchReport.Diagnostics, static d => d.SourceType == "EngineAParityMod.Il2CppDigitIndexFieldPatch" && d.RuleId == RuleIds.Sptil005TripleUnderscoreField && d.Message.Contains("___0", StringComparison.Ordinal));
         }
         finally
         {

@@ -34,6 +34,12 @@ public static class RuleIds
     public const string Sptil028ClrTypeInIl2CppReflectionSignature = "SPTIL028";
     public const string Sptil029InterfaceReferenceEquality = "SPTIL029";
     public const string Sptil030GenericManagedIl2CppSubclass = "SPTIL030";
+    public const string Sptil031NullValueTypeSetter = "SPTIL031";
+    public const string Sptil032PlainClassImplementsIl2CppInterface = "SPTIL032";
+    public const string Sptil033ManagedLockOnIl2CppWrapper = "SPTIL033";
+    public const string Sptil034UnfilteredIl2CppConstructorLookup = "SPTIL034";
+    public const string Sptil035InheritedPatchReflectedType = "SPTIL035";
+    public const string Sptil037CoroutinePrefixSkipWithoutResult = "SPTIL037";
 
     public const string SharedNativeBody = "SHARED_NATIVE_BODY";
     public const string MissingTarget = "MISSING_TARGET";
@@ -122,10 +128,10 @@ public static class RuleCatalog
         Create(
             RuleIds.Sptil007SyntheticOrFieldAccessorTarget,
             "Patching",
-            "Patch targets an unpatchable IL2CPP field accessor or synthetic (-1 priority) overload.",
+            "Patch targets an unpatchable IL2CPP field accessor, (-1 priority) overload, or T(IntPtr) ctor.",
             DiagnosticSeverity.Error,
             DiagnosticCertainty.ConfirmedTrap,
-            "Target the native IL2CPP overload using Il2CppSystem.* parameter types, or patch a caller that accesses the field.",
+            "Target the native IL2CPP overload using Il2CppSystem.* parameter types (excluding synthetic T(IntPtr) ctors), or patch a field caller.",
             "protected override MethodBase GetTargetMethod() =>\n    typeof(MonoBehaviour).GetMethod(nameof(MonoBehaviour.StartCoroutine), new[] { typeof(System.Collections.IEnumerator) })!;",
             "protected override MethodBase GetTargetMethod() =>\n    typeof(MonoBehaviour).GetMethod(nameof(MonoBehaviour.StartCoroutine), new[] { typeof(Il2CppSystem.Collections.IEnumerator) })!;"),
 
@@ -360,6 +366,66 @@ public static class RuleCatalog
             "public sealed class PoolLogic<T>\n{\n    public void Return(T item) { }\n}\npublic sealed class IntPooledBehaviour : MonoBehaviour\n{\n    private readonly PoolLogic<int> _logic = new();\n    public IntPooledBehaviour(IntPtr ptr) : base(ptr) { }\n}"),
 
         Create(
+            RuleIds.Sptil031NullValueTypeSetter,
+            "RuntimeFootgun",
+            "Assigning null/default to an instance IL2CPP ValueType field or array throws NRE.",
+            DiagnosticSeverity.Error,
+            DiagnosticCertainty.ConfirmedTrap,
+            "Assign new T() instead of null or default to instance [FieldAccessor] and Il2CppReferenceArray<T> Il2CppSystem.ValueType setters.",
+            "player.BotSettings = null;",
+            "player.BotSettings = new BotControllerSettings();"),
+
+        Create(
+            RuleIds.Sptil032PlainClassImplementsIl2CppInterface,
+            "ClassInjection",
+            "Plain managed class implements IIl2CppObjectBase without inheriting Il2CppObjectBase.",
+            DiagnosticSeverity.Error,
+            DiagnosticCertainty.ConfirmedTrap,
+            "Inherit Il2CppSystem.Object (or use [GameClass]) and register the interface with ClassInjector instead of implementing IIl2CppObjectBase on a plain class.",
+            "public sealed class CustomPriceSource : IBasePriceSource\n{\n    public IntPtr Pointer => IntPtr.Zero;\n}",
+            "public sealed class CustomPriceSource : Il2CppSystem.Object\n{\n    public CustomPriceSource(IntPtr ptr) : base(ptr) { }\n}"),
+
+        Create(
+            RuleIds.Sptil033ManagedLockOnIl2CppWrapper,
+            "Threading",
+            "C# lock / System.Threading.Monitor on an IL2CPP wrapper locks only the CLR proxy.",
+            DiagnosticSeverity.Warning,
+            DiagnosticCertainty.ConfirmedTrap,
+            "Use Il2CppSystem.Threading.Monitor.Enter/Exit for native game locks, or lock on a dedicated managed object / System.Threading.Lock.",
+            "lock (player)\n{\n    UpdateState();\n}",
+            "private static readonly object _sync = new();\nlock (_sync)\n{\n    UpdateState();\n}"),
+
+        Create(
+            RuleIds.Sptil034UnfilteredIl2CppConstructorLookup,
+            "Reflection",
+            "Unfiltered GetConstructors/GetDeclaredConstructors (.Single()/.First()/[0]) hits T(IntPtr).",
+            DiagnosticSeverity.Warning,
+            DiagnosticCertainty.ConfirmedTrap,
+            "Pass explicit parameter types to AccessTools.Constructor(typeof(T), new[] { ... }) or filter out the synthetic single-IntPtr constructor.",
+            "protected override MethodBase GetTargetMethod() =>\n    AccessTools.GetDeclaredConstructors(typeof(Player)).Single();",
+            "protected override MethodBase GetTargetMethod() =>\n    AccessTools.Constructor(typeof(Player), new[] { typeof(int) });"),
+
+        Create(
+            RuleIds.Sptil035InheritedPatchReflectedType,
+            "Patching",
+            "Patch targets inherited non-overridden member with ReflectedType != DeclaringType.",
+            DiagnosticSeverity.Error,
+            DiagnosticCertainty.ConfirmedTrap,
+            "Target the declaring base type directly (typeof(BaseType)) or normalize the MethodBase with .GetDeclaredMember().",
+            "protected override MethodBase GetTargetMethod() =>\n    AccessTools.Method(typeof(LootableContainer), nameof(LootableContainer.PlaySound));",
+            "protected override MethodBase GetTargetMethod() =>\n    AccessTools.Method(typeof(WorldInteractiveObject), nameof(WorldInteractiveObject.PlaySound));"),
+
+        Create(
+            RuleIds.Sptil037CoroutinePrefixSkipWithoutResult,
+            "Patching",
+            "Coroutine prefix returns false on IEnumerator target without assigning __result.",
+            DiagnosticSeverity.Warning,
+            DiagnosticCertainty.ConfirmedTrap,
+            "Add 'ref Il2CppSystem.Collections.IEnumerator __result' and assign an empty IL2CPP enumerator before returning false.",
+            "[PatchPrefix]\nprivate static bool Prefix() => false;",
+            "[PatchPrefix]\nprivate static bool Prefix(ref Il2CppSystem.Collections.IEnumerator __result)\n{\n    __result = EmptyCoroutine();\n    return false;\n}"),
+
+        Create(
             RuleIds.SharedNativeBody,
             "Patching",
             "Target method shares its native COMDAT/folded RVA with other IL2CPP methods.",
@@ -512,10 +578,10 @@ public static class RuleCatalog
         Create(
             RuleIds.UnbuiltProjectAssembly,
             "Environment",
-            "No compiled output assembly was found on disk for project; binary checks were skipped.",
+            "No compiled output assembly found; compiled-IL, diff-api, and bin/-sibling checks skipped.",
             DiagnosticSeverity.Info,
             DiagnosticCertainty.ManualCheck,
-            "Run dotnet build on the project (or pass the compiled .dll path) to include binary RVA, .pdata, and API diff checks.",
+            "Run dotnet build on the project (or pass the compiled .dll path) to include compiled-IL, diff-api, and bin/-sibling shadow checks.",
             "spt-il2cpp-doctor scan ./MyMod.csproj --spt-dir D:\\SPT5.0",
             "dotnet build ./MyMod.csproj -c Release\nspt-il2cpp-doctor scan ./MyMod.csproj --spt-dir D:\\SPT5.0"),
     ];

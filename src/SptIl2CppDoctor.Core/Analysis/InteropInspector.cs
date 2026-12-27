@@ -733,8 +733,10 @@ public static class InteropInspector
                                    (declaringType.GenericArity > 0 &&
                                     declaringType.GenericParamIsValueTypeConstrained.Any(static isStruct => !isStruct)));
 
+        var isSyntheticPointerCtor = IsSyntheticPointerConstructor(universe, declaringType, method);
+
         PatchabilityVerdict verdict;
-        if (method.HasNegativeOverloadPriority)
+        if (method.HasNegativeOverloadPriority || isSyntheticPointerCtor)
         {
             verdict = PatchabilityVerdict.UnpatchableSyntheticOverload;
         }
@@ -795,6 +797,32 @@ public static class InteropInspector
             Verdict: verdict);
     }
 
+    internal static bool IsSyntheticPointerConstructor(
+        InteropUniverse universe,
+        IndexedType declaringType,
+        IndexedMethod method)
+    {
+        if (!string.Equals(method.Name, ".ctor", StringComparison.Ordinal) ||
+            method.IsStatic ||
+            method.Parameters.Count != 1 ||
+            !string.Equals(method.Parameters[0].Type.FullName, "System.IntPtr", StringComparison.Ordinal))
+        {
+            return false;
+        }
+
+        if (string.Equals(declaringType.FullName, "Il2CppInterop.Runtime.InteropTypes.Il2CppObjectBase", StringComparison.Ordinal))
+        {
+            return false;
+        }
+
+        var isGeneratedWrapper =
+            universe.GetAssemblyTier(declaringType.Assembly.ShortAssemblyName) == AssemblyOriginTier.Interop ||
+            declaringType.HasField("NativeClassPtr") ||
+            declaringType.ObfuscatedName is not null;
+
+        return isGeneratedWrapper && universe.IsIl2CppObjectType(declaringType);
+    }
+
     private static List<string> BuildPatchNotes(
         IndexedMethod method,
         IndexedType declaringType,
@@ -807,6 +835,11 @@ public static class InteropInspector
         if (method.HasNegativeOverloadPriority)
         {
             notes.Add("Synthetic [OverloadResolutionPriority(-1)] managed-argument adapter (SPTIL007); native C++ calls bypass detours on this overload. Target the native IL2CPP overload instead.");
+        }
+
+        if (IsSyntheticPointerConstructor(universe, declaringType, method))
+        {
+            notes.Add("Synthetic Il2CppInterop T(IntPtr) pointer wrapper constructor with no native body (SPTIL007); native construction bypasses detours on it. Target a real native constructor overload instead.");
         }
 
         if (core.BackingKind == Il2CppBackingKind.FieldAccessor)

@@ -1092,6 +1092,114 @@ function Get-TreeCsBlobsMap {
     }
 }
 
+function Get-AffectedRuleIdsForSurface {
+    param(
+        [Parameter(Mandatory)][string]$Signal,
+        [string[]]$ChangedFiles = @()
+    )
+
+    $rules = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::Ordinal)
+    $addRules = {
+        param([string[]]$Ids)
+        foreach ($id in $Ids) {
+            if (-not [string]::IsNullOrWhiteSpace($id)) { [void]$rules.Add($id) }
+        }
+    }
+
+    $coexistenceRuleIds = @(
+        "SPTIL001", "SPTIL004", "SPTIL005", "SPTIL006", "SPTIL007", "SPTIL008", "SPTIL009",
+        "SPTIL010", "SPTIL011", "SPTIL013", "SPTIL014", "SPTIL016", "SPTIL017", "SPTIL018",
+        "SPTIL019", "SPTIL020", "SPTIL021", "SPTIL025", "SPTIL030", "SPTIL031"
+    )
+
+    foreach ($file in @($ChangedFiles)) {
+        $f = ([string]$file).Replace('\', '/')
+        $leaf = [System.IO.Path]::GetFileName($f)
+        if ($leaf -like "MethodAddressToTokenMap*") {
+            & $addRules @("SHARED_NATIVE_BODY")
+            continue
+        }
+
+        switch -Exact ($leaf) {
+            "Pass20GenerateStaticConstructors.cs" { & $addRules @("SPTIL007") }
+            "Pass23GeneratePointerConstructors.cs" { & $addRules @("SPTIL007", "SPTIL034") }
+            "Pass24GenerateInterfaceProxies.cs" { & $addRules @("SPTIL029", "SPTIL032") }
+            "Pass25GenerateNonBlittableValueTypeDefaultCtors.cs" { & $addRules @("SPTIL015", "SPTIL031") }
+            "Pass40GenerateFieldAccessors.cs" { & $addRules @("SPTIL005", "SPTIL007", "SPTIL021", "SPTIL031") }
+            "Pass61ImplementAwaiters.cs" { & $addRules @("SPTIL023") }
+            "Pass91GenerateMethodPointerMap.cs" { & $addRules @("SHARED_NATIVE_BODY") }
+            "PassSptArgumentExtensions.cs" { & $addRules @("SPTIL007", "SPTIL014", "SPTIL028") }
+            "PassSptBoxingConversions.cs" { & $addRules @("SPTIL013") }
+            "PassSptBridgeSystemInterfaces.cs" { & $addRules @("SPTIL013") }
+            "PassSptInlineMarks.cs" { & $addRules @("SPTIL008") }
+            "PassSptSharedBodyMarks.cs" { & $addRules @("SHARED_NATIVE_BODY") }
+            "PassSptUnsealClasses.cs" { & $addRules @("SPTIL013") }
+            "PassSptValueTypeHelpers.cs" { & $addRules @("SPTIL015", "SPTIL031") }
+            "FieldAccessorAttribute.cs" { & $addRules @("SPTIL007", "SPTIL031") }
+            "InlinedIntoAttribute.cs" { & $addRules @("SPTIL008") }
+            "SharedBodyAttribute.cs" { & $addRules @("SHARED_NATIVE_BODY") }
+            "Il2CppDetourMethodPatcher.cs" { & $addRules @("SPTIL004", "SPTIL006", "SPTIL007", "SPTIL008", "SPTIL009", "SPTIL037") }
+            "PatchSignatureCheck.cs" { & $addRules @("SPTIL006") }
+            "SharedBodyCheck.cs" { & $addRules @("SHARED_NATIVE_BODY") }
+            "SharedBodyGuard.cs" { & $addRules @("SHARED_NATIVE_BODY") }
+            "ClassInjector.Constructors.cs" { & $addRules @("SPTIL011", "SPTIL017", "SPTIL020") }
+            "ClassInjector.cs" { & $addRules @("SPTIL010", "SPTIL011", "SPTIL012", "SPTIL016", "SPTIL017", "SPTIL020", "SPTIL024", "SPTIL030") }
+            "EnumInjector.cs" { & $addRules @("SPTIL025") }
+            "ClassInterfaces.cs" { & $addRules @("SPTIL024") }
+            "Il2CppObjectPool.cs" { & $addRules @("SPTIL013", "SPTIL027", "SPTIL029") }
+            "Il2CppWrapperTypes.cs" { & $addRules @("SPTIL013") }
+            "Il2CppObjectBase.cs" { & $addRules @("SPTIL010", "SPTIL017", "SPTIL018", "SPTIL032", "SPTIL033") }
+            "Il2CppObjectBase.Lifetime.cs" { & $addRules @("SPTIL027") }
+            "Il2CppObjectBase.Semantics.cs" { & $addRules @("SPTIL029") }
+            "IIl2CppObjectBase.cs" { & $addRules @("SPTIL029", "SPTIL032", "SPTIL033") }
+            "Il2CppReferenceArray.cs" { & $addRules @("SPTIL015", "SPTIL026", "SPTIL031") }
+            "Il2CppStructArray.cs" { & $addRules @("SPTIL026") }
+            "Il2CppStringArray.cs" { & $addRules @("SPTIL026") }
+            "StartupChecks.cs" { & $addRules @("PREPATCH_VERSION_GATE") }
+            "TushonkaPrePatcher.cs" { & $addRules @("PREPATCH_VERSION_GATE", "LEGACY_SPT_GUID") }
+            "Il2CppTaskExtensions.cs" { & $addRules @("SPTIL023") }
+            "MainThread.cs" { & $addRules @("SPTIL019", "SPTIL023") }
+            "Il2CppInjection.cs" { & $addRules @("SPTIL025", "SPTIL030") }
+            "Il2CppMethods.cs" { & $addRules @("MISSING_TARGET", "UNRESOLVED_DYNAMIC_TARGET") }
+            "ModulePatch.cs" { & $addRules @("SPTIL004", "SPTIL008", "SPTIL009", "SPTIL035", "SPTIL037", "MISSING_TARGET", "UNRESOLVED_DYNAMIC_TARGET") }
+            "PatchAttributes.cs" { & $addRules @("SPTIL004", "SPTIL037") }
+            "BasePlugin.cs" { & $addRules @("SPTIL001", "SPTIL002") }
+            "IL2CPPChainloader.cs" { & $addRules @("SPTIL001", "SPTIL002", "SPTIL022") }
+            "Il2CppInteropManager.cs" { & $addRules @("INTEROP_ASSEMBLY_SHADOW") }
+            "UnityPreloadRunner.cs" { & $addRules @("INTEROP_ASSEMBLY_SHADOW") }
+            "NuGet_Packages.md" { & $addRules @("NUGET_SOURCE_MAPPING", "SERVER_PACKAGE_TRAP", "LEGACY_FRAMEWORK", "MOVED_ASSEMBLY", "TARGET_FRAMEWORK_MISMATCH") }
+            "Working_With_IL2CPP.md" { & $addRules @("SPTIL009", "SPTIL016", "SPTIL018", "SPTIL019", "SPTIL020", "SPTIL028") }
+            "Porting_Client_Mods_41_to_50.md" { & $addRules @("SPTIL022", "LEGACY_FRAMEWORK", "LEGACY_SPT_GUID", "LEGACY_SPT_DATA_PATH", "MOVED_ASSEMBLY", "MISSING_TYPE", "MISSING_MEMBER") }
+        }
+    }
+
+    if ($rules.Count -eq 0) {
+        switch -Exact ($Signal) {
+            "Il2CppInterop:SPT-Additions.md" { & $addRules @("SPTIL007", "SPTIL008", "SPTIL013", "SPTIL014", "SPTIL015", "SPTIL023", "SPTIL028", "SHARED_NATIVE_BODY") }
+            "Il2CppInterop:Generator/Passes" { & $addRules @("SPTIL005", "SPTIL007", "SPTIL008", "SPTIL013", "SPTIL014", "SPTIL015", "SPTIL021", "SPTIL023", "SPTIL028", "SPTIL031", "SPTIL034", "SHARED_NATIVE_BODY") }
+            "Il2CppInterop:Common" { & $addRules @("SPTIL007", "SPTIL008", "SPTIL031", "SHARED_NATIVE_BODY") }
+            "Il2CppInterop:HarmonySupport" { & $addRules @("SPTIL004", "SPTIL006", "SPTIL007", "SPTIL008", "SPTIL009", "SPTIL037", "SHARED_NATIVE_BODY") }
+            "Il2CppInterop:Runtime/Injection" { & $addRules @("SPTIL010", "SPTIL011", "SPTIL012", "SPTIL016", "SPTIL017", "SPTIL020", "SPTIL024", "SPTIL025", "SPTIL030") }
+            "Il2CppInterop:Runtime/Runtime" { & $addRules @("SPTIL013", "SPTIL024", "SPTIL027", "SPTIL029") }
+            "Il2CppInterop:Runtime/InteropTypes" { & $addRules @("SPTIL010", "SPTIL015", "SPTIL017", "SPTIL018", "SPTIL026", "SPTIL027", "SPTIL029", "SPTIL031", "SPTIL032", "SPTIL033") }
+            "Il2CppInterop:ManagedArguments.cs" { & $addRules @("SPTIL014", "SPTIL028", "SPTIL037") }
+            "modules:PrePatch+Reflection" { & $addRules @("SPTIL004", "SPTIL008", "SPTIL009", "SPTIL019", "SPTIL023", "SPTIL025", "SPTIL030", "SPTIL035", "SPTIL037", "PREPATCH_VERSION_GATE", "LEGACY_SPT_GUID", "MISSING_TARGET", "UNRESOLVED_DYNAMIC_TARGET") }
+            "BepInXDX:BepInEx.Unity.IL2CPP" { & $addRules @("SPTIL001", "SPTIL002", "SPTIL003", "SPTIL022", "INTEROP_ASSEMBLY_SHADOW") }
+            "Analyzers:README+Rules" { & $addRules $coexistenceRuleIds }
+            "Analyzers:GameClassAttributes.g.cs" { & $addRules @("SPTIL010", "SPTIL011", "SPTIL016", "SPTIL017", "SPTIL020", "SPTIL030") }
+            "Wiki:SP-Tushonka/wiki" { & $addRules @("SPTIL022", "NUGET_SOURCE_MAPPING", "SERVER_PACKAGE_TRAP", "LEGACY_FRAMEWORK", "LEGACY_SPT_GUID", "LEGACY_SPT_DATA_PATH") }
+            "NuGet:Il2CppInterop.Runtime" { & $addRules @("SPTIL010", "SPTIL011", "SPTIL012", "SPTIL013", "SPTIL015", "SPTIL016", "SPTIL017", "SPTIL018", "SPTIL020", "SPTIL024", "SPTIL025", "SPTIL026", "SPTIL027", "SPTIL029", "SPTIL030", "SPTIL031", "SPTIL032", "SPTIL033", "SHARED_NATIVE_BODY") }
+            "NuGet:BepInEx.Unity.IL2CPP" { & $addRules @("SPTIL001", "SPTIL002", "SPTIL003", "SPTIL022", "TARGET_FRAMEWORK_MISMATCH", "INTEROP_ASSEMBLY_SHADOW") }
+            "NuGet:SPTushonka.Modules" { & $addRules @("SPTIL004", "SPTIL008", "SPTIL009", "SPTIL019", "SPTIL023", "SPTIL025", "SPTIL030", "SPTIL035", "SPTIL037", "PREPATCH_VERSION_GATE", "LEGACY_SPT_GUID", "NUGET_SOURCE_MAPPING", "MISSING_TARGET", "UNRESOLVED_DYNAMIC_TARGET") }
+            "NuGet:EscapeFromTushonka.GameLibs" { & $addRules @("SPTIL007", "SPTIL008", "SPTIL018", "SPTIL021", "SPTIL034", "SPTIL035", "MOVED_ASSEMBLY", "MISSING_TYPE", "MISSING_MEMBER") }
+            "NuGet:SPTushonka.Analyzers.IL2CPP" { & $addRules $coexistenceRuleIds }
+            "NuGet:UnityEngine.Modules.IL2CPP" { & $addRules @("SPTIL018", "SPTIL026", "SPTIL037", "MISSING_TYPE", "MISSING_MEMBER") }
+        }
+    }
+
+    return ,@($rules | Sort-Object)
+}
+
 function Add-BlobMapDriftRow {
     param(
         [Parameter(Mandatory)][System.Collections.Generic.List[object]]$Rows,
@@ -1133,6 +1241,9 @@ function Add-BlobMapDriftRow {
         "$($LiveSurface.Count) files ($(Format-ShortSha $liveAgg))"
     }
 
+    $changedFiles = @($added) + @($removed) + @($modified)
+    $affectedRules = if ($isMatch) { @() } else { Get-AffectedRuleIdsForSurface -Signal $Signal -ChangedFiles $changedFiles }
+
     Add-CheckRow -Rows $Rows `
         -Scope "Upstream" `
         -Category "RuleSurface" `
@@ -1140,7 +1251,8 @@ function Add-BlobMapDriftRow {
         -Expected "$BaselineCount files ($(Format-ShortSha $baseAgg))" `
         -Observed $observed `
         -Status $(if ($isMatch) { "UP_TO_DATE" } else { "DRIFT_DETECTED" }) `
-        -Action $(if ($isMatch) { "None" } else { $ActionOnDrift })
+        -Action $(if ($isMatch) { "None" } else { $ActionOnDrift }) `
+        -AffectedRules $affectedRules
 }
 
 function Get-GitCloneState {
@@ -1300,14 +1412,16 @@ function Sort-RowsDriftedFirst {
 function Convert-RowToJsonObject {
     param([Parameter(Mandatory)][object]$Row)
 
+    $affected = @(Get-OptionalPropertyValue -Object $Row -PropertyName "AffectedRules" | Where-Object { -not [string]::IsNullOrWhiteSpace([string]$_) } | ForEach-Object { [string]$_ })
     return [ordered]@{
-        scope    = [string]$Row.Scope
-        category = [string]$Row.Category
-        signal   = [string]$Row.Signal
-        status   = [string]$Row.Status
-        expected = [string]$Row.Expected
-        observed = [string]$Row.Observed
-        action   = [string]$Row.Action
+        scope           = [string]$Row.Scope
+        category        = [string]$Row.Category
+        signal          = [string]$Row.Signal
+        status          = [string]$Row.Status
+        expected        = [string]$Row.Expected
+        observed        = [string]$Row.Observed
+        action          = [string]$Row.Action
+        affectedRuleIds = $affected
     }
 }
 
@@ -1386,17 +1500,29 @@ function Add-CheckRow {
         [string]$Expected,
         [string]$Observed,
         [string]$Status,
-        [string]$Action
+        [string]$Action,
+        [string[]]$AffectedRules = @()
     )
 
+    $resolvedRules = @($AffectedRules | Where-Object { -not [string]::IsNullOrWhiteSpace($_) } | Sort-Object -Unique)
+    if ($resolvedRules.Count -eq 0 -and $Status -eq "DRIFT_DETECTED") {
+        $resolvedRules = Get-AffectedRuleIdsForSurface -Signal $Signal
+    }
+
+    $effectiveAction = $Action
+    if ($Status -eq "DRIFT_DETECTED" -and $resolvedRules.Count -gt 0 -and -not $effectiveAction.Contains("[Rules:", [System.StringComparison]::Ordinal)) {
+        $effectiveAction = "$effectiveAction [Rules: $($resolvedRules -join ', ')]"
+    }
+
     $Rows.Add([pscustomobject]@{
-        Scope    = $Scope
-        Category = $Category
-        Signal   = $Signal
-        Expected = $Expected
-        Observed = $Observed
-        Status   = $Status
-        Action   = $Action
+        Scope         = $Scope
+        Category      = $Category
+        Signal        = $Signal
+        Expected      = $Expected
+        Observed      = $Observed
+        Status        = $Status
+        Action        = $effectiveAction
+        AffectedRules = $resolvedRules
     })
 }
 

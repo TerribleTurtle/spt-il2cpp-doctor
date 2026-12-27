@@ -26,16 +26,16 @@ Target `<TargetFramework>net10.0</TargetFramework>`, map `BepInEx.*`, `Il2CppInt
 spt-il2cpp-doctor scan ./MyMod.sln --certainty ConfirmedTrap --limit 15 --format json
 spt-il2cpp-doctor explain SPTIL018 --format json
 ```
-- Fix every `ConfirmedTrap`, including warning-level traps (`SPTIL003`, `SPTIL008`, `SPTIL009`, `SPTIL011`, `SPTIL014`, `SPTIL015`, `SPTIL016`, `SPTIL019`, `SPTIL021`, `SPTIL023`, `SPTIL024`, `SPTIL025`, `SPTIL026`, `SPTIL027`, `SPTIL028`, `SPTIL029`, `SHARED_NATIVE_BODY`, `NUGET_SOURCE_MAPPING`, `LEGACY_SPT_GUID`, `LEGACY_SPT_DATA_PATH`).
+- Fix every `ConfirmedTrap`, including warning-level traps (`SPTIL003`, `SPTIL008`, `SPTIL009`, `SPTIL011`, `SPTIL014`, `SPTIL015`, `SPTIL016`, `SPTIL019`, `SPTIL021`, `SPTIL023`, `SPTIL024`, `SPTIL025`, `SPTIL026`, `SPTIL027`, `SPTIL028`, `SPTIL029`, `SPTIL033`, `SPTIL034`, `SPTIL037`, `SHARED_NATIVE_BODY`, `NUGET_SOURCE_MAPPING`, `LEGACY_SPT_GUID`, `LEGACY_SPT_DATA_PATH`).
 - **Done when:** `dotnet build -c Release` succeeds and `scan --certainty ConfirmedTrap --limit 0 --format json` reports `summary.confirmedTrapCount == 0`.
 
 ## 3. Run Full Compiled-Binary + Source Verification
-Once the `net10.0` `.dll` builds, run an unfiltered `scan` to check `MethodAddressToToken.db`, `GameAssembly.dll` `.pdata`, `diff-api`, and all 46 rules together:
+Once the `net10.0` `.dll` builds, run an unfiltered `scan` to check `MethodAddressToToken.db`, `GameAssembly.dll` `.pdata`, `diff-api`, and all 52 rules together:
 ```powershell
 spt-il2cpp-doctor scan ./MyMod.sln --format json --fail-on warn
 ```
 - Save reports outside mod and game folders if needed (`-o ../doctor-report.md --sarif ../doctor-report.sarif`).
-- Intentionally guarded shared-generic patches waived with `#pragma warning disable SPTIL009` or `[SuppressMessage]` in C# source are honored by CLI `scan` (raw compiled-DLL-only scans stay strict).
+- Intentionally guarded shared-generic or patch findings waived with `#pragma warning disable` (e.g., `SPTIL008`, `SPTIL009`) or `[SuppressMessage]` in C# source are honored by CLI `scan` across built and unbuilt projects (raw compiled-DLL-only scans stay strict).
 - **Done when:** `scan` reports `confirmedTrapCount == 0`, `apiDiffHandoffCount == 0`, and exits `0`.
 
 ## 4. Complete the 6-Item Runtime Checklist in BepInXDX

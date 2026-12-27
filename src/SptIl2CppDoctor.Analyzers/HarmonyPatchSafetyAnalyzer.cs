@@ -62,6 +62,7 @@ public sealed class HarmonyPatchSafetyAnalyzer : DiagnosticAnalyzer
         public PatchHandlerEntry(
             IMethodSymbol method,
             bool isSignatureChecked,
+            bool isPrefix,
             bool isReversePatch,
             bool hasRemovedSptAttribute,
             bool hasUnresolvedPatchReverse,
@@ -71,6 +72,7 @@ public sealed class HarmonyPatchSafetyAnalyzer : DiagnosticAnalyzer
         {
             Method = method;
             IsSignatureChecked = isSignatureChecked;
+            IsPrefix = isPrefix;
             IsReversePatch = isReversePatch;
             HasRemovedSptAttribute = hasRemovedSptAttribute;
             HasUnresolvedPatchReverse = hasUnresolvedPatchReverse;
@@ -81,6 +83,7 @@ public sealed class HarmonyPatchSafetyAnalyzer : DiagnosticAnalyzer
 
         public IMethodSymbol Method { get; }
         public bool IsSignatureChecked { get; }
+        public bool IsPrefix { get; }
         public bool IsReversePatch { get; }
         public bool HasRemovedSptAttribute { get; }
         public bool HasUnresolvedPatchReverse { get; }
@@ -96,7 +99,9 @@ public sealed class HarmonyPatchSafetyAnalyzer : DiagnosticAnalyzer
             DiagnosticDescriptors.Sptil006PatchSignatureMismatch,
             DiagnosticDescriptors.Sptil007SyntheticOrFieldAccessorTarget,
             DiagnosticDescriptors.Sptil008InlinedTarget,
-            DiagnosticDescriptors.Sptil009GenericSharedBody);
+            DiagnosticDescriptors.Sptil009GenericSharedBody,
+            DiagnosticDescriptors.Sptil035InheritedPatchReflectedType,
+            DiagnosticDescriptors.Sptil037CoroutinePrefixSkipWithoutResult);
 
     public override void Initialize(AnalysisContext context)
     {
@@ -123,6 +128,10 @@ public sealed class HarmonyPatchSafetyAnalyzer : DiagnosticAnalyzer
             compilationContext.RegisterSymbolStartAction(
                 symbolStartCtx => AnalyzeNamedTypeStart(symbolStartCtx, lazyPrivateProbe, deferOverlapping),
                 SymbolKind.NamedType);
+
+            compilationContext.RegisterOperationAction(
+                opCtx => AnalyzeImperativeHarmonyPatch(opCtx, lazyPrivateProbe, deferOverlapping),
+                OperationKind.Invocation);
         });
     }
 
@@ -200,23 +209,44 @@ public sealed class HarmonyPatchSafetyAnalyzer : DiagnosticAnalyzer
                 ReportRemovedSptAttributes(context, namedType, handlers);
             }
 
-            // Abstract base ModulePatch helpers without GetTargetMethod() do not execute directly
-            var getTargetMethod = FindDeclaredGetTargetMethod(namedType);
-            if (getTargetMethod is null)
+            // Abstract base ModulePatch classes do not execute directly; concrete subclasses are analyzed
+            // individually (with inherited GetTargetMethod() resolved against ConcretePatchType).
+            if (namedType.IsAbstract)
             {
                 return;
             }
 
-            methodBlocks.TryGetValue(getTargetMethod.OriginalDefinition, out var targetBlocks);
+            var getTargetMethod = FindDeclaredGetTargetMethod(namedType);
+            ImmutableArray<IOperation> targetBlocks;
+            Location? providerLocOverride = null;
+
+            if (getTargetMethod is not null)
+            {
+                methodBlocks.TryGetValue(getTargetMethod.OriginalDefinition, out targetBlocks);
+            }
+            else
+            {
+                getTargetMethod = FindInheritedGetTargetMethod(namedType);
+                if (getTargetMethod is null ||
+                    !PatchTargetResolver.TryGetOperationForMethodSymbol(context.Compilation, getTargetMethod, out targetBlocks))
+                {
+                    return;
+                }
+
+                providerLocOverride = Il2CppSymbols.GetPrimaryLocation(namedType);
+            }
+
             var target = PatchTargetResolver.ResolveFromMethodBody(
                 context.Compilation,
                 lazyPrivateProbe,
                 getTargetMethod,
                 targetBlocks,
                 methodBlocks,
-                memberInitializers);
+                memberInitializers,
+                concretePatchType: namedType,
+                overrideProviderLocation: providerLocOverride);
 
-            EvaluatePatchUnit(context, namedType, target, handlers, lazyPrivateProbe, deferOverlapping, isClassReversePatch: false);
+            EvaluatePatchUnit(context, namedType, target, handlers, methodBlocks, lazyPrivateProbe, deferOverlapping, isClassReversePatch: false);
             return;
         }
 
@@ -341,6 +371,7 @@ public sealed class HarmonyPatchSafetyAnalyzer : DiagnosticAnalyzer
                     namedType,
                     target,
                     unitHandlers,
+                    methodBlocks,
                     lazyPrivateProbe,
                     deferOverlapping,
                     isClassReversePatch: isClassReversePatch || HasHarmonyReversePatchAttribute(method));
@@ -368,6 +399,7 @@ public sealed class HarmonyPatchSafetyAnalyzer : DiagnosticAnalyzer
                     namedType,
                     target,
                     classScopedHandlers,
+                    methodBlocks,
                     lazyPrivateProbe,
                     deferOverlapping,
                     isClassReversePatch: isClassReversePatch);
@@ -391,6 +423,7 @@ public sealed class HarmonyPatchSafetyAnalyzer : DiagnosticAnalyzer
                 namedType,
                 classTarget,
                 classScopedHandlers,
+                methodBlocks,
                 lazyPrivateProbe,
                 deferOverlapping,
                 isClassReversePatch: isClassReversePatch);
@@ -427,17 +460,200 @@ public sealed class HarmonyPatchSafetyAnalyzer : DiagnosticAnalyzer
         }
     }
 
+    internal static IMethodSymbol? FindInheritedGetTargetMethod(INamedTypeSymbol namedType)
+    {
+        for (var cur = namedType.BaseType; cur is not null; cur = cur.BaseType)
+        {
+            if (Il2CppSymbols.IsExactType(cur, "SPTushonka.Reflection.Patching", "ModulePatch") ||
+                Il2CppSymbols.IsExactType(cur, "SPT.Reflection.Patching", "ModulePatch") ||
+                Il2CppSymbols.IsExactType(cur, "Aki.Reflection.Patching", "ModulePatch"))
+            {
+                break;
+            }
+
+            var declared = FindDeclaredGetTargetMethod(cur);
+            if (declared is not null && !declared.IsAbstract)
+            {
+                return declared;
+            }
+        }
+
+        return null;
+    }
+
+    private static void AnalyzeImperativeHarmonyPatch(
+        OperationAnalysisContext context,
+        Lazy<CSharpCompilation> lazyPrivateProbe,
+        bool deferOverlapping)
+    {
+        if (context.Operation is not IInvocationOperation invocation)
+        {
+            return;
+        }
+
+        var method = invocation.TargetMethod;
+        if (!string.Equals(method.Name, "Patch", StringComparison.Ordinal) ||
+            !Il2CppSymbols.IsExactType(method.ContainingType, "HarmonyLib", "Harmony"))
+        {
+            return;
+        }
+
+        IArgumentOperation? originalArg = null;
+        IArgumentOperation? prefixArg = null;
+        IArgumentOperation? postfixArg = null;
+        IArgumentOperation? transpilerArg = null;
+        IArgumentOperation? finalizerArg = null;
+        IArgumentOperation? ilManipulatorArg = null;
+
+        foreach (var arg in invocation.Arguments)
+        {
+            if (arg.ArgumentKind == ArgumentKind.DefaultValue || arg.Parameter is null)
+            {
+                continue;
+            }
+
+            switch (arg.Parameter.Name)
+            {
+                case "original":
+                    originalArg = arg;
+                    break;
+                case "prefix":
+                    prefixArg = arg;
+                    break;
+                case "postfix":
+                    postfixArg = arg;
+                    break;
+                case "transpiler":
+                    transpilerArg = arg;
+                    break;
+                case "finalizer":
+                    finalizerArg = arg;
+                    break;
+                case "ilmanipulator":
+                    ilManipulatorArg = arg;
+                    break;
+                default:
+                    if (arg.Parameter.Ordinal == 0 && originalArg is null)
+                    {
+                        originalArg = arg;
+                    }
+                    break;
+            }
+        }
+
+        if (originalArg is null)
+        {
+            return;
+        }
+
+        var enclosingType = context.ContainingSymbol?.ContainingType;
+        var target = PatchTargetResolver.ResolveExpressionInEnclosingBlock(
+            context.Compilation,
+            lazyPrivateProbe,
+            originalArg.Value,
+            invocation.Syntax.GetLocation(),
+            enclosingType);
+
+        if (target.TargetType is null ||
+            !Il2CppSymbols.IsIl2CppTarget(context.Compilation, lazyPrivateProbe.Value, target.TargetType, target.TargetMethod))
+        {
+            return;
+        }
+
+        var handlers = new List<PatchHandlerEntry>();
+        var handlerBlocks = new ConcurrentDictionary<IMethodSymbol, ImmutableArray<IOperation>>(SymbolEqualityComparer.Default);
+
+        void TryAddHandler(IArgumentOperation? arg, bool isPrefix, bool isUnsupportedIl, string? badName)
+        {
+            if (arg is null)
+            {
+                return;
+            }
+
+            var handlerMethod = PatchTargetResolver.TryResolveHarmonyMethodArgument(
+                context.Compilation,
+                lazyPrivateProbe,
+                arg.Value,
+                enclosingType);
+            if (handlerMethod is null)
+            {
+                return;
+            }
+
+            handlers.Add(new PatchHandlerEntry(
+                handlerMethod,
+                isSignatureChecked: !isUnsupportedIl,
+                isPrefix: isPrefix,
+                isReversePatch: false,
+                hasRemovedSptAttribute: false,
+                hasUnresolvedPatchReverse: false,
+                hasUnsupportedHarmonyIlAttribute: isUnsupportedIl,
+                badAttributeDisplayName: badName,
+                badAttributeLocation: arg.Value.Syntax.GetLocation()));
+
+            if (PatchTargetResolver.TryGetOperationForMethodSymbol(context.Compilation, handlerMethod, out var blocks))
+            {
+                handlerBlocks[handlerMethod.OriginalDefinition] = blocks;
+            }
+        }
+
+        TryAddHandler(prefixArg, isPrefix: true, isUnsupportedIl: false, badName: null);
+        TryAddHandler(postfixArg, isPrefix: false, isUnsupportedIl: false, badName: null);
+        TryAddHandler(finalizerArg, isPrefix: false, isUnsupportedIl: false, badName: null);
+        TryAddHandler(transpilerArg, isPrefix: false, isUnsupportedIl: true, badName: "HarmonyTranspiler");
+        TryAddHandler(ilManipulatorArg, isPrefix: false, isUnsupportedIl: true, badName: "HarmonyILManipulator");
+
+        var patchOwner = enclosingType ?? target.TargetType;
+
+        void ReportDiag(Diagnostic diag) => context.ReportDiagnostic(diag);
+
+        EvaluatePatchUnitWithReporter(
+            context.Compilation,
+            ReportDiag,
+            patchOwner,
+            target,
+            handlers,
+            handlerBlocks,
+            lazyPrivateProbe,
+            deferOverlapping,
+            isClassReversePatch: false);
+    }
+
     private static void EvaluatePatchUnit(
         SymbolAnalysisContext context,
         INamedTypeSymbol patchType,
         ResolvedPatchTarget target,
         IReadOnlyList<PatchHandlerEntry> handlers,
+        ConcurrentDictionary<IMethodSymbol, ImmutableArray<IOperation>> methodBlocks,
+        Lazy<CSharpCompilation> lazyPrivateProbe,
+        bool deferOverlapping,
+        bool isClassReversePatch)
+    {
+        EvaluatePatchUnitWithReporter(
+            context.Compilation,
+            context.ReportDiagnostic,
+            patchType,
+            target,
+            handlers,
+            methodBlocks,
+            lazyPrivateProbe,
+            deferOverlapping,
+            isClassReversePatch);
+    }
+
+    private static void EvaluatePatchUnitWithReporter(
+        Compilation compilation,
+        Action<Diagnostic> reportDiagnostic,
+        INamedTypeSymbol patchType,
+        ResolvedPatchTarget target,
+        IReadOnlyList<PatchHandlerEntry> handlers,
+        ConcurrentDictionary<IMethodSymbol, ImmutableArray<IOperation>> methodBlocks,
         Lazy<CSharpCompilation> lazyPrivateProbe,
         bool deferOverlapping,
         bool isClassReversePatch)
     {
         if (target.TargetType is null ||
-            !Il2CppSymbols.IsIl2CppTarget(context.Compilation, lazyPrivateProbe.Value, target.TargetType, target.TargetMethod))
+            !Il2CppSymbols.IsIl2CppTarget(compilation, lazyPrivateProbe.Value, target.TargetType, target.TargetMethod))
         {
             return;
         }
@@ -459,7 +675,7 @@ public sealed class HarmonyPatchSafetyAnalyzer : DiagnosticAnalyzer
                 {
                     var message =
                         $"Patch method '{patchType.Name}.{handler.Method.Name}' applies [{handler.BadAttributeDisplayName}] to IL2CPP target '{targetDisplay}', which has no original CIL body; rewrite with [HarmonyPrefix], [HarmonyPostfix], or [HarmonyFinalizer]";
-                    context.ReportDiagnostic(
+                    reportDiagnostic(
                         Diagnostic.Create(
                             DiagnosticDescriptors.Sptil004RemovedOrUnsupportedPatchKind,
                             handler.BadAttributeLocation,
@@ -469,24 +685,22 @@ public sealed class HarmonyPatchSafetyAnalyzer : DiagnosticAnalyzer
                 foreach (var parameter in handler.Method.Parameters)
                 {
                     if (parameter.Name.Length > 3 &&
-                        parameter.Name.StartsWith("___", StringComparison.Ordinal) &&
-                        !char.IsDigit(parameter.Name[3]))
+                        parameter.Name.StartsWith("___", StringComparison.Ordinal))
                     {
                         var fieldName = parameter.Name.Substring(3);
-                        // Pass40GenerateFieldAccessors skips blittable struct instance fields (real CLR fields remain bindable).
                         if (target.TargetType.IsValueType)
                         {
                             resolvedTargetTypeWithPrivates ??= Il2CppSymbols.ResolveTypeWithPrivateMembers(
-                                context.Compilation,
+                                compilation,
                                 lazyPrivateProbe.Value,
                                 target.TargetType);
-                            if (HasRealClrFieldNamed(resolvedTargetTypeWithPrivates, fieldName))
+                            if (IsBindableClrFieldSpec(resolvedTargetTypeWithPrivates, fieldName))
                             {
                                 continue;
                             }
                         }
 
-                        context.ReportDiagnostic(
+                        reportDiagnostic(
                             Diagnostic.Create(
                                 DiagnosticDescriptors.Sptil005TripleUnderscoreFieldInjection,
                                 Il2CppSymbols.GetPrimaryLocation(parameter),
@@ -504,7 +718,8 @@ public sealed class HarmonyPatchSafetyAnalyzer : DiagnosticAnalyzer
                     }
 
                     CheckPatchParameterSignature(
-                        context,
+                        compilation,
+                        reportDiagnostic,
                         patchType,
                         handler.Method,
                         parameter,
@@ -522,13 +737,25 @@ public sealed class HarmonyPatchSafetyAnalyzer : DiagnosticAnalyzer
         var targetMethod = target.TargetMethod;
         var declaringType = target.TargetType;
 
-        // 2. SPTIL007: strictly [OverloadResolutionPriority(-1)] synthetic overloads and [FieldAccessor] / NativeFieldInfoPtr_*/NativeFieldOffset_* field accessors
-        // In deferred mode, skip generated field accessors (covered by upstream SPT0010) while keeping synthetic adapters.
         if (PatchTargetResolver.HasNegativeOverloadResolutionPriority(targetMethod))
         {
             var msg =
                 $"Target '{targetDisplay}' is a synthetic [OverloadResolutionPriority(-1)] managed-argument adapter; native C++ game calls bypass detours on this wrapper — specify native Il2CppSystem.* parameter types in GetTargetMethod() / [HarmonyPatch]";
-            context.ReportDiagnostic(
+            reportDiagnostic(
+                Diagnostic.Create(
+                    DiagnosticDescriptors.Sptil007SyntheticOrFieldAccessorTarget,
+                    target.ProviderLocation,
+                    msg));
+        }
+        else if (IsSyntheticIl2CppPointerConstructor(
+                     compilation,
+                     lazyPrivateProbe.Value,
+                     declaringType,
+                     targetMethod))
+        {
+            var msg =
+                $"Target '{targetDisplay}' is Il2CppInterop's synthetic '{declaringType.Name}(IntPtr)' pointer wrapper constructor with no native IL2CPP method body; native construction bypasses detours on it — pass explicit native parameter types or filter out single-IntPtr constructors";
+            reportDiagnostic(
                 Diagnostic.Create(
                     DiagnosticDescriptors.Sptil007SyntheticOrFieldAccessorTarget,
                     target.ProviderLocation,
@@ -536,12 +763,12 @@ public sealed class HarmonyPatchSafetyAnalyzer : DiagnosticAnalyzer
         }
         else if (!deferOverlapping &&
                  IsGeneratedIl2CppFieldAccessor(
-                     Il2CppSymbols.ResolveTypeWithPrivateMembers(context.Compilation, lazyPrivateProbe.Value, declaringType),
+                     Il2CppSymbols.ResolveTypeWithPrivateMembers(compilation, lazyPrivateProbe.Value, declaringType),
                      targetMethod))
         {
             var msg =
                 $"Target '{targetDisplay}' is a generated IL2CPP field accessor ([FieldAccessor] / NativeFieldInfoPtr_*/NativeFieldOffset_*) with no native method body and cannot be detoured; patch a method that reads or mutates this field instead";
-            context.ReportDiagnostic(
+            reportDiagnostic(
                 Diagnostic.Create(
                     DiagnosticDescriptors.Sptil007SyntheticOrFieldAccessorTarget,
                     target.ProviderLocation,
@@ -550,19 +777,248 @@ public sealed class HarmonyPatchSafetyAnalyzer : DiagnosticAnalyzer
 
         if (!deferOverlapping && !isReverseOnlyPatch)
         {
-            // 3. SPTIL008: [InlinedInto] compile-time check (Count > 0 or DirectCalls == 0)
-            CheckInlinedTarget(context, target.ProviderLocation, targetMethod, targetDisplay);
+            CheckInlinedTarget(reportDiagnostic, target.ProviderLocation, targetMethod, targetDisplay);
+            CheckGenericSharedBody(reportDiagnostic, target.ProviderLocation, declaringType, targetMethod, targetDisplay);
+        }
 
-            // 4. SPTIL009: generic method or reference-type generic Il2CppObjectBase class shared body
-            CheckGenericSharedBody(context, target.ProviderLocation, declaringType, targetMethod, targetDisplay);
+        if (!isReverseOnlyPatch)
+        {
+            CheckInheritedPatchReflectedType(reportDiagnostic, target, targetMethod, declaringType);
+            CheckCoroutinePrefixSkipWithoutResult(reportDiagnostic, patchType, targetMethod, targetDisplay, handlers, methodBlocks);
         }
     }
 
-    private static bool HasRealClrFieldNamed(INamedTypeSymbol type, string fieldName)
+    private static void CheckInheritedPatchReflectedType(
+        Action<Diagnostic> reportDiagnostic,
+        ResolvedPatchTarget target,
+        IMethodSymbol targetMethod,
+        INamedTypeSymbol declaringType)
     {
-        foreach (var member in type.GetMembers(fieldName))
+        if (target.NormalizedToDeclaredMember ||
+            target.QueriedType is null ||
+            targetMethod.MethodKind is MethodKind.Constructor or MethodKind.StaticConstructor)
         {
-            if (member is IFieldSymbol)
+            return;
+        }
+
+        // Private base methods are resolved by AccessTools walking BaseType (ReflectedType == DeclaringType).
+        if (targetMethod.DeclaredAccessibility == Accessibility.Private)
+        {
+            return;
+        }
+
+        // Static base methods without FlattenHierarchy are walked up to DeclaringType by AccessTools.
+        if (targetMethod.IsStatic &&
+            !(target.ConstantBindingFlags is int bf && (bf & PatchTargetResolver.BindingFlagsFlattenHierarchy) != 0))
+        {
+            return;
+        }
+
+        if (SymbolEqualityComparer.Default.Equals(target.QueriedType.OriginalDefinition, declaringType.OriginalDefinition))
+        {
+            return;
+        }
+
+        var queriedDisplay = FormatTypeDisplay(target.QueriedType);
+        var declaringDisplay = FormatTypeDisplay(declaringType);
+        var msg =
+            $"Patch targets '{queriedDisplay}.{targetMethod.Name}', which is inherited from '{declaringDisplay}' without being overridden (ReflectedType != DeclaringType); Harmony PatchProcessor.Patch() throws ArgumentException — target 'typeof({declaringDisplay})' directly or call '.GetDeclaredMember()'";
+
+        reportDiagnostic(
+            Diagnostic.Create(
+                DiagnosticDescriptors.Sptil035InheritedPatchReflectedType,
+                target.ProviderLocation,
+                msg));
+    }
+
+    private static void CheckCoroutinePrefixSkipWithoutResult(
+        Action<Diagnostic> reportDiagnostic,
+        INamedTypeSymbol patchType,
+        IMethodSymbol targetMethod,
+        string targetDisplay,
+        IReadOnlyList<PatchHandlerEntry> handlers,
+        ConcurrentDictionary<IMethodSymbol, ImmutableArray<IOperation>> methodBlocks)
+    {
+        if (!Il2CppSymbols.IsEnumeratorType(targetMethod.ReturnType))
+        {
+            return;
+        }
+
+        foreach (var handler in handlers)
+        {
+            if (!handler.IsPrefix ||
+                handler.Method.ReturnType.SpecialType != SpecialType.System_Boolean)
+            {
+                continue;
+            }
+
+            if (!methodBlocks.TryGetValue(handler.Method.OriginalDefinition, out var blocks) ||
+                blocks.IsDefaultOrEmpty)
+            {
+                continue;
+            }
+
+            IParameterSymbol? resultParam = null;
+            foreach (var p in handler.Method.Parameters)
+            {
+                if (string.Equals(p.Name, "__result", StringComparison.Ordinal) &&
+                    p.RefKind is RefKind.Ref or RefKind.Out)
+                {
+                    resultParam = p;
+                    break;
+                }
+            }
+
+            var hasFalseReturn = false;
+            var hasNonConstantReturn = false;
+            var hasAnyResultWrite = false;
+            Location? firstFalseReturnLoc = null;
+
+            foreach (var block in blocks)
+            {
+                InspectCoroutinePrefixBody(
+                    block,
+                    resultParam,
+                    ref hasFalseReturn,
+                    ref hasNonConstantReturn,
+                    ref hasAnyResultWrite,
+                    ref firstFalseReturnLoc);
+            }
+
+            if (!hasFalseReturn && !hasNonConstantReturn)
+            {
+                continue;
+            }
+
+            if (resultParam is not null && hasAnyResultWrite)
+            {
+                continue;
+            }
+
+            var reportLoc = firstFalseReturnLoc ?? Il2CppSymbols.GetPrimaryLocation(handler.Method);
+            var message = resultParam is null
+                ? $"Coroutine prefix '{patchType.Name}.{handler.Method.Name}' can return false on IEnumerator target '{targetDisplay}' without declaring 'ref Il2CppSystem.Collections.IEnumerator __result'; returning false leaves the coroutine null and breaks StartCoroutine — add 'ref Il2CppSystem.Collections.IEnumerator __result' and assign an empty enumerator before returning false"
+                : $"Coroutine prefix '{patchType.Name}.{handler.Method.Name}' returns false on IEnumerator target '{targetDisplay}' without assigning '__result'; leaving '__result' null breaks StartCoroutine — assign an empty Il2CppSystem.Collections.IEnumerator to '__result' before returning false";
+
+            reportDiagnostic(
+                Diagnostic.Create(
+                    DiagnosticDescriptors.Sptil037CoroutinePrefixSkipWithoutResult,
+                    reportLoc,
+                    message));
+        }
+    }
+
+    private static void InspectCoroutinePrefixBody(
+        IOperation root,
+        IParameterSymbol? resultParam,
+        ref bool hasFalseReturn,
+        ref bool hasNonConstantReturn,
+        ref bool hasAnyResultWrite,
+        ref Location? firstFalseReturnLoc)
+    {
+        var stack = new Stack<IOperation>();
+        stack.Push(root);
+        while (stack.Count > 0)
+        {
+            var op = stack.Pop();
+
+            // Do not descend into nested lambdas or local functions — their return statements do not return from the prefix.
+            if (op is IAnonymousFunctionOperation or ILocalFunctionOperation)
+            {
+                continue;
+            }
+
+            if (op is IReturnOperation { ReturnedValue: { } retVal })
+            {
+                if (retVal.ConstantValue is { HasValue: true, Value: bool boolVal })
+                {
+                    if (!boolVal)
+                    {
+                        hasFalseReturn = true;
+                        firstFalseReturnLoc ??= op.Syntax.GetLocation();
+                    }
+                }
+                else
+                {
+                    hasNonConstantReturn = true;
+                }
+            }
+            else if (resultParam is not null && IsWriteToParameter(op, resultParam))
+            {
+                hasAnyResultWrite = true;
+            }
+
+            foreach (var child in op.ChildOperations)
+            {
+                stack.Push(child);
+            }
+        }
+    }
+
+    private static bool IsWriteToParameter(IOperation op, IParameterSymbol parameter)
+    {
+        if (op is IAssignmentOperation { Target: IParameterReferenceOperation paramRef } &&
+            SymbolEqualityComparer.Default.Equals(paramRef.Parameter, parameter))
+        {
+            return true;
+        }
+
+        if (op is IArgumentOperation { Parameter.RefKind: RefKind.Ref or RefKind.Out, Value: IParameterReferenceOperation argParamRef } &&
+            SymbolEqualityComparer.Default.Equals(argParamRef.Parameter, parameter))
+        {
+            return true;
+        }
+
+        return false;
+    }
+
+    private static bool IsSyntheticIl2CppPointerConstructor(
+        Compilation compilation,
+        CSharpCompilation privateMetadataProbe,
+        INamedTypeSymbol declaringType,
+        IMethodSymbol targetMethod)
+    {
+        return targetMethod.MethodKind == MethodKind.Constructor &&
+               !targetMethod.IsStatic &&
+               targetMethod.Parameters.Length == 1 &&
+               targetMethod.Parameters[0].RefKind == RefKind.None &&
+               targetMethod.Parameters[0].Type.SpecialType == SpecialType.System_IntPtr &&
+               Il2CppSymbols.InheritsFrom(declaringType, "Il2CppInterop.Runtime.InteropTypes", "Il2CppObjectBase") &&
+               Il2CppSymbols.IsIl2CppGeneratedWrapper(declaringType, compilation, privateMetadataProbe);
+    }
+
+    private static bool IsBindableClrFieldSpec(INamedTypeSymbol type, string fieldSpec)
+    {
+        if (IsAllAsciiDigits(fieldSpec))
+        {
+            if (!int.TryParse(fieldSpec, System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out var fieldIndex) ||
+                fieldIndex < 0)
+            {
+                return false;
+            }
+
+            var declaredIndex = 0;
+            foreach (var member in type.GetMembers())
+            {
+                if (member is not IFieldSymbol field || field.IsConst)
+                {
+                    continue;
+                }
+
+                if (declaredIndex == fieldIndex)
+                {
+                    return !Il2CppSymbols.IsIl2CppGeneratedFieldName(field.Name);
+                }
+
+                declaredIndex++;
+            }
+
+            return false;
+        }
+
+        foreach (var member in type.GetMembers(fieldSpec))
+        {
+            if (member is IFieldSymbol field && !field.IsConst && !Il2CppSymbols.IsIl2CppGeneratedFieldName(field.Name))
             {
                 return true;
             }
@@ -571,8 +1027,27 @@ public sealed class HarmonyPatchSafetyAnalyzer : DiagnosticAnalyzer
         return false;
     }
 
+    private static bool IsAllAsciiDigits(string text)
+    {
+        if (text.Length == 0)
+        {
+            return false;
+        }
+
+        for (var i = 0; i < text.Length; i++)
+        {
+            if (text[i] < '0' || text[i] > '9')
+            {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
     private static void CheckPatchParameterSignature(
-        SymbolAnalysisContext context,
+        Compilation compilation,
+        Action<Diagnostic> reportDiagnostic,
         INamedTypeSymbol patchType,
         IMethodSymbol handlerMethod,
         IParameterSymbol parameter,
@@ -594,7 +1069,7 @@ public sealed class HarmonyPatchSafetyAnalyzer : DiagnosticAnalyzer
             {
                 var voidMsg =
                     $"Patch method '{patchType.Name}.{handlerMethod.Name}' declares '__result', but IL2CPP target '{targetDisplay}' returns void; remove '__result' from the patch parameter list";
-                context.ReportDiagnostic(
+                reportDiagnostic(
                     Diagnostic.Create(
                         DiagnosticDescriptors.Sptil006PatchSignatureMismatch,
                         Il2CppSymbols.GetPrimaryLocation(parameter),
@@ -612,7 +1087,7 @@ public sealed class HarmonyPatchSafetyAnalyzer : DiagnosticAnalyzer
         if (target.IsFromPrivateProbe)
         {
             expectedType = SubstitutePrivateProbeTypeParameters(
-                context.Compilation,
+                compilation,
                 expectedType,
                 targetType,
                 target.UnconstructedGenericMethodArgs);
@@ -623,13 +1098,13 @@ public sealed class HarmonyPatchSafetyAnalyzer : DiagnosticAnalyzer
             return;
         }
 
-        if (!AreTypesCompatibleForIl2CppPatch(context.Compilation, parameter.Type, expectedType))
+        if (!AreTypesCompatibleForIl2CppPatch(compilation, parameter.Type, expectedType))
         {
             var declaredDisplay = FormatTypeDisplay(parameter.Type);
             var expectedDisplay = FormatTypeDisplay(expectedType);
             var msg =
                 $"Patch '{patchType.Name}.{handlerMethod.Name}' declares parameter '{parameter.Name}' as '{declaredDisplay}' where IL2CPP target '{targetDisplay}' has '{expectedDisplay}'; IL2CPP passes the raw object pointer and corrupts reads — use '{expectedDisplay}'";
-            context.ReportDiagnostic(
+            reportDiagnostic(
                 Diagnostic.Create(
                     DiagnosticDescriptors.Sptil006PatchSignatureMismatch,
                     Il2CppSymbols.GetPrimaryLocation(parameter),
@@ -1529,7 +2004,7 @@ public sealed class HarmonyPatchSafetyAnalyzer : DiagnosticAnalyzer
     }
 
     private static void CheckInlinedTarget(
-        SymbolAnalysisContext context,
+        Action<Diagnostic> reportDiagnostic,
         Location location,
         IMethodSymbol targetMethod,
         string targetDisplay)
@@ -1608,7 +2083,7 @@ public sealed class HarmonyPatchSafetyAnalyzer : DiagnosticAnalyzer
 
             var msg =
                 $"Target '{targetDisplay}' is AOT-inlined into {callersList}{more} {directNote}; calls from those functions skip this patch — {fixSuffix}";
-            context.ReportDiagnostic(
+            reportDiagnostic(
                 Diagnostic.Create(
                     DiagnosticDescriptors.Sptil008InlinedTarget,
                     location,
@@ -1652,7 +2127,7 @@ public sealed class HarmonyPatchSafetyAnalyzer : DiagnosticAnalyzer
                 $"Target '{targetDisplay}' is a small method never called directly by the game; its callers most likely inlined it — patch the calling methods instead unless reached via delegate/reflection";
         }
 
-        context.ReportDiagnostic(
+        reportDiagnostic(
             Diagnostic.Create(
                 DiagnosticDescriptors.Sptil008InlinedTarget,
                 location,
@@ -1703,7 +2178,7 @@ public sealed class HarmonyPatchSafetyAnalyzer : DiagnosticAnalyzer
     }
 
     private static void CheckGenericSharedBody(
-        SymbolAnalysisContext context,
+        Action<Diagnostic> reportDiagnostic,
         Location location,
         INamedTypeSymbol declaringType,
         IMethodSymbol targetMethod,
@@ -1713,7 +2188,7 @@ public sealed class HarmonyPatchSafetyAnalyzer : DiagnosticAnalyzer
         {
             var msg =
                 $"Target '{targetDisplay}' is a generic method; IL2CPP shares one native body across reference-type instantiations, so detours intercept unrelated calls — patch a non-generic caller or callee instead";
-            context.ReportDiagnostic(
+            reportDiagnostic(
                 Diagnostic.Create(
                     DiagnosticDescriptors.Sptil009GenericSharedBody,
                     location,
@@ -1725,7 +2200,7 @@ public sealed class HarmonyPatchSafetyAnalyzer : DiagnosticAnalyzer
         {
             var msg =
                 $"Target '{targetDisplay}' is declared on a generic IL2CPP class with reference-type generic parameter(s), sharing one native body across all reference-type instantiations — patch a non-generic subclass/caller or guard __instance carefully";
-            context.ReportDiagnostic(
+            reportDiagnostic(
                 Diagnostic.Create(
                     DiagnosticDescriptors.Sptil009GenericSharedBody,
                     location,
@@ -1774,7 +2249,7 @@ public sealed class HarmonyPatchSafetyAnalyzer : DiagnosticAnalyzer
         return false;
     }
 
-    private static IMethodSymbol? FindDeclaredGetTargetMethod(INamedTypeSymbol namedType)
+    internal static IMethodSymbol? FindDeclaredGetTargetMethod(INamedTypeSymbol namedType)
     {
         foreach (var member in namedType.GetMembers("GetTargetMethod"))
         {
@@ -1843,6 +2318,7 @@ public sealed class HarmonyPatchSafetyAnalyzer : DiagnosticAnalyzer
             }
 
             var isSigChecked = false;
+            var isPrefix = false;
             var isReversePatch = false;
             var hasRemovedSpt = false;
             var hasUnresolvedPatchReverse = false;
@@ -1884,6 +2360,10 @@ public sealed class HarmonyPatchSafetyAnalyzer : DiagnosticAnalyzer
                 else if (IsActiveSptHandlerAttribute(attrClass) || IsActiveHarmonyHandlerAttribute(attrClass))
                 {
                     isSigChecked = true;
+                    if (attrClass.Name is "PatchPrefix" or "PatchPrefixAttribute" or "HarmonyPrefix" or "HarmonyPrefixAttribute")
+                    {
+                        isPrefix = true;
+                    }
                 }
             }
 
@@ -1892,6 +2372,10 @@ public sealed class HarmonyPatchSafetyAnalyzer : DiagnosticAnalyzer
                 if (method.Name is "Prefix" or "Postfix" or "Finalizer")
                 {
                     isSigChecked = true;
+                    if (string.Equals(method.Name, "Prefix", StringComparison.Ordinal))
+                    {
+                        isPrefix = true;
+                    }
                 }
                 else if (method.Name is "Transpiler" or "ILManipulator")
                 {
@@ -1906,6 +2390,7 @@ public sealed class HarmonyPatchSafetyAnalyzer : DiagnosticAnalyzer
                 list.Add(new PatchHandlerEntry(
                     method,
                     isSigChecked,
+                    isPrefix,
                     isReversePatch,
                     hasRemovedSpt,
                     hasUnresolvedPatchReverse,

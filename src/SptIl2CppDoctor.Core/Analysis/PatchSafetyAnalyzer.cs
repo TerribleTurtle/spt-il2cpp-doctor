@@ -1,4 +1,5 @@
 using System.Reflection;
+using System.Reflection.Emit;
 using System.Reflection.Metadata;
 using SptIl2CppDoctor.Core.Metadata;
 using SptIl2CppDoctor.Core.Models;
@@ -323,15 +324,12 @@ public static class PatchSafetyAnalyzer
                     {
                         var p = handler.Method.Parameters[paramIdx];
                         if (p.Name.Length > 3 &&
-                            p.Name.StartsWith("___", StringComparison.Ordinal) &&
-                            !char.IsDigit(p.Name[3]))
+                            p.Name.StartsWith("___", StringComparison.Ordinal))
                         {
                             var fieldName = p.Name[3..];
                             // Pass40GenerateFieldAccessors skips blittable struct instance fields (real CLR fields remain bindable).
-                            if (targetIsClrValueType &&
-                                targetType.HasField(fieldName) &&
-                                !targetType.HasField("NativeFieldInfoPtr_" + fieldName) &&
-                                !targetType.HasField("NativeFieldOffset_" + fieldName))
+                            // 0Harmony 2.16.1 HarmonyManipulator.cs:1091 routes all-digit ___N to AccessTools.DeclaredField(declaringType, int.Parse(N)).
+                            if (targetIsClrValueType && IsBindableClrFieldSpec(targetType, fieldName))
                             {
                                 continue;
                             }
@@ -402,7 +400,8 @@ public static class PatchSafetyAnalyzer
                     }
                 }
 
-                // SPTIL007: strictly [OverloadResolutionPriority(-1)] synthetic overloads and [FieldAccessor] / NativeFieldInfoPtr_*/NativeFieldOffset_* field accessors
+                // SPTIL007: strictly [OverloadResolutionPriority(-1)] synthetic overloads, synthetic T(IntPtr) pointer constructors,
+                // and [FieldAccessor] / NativeFieldInfoPtr_*/NativeFieldOffset_* field accessors
                 if (targetMethod.HasNegativeOverloadPriority)
                 {
                     diagnostics.Add(new DoctorDiagnostic(
@@ -411,6 +410,22 @@ public static class PatchSafetyAnalyzer
                         Certainty: DiagnosticCertainty.ConfirmedTrap,
                         Message: $"Target '{targetType.FullName}.{targetMethod.Name}' is a synthetic [OverloadResolutionPriority(-1)] managed-argument adapter; native C++ calls bypass detours on this wrapper.",
                         RecommendedFix: "Specify the native IL2CPP parameter types (e.g., Il2CppSystem.*) in GetTargetMethod() to resolve the native-backed overload.",
+                        AssemblyName: modAsm.ShortAssemblyName,
+                        AssemblyPath: modAsm.FilePath,
+                        SourceType: unit.PatchType.FullName,
+                        SourceMember: unit.TargetProviderMemberName,
+                        TargetAssembly: definingAsm.ShortAssemblyName,
+                        TargetType: targetType.FullName,
+                        TargetMember: targetMethod.Name));
+                }
+                else if (InteropInspector.IsSyntheticPointerConstructor(universe, targetType, targetMethod))
+                {
+                    diagnostics.Add(new DoctorDiagnostic(
+                        RuleId: RuleIds.Sptil007SyntheticOrFieldAccessorTarget,
+                        Severity: DiagnosticSeverity.Error,
+                        Certainty: DiagnosticCertainty.ConfirmedTrap,
+                        Message: $"Target '{targetType.FullName}..ctor(System.IntPtr)' is Il2CppInterop's synthetic pointer wrapper constructor with no native IL2CPP method body; native construction bypasses detours on it.",
+                        RecommendedFix: "Pass explicit native parameter types to AccessTools.Constructor(...) or filter out single-IntPtr constructors.",
                         AssemblyName: modAsm.ShortAssemblyName,
                         AssemblyPath: modAsm.FilePath,
                         SourceType: unit.PatchType.FullName,
@@ -443,6 +458,12 @@ public static class PatchSafetyAnalyzer
 
                     // SPTIL009: generic method or reference-type generic class body sharing
                     CheckGenericSharedBody(modAsm, unit, universe, definingAsm, query, targetType, targetMethod, effectiveTypeArgs, diagnostics);
+
+                    // SPTIL035: inherited non-overridden target where ReflectedType != DeclaringType
+                    CheckInheritedReflectedType(modAsm, unit, definingAsm, query, resolution, targetType, targetMethod, diagnostics);
+
+                    // SPTIL037: coroutine prefix returning false without assigning __result
+                    CheckCoroutinePrefixSkipWithoutResult(modAsm, unit, definingAsm, targetType, targetMethod, diagnostics);
                 }
             }
         }
@@ -453,6 +474,482 @@ public static class PatchSafetyAnalyzer
             UnresolvedDynamicPatches: dynamicPatches,
             MissingTargetPatches: missingPatches,
             MatchedMethodAddressDbPatches: dbMatchedPatches);
+    }
+
+    private static void CheckInheritedReflectedType(
+        InteropAssemblyIndex modAsm,
+        DiscoveredPatchUnit unit,
+        InteropAssemblyIndex definingAsm,
+        PatchTargetQuery query,
+        QueryResolution resolution,
+        IndexedType targetType,
+        IndexedMethod targetMethod,
+        List<DoctorDiagnostic> diagnostics)
+    {
+        if (!resolution.ResolvedViaInheritedBase ||
+            query.NormalizedToDeclaredMember ||
+            targetMethod.IsConstructor ||
+            (targetMethod.Attributes & MethodAttributes.MemberAccessMask) == MethodAttributes.Private)
+        {
+            return;
+        }
+
+        if (targetMethod.IsStatic &&
+            !(query.ExplicitBindingFlags.HasValue && (query.ExplicitBindingFlags.Value & BindingFlags.FlattenHierarchy) != 0))
+        {
+            return;
+        }
+
+        var queriedName = resolution.QueriedTypeFullName ?? query.TargetType.FullName;
+        diagnostics.Add(new DoctorDiagnostic(
+            RuleId: RuleIds.Sptil035InheritedPatchReflectedType,
+            Severity: DiagnosticSeverity.Error,
+            Certainty: DiagnosticCertainty.ConfirmedTrap,
+            Message: $"Patch '{unit.PatchType.FullName}' targets '{queriedName}.{targetMethod.Name}', which is inherited from '{targetType.FullName}' without being overridden (ReflectedType != DeclaringType); Harmony PatchProcessor.Patch() throws ArgumentException.",
+            RecommendedFix: $"Target 'typeof({targetType.FullName})' directly or normalize the MethodBase with '.GetDeclaredMember()'.",
+            AssemblyName: modAsm.ShortAssemblyName,
+            AssemblyPath: modAsm.FilePath,
+            SourceType: unit.PatchType.FullName,
+            SourceMember: unit.TargetProviderMemberName,
+            TargetAssembly: definingAsm.ShortAssemblyName,
+            TargetType: targetType.FullName,
+            TargetMember: targetMethod.Name));
+    }
+
+    private static void CheckCoroutinePrefixSkipWithoutResult(
+        InteropAssemblyIndex modAsm,
+        DiscoveredPatchUnit unit,
+        InteropAssemblyIndex definingAsm,
+        IndexedType targetType,
+        IndexedMethod targetMethod,
+        List<DoctorDiagnostic> diagnostics)
+    {
+        if (targetMethod.ReturnType.FullName is not ("Il2CppSystem.Collections.IEnumerator" or "System.Collections.IEnumerator"))
+        {
+            return;
+        }
+
+        foreach (var handler in unit.Handlers)
+        {
+            if (!handler.IsPrefix ||
+                !string.Equals(handler.Method.ReturnType.FullName, "System.Boolean", StringComparison.Ordinal) ||
+                handler.Method.RelativeVirtualAddress <= 0)
+            {
+                continue;
+            }
+
+            List<IlInstruction> instructions;
+            try
+            {
+                var body = modAsm.PeReader.GetMethodBody(handler.Method.RelativeVirtualAddress);
+                instructions = IlInstructionReader.Decode(body.GetILContent().AsSpan());
+            }
+            catch (BadImageFormatException)
+            {
+                continue;
+            }
+
+            if (instructions.Count == 0)
+            {
+                continue;
+            }
+
+            // Skip trivial always-true prefixes (e.g., ldc.i4.1; ret)
+            if (IsTrivialAlwaysTruePrefix(instructions))
+            {
+                continue;
+            }
+
+            var resultArgIndex = -1;
+            var argOffset = handler.Method.IsStatic ? 0 : 1;
+            for (var i = 0; i < handler.Method.Parameters.Count; i++)
+            {
+                var p = handler.Method.Parameters[i];
+                if (string.Equals(p.Name, "__result", StringComparison.Ordinal) &&
+                    p.Type.Kind == TypeSigKind.ByRef)
+                {
+                    resultArgIndex = i + argOffset;
+                    break;
+                }
+            }
+
+            if (resultArgIndex >= 0 && MethodWritesByRefArgument(modAsm, instructions, resultArgIndex))
+            {
+                continue;
+            }
+
+            var message = resultArgIndex < 0
+                ? $"Coroutine prefix '{unit.PatchType.FullName}.{handler.Method.Name}' can return false on IEnumerator target '{targetType.FullName}.{targetMethod.Name}' without declaring 'ref Il2CppSystem.Collections.IEnumerator __result'; returning false leaves the coroutine null and breaks StartCoroutine."
+                : $"Coroutine prefix '{unit.PatchType.FullName}.{handler.Method.Name}' can return false on IEnumerator target '{targetType.FullName}.{targetMethod.Name}' without assigning '__result'; leaving '__result' null breaks StartCoroutine.";
+
+            diagnostics.Add(new DoctorDiagnostic(
+                RuleId: RuleIds.Sptil037CoroutinePrefixSkipWithoutResult,
+                Severity: DiagnosticSeverity.Warning,
+                Certainty: DiagnosticCertainty.ConfirmedTrap,
+                Message: message,
+                RecommendedFix: "Add 'ref Il2CppSystem.Collections.IEnumerator __result' and assign an empty IL2CPP enumerator before returning false.",
+                AssemblyName: modAsm.ShortAssemblyName,
+                AssemblyPath: modAsm.FilePath,
+                SourceType: unit.PatchType.FullName,
+                SourceMember: handler.Method.Name,
+                TargetAssembly: definingAsm.ShortAssemblyName,
+                TargetType: targetType.FullName,
+                TargetMember: targetMethod.Name));
+        }
+    }
+
+    private static bool IsTrivialAlwaysTruePrefix(List<IlInstruction> instructions)
+    {
+        var sawRet = false;
+        for (var i = 0; i < instructions.Count; i++)
+        {
+            if (instructions[i].OpCode != OpCodes.Ret)
+            {
+                continue;
+            }
+
+            sawRet = true;
+            var prevIdx = FindPrevNonNopIndex(instructions, i - 1);
+            if (prevIdx < 0)
+            {
+                return false;
+            }
+
+            var prev = instructions[prevIdx];
+            if (IsLdcOne(prev))
+            {
+                continue;
+            }
+
+            // Handle Debug-compiled / merged-epilogue return locals: ldc.i4.1; stloc.N; br.s ...; ldloc.N; ret
+            if (TryGetLoadLocalIndex(prev, out var retLocalIndex) &&
+                AllStoresToLocalAreConstantOne(instructions, retLocalIndex))
+            {
+                continue;
+            }
+
+            return false;
+        }
+
+        return sawRet;
+    }
+
+    private static int FindPrevNonNopIndex(List<IlInstruction> instructions, int startIndex)
+    {
+        for (var k = startIndex; k >= 0; k--)
+        {
+            if (instructions[k].OpCode != OpCodes.Nop)
+            {
+                return k;
+            }
+        }
+
+        return -1;
+    }
+
+    private static bool IsLdcOne(IlInstruction inst) =>
+        inst.OpCode == OpCodes.Ldc_I4_1 ||
+        (inst.OpCode == OpCodes.Ldc_I4_S && inst.OperandInt32 == 1) ||
+        (inst.OpCode == OpCodes.Ldc_I4 && inst.OperandInt32 == 1);
+
+    private static bool TryGetLoadLocalIndex(IlInstruction inst, out int localIndex)
+    {
+        var op = inst.OpCode;
+        if (op == OpCodes.Ldloc_0) { localIndex = 0; return true; }
+        if (op == OpCodes.Ldloc_1) { localIndex = 1; return true; }
+        if (op == OpCodes.Ldloc_2) { localIndex = 2; return true; }
+        if (op == OpCodes.Ldloc_3) { localIndex = 3; return true; }
+        if (op == OpCodes.Ldloc_S || op == OpCodes.Ldloc) { localIndex = inst.OperandInt32; return true; }
+        localIndex = -1;
+        return false;
+    }
+
+    private static bool TryGetStoreLocalIndex(IlInstruction inst, out int localIndex)
+    {
+        var op = inst.OpCode;
+        if (op == OpCodes.Stloc_0) { localIndex = 0; return true; }
+        if (op == OpCodes.Stloc_1) { localIndex = 1; return true; }
+        if (op == OpCodes.Stloc_2) { localIndex = 2; return true; }
+        if (op == OpCodes.Stloc_3) { localIndex = 3; return true; }
+        if (op == OpCodes.Stloc_S || op == OpCodes.Stloc) { localIndex = inst.OperandInt32; return true; }
+        localIndex = -1;
+        return false;
+    }
+
+    private static bool AllStoresToLocalAreConstantOne(List<IlInstruction> instructions, int localIndex)
+    {
+        var sawStore = false;
+        for (var i = 0; i < instructions.Count; i++)
+        {
+            var op = instructions[i].OpCode;
+            // If the local's address is taken (ldloca), we cannot prove all writes are constant 1
+            if ((op == OpCodes.Ldloca || op == OpCodes.Ldloca_S) && instructions[i].OperandInt32 == localIndex)
+            {
+                return false;
+            }
+
+            if (!TryGetStoreLocalIndex(instructions[i], out var storeIdx) || storeIdx != localIndex)
+            {
+                continue;
+            }
+
+            sawStore = true;
+            var valIdx = FindPrevNonNopIndex(instructions, i - 1);
+            if (valIdx < 0 || !IsLdcOne(instructions[valIdx]))
+            {
+                return false;
+            }
+        }
+
+        return sawStore;
+    }
+
+    private static bool MethodWritesByRefArgument(InteropAssemblyIndex modAsm, List<IlInstruction> instructions, int argIndex)
+    {
+        // Track whether each evaluation-stack slot holds the address of the target byref argument (&__result).
+        // This avoids breaking on unrelated ldind.* reads (e.g., __result = Build(__instance)) and removes arbitrary instruction caps.
+        var stack = new List<bool>(16);
+        var branchTargets = new HashSet<int>();
+        foreach (var inst in instructions)
+        {
+            if (inst.OpCode.OperandType is OperandType.ShortInlineBrTarget or OperandType.InlineBrTarget)
+            {
+                branchTargets.Add(inst.OperandInt32);
+            }
+            else if (inst.OpCode.OperandType == OperandType.InlineSwitch && inst.SwitchTargets is not null)
+            {
+                foreach (var targetOffset in inst.SwitchTargets)
+                {
+                    branchTargets.Add(targetOffset);
+                }
+            }
+        }
+
+        for (var i = 0; i < instructions.Count; i++)
+        {
+            var inst = instructions[i];
+            if (branchTargets.Contains(inst.Offset))
+            {
+                stack.Clear();
+            }
+
+            var op = inst.OpCode;
+            if (op == OpCodes.Nop)
+            {
+                continue;
+            }
+
+            if (IsLoadArgInstruction(inst, argIndex))
+            {
+                stack.Add(true);
+                continue;
+            }
+
+            if (op == OpCodes.Dup)
+            {
+                stack.Add(stack.Count > 0 && stack[^1]);
+                continue;
+            }
+
+            if (op == OpCodes.Stind_Ref || op == OpCodes.Stobj)
+            {
+                var addrIsTarget = stack.Count >= 2 && stack[^2];
+                PopBoolStack(stack, 2);
+                if (addrIsTarget)
+                {
+                    return true;
+                }
+
+                continue;
+            }
+
+            if (op == OpCodes.Initobj)
+            {
+                var addrIsTarget = stack.Count >= 1 && stack[^1];
+                PopBoolStack(stack, 1);
+                if (addrIsTarget)
+                {
+                    return true;
+                }
+
+                continue;
+            }
+
+            if (IsIndirectLoadOpCode(op))
+            {
+                // Dereferencing consumes the address on top of stack and pushes the loaded value (never &__result).
+                PopBoolStack(stack, 1);
+                stack.Add(false);
+                continue;
+            }
+
+            if (op == OpCodes.Call || op == OpCodes.Callvirt || op == OpCodes.Newobj)
+            {
+                if (TryDecodeCallSignatureForByRefCheck(modAsm, inst.OperandToken, out var sig))
+                {
+                    var hasThis = op != OpCodes.Newobj && sig.Header.IsInstance;
+                    var paramCount = sig.ParameterTypes.Length;
+                    var totalPop = paramCount + (hasThis ? 1 : 0);
+
+                    if (op != OpCodes.Newobj && stack.Count >= totalPop)
+                    {
+                        var argBase = stack.Count - paramCount;
+                        for (var p = 0; p < paramCount; p++)
+                        {
+                            if (sig.ParameterTypes[p].Kind == TypeSigKind.ByRef && stack[argBase + p])
+                            {
+                                return true;
+                            }
+                        }
+                    }
+
+                    PopBoolStack(stack, totalPop);
+                    if (op == OpCodes.Newobj || !string.Equals(sig.ReturnType.FullName, "System.Void", StringComparison.Ordinal))
+                    {
+                        stack.Add(false);
+                    }
+                }
+                else
+                {
+                    stack.Clear();
+                }
+
+                continue;
+            }
+
+            if (op == OpCodes.Ret || op == OpCodes.Throw || op == OpCodes.Rethrow || op == OpCodes.Endfinally || op == OpCodes.Leave || op == OpCodes.Leave_S)
+            {
+                stack.Clear();
+                continue;
+            }
+
+            var popCount = GetStackPopCount(op.StackBehaviourPop);
+            if (popCount < 0)
+            {
+                stack.Clear();
+                continue;
+            }
+
+            PopBoolStack(stack, popCount);
+            var pushCount = GetStackPushCount(op.StackBehaviourPush);
+            for (var p = 0; p < pushCount; p++)
+            {
+                stack.Add(false);
+            }
+        }
+
+        return false;
+    }
+
+    private static void PopBoolStack(List<bool> stack, int count)
+    {
+        if (count <= 0)
+        {
+            return;
+        }
+
+        if (count >= stack.Count)
+        {
+            stack.Clear();
+        }
+        else
+        {
+            stack.RemoveRange(stack.Count - count, count);
+        }
+    }
+
+    private static int GetStackPopCount(StackBehaviour pop) => pop switch
+    {
+        StackBehaviour.Pop0 => 0,
+        StackBehaviour.Pop1 or StackBehaviour.Popi or StackBehaviour.Popref => 1,
+        StackBehaviour.Pop1_pop1 or StackBehaviour.Popi_pop1 or StackBehaviour.Popi_popi
+            or StackBehaviour.Popi_popi8 or StackBehaviour.Popi_popr4 or StackBehaviour.Popi_popr8
+            or StackBehaviour.Popref_pop1 or StackBehaviour.Popref_popi => 2,
+        StackBehaviour.Popi_popi_popi or StackBehaviour.Popref_popi_popi or StackBehaviour.Popref_popi_popi8
+            or StackBehaviour.Popref_popi_popr4 or StackBehaviour.Popref_popi_popr8 or StackBehaviour.Popref_popi_popref
+            or StackBehaviour.Popref_popi_pop1 => 3,
+        _ => -1,
+    };
+
+    private static int GetStackPushCount(StackBehaviour push) => push switch
+    {
+        StackBehaviour.Push0 => 0,
+        StackBehaviour.Push1 or StackBehaviour.Pushi or StackBehaviour.Pushi8
+            or StackBehaviour.Pushr4 or StackBehaviour.Pushr8 or StackBehaviour.Pushref => 1,
+        StackBehaviour.Push1_push1 => 2,
+        _ => 0,
+    };
+
+    private static bool IsIndirectLoadOpCode(OpCode op) =>
+        op == OpCodes.Ldind_Ref ||
+        op == OpCodes.Ldobj ||
+        op == OpCodes.Ldind_I ||
+        op == OpCodes.Ldind_I1 ||
+        op == OpCodes.Ldind_I2 ||
+        op == OpCodes.Ldind_I4 ||
+        op == OpCodes.Ldind_I8 ||
+        op == OpCodes.Ldind_U1 ||
+        op == OpCodes.Ldind_U2 ||
+        op == OpCodes.Ldind_U4 ||
+        op == OpCodes.Ldind_R4 ||
+        op == OpCodes.Ldind_R8;
+
+    private static bool TryDecodeCallSignatureForByRefCheck(
+        InteropAssemblyIndex modAsm,
+        int token,
+        out MethodSignature<TypeSig> decoded)
+    {
+        decoded = default;
+        if (token == 0)
+        {
+            return false;
+        }
+
+        var mr = modAsm.MetadataReader;
+        try
+        {
+            var handle = System.Reflection.Metadata.Ecma335.MetadataTokens.EntityHandle(token);
+            if (handle.Kind == HandleKind.MethodSpecification)
+            {
+                handle = mr.GetMethodSpecification((MethodSpecificationHandle)handle).Method;
+            }
+
+            if (handle.Kind == HandleKind.MethodDefinition)
+            {
+                decoded = mr.GetMethodDefinition((MethodDefinitionHandle)handle)
+                    .DecodeSignature(modAsm.SignatureProvider, default);
+                return true;
+            }
+
+            if (handle.Kind == HandleKind.MemberReference)
+            {
+                var memRef = mr.GetMemberReference((MemberReferenceHandle)handle);
+                if (memRef.GetKind() != MemberReferenceKind.Method)
+                {
+                    return false;
+                }
+
+                decoded = memRef.DecodeMethodSignature(modAsm.SignatureProvider, default);
+                return true;
+            }
+
+            return false;
+        }
+        catch (Exception ex) when (ex is ArgumentException or BadImageFormatException)
+        {
+            return false;
+        }
+    }
+
+    private static bool IsLoadArgInstruction(IlInstruction inst, int argIndex)
+    {
+        var op = inst.OpCode;
+        if (op == OpCodes.Ldarg_0) return argIndex == 0;
+        if (op == OpCodes.Ldarg_1) return argIndex == 1;
+        if (op == OpCodes.Ldarg_2) return argIndex == 2;
+        if (op == OpCodes.Ldarg_3) return argIndex == 3;
+        if (op == OpCodes.Ldarg_S || op == OpCodes.Ldarg) return inst.OperandInt32 == argIndex;
+        return false;
     }
 
     private static void CheckInlinedTarget(
@@ -751,14 +1248,10 @@ public static class PatchSafetyAnalyzer
             foreach (var p in handler.Method.Parameters)
             {
                 if (p.Name.Length > 3 &&
-                    p.Name.StartsWith("___", StringComparison.Ordinal) &&
-                    !char.IsDigit(p.Name[3]))
+                    p.Name.StartsWith("___", StringComparison.Ordinal))
                 {
                     var fieldName = p.Name[3..];
-                    if (declaringIsClrValueType &&
-                        declaringType.HasField(fieldName) &&
-                        !declaringType.HasField("NativeFieldInfoPtr_" + fieldName) &&
-                        !declaringType.HasField("NativeFieldOffset_" + fieldName))
+                    if (declaringIsClrValueType && IsBindableClrFieldSpec(declaringType, fieldName))
                     {
                         continue;
                     }
@@ -814,8 +1307,7 @@ public static class PatchSafetyAnalyzer
             foreach (var p in handler.Method.Parameters)
             {
                 if (p.Name.Length > 3 &&
-                    p.Name.StartsWith("___", StringComparison.Ordinal) &&
-                    !char.IsDigit(p.Name[3]))
+                    p.Name.StartsWith("___", StringComparison.Ordinal))
                 {
                     var fieldName = p.Name[3..];
                     diagnostics.Add(new DoctorDiagnostic(
@@ -837,6 +1329,69 @@ public static class PatchSafetyAnalyzer
     }
 
     private sealed record HarmonyArgumentTarget(int? Index, string? OriginalName);
+
+    private static bool IsBindableClrFieldSpec(IndexedType type, string fieldSpec)
+    {
+        if (IsAllAsciiDigits(fieldSpec))
+        {
+            if (!int.TryParse(fieldSpec, System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out var fieldIndex) ||
+                fieldIndex < 0)
+            {
+                return false;
+            }
+
+            var declaredIndex = 0;
+            foreach (var field in type.AllFields)
+            {
+                if (field.IsLiteral)
+                {
+                    continue;
+                }
+
+                if (declaredIndex == fieldIndex)
+                {
+                    return !IsSyntheticIl2CppFieldName(field.Name);
+                }
+
+                declaredIndex++;
+            }
+
+            return false;
+        }
+
+        return type.AllFields.Any(f =>
+                   !f.IsLiteral &&
+                   string.Equals(f.Name, fieldSpec, StringComparison.Ordinal)) &&
+               !type.HasField("NativeFieldInfoPtr_" + fieldSpec) &&
+               !type.HasField("NativeFieldOffset_" + fieldSpec) &&
+               !IsSyntheticIl2CppFieldName(fieldSpec);
+    }
+
+    private static bool IsAllAsciiDigits(string text)
+    {
+        if (text.Length == 0)
+        {
+            return false;
+        }
+
+        for (var i = 0; i < text.Length; i++)
+        {
+            if (text[i] < '0' || text[i] > '9')
+            {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
+    private static bool IsSyntheticIl2CppFieldName(string name) =>
+        string.Equals(name, "NativeClassPtr", StringComparison.Ordinal) ||
+        name.StartsWith("NativeFieldInfoPtr_", StringComparison.Ordinal) ||
+        name.StartsWith("NativeFieldOffset_", StringComparison.Ordinal) ||
+        name.StartsWith("NativeMethodInfoPtr_", StringComparison.Ordinal) ||
+        name.StartsWith("NativeInterfaceMethodInfoPtr_", StringComparison.Ordinal) ||
+        name.StartsWith("NativeDirectCallPtr_", StringComparison.Ordinal);
 
     private static bool TryResolveExpectedPatchParameterType(
         PatchTargetQuery query,
@@ -985,7 +1540,9 @@ public static class PatchSafetyAnalyzer
         InteropAssemblyIndex? DefiningAssembly,
         IndexedMethod? TargetMethod,
         string? FailureReason,
-        IReadOnlyList<TypeSig>? EffectiveDeclaringTypeArguments = null);
+        IReadOnlyList<TypeSig>? EffectiveDeclaringTypeArguments = null,
+        bool ResolvedViaInheritedBase = false,
+        string? QueriedTypeFullName = null);
 
     internal static bool TryResolveStaticQueryInUniverse(
         InteropUniverse universe,
@@ -1017,12 +1574,38 @@ public static class PatchSafetyAnalyzer
             var exactMethod = exactAsm?.FindMethodByMetadataToken(exactToken);
             if (exactAsm is not null && exactMethod is not null)
             {
+                var isDeclaredOnly = query.ExplicitBindingFlags.HasValue &&
+                                     (query.ExplicitBindingFlags.Value & BindingFlags.DeclaredOnly) != 0;
+                var queriedFullName = query.TargetType.FullName;
+                var canonicalQueriedFullName = queriedFullName;
+                if (!string.IsNullOrWhiteSpace(queriedFullName))
+                {
+                    var resolvedQueried = universe.ResolveType(query.TargetType.AssemblyName, queriedFullName, out _);
+                    if (resolvedQueried is not null)
+                    {
+                        canonicalQueriedFullName = resolvedQueried.FullName;
+                    }
+                    else
+                    {
+                        canonicalQueriedFullName = queriedFullName.Replace('/', '+');
+                    }
+                }
+
+                var resolvedViaInherited = !isDeclaredOnly &&
+                                           !string.IsNullOrWhiteSpace(canonicalQueriedFullName) &&
+                                           !string.Equals(canonicalQueriedFullName, exactMethod.DeclaringType.FullName, StringComparison.Ordinal) &&
+                                           !string.Equals(
+                                               canonicalQueriedFullName.Replace('+', '.'),
+                                               exactMethod.DeclaringType.FullName.Replace('+', '.'),
+                                               StringComparison.Ordinal);
                 return new QueryResolution(
                     QueryResolutionStatus.Resolved,
                     exactAsm,
                     exactMethod,
                     null,
-                    query.DeclaringTypeArguments ?? query.TargetType.GenericArguments);
+                    query.DeclaringTypeArguments ?? query.TargetType.GenericArguments,
+                    ResolvedViaInheritedBase: resolvedViaInherited,
+                    QueriedTypeFullName: queriedFullName);
             }
         }
 
@@ -1046,7 +1629,14 @@ public static class PatchSafetyAnalyzer
             var matched = MatchMemberOnSingleType(curType, query, curTypeArgs, isInheritedBase: depth > 0);
             if (matched is not null)
             {
-                return new QueryResolution(QueryResolutionStatus.Resolved, curAsm, matched, null, curTypeArgs);
+                return new QueryResolution(
+                    QueryResolutionStatus.Resolved,
+                    curAsm,
+                    matched,
+                    null,
+                    curTypeArgs,
+                    ResolvedViaInheritedBase: depth > 0,
+                    QueriedTypeFullName: startType.FullName);
             }
 
             depth++;
@@ -1304,6 +1894,7 @@ public static class PatchSafetyAnalyzer
     private sealed record PatchHandlerInfo(
         IndexedMethod Method,
         bool IsSignatureCheckedHandler,
+        bool IsPrefix,
         bool IsReversePatch,
         bool HasRemovedSptAttribute,
         bool HasUnsupportedHarmonyIlAttribute,
@@ -1451,6 +2042,7 @@ public static class PatchSafetyAnalyzer
 
             var md = mr.GetMethodDefinition(mdHandle);
             var isSigChecked = false;
+            var isPrefix = false;
             var isReversePatch = false;
             var hasRemovedSpt = false;
             var hasUnsupportedHarmony = false;
@@ -1481,6 +2073,10 @@ public static class PatchSafetyAnalyzer
                 else if (ActivePatchHandlerAttributes.Contains(attrName))
                 {
                     isSigChecked = true;
+                    if (attrName is "PatchPrefixAttribute" or "HarmonyPrefix" or "HarmonyPrefixAttribute")
+                    {
+                        isPrefix = true;
+                    }
                 }
             }
 
@@ -1490,6 +2086,10 @@ public static class PatchSafetyAnalyzer
                 if (indexedMethod.Name is "Prefix" or "Postfix" or "Finalizer")
                 {
                     isSigChecked = true;
+                    if (string.Equals(indexedMethod.Name, "Prefix", StringComparison.Ordinal))
+                    {
+                        isPrefix = true;
+                    }
                 }
                 else if (indexedMethod.Name is "Transpiler" or "ILManipulator")
                 {
@@ -1506,6 +2106,7 @@ public static class PatchSafetyAnalyzer
                 list.Add(new PatchHandlerInfo(
                     indexedMethod,
                     isSigChecked,
+                    isPrefix,
                     isReversePatch,
                     hasRemovedSpt,
                     hasUnsupportedHarmony,
@@ -1810,7 +2411,11 @@ public static class PatchSafetyAnalyzer
                 TargetMemberKind.StaticConstructor => ".cctor",
                 _ => merged.MemberName!,
             };
-            var query = new PatchTargetQuery(merged.DeclaringType, kind, memberName, merged.ParameterTypes);
+            // [HarmonyPatch(typeof(T), MethodType.Constructor)] without argumentTypes targets parameterless .ctor() only.
+            var effectiveParameterTypes = merged.ParameterTypes is null && kind == TargetMemberKind.Constructor
+                ? Array.Empty<TypeSig>()
+                : merged.ParameterTypes;
+            var query = new PatchTargetQuery(merged.DeclaringType, kind, memberName, effectiveParameterTypes);
             return new DiscoveredPatchUnit(
                 indexedType,
                 providerLabel,

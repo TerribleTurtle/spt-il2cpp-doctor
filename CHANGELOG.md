@@ -4,6 +4,32 @@ All notable changes to `spt-il2cpp-doctor` are documented in this file.
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.4.0] - 2026-12-26
+
+### Added
+- Six new SPT 5.0 IL2CPP rules (`52` total rules, `36` Roslyn rules, `10` IDE CodeFixes) across both compiled-DLL and C# source analysis:
+  - `SPTIL031` (`RuntimeFootgun`, `Error`, + `Alt+Enter` `new T()` CodeFix): flags `null` or `default` assigned to instance `[FieldAccessor]` or `Il2CppReferenceArray<T>` / `Il2CppArrayBase<T>` `Il2CppSystem.ValueType` setters (exempts static `[FieldAccessor]` setters; defers `default` to upstream `SPT0103` in `auto`/`defer` while keeping `null` active).
+  - `SPTIL032` (`ClassInjection`, `Error`): flags plain managed classes implementing `IIl2CppObjectBase` interfaces without inheriting `Il2CppObjectBase`.
+  - `SPTIL033` (`Threading`, `Warning`): flags C# `lock` and `System.Threading.Monitor` calls on `Il2CppObjectBase` or `IIl2CppObjectBase` wrappers.
+  - `SPTIL034` (`Reflection`, `Warning`): flags unfiltered `GetConstructors()` / `AccessTools.GetDeclaredConstructors()` (`.Single()`, `.First()`, `[0]`) on generated `Il2CppObjectBase` wrappers that collide with synthetic `T(IntPtr)` constructors.
+  - `SPTIL035` (`Patching`, `Error`): flags Harmony and `ModulePatch` targets resolving inherited non-overridden members where `ReflectedType != DeclaringType` (exempts `.GetDeclaredMember()`, `DeclaredMethod`, `DeclaredProperty`, `GetDeclaredProperty`, `BindingFlags.DeclaredOnly`, overrides, and `private`/non-`FlattenHierarchy` static base members).
+  - `SPTIL037` (`Patching`, `Warning`): flags `[PatchPrefix]` / `[HarmonyPrefix]` handlers returning `false` on `Il2CppSystem.Collections.IEnumerator` coroutine targets without assigning `ref __result`.
+- Synthetic `T(IntPtr)` constructor detection in `SPTIL007` (active in `auto`/`defer`) and `UnpatchableSyntheticOverload` verdicts in `inspect`.
+- Deeper `SPTIL018` checks: traverses managed DTO members up to depth 4 (honoring `[JsonIgnore]`, `[JsonConverter]`, `[JsonInclude]`, and `[JsonProperty]`), and flags unconfigured generated Unity math structs and `System.Text.Json` `IntPtr`/`UIntPtr` serialization.
+- Unbuilt-source binary patch checks: when `--spt-dir` is supplied on an unbuilt `net10.0` project, `scan` now runs `SHARED_NATIVE_BODY`, `.pdata` `SPTIL008` leaf-inlining, and `UNRESOLVED_DYNAMIC_TARGET` checks directly from C# source with exact `FilePath:Line:Column` locations.
+- Expanded C# patch target resolution: supports inherited `GetTargetMethod()` (including `GetType().GetCustomAttribute<T>()`, generic base `typeof(T)`, and property overrides), 1-hop `Type.GetInterfaceMap`, LINQ `GetDeclaredMethods(...).First(...)` / `GetMethods().Where(...)` predicates, static external `AccessTools.TypeByName(...)` soft-dependency targets, and imperative `Harmony.Patch(...)` calls.
+- Maintainer tools: added per-rule hit breakdowns and `-BaselineJson` deltas to `tools/run-corpus-scorecard.ps1`, and mapped drifted upstream files to affected Doctor rule IDs in `tools/refresh-upstream.ps1`.
+
+### Fixed
+- `SPTIL005`: flag all-digit `___0` field-by-index lookups on non-blittable IL2CPP wrapper classes while keeping real CLR field indices on blittable structs allowed (`0Harmony 2.16.1` parity).
+- Deduplication and `#pragma` / `[SuppressMessage]` waivers: wired `SPTIL035`, `SPTIL037`, inherited `GetTargetMethod()`, and unbuilt `.pdata` `SPTIL008` into source/DLL deduplication and source-suppression propagation, and clarified `UNBUILT_PROJECT_ASSEMBLY` coverage wording when IL2CPP references are unrestored.
+- Compiled-DLL parity with C# source rules: normalized omitted/`null` constructor `Type[]` arguments to parameterless `.ctor()` (`SPTIL007`), preserved `BindingFlags`/`DeclaredOnly`, `GetDeclaredMember()`, and `GetTypeInfo()` on property targets (`SPTIL035`), honored `GetConstructors(BindingFlags)` `Public|Instance` bits, `AccessTools.GetDeclaredConstructors(..., searchForStatic: true)`, and `Il2CppObjectBase` exclusion (`SPTIL034`), stopped `SPTIL031` from walking base types on `new` shadowing properties, and excluded `const` fields on blittable structs (`SPTIL005`).
+- Patch resolution, CodeFixes, and scripts: added 5-parameter HarmonyX `HarmonyMethod` constructor support and block-nested imperative `Harmony.Patch` local tracking, stripped outer `#nullable enable` `?` annotations in `SPTIL031` `new T()` CodeFixes, guarded sparse baseline JSONs and classified zero-sum moves as `SHIFTED` in `tools/run-corpus-scorecard.ps1`, and matched exact upstream filenames in `tools/refresh-upstream.ps1`.
+- Documentation: refreshed `SPTIL010` notes for `Il2CppInterop 1.6.30` and updated `UNBUILT_PROJECT_ASSEMBLY` descriptions across `docs/RULES.md`, `CONTRIBUTING.md`, `RuleCatalog`, and report headers.
+
+### Verification
+- `569/569` unit tests passing (`dotnet build -c Release -warnaserror`, `dotnet test -c Release --no-build`, `dotnet pack -c Release --no-build`, single-file `win-x64` publish verified `1.4.0`), real-upstream coexistence verified against cached `SPTushonka.Analyzers.IL2CPP` `1.3.5.1-48982.8`, `tools/refresh-upstream.ps1 -CheckOnly` (`22/22` `UP_TO_DATE`), no breaking edits to `schemas/*.v1.schema.json`, `Microsoft.CodeAnalysis.CSharp.Workspaces` kept isolated to `SptIl2CppDoctor.CodeFixes`, and 34-repo corpus scan clean (`0` crashes, `28/52` rules hit).
+
 ## [1.3.1] - 2026-12-26
 
 ### Fixed

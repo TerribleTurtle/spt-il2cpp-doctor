@@ -1,5 +1,6 @@
 using System.Collections.Immutable;
 using Microsoft.CodeAnalysis;
+using Microsoft.CodeAnalysis.CSharp;
 using Microsoft.CodeAnalysis.Diagnostics;
 using Microsoft.CodeAnalysis.Operations;
 
@@ -9,6 +10,27 @@ namespace SptIl2CppDoctor.Analyzers;
 public sealed class ManagedJsonOnIl2CppAnalyzer : DiagnosticAnalyzer
 {
     private const int MaxTypeTraversalDepth = 4;
+
+    private static readonly ImmutableHashSet<string> CyclicUnityMathStructNames = ImmutableHashSet.Create(
+        StringComparer.Ordinal,
+        "Vector2",
+        "Vector3",
+        "Vector4",
+        "Quaternion",
+        "Color",
+        "Matrix4x4",
+        "Bounds",
+        "Rect",
+        "Ray",
+        "Plane");
+
+    private static readonly ImmutableHashSet<string> StjFieldOnlyUnityStructNames = ImmutableHashSet.Create(
+        StringComparer.Ordinal,
+        "Color32",
+        "Vector2Int",
+        "Vector3Int",
+        "RectInt",
+        "BoundsInt");
 
     private enum SerializerKind
     {
@@ -38,14 +60,20 @@ public sealed class ManagedJsonOnIl2CppAnalyzer : DiagnosticAnalyzer
             }
 
             var deferOverlapping = CoexistencePolicy.ShouldDeferOverlappingRules(compilationContext);
+            var lazyPrivateProbe = new Lazy<CSharpCompilation>(
+                () => Il2CppSymbols.CreatePrivateMetadataProbe(compilationContext.Compilation),
+                LazyThreadSafetyMode.ExecutionAndPublication);
 
             compilationContext.RegisterOperationAction(
-                opContext => AnalyzeInvocation(opContext, deferOverlapping),
+                opContext => AnalyzeInvocation(opContext, lazyPrivateProbe, deferOverlapping),
                 OperationKind.Invocation);
         });
     }
 
-    private static void AnalyzeInvocation(OperationAnalysisContext context, bool deferOverlapping)
+    private static void AnalyzeInvocation(
+        OperationAnalysisContext context,
+        Lazy<CSharpCompilation> lazyPrivateProbe,
+        bool deferOverlapping)
     {
         var invocation = (IInvocationOperation)context.Operation;
         var targetMethod = invocation.TargetMethod;
@@ -73,8 +101,8 @@ public sealed class ManagedJsonOnIl2CppAnalyzer : DiagnosticAnalyzer
         ITypeSymbol? matchedIl2CppType = null;
         foreach (var candidate in candidateTypes)
         {
-            var visited = new HashSet<ITypeSymbol>(SymbolEqualityComparer.Default);
-            var il2CppType = TryFindIl2CppType(candidate, serializerKind, visited, depth: 0);
+            var minVisitedDepth = new Dictionary<ITypeSymbol, int>(SymbolEqualityComparer.Default);
+            var il2CppType = TryFindIl2CppType(candidate, serializerKind, context.Compilation, lazyPrivateProbe, minVisitedDepth, depth: 0);
             if (il2CppType is not null)
             {
                 matchedContainerType = candidate;
@@ -287,13 +315,22 @@ public sealed class ManagedJsonOnIl2CppAnalyzer : DiagnosticAnalyzer
     private static ITypeSymbol? TryFindIl2CppType(
         ITypeSymbol? type,
         SerializerKind kind,
-        HashSet<ITypeSymbol> visited,
+        Compilation compilation,
+        Lazy<CSharpCompilation> lazyPrivateProbe,
+        Dictionary<ITypeSymbol, int> minVisitedDepth,
         int depth)
     {
-        if (type is null || type.TypeKind == TypeKind.Error || depth > MaxTypeTraversalDepth || !visited.Add(type))
+        if (type is null || type.TypeKind == TypeKind.Error || depth > MaxTypeTraversalDepth)
         {
             return null;
         }
+
+        if (minVisitedDepth.TryGetValue(type, out var prevDepth) && prevDepth <= depth)
+        {
+            return null;
+        }
+
+        minVisitedDepth[type] = depth;
 
         if (type.SpecialType == SpecialType.System_String)
         {
@@ -310,25 +347,48 @@ public sealed class ManagedJsonOnIl2CppAnalyzer : DiagnosticAnalyzer
             return type;
         }
 
+        // System.Text.Json throws NotSupportedException on System.IntPtr / System.UIntPtr.
+        if (kind == SerializerKind.SystemTextJson &&
+            type.SpecialType is SpecialType.System_IntPtr or SpecialType.System_UIntPtr)
+        {
+            return type;
+        }
+
         if (type is IArrayTypeSymbol arrayType)
         {
-            return TryFindIl2CppType(arrayType.ElementType, kind, visited, depth + 1);
+            return TryFindIl2CppType(arrayType.ElementType, kind, compilation, lazyPrivateProbe, minVisitedDepth, depth + 1);
         }
 
         if (type is INamedTypeSymbol namedType)
         {
+            // Unwrap Nullable<T>
+            if (namedType.OriginalDefinition.SpecialType == SpecialType.System_Nullable_T &&
+                namedType.TypeArguments.Length == 1)
+            {
+                return TryFindIl2CppType(namedType.TypeArguments[0], kind, compilation, lazyPrivateProbe, minVisitedDepth, depth + 1);
+            }
+
+            // Generated Unity math structs (e.g., UnityEngine.Vector3, Quaternion, Matrix4x4, Color):
+            // cyclic properties like .normalized/.inverse blow up both STJ and Newtonsoft when unconfigured,
+            // and field-only structs like Color32/Vector2Int serialize as {} in unconfigured STJ.
+            if (namedType.TypeKind == TypeKind.Struct &&
+                IsUnsupportedGeneratedUnityOrIl2CppStruct(namedType, kind, compilation, lazyPrivateProbe))
+            {
+                return namedType;
+            }
+
             if (namedType.IsGenericType &&
                 namedType.TypeArguments.Length == 2 &&
                 Il2CppSymbols.IsExactType(namedType.OriginalDefinition, "System.Collections.Generic", "KeyValuePair`2"))
             {
-                return TryFindIl2CppType(namedType.TypeArguments[0], kind, visited, depth + 1)
-                    ?? TryFindIl2CppType(namedType.TypeArguments[1], kind, visited, depth + 1);
+                return TryFindIl2CppType(namedType.TypeArguments[0], kind, compilation, lazyPrivateProbe, minVisitedDepth, depth + 1)
+                    ?? TryFindIl2CppType(namedType.TypeArguments[1], kind, compilation, lazyPrivateProbe, minVisitedDepth, depth + 1);
             }
 
             if (Il2CppSymbols.IsExactType(namedType.OriginalDefinition, "System.Collections.Generic", "IEnumerable`1") &&
                 namedType.TypeArguments.Length == 1)
             {
-                return TryFindIl2CppType(namedType.TypeArguments[0], kind, visited, depth + 1);
+                return TryFindIl2CppType(namedType.TypeArguments[0], kind, compilation, lazyPrivateProbe, minVisitedDepth, depth + 1);
             }
 
             foreach (var iface in namedType.AllInterfaces)
@@ -336,16 +396,199 @@ public sealed class ManagedJsonOnIl2CppAnalyzer : DiagnosticAnalyzer
                 if (Il2CppSymbols.IsExactType(iface.OriginalDefinition, "System.Collections.Generic", "IEnumerable`1") &&
                     iface.TypeArguments.Length == 1)
                 {
-                    var inner = TryFindIl2CppType(iface.TypeArguments[0], kind, visited, depth + 1);
+                    var inner = TryFindIl2CppType(iface.TypeArguments[0], kind, compilation, lazyPrivateProbe, minVisitedDepth, depth + 1);
                     if (inner is not null)
                     {
                         return inner;
                     }
                 }
             }
+
+            // Bounded managed DTO member walk (depth <= MaxTypeTraversalDepth)
+            if (depth < MaxTypeTraversalDepth &&
+                namedType.TypeKind is TypeKind.Class or TypeKind.Struct &&
+                namedType.SpecialType == SpecialType.None &&
+                !IsFrameworkNamespace(namedType.ContainingNamespace))
+            {
+                var seenPropertyNames = new HashSet<string>(StringComparer.Ordinal);
+                var overriddenProps = new HashSet<IPropertySymbol>(SymbolEqualityComparer.Default);
+                for (var cur = namedType; cur is not null && cur.SpecialType != SpecialType.System_Object; cur = cur.BaseType)
+                {
+                    if (IsFrameworkNamespace(cur.ContainingNamespace))
+                    {
+                        break;
+                    }
+
+                    foreach (var member in cur.GetMembers())
+                    {
+                        if (member.IsStatic || member.IsImplicitlyDeclared)
+                        {
+                            continue;
+                        }
+
+                        if (member is IPropertySymbol prop)
+                        {
+                            if (prop.IsIndexer || prop.GetMethod is null)
+                            {
+                                continue;
+                            }
+
+                            if (prop.OverriddenProperty is { } overridden)
+                            {
+                                overriddenProps.Add(overridden);
+                            }
+
+                            if (overriddenProps.Contains(prop) || !seenPropertyNames.Add(prop.Name))
+                            {
+                                continue;
+                            }
+
+                            var isIncluded = prop.DeclaredAccessibility == Accessibility.Public ||
+                                             HasMemberJsonIncludeAttribute(prop, kind);
+                            if (!isIncluded || HasMemberJsonIgnoreOrConverterAttribute(prop, kind))
+                            {
+                                continue;
+                            }
+
+                            var inner = TryFindIl2CppType(prop.Type, kind, compilation, lazyPrivateProbe, minVisitedDepth, depth + 1);
+                            if (inner is not null)
+                            {
+                                return inner;
+                            }
+                        }
+                        else if (member is IFieldSymbol field)
+                        {
+                            if (field.IsConst || field.AssociatedSymbol is not null)
+                            {
+                                continue;
+                            }
+
+                            // Newtonsoft serializes public fields by default; STJ requires [JsonInclude] unless IncludeFields=true
+                            var isIncluded = kind == SerializerKind.ManagedNewtonsoft
+                                ? (field.DeclaredAccessibility == Accessibility.Public || HasMemberJsonIncludeAttribute(field, kind))
+                                : HasMemberJsonIncludeAttribute(field, kind);
+                            if (!isIncluded || HasMemberJsonIgnoreOrConverterAttribute(field, kind))
+                            {
+                                continue;
+                            }
+
+                            var inner = TryFindIl2CppType(field.Type, kind, compilation, lazyPrivateProbe, minVisitedDepth, depth + 1);
+                            if (inner is not null)
+                            {
+                                return inner;
+                            }
+                        }
+                    }
+                }
+            }
         }
 
         return null;
+    }
+
+    private static bool IsUnsupportedGeneratedUnityOrIl2CppStruct(
+        INamedTypeSymbol structType,
+        SerializerKind kind,
+        Compilation compilation,
+        Lazy<CSharpCompilation> lazyPrivateProbe)
+    {
+        if (!Il2CppSymbols.IsIl2CppGeneratedWrapper(structType, compilation, lazyPrivateProbe.Value))
+        {
+            return false;
+        }
+
+        var isUnityNs = Il2CppSymbols.HasFullNamespace(structType.ContainingNamespace, "UnityEngine");
+        if (isUnityNs)
+        {
+            if (CyclicUnityMathStructNames.Contains(structType.MetadataName))
+            {
+                return true;
+            }
+
+            if (kind == SerializerKind.SystemTextJson &&
+                StjFieldOnlyUnityStructNames.Contains(structType.MetadataName))
+            {
+                return true;
+            }
+        }
+
+        // Check for self-referential public instance properties (e.g. Vector3.normalized, Matrix4x4.inverse)
+        foreach (var member in structType.GetMembers())
+        {
+            if (member is IPropertySymbol { IsStatic: false, IsIndexer: false, DeclaredAccessibility: Accessibility.Public, GetMethod: not null } prop &&
+                SymbolEqualityComparer.Default.Equals(prop.Type, structType))
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    private static bool IsFrameworkNamespace(INamespaceSymbol? ns)
+    {
+        if (ns is null || ns.IsGlobalNamespace)
+        {
+            return false;
+        }
+
+        var full = ns.ToDisplayString();
+        return full.Equals("System", StringComparison.Ordinal) ||
+               full.StartsWith("System.", StringComparison.Ordinal) ||
+               full.Equals("Microsoft", StringComparison.Ordinal) ||
+               full.StartsWith("Microsoft.", StringComparison.Ordinal) ||
+               full.Equals("Newtonsoft", StringComparison.Ordinal) ||
+               full.StartsWith("Newtonsoft.", StringComparison.Ordinal);
+    }
+
+    private static bool HasMemberJsonIncludeAttribute(ISymbol member, SerializerKind kind)
+    {
+        if (kind == SerializerKind.SystemTextJson)
+        {
+            return Il2CppSymbols.HasAttribute(member, "System.Text.Json.Serialization", "JsonIncludeAttribute");
+        }
+
+        return Il2CppSymbols.HasAttribute(member, "Newtonsoft.Json", "JsonPropertyAttribute");
+    }
+
+    private static bool HasMemberJsonIgnoreOrConverterAttribute(ISymbol member, SerializerKind kind)
+    {
+        if (kind == SerializerKind.SystemTextJson)
+        {
+            if (Il2CppSymbols.HasAttribute(member, "System.Text.Json.Serialization", "JsonConverterAttribute"))
+            {
+                return true;
+            }
+
+            foreach (var attr in member.GetAttributes())
+            {
+                if (Il2CppSymbols.IsExactType(attr.AttributeClass, "System.Text.Json.Serialization", "JsonIgnoreAttribute"))
+                {
+                    // Only unconditional [JsonIgnore] / [JsonIgnore(Condition = JsonIgnoreCondition.Always)] (enum value 1)
+                    // skips serialization; Never (0), WhenWritingDefault (2), and WhenWritingNull (3) still serialize non-null values.
+                    var isAlwaysIgnored = true;
+                    foreach (var namedArg in attr.NamedArguments)
+                    {
+                        if (string.Equals(namedArg.Key, "Condition", StringComparison.Ordinal) &&
+                            namedArg.Value.Value is int condVal &&
+                            condVal != 1)
+                        {
+                            isAlwaysIgnored = false;
+                        }
+                    }
+
+                    if (isAlwaysIgnored)
+                    {
+                        return true;
+                    }
+                }
+            }
+
+            return false;
+        }
+
+        return Il2CppSymbols.HasAttribute(member, "Newtonsoft.Json", "JsonIgnoreAttribute") ||
+               Il2CppSymbols.HasAttribute(member, "Newtonsoft.Json", "JsonConverterAttribute");
     }
 
     private static bool HasJsonConverterAttribute(ITypeSymbol type, SerializerKind kind)

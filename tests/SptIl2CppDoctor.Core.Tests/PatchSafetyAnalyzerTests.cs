@@ -1044,7 +1044,8 @@ public sealed class PatchSafetyAnalyzerTests
             Assert.DoesNotContain(report.Diagnostics, d => d.SourceType == "SampleLinqMod.CleanOverriddenVirtualSingleLinqPatch");
             Assert.DoesNotContain(report.Diagnostics, d => d.SourceType == "SampleLinqMod.CleanAccessToolsInheritedPrivatePatch");
             Assert.DoesNotContain(report.Diagnostics, d => d.SourceType == "SampleLinqMod.CleanAccessToolsInheritedStaticPatch");
-            Assert.DoesNotContain(report.Diagnostics, d => d.SourceType == "SampleLinqMod.CleanClosedGenericBaseParamTypeLinqPatch");
+            Assert.DoesNotContain(report.Diagnostics, d => d.SourceType == "SampleLinqMod.CleanClosedGenericBaseParamTypeLinqPatch" && d.RuleId != RuleIds.Sptil035InheritedPatchReflectedType);
+            AssertRuleForPatch(report, "SampleLinqMod.CleanClosedGenericBaseParamTypeLinqPatch", RuleIds.Sptil035InheritedPatchReflectedType, DiagnosticCertainty.ConfirmedTrap);
             Assert.DoesNotContain(report.Diagnostics, d => d.SourceType == "SampleLinqMod.CleanNestedStateMachineLinqPatch");
             Assert.DoesNotContain(report.Diagnostics, d => d.SourceType == "SampleLinqMod.CleanNestedForeachLoopPatch");
 

@@ -393,7 +393,7 @@ public sealed class DoctorReport
                 {
                     CheckScopeState.Full => string.Empty,
                     CheckScopeState.PartialUnbuiltProject =>
-                        " and run 'dotnet build' so compiled .dll RVA, .pdata, and API-diff checks run",
+                        " and run 'dotnet build' so compiled-IL, diff-api, and bin/-sibling shadow checks run",
                     CheckScopeState.DegradedNoInterop => isDiffApi
                         ? " and pass '--spt-dir <SPT root>' to diff against SPT 5.0 APIs"
                         : " and pass '--spt-dir <SPT root>' for full interop/native checks",
@@ -430,7 +430,7 @@ public sealed class DoctorReport
                 case CheckScopeState.PartialUnbuiltProject:
                     return (
                         $"PARTIAL CLEAN (0 diagnostics across {targetCount} target(s); no compiled mod .dll scanned).",
-                        "Run 'dotnet build' so compiled .dll RVA, .pdata, and API-diff checks run.");
+                        "Run 'dotnet build' so compiled-IL, diff-api, and bin/-sibling shadow checks run.");
 
                 case CheckScopeState.PartialMissingNativeMaps:
                 {
@@ -467,7 +467,7 @@ public sealed class DoctorReport
         }
 
         var nextManual = HasMatchedRule(RuleIds.UnbuiltProjectAssembly)
-            ? "Run 'dotnet build' so compiled .dll RVA, .pdata, and API-diff checks run, and verify ManualCheck items in BepInEx/LogOutput.log."
+            ? "Run 'dotnet build' so compiled-IL, diff-api, and bin/-sibling shadow checks run, and verify ManualCheck items in BepInEx/LogOutput.log."
             : HasMatchedRule(RuleIds.CiDegradedMode)
                 ? "Re-run locally with '--spt-dir <SPT root>' to verify interop signatures, [InlinedInto], and shared native RVAs."
                 : "Verify dynamic patch targets in BepInEx/LogOutput.log at SPT 5.0 startup.";

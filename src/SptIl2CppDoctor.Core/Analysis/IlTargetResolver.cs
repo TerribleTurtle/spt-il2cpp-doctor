@@ -25,7 +25,8 @@ public sealed record PatchTargetQuery(
     BindingFlags? ExplicitBindingFlags = null,
     string? ExactAssemblyName = null,
     int? ExactMetadataToken = null,
-    IReadOnlyList<TypeSig>? DeclaringTypeArguments = null);
+    IReadOnlyList<TypeSig>? DeclaringTypeArguments = null,
+    bool NormalizedToDeclaredMember = false);
 
 public enum TargetExtractionOutcome
 {
@@ -65,7 +66,11 @@ public static class IlTargetResolver
     private sealed record StringVal(string Value) : EvalValue;
     private sealed record TypeVal(TypeSig Type) : EvalValue;
     private sealed record TypeArrayVal(List<TypeSig?> Elements) : EvalValue;
-    private sealed record PropertyVal(TypeSig DeclaringType, string PropertyName) : EvalValue;
+    private sealed record PropertyVal(
+        TypeSig DeclaringType,
+        string PropertyName,
+        BindingFlags? ExplicitBindingFlags = null,
+        bool NormalizedToDeclaredMember = false) : EvalValue;
     private sealed record MethodQueryVal(PatchTargetQuery Query) : EvalValue;
     private sealed record MissingMethodVal(PatchTargetQuery AttemptedQuery) : EvalValue;
 
@@ -74,7 +79,8 @@ public static class IlTargetResolver
         InteropAssemblyIndex DefiningAssembly,
         IndexedMethod Method,
         IReadOnlyList<TypeSig>? GenericMethodArguments = null,
-        IReadOnlyList<TypeSig>? DeclaringTypeArguments = null) : EvalValue
+        IReadOnlyList<TypeSig>? DeclaringTypeArguments = null,
+        BindingFlags? ExplicitBindingFlags = null) : EvalValue
     {
         public IReadOnlyList<TypeSig>? EffectiveTypeArguments =>
             DeclaringTypeArguments ?? QueriedTargetType.GenericArguments;
@@ -89,6 +95,7 @@ public static class IlTargetResolver
             MemberName: Method.Name,
             ParameterTypes: Method.Parameters.Select(p => p.Type.Substitute(EffectiveTypeArguments, null)).ToArray(),
             GenericMethodArguments: GenericMethodArguments,
+            ExplicitBindingFlags: ExplicitBindingFlags,
             ExactAssemblyName: DefiningAssembly.ShortAssemblyName,
             ExactMetadataToken: Method.MetadataToken,
             DeclaringTypeArguments: EffectiveTypeArguments);
@@ -138,7 +145,12 @@ public static class IlTargetResolver
             MissingMethodVal mm => new TargetExtractionResult(TargetExtractionOutcome.StaticQuery, mm.AttemptedQuery, null),
             PropertyVal pv => new TargetExtractionResult(
                 TargetExtractionOutcome.StaticQuery,
-                new PatchTargetQuery(pv.DeclaringType, TargetMemberKind.PropertyGetter, pv.PropertyName),
+                new PatchTargetQuery(
+                    pv.DeclaringType,
+                    TargetMemberKind.PropertyGetter,
+                    pv.PropertyName,
+                    ExplicitBindingFlags: pv.ExplicitBindingFlags,
+                    NormalizedToDeclaredMember: pv.NormalizedToDeclaredMember),
                 null),
             DynamicVal dv => new TargetExtractionResult(TargetExtractionOutcome.UnresolvedDynamic, null, dv.Reason),
             _ => new TargetExtractionResult(
@@ -1206,10 +1218,17 @@ public static class IlTargetResolver
             }
         }
 
-        // 1. System.Type.GetTypeFromHandle(RuntimeTypeHandle)
+        // 1. System.Type.GetTypeFromHandle(RuntimeTypeHandle) & IntrospectionExtensions.GetTypeInfo(Type)
         if (methodName == "GetTypeFromHandle" && poppedArgs is [TypeVal tv])
         {
             return tv;
+        }
+
+        if (methodName == "GetTypeInfo" &&
+            ((receiver is TypeVal && poppedArgs.Length == 0) ||
+             (receiver is null && poppedArgs is [TypeVal])))
+        {
+            return receiver ?? poppedArgs[0];
         }
 
         // 2. Array.Empty<Type>()
@@ -1358,9 +1377,22 @@ public static class IlTargetResolver
             if (methodName is "GetProperty" or "GetDeclaredProperty")
             {
                 var propStr = poppedArgs.OfType<StringVal>().FirstOrDefault();
-                return propStr is not null
-                    ? new PropertyVal(targetTv.Type, propStr.Value)
-                    : new DynamicVal("Type.GetProperty called with non-constant property name.");
+                if (propStr is null)
+                {
+                    return new DynamicVal($"Type.{methodName} called with non-constant property name.");
+                }
+
+                var isDeclaredProp = methodName == "GetDeclaredProperty";
+                var flags = isDeclaredProp
+                    ? AllDeclaredMethodsFlags
+                    : ExtractOptionalBindingFlags(signatureParamTypes, poppedArgs);
+                var isDeclaredOnly = isDeclaredProp ||
+                                     (flags.HasValue && (flags.Value & BindingFlags.DeclaredOnly) != 0);
+                return new PropertyVal(
+                    targetTv.Type,
+                    propStr.Value,
+                    ExplicitBindingFlags: flags,
+                    NormalizedToDeclaredMember: isDeclaredOnly);
             }
 
             if (methodName == "GetConstructor")
@@ -1492,7 +1524,9 @@ public static class IlTargetResolver
                 return new MethodQueryVal(new PatchTargetQuery(
                     propVal.DeclaringType,
                     TargetMemberKind.PropertyGetter,
-                    propVal.PropertyName));
+                    propVal.PropertyName,
+                    ExplicitBindingFlags: propVal.ExplicitBindingFlags,
+                    NormalizedToDeclaredMember: propVal.NormalizedToDeclaredMember));
             }
 
             if (methodName is "GetSetMethod" or "get_SetMethod")
@@ -1500,7 +1534,9 @@ public static class IlTargetResolver
                 return new MethodQueryVal(new PatchTargetQuery(
                     propVal.DeclaringType,
                     TargetMemberKind.PropertySetter,
-                    propVal.PropertyName));
+                    propVal.PropertyName,
+                    ExplicitBindingFlags: propVal.ExplicitBindingFlags,
+                    NormalizedToDeclaredMember: propVal.NormalizedToDeclaredMember));
             }
         }
 
@@ -1519,6 +1555,26 @@ public static class IlTargetResolver
                 return poppedArgs is [TypeArrayVal genArr] && TryUnwrapCompleteTypeArray(genArr, out var genMethodTypes)
                     ? new MissingMethodVal(mmVal.AttemptedQuery with { GenericMethodArguments = genMethodTypes })
                     : new DynamicVal("MakeGenericMethod called with non-constant type arguments.");
+            }
+        }
+
+        // 9b. HarmonyLib.GeneralExtensions.GetDeclaredMember<T>(T member) normalizes ReflectedType == DeclaringType
+        if (methodName == "GetDeclaredMember")
+        {
+            var argVal = receiver ?? (poppedArgs.Length == 1 ? poppedArgs[0] : null);
+            if (argVal is MethodQueryVal declMq)
+            {
+                return new MethodQueryVal(declMq.Query with { NormalizedToDeclaredMember = true });
+            }
+
+            if (argVal is ConcreteMethodVal declCm)
+            {
+                return new MethodQueryVal(declCm.ToQuery() with { NormalizedToDeclaredMember = true });
+            }
+
+            if (argVal is PropertyVal declProp)
+            {
+                return declProp with { NormalizedToDeclaredMember = true };
             }
         }
 
@@ -1803,7 +1859,7 @@ public static class IlTargetResolver
                     return new DynamicVal($"Type '{targetTypeSig.ToDisplayString()}' exceeded static GetMethods() candidate bound ({MaxSequenceElements}).");
                 }
 
-                list.Add(new ConcreteMethodVal(targetTypeSig, curAsm, method, DeclaringTypeArguments: curTypeArgs));
+                list.Add(new ConcreteMethodVal(targetTypeSig, curAsm, method, DeclaringTypeArguments: curTypeArgs, ExplicitBindingFlags: flags));
             }
 
             depth++;
@@ -1885,7 +1941,8 @@ public static class IlTargetResolver
                 defAsm,
                 targetMethod,
                 query.GenericMethodArguments,
-                effectiveDeclaringTypeArgs);
+                effectiveDeclaringTypeArgs,
+                query.ExplicitBindingFlags);
         }
 
         return new MissingMethodVal(query);
@@ -2110,31 +2167,49 @@ public static class IlTargetResolver
 
             case "Property":
             case "DeclaredProperty":
+            {
+                var isDeclaredProp = methodName == "DeclaredProperty";
                 return args.Length >= 2 && args[1] is StringVal propName
-                    ? new PropertyVal(targetTv.Type, propName.Value)
+                    ? new PropertyVal(
+                        targetTv.Type,
+                        propName.Value,
+                        ExplicitBindingFlags: isDeclaredProp ? AllDeclaredMethodsFlags : null,
+                        NormalizedToDeclaredMember: isDeclaredProp)
                     : new DynamicVal($"Non-constant property name in AccessTools.{methodName}().");
+            }
 
             case "Constructor":
             case "DeclaredConstructor":
             {
                 IReadOnlyList<TypeSig>? cParams = null;
-                if (args.Length >= 2 && args[1] is TypeArrayVal cArr)
+                if (args.Length >= 2)
                 {
-                    if (!TryUnwrapCompleteTypeArray(cArr, out var unwrapped))
+                    if (args[1] is TypeArrayVal cArr)
+                    {
+                        if (!TryUnwrapCompleteTypeArray(cArr, out var unwrapped))
+                        {
+                            return new DynamicVal("Dynamic Type[] parameters in AccessTools.Constructor().");
+                        }
+                        cParams = unwrapped;
+                    }
+                    else if (!IsNullLike(args[1]))
                     {
                         return new DynamicVal("Dynamic Type[] parameters in AccessTools.Constructor().");
                     }
-                    cParams = unwrapped;
                 }
 
                 var isStaticCtor = args.Length >= 3 && args[2] is IntVal iv && iv.Value != 0;
+                // AccessTools.Constructor / DeclaredConstructor coerce omitted or null parameters to Type.EmptyTypes (.ctor()).
+                var effectiveCtorParams = !isStaticCtor && cParams is null
+                    ? Array.Empty<TypeSig>()
+                    : cParams;
                 return ResolveOrWrapMethodQuery(
                     state,
                     new PatchTargetQuery(
                         targetTv.Type,
                         isStaticCtor ? TargetMemberKind.StaticConstructor : TargetMemberKind.Constructor,
                         isStaticCtor ? ".cctor" : ".ctor",
-                        cParams));
+                        effectiveCtorParams));
             }
 
             default:

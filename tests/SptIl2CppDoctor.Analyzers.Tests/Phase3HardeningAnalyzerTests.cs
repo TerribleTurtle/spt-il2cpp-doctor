@@ -328,12 +328,20 @@ public sealed class Phase3HardeningAnalyzerTests
                 public static void InvokeOriginal(Player instance, object item) => _ = (instance, item);
             }
 
-            // Blittable struct real CLR field (___X) and digit prefix (___0) -> 0 SPTIL005
+            // Blittable struct real CLR field (___X) and valid index (___0 -> X) -> 0 SPTIL005
             [HarmonyPatch(typeof(BlittableCoords), nameof(BlittableCoords.Reset))]
             public static class BlittableFieldAndDigitPrefixPatch
             {
                 [HarmonyPostfix]
-                public static void Postfix(ref float ___X, int ___0) => _ = (___X, ___0);
+                public static void Postfix(ref float ___X, float ___0) => _ = (___X, ___0);
+            }
+
+            // Non-blittable IL2CPP class digit-index field lookup (___0 -> AccessTools.DeclaredField(Player, 0)) -> SPTIL005
+            [HarmonyPatch(typeof(Player), nameof(Player.TakeDamage))]
+            public static class Il2CppDigitIndexFieldPatch
+            {
+                [HarmonyPostfix]
+                public static void Postfix(int ___0) => _ = ___0;
             }
 
             // Constructor __result -> SPTIL006 (void return!)
@@ -356,7 +364,9 @@ public sealed class Phase3HardeningAnalyzerTests
 
         Assert.DoesNotContain(diags, static d => d.Id == "SPTIL008");
         Assert.DoesNotContain(diags, static d => d.Id == "SPTIL009");
-        Assert.DoesNotContain(diags, static d => d.Id == "SPTIL005");
+        var digitDiag = Assert.Single(diags, static d => d.Id == "SPTIL005");
+        Assert.Contains("___0", digitDiag.GetMessage(System.Globalization.CultureInfo.InvariantCulture), StringComparison.Ordinal);
+        Assert.Contains("Il2CppDigitIndexFieldPatch", digitDiag.GetMessage(System.Globalization.CultureInfo.InvariantCulture), StringComparison.Ordinal);
         var ctorDiag = Assert.Single(diags, static d => d.Id == "SPTIL006");
         Assert.Contains("returns void", ctorDiag.GetMessage(CultureInfo.InvariantCulture), StringComparison.Ordinal);
     }

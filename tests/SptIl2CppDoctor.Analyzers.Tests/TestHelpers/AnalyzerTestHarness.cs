@@ -661,6 +661,25 @@ internal static class AnalyzerTestHarness
                     public HarmonyArgument(int index, string newName) { }
                 }
 
+                public sealed class HarmonyMethod
+                {
+                    public HarmonyMethod(MethodInfo? method, int priority = -1, string[]? before = null, string[]? after = null, bool? debug = null) { }
+                    public HarmonyMethod(Delegate method, int priority = -1, string[]? before = null, string[]? after = null, bool? debug = null) { }
+                    public HarmonyMethod(Type type, string name, Type[]? parameters = null) { }
+                }
+
+                public sealed class Harmony
+                {
+                    public Harmony(string id) { }
+                    public MethodInfo? Patch(
+                        MethodBase? original,
+                        HarmonyMethod? prefix = null,
+                        HarmonyMethod? postfix = null,
+                        HarmonyMethod? transpiler = null,
+                        HarmonyMethod? finalizer = null,
+                        HarmonyMethod? ilmanipulator = null) => null;
+                }
+
                 public static class AccessTools
                 {
                     public delegate ref F FieldRef<in T, F>(T instance);
@@ -684,6 +703,7 @@ internal static class AnalyzerTestHarness
                     public static MethodInfo? DeclaredPropertySetter(Type type, string name) => null;
                     public static ConstructorInfo? Constructor(Type type, Type[]? parameters = null, bool searchForStatic = false) => null;
                     public static ConstructorInfo? DeclaredConstructor(Type type, Type[]? parameters = null, bool searchForStatic = false) => null;
+                    public static System.Collections.Generic.List<ConstructorInfo> GetDeclaredConstructors(Type type, bool? searchForStatic = null) => new();
                     public static MethodInfo? EnumeratorMoveNext(MethodBase method) => null;
                     public static FieldInfo? Field(Type type, string name) => null;
                     public static FieldInfo? Field(string typeColonFieldname) => null;

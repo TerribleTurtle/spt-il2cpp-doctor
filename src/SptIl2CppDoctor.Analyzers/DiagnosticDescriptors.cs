@@ -69,12 +69,12 @@ internal static class DiagnosticDescriptors
 
     public static readonly DiagnosticDescriptor Sptil007SyntheticOrFieldAccessorTarget = new(
         id: "SPTIL007",
-        title: "Patch targets an unpatchable IL2CPP field accessor or synthetic [OverloadResolutionPriority(-1)] overload",
+        title: "Patch targets an unpatchable IL2CPP field accessor, synthetic (-1 priority) overload, or synthetic T(IntPtr) constructor",
         messageFormat: "{0}",
         category: "Patching",
         defaultSeverity: DiagnosticSeverity.Error,
         isEnabledByDefault: true,
-        description: "Generated [FieldAccessor] / NativeFieldInfoPtr_* / NativeFieldOffset_* field accessors have no native method body to detour, and synthetic [OverloadResolutionPriority(-1)] managed-argument overloads are bypassed by native C++ game calls.",
+        description: "Generated [FieldAccessor] / NativeFieldInfoPtr_* / NativeFieldOffset_* field accessors and synthetic T(IntPtr) pointer constructors have no native method body to detour, and synthetic [OverloadResolutionPriority(-1)] managed-argument overloads are bypassed by native C++ game calls.",
         helpLinkUri: RulesDocBaseUri + "#sptil007");
 
     public static readonly DiagnosticDescriptor Sptil008InlinedTarget = new(
@@ -308,6 +308,66 @@ internal static class DiagnosticDescriptors
         isEnabledByDefault: true,
         description: "ClassInjector.RegisterTypeInIl2Cpp rejects any managed type where Type.IsGenericType is true — including abstract generic bases and concrete subclasses inheriting a closed managed generic base — because it recursively registers managed base types; extract shared generic logic into a separate non-IL2CPP helper class (composition) or remove generic type parameters.",
         helpLinkUri: RulesDocBaseUri + "#sptil030");
+
+    public static readonly DiagnosticDescriptor Sptil031NullValueTypeSetter = new(
+        id: "SPTIL031",
+        title: "Assigning null or default to instance IL2CPP ValueType field accessor or Il2CppReferenceArray<T> throws NullReferenceException",
+        messageFormat: "{0}",
+        category: "RuntimeFootgun",
+        defaultSeverity: DiagnosticSeverity.Error,
+        isEnabledByDefault: true,
+        description: "Instance [FieldAccessor] setters and Il2CppReferenceArray<T>[i] indexers for non-blittable Il2CppSystem.ValueType wrappers unbox the value via Il2CppObjectBaseToPtrNotNull / IL2CPP.StoreValue and throw NullReferenceException on null or default; assign new T() instead.",
+        helpLinkUri: RulesDocBaseUri + "#sptil031");
+
+    public static readonly DiagnosticDescriptor Sptil032PlainClassImplementsIl2CppInterface = new(
+        id: "SPTIL032",
+        title: "Plain managed class implements IIl2CppObjectBase interface without inheriting Il2CppObjectBase",
+        messageFormat: "{0}",
+        category: "ClassInjection",
+        defaultSeverity: DiagnosticSeverity.Error,
+        isEnabledByDefault: true,
+        description: "Passing a plain managed class implementing a generated IL2CPP interface (derived from IIl2CppObjectBase) into native code enters IL2CPP.InterfaceToObjectBase -> BoxStruct and throws InvalidCastException; inherit Il2CppSystem.Object (or another Il2CppObjectBase class, or use [GameClass]) and register the interface with ClassInjector.",
+        helpLinkUri: RulesDocBaseUri + "#sptil032");
+
+    public static readonly DiagnosticDescriptor Sptil033ManagedLockOnIl2CppWrapper = new(
+        id: "SPTIL033",
+        title: "C# lock or System.Threading.Monitor on Il2CppObjectBase / IIl2CppObjectBase locks only the managed wrapper",
+        messageFormat: "{0}",
+        category: "Threading",
+        defaultSeverity: DiagnosticSeverity.Warning,
+        isEnabledByDefault: true,
+        description: "C# lock(...) and System.Threading.Monitor synchronize on the transient CoreCLR wrapper object's syncblock, providing zero mutual exclusion against native IL2CPP threads synchronizing via Il2CppSystem.Threading.Monitor; use Il2CppSystem.Threading.Monitor for native locks or lock on a dedicated managed object.",
+        helpLinkUri: RulesDocBaseUri + "#sptil033");
+
+    public static readonly DiagnosticDescriptor Sptil034UnfilteredIl2CppConstructorLookup = new(
+        id: "SPTIL034",
+        title: "Unfiltered GetConstructors / GetDeclaredConstructors (.Single() / .First() / [0]) on generated IL2CPP wrapper collides with synthetic T(IntPtr)",
+        messageFormat: "{0}",
+        category: "Reflection",
+        defaultSeverity: DiagnosticSeverity.Warning,
+        isEnabledByDefault: true,
+        description: "Il2CppInterop generates a synthetic public T(IntPtr) pointer wrapper constructor on every generated Il2CppObjectBase class; unfiltered GetConstructors() or AccessTools.GetDeclaredConstructors() followed by .Single() throws InvalidOperationException and .First() / [0] selects the unpatchable IntPtr constructor.",
+        helpLinkUri: RulesDocBaseUri + "#sptil034");
+
+    public static readonly DiagnosticDescriptor Sptil035InheritedPatchReflectedType = new(
+        id: "SPTIL035",
+        title: "Patch target resolves an inherited non-overridden method with ReflectedType != DeclaringType",
+        messageFormat: "{0}",
+        category: "Patching",
+        defaultSeverity: DiagnosticSeverity.Error,
+        isEnabledByDefault: true,
+        description: "Harmony PatchProcessor.Patch() throws ArgumentException when a target MethodBase has ReflectedType != DeclaringType (such as resolving an inherited non-overridden method via a derived class); target the declaring base type directly or normalize with .GetDeclaredMember().",
+        helpLinkUri: RulesDocBaseUri + "#sptil035");
+
+    public static readonly DiagnosticDescriptor Sptil037CoroutinePrefixSkipWithoutResult = new(
+        id: "SPTIL037",
+        title: "Coroutine [PatchPrefix] / [HarmonyPrefix] returns false without assigning __result",
+        messageFormat: "{0}",
+        category: "Patching",
+        defaultSeverity: DiagnosticSeverity.Warning,
+        isEnabledByDefault: true,
+        description: "Skipping an Il2CppSystem.Collections.IEnumerator coroutine method by returning false from a prefix without assigning ref __result leaves the return value null, passing null to StartCoroutine; assign an empty Il2CppSystem.Collections.IEnumerator to __result before returning false.",
+        helpLinkUri: RulesDocBaseUri + "#sptil037");
 
     public static readonly SuppressionDescriptor Sptsup01SuppressBepInEx002OnBasePlugin = new(
         id: "SPTSUP01",

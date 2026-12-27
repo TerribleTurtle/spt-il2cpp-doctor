@@ -1021,9 +1021,9 @@ public sealed class CliOptionsAndSlicingTests
             using var doc = JsonDocument.Parse(outAllJson.ToString());
             Assert.Equal(SchemaConstants.CurrentSchemaVersion, doc.RootElement.GetProperty("schemaVersion").GetInt32());
             Assert.Equal("explain", doc.RootElement.GetProperty("command").GetString());
-            Assert.Equal(46, doc.RootElement.GetProperty("totalRules").GetInt32());
+            Assert.Equal(52, doc.RootElement.GetProperty("totalRules").GetInt32());
             var rules = doc.RootElement.GetProperty("rules").EnumerateArray().ToArray();
-            Assert.Equal(46, rules.Length);
+            Assert.Equal(52, rules.Length);
             Assert.All(rules, static r =>
             {
                 Assert.False(string.IsNullOrWhiteSpace(r.GetProperty("id").GetString()));
@@ -1048,6 +1048,12 @@ public sealed class CliOptionsAndSlicingTests
             Assert.Contains("SPTIL028", outAllText.ToString(), StringComparison.Ordinal);
             Assert.Contains("SPTIL029", outAllText.ToString(), StringComparison.Ordinal);
             Assert.Contains("SPTIL030", outAllText.ToString(), StringComparison.Ordinal);
+            Assert.Contains("SPTIL031", outAllText.ToString(), StringComparison.Ordinal);
+            Assert.Contains("SPTIL032", outAllText.ToString(), StringComparison.Ordinal);
+            Assert.Contains("SPTIL033", outAllText.ToString(), StringComparison.Ordinal);
+            Assert.Contains("SPTIL034", outAllText.ToString(), StringComparison.Ordinal);
+            Assert.Contains("SPTIL035", outAllText.ToString(), StringComparison.Ordinal);
+            Assert.Contains("SPTIL037", outAllText.ToString(), StringComparison.Ordinal);
             Assert.Contains("INTEROP_ASSEMBLY_SHADOW", outAllText.ToString(), StringComparison.Ordinal);
             Assert.Contains("SPTIL022", outAllText.ToString(), StringComparison.Ordinal);
             Assert.Contains("SPTIL023", outAllText.ToString(), StringComparison.Ordinal);
