@@ -62,6 +62,7 @@ public sealed class HarmonyPatchSafetyAnalyzer : DiagnosticAnalyzer
         public PatchHandlerEntry(
             IMethodSymbol method,
             bool isSignatureChecked,
+            bool isPrefix,
             bool isReversePatch,
             bool hasRemovedSptAttribute,
             bool hasUnresolvedPatchReverse,
@@ -71,6 +72,7 @@ public sealed class HarmonyPatchSafetyAnalyzer : DiagnosticAnalyzer
         {
             Method = method;
             IsSignatureChecked = isSignatureChecked;
+            IsPrefix = isPrefix;
             IsReversePatch = isReversePatch;
             HasRemovedSptAttribute = hasRemovedSptAttribute;
             HasUnresolvedPatchReverse = hasUnresolvedPatchReverse;
@@ -81,6 +83,7 @@ public sealed class HarmonyPatchSafetyAnalyzer : DiagnosticAnalyzer
 
         public IMethodSymbol Method { get; }
         public bool IsSignatureChecked { get; }
+        public bool IsPrefix { get; }
         public bool IsReversePatch { get; }
         public bool HasRemovedSptAttribute { get; }
         public bool HasUnresolvedPatchReverse { get; }
@@ -96,7 +99,9 @@ public sealed class HarmonyPatchSafetyAnalyzer : DiagnosticAnalyzer
             DiagnosticDescriptors.Sptil006PatchSignatureMismatch,
             DiagnosticDescriptors.Sptil007SyntheticOrFieldAccessorTarget,
             DiagnosticDescriptors.Sptil008InlinedTarget,
-            DiagnosticDescriptors.Sptil009GenericSharedBody);
+            DiagnosticDescriptors.Sptil009GenericSharedBody,
+            DiagnosticDescriptors.Sptil035InheritedPatchReflectedType,
+            DiagnosticDescriptors.Sptil037CoroutinePrefixSkipWithoutResult);
 
     public override void Initialize(AnalysisContext context)
     {
@@ -216,7 +221,7 @@ public sealed class HarmonyPatchSafetyAnalyzer : DiagnosticAnalyzer
                 methodBlocks,
                 memberInitializers);
 
-            EvaluatePatchUnit(context, namedType, target, handlers, lazyPrivateProbe, deferOverlapping, isClassReversePatch: false);
+            EvaluatePatchUnit(context, namedType, target, handlers, methodBlocks, lazyPrivateProbe, deferOverlapping, isClassReversePatch: false);
             return;
         }
 
@@ -341,6 +346,7 @@ public sealed class HarmonyPatchSafetyAnalyzer : DiagnosticAnalyzer
                     namedType,
                     target,
                     unitHandlers,
+                    methodBlocks,
                     lazyPrivateProbe,
                     deferOverlapping,
                     isClassReversePatch: isClassReversePatch || HasHarmonyReversePatchAttribute(method));
@@ -368,6 +374,7 @@ public sealed class HarmonyPatchSafetyAnalyzer : DiagnosticAnalyzer
                     namedType,
                     target,
                     classScopedHandlers,
+                    methodBlocks,
                     lazyPrivateProbe,
                     deferOverlapping,
                     isClassReversePatch: isClassReversePatch);
@@ -391,6 +398,7 @@ public sealed class HarmonyPatchSafetyAnalyzer : DiagnosticAnalyzer
                 namedType,
                 classTarget,
                 classScopedHandlers,
+                methodBlocks,
                 lazyPrivateProbe,
                 deferOverlapping,
                 isClassReversePatch: isClassReversePatch);
@@ -432,6 +440,7 @@ public sealed class HarmonyPatchSafetyAnalyzer : DiagnosticAnalyzer
         INamedTypeSymbol patchType,
         ResolvedPatchTarget target,
         IReadOnlyList<PatchHandlerEntry> handlers,
+        ConcurrentDictionary<IMethodSymbol, ImmutableArray<IOperation>> methodBlocks,
         Lazy<CSharpCompilation> lazyPrivateProbe,
         bool deferOverlapping,
         bool isClassReversePatch)
@@ -571,6 +580,171 @@ public sealed class HarmonyPatchSafetyAnalyzer : DiagnosticAnalyzer
             // 4. SPTIL009: generic method or reference-type generic Il2CppObjectBase class shared body
             CheckGenericSharedBody(context, target.ProviderLocation, declaringType, targetMethod, targetDisplay);
         }
+
+        // 5. SPTIL035 (always active): inherited non-overridden target where ReflectedType != DeclaringType
+        if (!isReverseOnlyPatch)
+        {
+            CheckInheritedPatchReflectedType(context, target, targetMethod, declaringType);
+        }
+
+        // 6. SPTIL037 (always active): coroutine prefix returning false without assigning __result
+        if (!isReverseOnlyPatch)
+        {
+            CheckCoroutinePrefixSkipWithoutResult(context, patchType, targetMethod, targetDisplay, handlers, methodBlocks);
+        }
+    }
+
+    private static void CheckInheritedPatchReflectedType(
+        SymbolAnalysisContext context,
+        ResolvedPatchTarget target,
+        IMethodSymbol targetMethod,
+        INamedTypeSymbol declaringType)
+    {
+        if (target.NormalizedToDeclaredMember ||
+            target.QueriedType is null ||
+            targetMethod.MethodKind is MethodKind.Constructor or MethodKind.StaticConstructor)
+        {
+            return;
+        }
+
+        // Private base methods are resolved by AccessTools walking BaseType (ReflectedType == DeclaringType).
+        if (targetMethod.DeclaredAccessibility == Accessibility.Private)
+        {
+            return;
+        }
+
+        // Static base methods without FlattenHierarchy are walked up to DeclaringType by AccessTools.
+        if (targetMethod.IsStatic &&
+            !(target.ConstantBindingFlags is int bf && (bf & PatchTargetResolver.BindingFlagsFlattenHierarchy) != 0))
+        {
+            return;
+        }
+
+        if (SymbolEqualityComparer.Default.Equals(target.QueriedType.OriginalDefinition, declaringType.OriginalDefinition))
+        {
+            return;
+        }
+
+        var queriedDisplay = FormatTypeDisplay(target.QueriedType);
+        var declaringDisplay = FormatTypeDisplay(declaringType);
+        var msg =
+            $"Patch targets '{queriedDisplay}.{targetMethod.Name}', which is inherited from '{declaringDisplay}' without being overridden (ReflectedType != DeclaringType); Harmony PatchProcessor.Patch() throws ArgumentException — target 'typeof({declaringDisplay})' directly or call '.GetDeclaredMember()'";
+
+        context.ReportDiagnostic(
+            Diagnostic.Create(
+                DiagnosticDescriptors.Sptil035InheritedPatchReflectedType,
+                target.ProviderLocation,
+                msg));
+    }
+
+    private static void CheckCoroutinePrefixSkipWithoutResult(
+        SymbolAnalysisContext context,
+        INamedTypeSymbol patchType,
+        IMethodSymbol targetMethod,
+        string targetDisplay,
+        IReadOnlyList<PatchHandlerEntry> handlers,
+        ConcurrentDictionary<IMethodSymbol, ImmutableArray<IOperation>> methodBlocks)
+    {
+        if (!Il2CppSymbols.IsEnumeratorType(targetMethod.ReturnType))
+        {
+            return;
+        }
+
+        foreach (var handler in handlers)
+        {
+            if (!handler.IsPrefix ||
+                handler.Method.ReturnType.SpecialType != SpecialType.System_Boolean)
+            {
+                continue;
+            }
+
+            if (!methodBlocks.TryGetValue(handler.Method.OriginalDefinition, out var blocks) ||
+                blocks.IsDefaultOrEmpty)
+            {
+                continue;
+            }
+
+            IParameterSymbol? resultParam = null;
+            foreach (var p in handler.Method.Parameters)
+            {
+                if (string.Equals(p.Name, "__result", StringComparison.Ordinal) &&
+                    p.RefKind is RefKind.Ref or RefKind.Out)
+                {
+                    resultParam = p;
+                    break;
+                }
+            }
+
+            var hasFalseReturn = false;
+            var hasNonConstantReturn = false;
+            var hasAnyResultWrite = false;
+            Location? firstFalseReturnLoc = null;
+
+            foreach (var block in blocks)
+            {
+                foreach (var op in block.DescendantsAndSelf())
+                {
+                    if (op is IReturnOperation { ReturnedValue: { } retVal })
+                    {
+                        if (retVal.ConstantValue is { HasValue: true, Value: bool boolVal })
+                        {
+                            if (!boolVal)
+                            {
+                                hasFalseReturn = true;
+                                firstFalseReturnLoc ??= op.Syntax.GetLocation();
+                            }
+                        }
+                        else
+                        {
+                            hasNonConstantReturn = true;
+                        }
+                    }
+                    else if (resultParam is not null &&
+                             IsWriteToParameter(op, resultParam))
+                    {
+                        hasAnyResultWrite = true;
+                    }
+                }
+            }
+
+            if (!hasFalseReturn && !hasNonConstantReturn)
+            {
+                continue;
+            }
+
+            if (resultParam is not null && hasAnyResultWrite)
+            {
+                continue;
+            }
+
+            var reportLoc = firstFalseReturnLoc ?? Il2CppSymbols.GetPrimaryLocation(handler.Method);
+            var message = resultParam is null
+                ? $"Coroutine prefix '{patchType.Name}.{handler.Method.Name}' can return false on IEnumerator target '{targetDisplay}' without declaring 'ref Il2CppSystem.Collections.IEnumerator __result'; returning false leaves the coroutine null and breaks StartCoroutine — add 'ref Il2CppSystem.Collections.IEnumerator __result' and assign an empty enumerator before returning false"
+                : $"Coroutine prefix '{patchType.Name}.{handler.Method.Name}' returns false on IEnumerator target '{targetDisplay}' without assigning '__result'; leaving '__result' null breaks StartCoroutine — assign an empty Il2CppSystem.Collections.IEnumerator to '__result' before returning false";
+
+            context.ReportDiagnostic(
+                Diagnostic.Create(
+                    DiagnosticDescriptors.Sptil037CoroutinePrefixSkipWithoutResult,
+                    reportLoc,
+                    message));
+        }
+    }
+
+    private static bool IsWriteToParameter(IOperation op, IParameterSymbol parameter)
+    {
+        if (op is IAssignmentOperation { Target: IParameterReferenceOperation paramRef } &&
+            SymbolEqualityComparer.Default.Equals(paramRef.Parameter, parameter))
+        {
+            return true;
+        }
+
+        if (op is IArgumentOperation { Parameter.RefKind: RefKind.Ref or RefKind.Out, Value: IParameterReferenceOperation argParamRef } &&
+            SymbolEqualityComparer.Default.Equals(argParamRef.Parameter, parameter))
+        {
+            return true;
+        }
+
+        return false;
     }
 
     private static bool IsSyntheticIl2CppPointerConstructor(
@@ -1925,6 +2099,7 @@ public sealed class HarmonyPatchSafetyAnalyzer : DiagnosticAnalyzer
             }
 
             var isSigChecked = false;
+            var isPrefix = false;
             var isReversePatch = false;
             var hasRemovedSpt = false;
             var hasUnresolvedPatchReverse = false;
@@ -1966,6 +2141,10 @@ public sealed class HarmonyPatchSafetyAnalyzer : DiagnosticAnalyzer
                 else if (IsActiveSptHandlerAttribute(attrClass) || IsActiveHarmonyHandlerAttribute(attrClass))
                 {
                     isSigChecked = true;
+                    if (attrClass.Name is "PatchPrefix" or "PatchPrefixAttribute" or "HarmonyPrefix" or "HarmonyPrefixAttribute")
+                    {
+                        isPrefix = true;
+                    }
                 }
             }
 
@@ -1974,6 +2153,10 @@ public sealed class HarmonyPatchSafetyAnalyzer : DiagnosticAnalyzer
                 if (method.Name is "Prefix" or "Postfix" or "Finalizer")
                 {
                     isSigChecked = true;
+                    if (string.Equals(method.Name, "Prefix", StringComparison.Ordinal))
+                    {
+                        isPrefix = true;
+                    }
                 }
                 else if (method.Name is "Transpiler" or "ILManipulator")
                 {
@@ -1988,6 +2171,7 @@ public sealed class HarmonyPatchSafetyAnalyzer : DiagnosticAnalyzer
                 list.Add(new PatchHandlerEntry(
                     method,
                     isSigChecked,
+                    isPrefix,
                     isReversePatch,
                     hasRemovedSpt,
                     hasUnresolvedPatchReverse,

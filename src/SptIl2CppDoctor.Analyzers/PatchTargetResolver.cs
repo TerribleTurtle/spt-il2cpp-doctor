@@ -37,7 +37,9 @@ internal sealed class PatchTargetQuery
         ImmutableArray<PatchParamSpec> explicitParameterTypes = default,
         ImmutableArray<ITypeSymbol> genericMethodArguments = default,
         int? explicitGenericArity = null,
-        int? constantBindingFlags = null)
+        int? constantBindingFlags = null,
+        bool isDeclaredOnly = false,
+        bool normalizedToDeclaredMember = false)
     {
         TargetType = targetType;
         Kind = kind;
@@ -46,6 +48,8 @@ internal sealed class PatchTargetQuery
         GenericMethodArguments = genericMethodArguments;
         ExplicitGenericArity = explicitGenericArity;
         ConstantBindingFlags = constantBindingFlags;
+        IsDeclaredOnly = isDeclaredOnly;
+        NormalizedToDeclaredMember = normalizedToDeclaredMember;
     }
 
     public INamedTypeSymbol TargetType { get; }
@@ -55,6 +59,8 @@ internal sealed class PatchTargetQuery
     public ImmutableArray<ITypeSymbol> GenericMethodArguments { get; }
     public int? ExplicitGenericArity { get; }
     public int? ConstantBindingFlags { get; }
+    public bool IsDeclaredOnly { get; }
+    public bool NormalizedToDeclaredMember { get; }
 
     public PatchTargetQuery WithGenericMethodArguments(ImmutableArray<ITypeSymbol> genericArguments)
     {
@@ -65,7 +71,23 @@ internal sealed class PatchTargetQuery
             ExplicitParameterTypes,
             genericArguments,
             genericArguments.Length,
-            ConstantBindingFlags);
+            ConstantBindingFlags,
+            IsDeclaredOnly,
+            NormalizedToDeclaredMember);
+    }
+
+    public PatchTargetQuery WithNormalizedToDeclaredMember()
+    {
+        return new PatchTargetQuery(
+            TargetType,
+            Kind,
+            MemberName,
+            ExplicitParameterTypes,
+            GenericMethodArguments,
+            ExplicitGenericArity,
+            ConstantBindingFlags,
+            IsDeclaredOnly,
+            normalizedToDeclaredMember: true);
     }
 }
 
@@ -76,13 +98,19 @@ internal sealed class ResolvedPatchTarget
         IMethodSymbol? targetMethod,
         Location providerLocation,
         ImmutableArray<ITypeSymbol> unconstructedGenericMethodArgs = default,
-        bool isFromPrivateProbe = false)
+        bool isFromPrivateProbe = false,
+        INamedTypeSymbol? queriedType = null,
+        bool normalizedToDeclaredMember = false,
+        int? constantBindingFlags = null)
     {
         TargetType = targetType;
         TargetMethod = targetMethod;
         ProviderLocation = providerLocation;
         UnconstructedGenericMethodArgs = unconstructedGenericMethodArgs;
         IsFromPrivateProbe = isFromPrivateProbe;
+        QueriedType = queriedType ?? targetType;
+        NormalizedToDeclaredMember = normalizedToDeclaredMember;
+        ConstantBindingFlags = constantBindingFlags;
     }
 
     public INamedTypeSymbol? TargetType { get; }
@@ -90,14 +118,19 @@ internal sealed class ResolvedPatchTarget
     public Location ProviderLocation { get; }
     public ImmutableArray<ITypeSymbol> UnconstructedGenericMethodArgs { get; }
     public bool IsFromPrivateProbe { get; }
+    public INamedTypeSymbol? QueriedType { get; }
+    public bool NormalizedToDeclaredMember { get; }
+    public int? ConstantBindingFlags { get; }
 }
 
 internal static class PatchTargetResolver
 {
     private const int MaxStatementsPerMethod = 32;
     private const int MaxHelperCallDepth = 2;
+    private const int BindingFlagsDeclaredOnly = 2;
     private const int BindingFlagsInstance = 4;
     private const int BindingFlagsStatic = 8;
+    internal const int BindingFlagsFlattenHierarchy = 64;
 
     private abstract class EvalVal { }
     private sealed class NullVal : EvalVal
@@ -225,7 +258,10 @@ internal static class PatchTargetResolver
             resolution.Method,
             location,
             resolution.UnconstructedGenericMethodArgs,
-            resolution.IsFromPrivateProbe);
+            resolution.IsFromPrivateProbe,
+            queriedType: query.TargetType,
+            normalizedToDeclaredMember: query.NormalizedToDeclaredMember,
+            constantBindingFlags: query.ConstantBindingFlags);
     }
 
     public static ResolvedPatchTarget ResolveFromHarmonyAttributes(
@@ -350,7 +386,10 @@ internal static class PatchTargetResolver
             resolution.Method,
             location,
             resolution.UnconstructedGenericMethodArgs,
-            resolution.IsFromPrivateProbe);
+            resolution.IsFromPrivateProbe,
+            queriedType: declaringType,
+            normalizedToDeclaredMember: false,
+            constantBindingFlags: null);
     }
 
     private static bool TryExtractPartialHarmonyAttribute(
@@ -957,6 +996,18 @@ internal static class PatchTargetResolver
             return new QueryVal(baseQv.Query.WithGenericMethodArguments(genMethodTypes));
         }
 
+        // 4b. HarmonyLib.GeneralExtensions.GetDeclaredMember<T>(T member) normalizes ReflectedType == DeclaringType
+        if (string.Equals(target.Name, "GetDeclaredMember", StringComparison.Ordinal))
+        {
+            var memberOp = invocation.Instance ?? (orderedArgs.Length == 1 ? orderedArgs[0] : null);
+            if (memberOp is not null && EvaluateExpression(memberOp, ctx) is QueryVal declaredQv)
+            {
+                return new QueryVal(declaredQv.Query.WithNormalizedToDeclaredMember());
+            }
+
+            return DynamicVal.Instance;
+        }
+
         // 5. HarmonyLib.AccessTools.*
         if (Il2CppSymbols.IsExactType(target.ContainingType, "HarmonyLib", "AccessTools"))
         {
@@ -1121,13 +1172,18 @@ internal static class PatchTargetResolver
                     return DynamicVal.Instance;
                 }
 
+                var isDeclaredOnly = string.Equals(target.Name, "GetDeclaredMethod", StringComparison.Ordinal) ||
+                                     (constantBindingFlags is int bfVal && (bfVal & BindingFlagsDeclaredOnly) != 0);
+
                 return new QueryVal(new PatchTargetQuery(
                     namedRecv,
                     PatchMemberKind.NormalMethod,
                     methodName!,
                     explicitParams,
                     explicitGenericArity: explicitGenericArity,
-                    constantBindingFlags: constantBindingFlags));
+                    constantBindingFlags: constantBindingFlags,
+                    isDeclaredOnly: isDeclaredOnly,
+                    normalizedToDeclaredMember: isDeclaredOnly));
             }
 
             case "GetProperty":
@@ -1256,21 +1312,40 @@ internal static class PatchTargetResolver
                         return DynamicVal.Instance;
                     }
 
+                    var isDeclaredOnly = string.Equals(target.Name, "DeclaredMethod", StringComparison.Ordinal);
                     return new QueryVal(new PatchTargetQuery(
                         colonTargetType,
                         PatchMemberKind.NormalMethod,
                         memberPart,
                         pTypes,
-                        gTypes));
+                        gTypes,
+                        isDeclaredOnly: isDeclaredOnly,
+                        normalizedToDeclaredMember: isDeclaredOnly));
                 }
 
                 case "PropertyGetter":
                 case "DeclaredPropertyGetter":
-                    return new QueryVal(new PatchTargetQuery(colonTargetType, PatchMemberKind.PropertyGetter, memberPart));
+                {
+                    var isDeclaredOnly = string.Equals(target.Name, "DeclaredPropertyGetter", StringComparison.Ordinal);
+                    return new QueryVal(new PatchTargetQuery(
+                        colonTargetType,
+                        PatchMemberKind.PropertyGetter,
+                        memberPart,
+                        isDeclaredOnly: isDeclaredOnly,
+                        normalizedToDeclaredMember: isDeclaredOnly));
+                }
 
                 case "PropertySetter":
                 case "DeclaredPropertySetter":
-                    return new QueryVal(new PatchTargetQuery(colonTargetType, PatchMemberKind.PropertySetter, memberPart));
+                {
+                    var isDeclaredOnly = string.Equals(target.Name, "DeclaredPropertySetter", StringComparison.Ordinal);
+                    return new QueryVal(new PatchTargetQuery(
+                        colonTargetType,
+                        PatchMemberKind.PropertySetter,
+                        memberPart,
+                        isDeclaredOnly: isDeclaredOnly,
+                        normalizedToDeclaredMember: isDeclaredOnly));
+                }
 
                 default:
                     return DynamicVal.Instance;
@@ -1298,29 +1373,48 @@ internal static class PatchTargetResolver
                     return DynamicVal.Instance;
                 }
 
+                var isDeclaredOnly = string.Equals(target.Name, "DeclaredMethod", StringComparison.Ordinal);
                 return new QueryVal(new PatchTargetQuery(
                     targetType,
                     PatchMemberKind.NormalMethod,
                     methodName.Value,
                     pTypes,
-                    gTypes));
+                    gTypes,
+                    isDeclaredOnly: isDeclaredOnly,
+                    normalizedToDeclaredMember: isDeclaredOnly));
             }
 
             case "PropertyGetter":
             case "DeclaredPropertyGetter":
+            {
+                var isDeclaredOnly = string.Equals(target.Name, "DeclaredPropertyGetter", StringComparison.Ordinal);
                 return orderedArgs.Length >= 2 &&
                        orderedArgs[1] is not null &&
                        EvaluateExpression(orderedArgs[1]!, ctx) is StringVal pgName
-                    ? new QueryVal(new PatchTargetQuery(targetType, PatchMemberKind.PropertyGetter, pgName.Value))
+                    ? new QueryVal(new PatchTargetQuery(
+                        targetType,
+                        PatchMemberKind.PropertyGetter,
+                        pgName.Value,
+                        isDeclaredOnly: isDeclaredOnly,
+                        normalizedToDeclaredMember: isDeclaredOnly))
                     : DynamicVal.Instance;
+            }
 
             case "PropertySetter":
             case "DeclaredPropertySetter":
+            {
+                var isDeclaredOnly = string.Equals(target.Name, "DeclaredPropertySetter", StringComparison.Ordinal);
                 return orderedArgs.Length >= 2 &&
                        orderedArgs[1] is not null &&
                        EvaluateExpression(orderedArgs[1]!, ctx) is StringVal psName
-                    ? new QueryVal(new PatchTargetQuery(targetType, PatchMemberKind.PropertySetter, psName.Value))
+                    ? new QueryVal(new PatchTargetQuery(
+                        targetType,
+                        PatchMemberKind.PropertySetter,
+                        psName.Value,
+                        isDeclaredOnly: isDeclaredOnly,
+                        normalizedToDeclaredMember: isDeclaredOnly))
                     : DynamicVal.Instance;
+            }
 
             case "Property":
             case "DeclaredProperty":
@@ -1627,7 +1721,9 @@ internal static class PatchTargetResolver
                 }
             }
 
-            if (query.Kind is PatchMemberKind.Constructor
+            if (query.IsDeclaredOnly ||
+                (query.ConstantBindingFlags is int bf && (bf & BindingFlagsDeclaredOnly) != 0) ||
+                query.Kind is PatchMemberKind.Constructor
                 or PatchMemberKind.StaticConstructor
                 or PatchMemberKind.ByNativeName)
             {

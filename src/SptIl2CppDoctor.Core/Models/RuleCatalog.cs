@@ -38,6 +38,8 @@ public static class RuleIds
     public const string Sptil032PlainClassImplementsIl2CppInterface = "SPTIL032";
     public const string Sptil033ManagedLockOnIl2CppWrapper = "SPTIL033";
     public const string Sptil034UnfilteredIl2CppConstructorLookup = "SPTIL034";
+    public const string Sptil035InheritedPatchReflectedType = "SPTIL035";
+    public const string Sptil037CoroutinePrefixSkipWithoutResult = "SPTIL037";
 
     public const string SharedNativeBody = "SHARED_NATIVE_BODY";
     public const string MissingTarget = "MISSING_TARGET";
@@ -402,6 +404,26 @@ public static class RuleCatalog
             "Pass explicit parameter types to AccessTools.Constructor(typeof(T), new[] { ... }) or filter out the synthetic single-IntPtr constructor.",
             "protected override MethodBase GetTargetMethod() =>\n    AccessTools.GetDeclaredConstructors(typeof(Player)).Single();",
             "protected override MethodBase GetTargetMethod() =>\n    AccessTools.Constructor(typeof(Player), new[] { typeof(int) });"),
+
+        Create(
+            RuleIds.Sptil035InheritedPatchReflectedType,
+            "Patching",
+            "Patch targets inherited non-overridden member with ReflectedType != DeclaringType.",
+            DiagnosticSeverity.Error,
+            DiagnosticCertainty.ConfirmedTrap,
+            "Target the declaring base type directly (typeof(BaseType)) or normalize the MethodBase with .GetDeclaredMember().",
+            "protected override MethodBase GetTargetMethod() =>\n    AccessTools.Method(typeof(LootableContainer), nameof(LootableContainer.PlaySound));",
+            "protected override MethodBase GetTargetMethod() =>\n    AccessTools.Method(typeof(WorldInteractiveObject), nameof(WorldInteractiveObject.PlaySound));"),
+
+        Create(
+            RuleIds.Sptil037CoroutinePrefixSkipWithoutResult,
+            "Patching",
+            "Coroutine prefix returns false on IEnumerator target without assigning __result.",
+            DiagnosticSeverity.Warning,
+            DiagnosticCertainty.ConfirmedTrap,
+            "Add 'ref Il2CppSystem.Collections.IEnumerator __result' and assign an empty IL2CPP enumerator before returning false.",
+            "[PatchPrefix]\nprivate static bool Prefix() => false;",
+            "[PatchPrefix]\nprivate static bool Prefix(ref Il2CppSystem.Collections.IEnumerator __result)\n{\n    __result = EmptyCoroutine();\n    return false;\n}"),
 
         Create(
             RuleIds.SharedNativeBody,

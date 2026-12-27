@@ -25,7 +25,8 @@ public sealed record PatchTargetQuery(
     BindingFlags? ExplicitBindingFlags = null,
     string? ExactAssemblyName = null,
     int? ExactMetadataToken = null,
-    IReadOnlyList<TypeSig>? DeclaringTypeArguments = null);
+    IReadOnlyList<TypeSig>? DeclaringTypeArguments = null,
+    bool NormalizedToDeclaredMember = false);
 
 public enum TargetExtractionOutcome
 {
@@ -1519,6 +1520,21 @@ public static class IlTargetResolver
                 return poppedArgs is [TypeArrayVal genArr] && TryUnwrapCompleteTypeArray(genArr, out var genMethodTypes)
                     ? new MissingMethodVal(mmVal.AttemptedQuery with { GenericMethodArguments = genMethodTypes })
                     : new DynamicVal("MakeGenericMethod called with non-constant type arguments.");
+            }
+        }
+
+        // 9b. HarmonyLib.GeneralExtensions.GetDeclaredMember<T>(T member) normalizes ReflectedType == DeclaringType
+        if (methodName == "GetDeclaredMember")
+        {
+            var argVal = receiver ?? (poppedArgs.Length == 1 ? poppedArgs[0] : null);
+            if (argVal is MethodQueryVal declMq)
+            {
+                return new MethodQueryVal(declMq.Query with { NormalizedToDeclaredMember = true });
+            }
+
+            if (argVal is ConcreteMethodVal declCm)
+            {
+                return new MethodQueryVal(declCm.ToQuery() with { NormalizedToDeclaredMember = true });
             }
         }
 

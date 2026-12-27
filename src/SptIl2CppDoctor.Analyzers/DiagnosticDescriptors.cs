@@ -349,6 +349,26 @@ internal static class DiagnosticDescriptors
         description: "Il2CppInterop generates a synthetic public T(IntPtr) pointer wrapper constructor on every generated Il2CppObjectBase class; unfiltered GetConstructors() or AccessTools.GetDeclaredConstructors() followed by .Single() throws InvalidOperationException and .First() / [0] selects the unpatchable IntPtr constructor.",
         helpLinkUri: RulesDocBaseUri + "#sptil034");
 
+    public static readonly DiagnosticDescriptor Sptil035InheritedPatchReflectedType = new(
+        id: "SPTIL035",
+        title: "Patch target resolves an inherited non-overridden method with ReflectedType != DeclaringType",
+        messageFormat: "{0}",
+        category: "Patching",
+        defaultSeverity: DiagnosticSeverity.Error,
+        isEnabledByDefault: true,
+        description: "Harmony PatchProcessor.Patch() throws ArgumentException when a target MethodBase has ReflectedType != DeclaringType (such as resolving an inherited non-overridden method via a derived class); target the declaring base type directly or normalize with .GetDeclaredMember().",
+        helpLinkUri: RulesDocBaseUri + "#sptil035");
+
+    public static readonly DiagnosticDescriptor Sptil037CoroutinePrefixSkipWithoutResult = new(
+        id: "SPTIL037",
+        title: "Coroutine [PatchPrefix] / [HarmonyPrefix] returns false without assigning __result",
+        messageFormat: "{0}",
+        category: "Patching",
+        defaultSeverity: DiagnosticSeverity.Warning,
+        isEnabledByDefault: true,
+        description: "Skipping an Il2CppSystem.Collections.IEnumerator coroutine method by returning false from a prefix without assigning ref __result leaves the return value null, passing null to StartCoroutine; assign an empty Il2CppSystem.Collections.IEnumerator to __result before returning false.",
+        helpLinkUri: RulesDocBaseUri + "#sptil037");
+
     public static readonly SuppressionDescriptor Sptsup01SuppressBepInEx002OnBasePlugin = new(
         id: "SPTSUP01",
         suppressedDiagnosticId: "BepInEx002",
