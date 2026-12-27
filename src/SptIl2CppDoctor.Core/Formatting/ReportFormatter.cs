@@ -3,6 +3,197 @@ using SptIl2CppDoctor.Core.Models;
 
 namespace SptIl2CppDoctor.Core.Formatting;
 
+public sealed class PathRedactor
+{
+    private readonly (string ForwardPrefix, string BackslashPrefix, string Placeholder, string UriSafePlaceholder)[] _rules;
+
+    private PathRedactor((string ForwardPrefix, string BackslashPrefix, string Placeholder, string UriSafePlaceholder)[] rules)
+    {
+        _rules = rules;
+    }
+
+    public static PathRedactor Create(
+        string? sptDir = null,
+        string? spt4Dir = null,
+        string? workspaceRoot = null,
+        string? userProfile = null)
+    {
+        var resolvedUserProfile = userProfile ?? Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+        var rawEntries = new (string? Path, string Placeholder, string UriSafe)[]
+        {
+            (sptDir, "<SPT_DIR>", "SPT_DIR"),
+            (spt4Dir, "<SPT4_DIR>", "SPT4_DIR"),
+            (workspaceRoot, "<WORKSPACE>", "WORKSPACE"),
+            (resolvedUserProfile, "<USER_HOME>", "USER_HOME"),
+        };
+
+        var byPrefix = new Dictionary<string, (string Forward, string Backslash, string Placeholder, string UriSafe)>(StringComparer.OrdinalIgnoreCase);
+        foreach (var (rawPath, placeholder, uriSafe) in rawEntries)
+        {
+            if (string.IsNullOrWhiteSpace(rawPath))
+            {
+                continue;
+            }
+
+            var norm = ReportFormatter.NormalizeSlashPath(rawPath).TrimEnd('/');
+            if (string.IsNullOrEmpty(norm) || norm == "/" || (norm.Length == 2 && ReportFormatter.IsWindowsDrivePath(norm)))
+            {
+                continue;
+            }
+
+            byPrefix.TryAdd(norm, (norm, norm.Replace('/', '\\'), placeholder, uriSafe));
+        }
+
+        var ordered = byPrefix.Values
+            .OrderByDescending(static e => e.Forward.Length)
+            .ThenBy(static e => e.Placeholder, StringComparer.Ordinal)
+            .ToArray();
+
+        return new PathRedactor(ordered);
+    }
+
+    public string RedactText(string text)
+    {
+        if (string.IsNullOrEmpty(text) || _rules.Length == 0)
+        {
+            return text;
+        }
+
+        var result = text;
+        foreach (var (fwd, bwd, placeholder, _) in _rules)
+        {
+            result = ReplacePrefixBoundaryAware(result, fwd, placeholder);
+            if (!string.Equals(bwd, fwd, StringComparison.Ordinal))
+            {
+                result = ReplacePrefixBoundaryAware(result, bwd, placeholder);
+            }
+        }
+
+        return result;
+    }
+
+    public string RedactPath(string rawPath, bool preserveDllSuffix = false)
+    {
+        if (string.IsNullOrWhiteSpace(rawPath))
+        {
+            return rawPath;
+        }
+
+        var norm = ReportFormatter.NormalizeSlashPath(rawPath);
+        foreach (var (fwd, _, placeholder, _) in _rules)
+        {
+            if (TryMatchPrefix(norm, fwd, out var tail))
+            {
+                return string.IsNullOrEmpty(tail) ? placeholder : $"{placeholder}/{tail}";
+            }
+        }
+
+        if (ReportFormatter.IsRootedCrossPlatformPath(norm))
+        {
+            var lastSlash = norm.LastIndexOf('/');
+            var leaf = lastSlash >= 0 && lastSlash + 1 < norm.Length ? norm[(lastSlash + 1)..] : string.Empty;
+            if (!string.IsNullOrEmpty(leaf))
+            {
+                return $"<REDACTED>/{leaf}";
+            }
+
+            return preserveDllSuffix ? "<REDACTED>/assembly.dll" : "<REDACTED>";
+        }
+
+        return norm;
+    }
+
+    public string RedactUriSafePath(string rawPath)
+    {
+        if (string.IsNullOrWhiteSpace(rawPath))
+        {
+            return string.Empty;
+        }
+
+        var norm = ReportFormatter.NormalizeSlashPath(rawPath);
+        foreach (var (fwd, _, _, uriSafe) in _rules)
+        {
+            if (TryMatchPrefix(norm, fwd, out var tail))
+            {
+                var combined = string.IsNullOrEmpty(tail) ? uriSafe : $"{uriSafe}/{tail}";
+                return EscapeUriSegments(combined);
+            }
+        }
+
+        if (ReportFormatter.IsRootedCrossPlatformPath(norm))
+        {
+            var lastSlash = norm.LastIndexOf('/');
+            var leaf = lastSlash >= 0 && lastSlash + 1 < norm.Length ? norm[(lastSlash + 1)..] : "file";
+            return EscapeUriSegments($"REDACTED/{leaf}");
+        }
+
+        return EscapeUriSegments(norm);
+    }
+
+    private static string EscapeUriSegments(string slashPath) =>
+        string.Join(
+            '/',
+            slashPath
+                .Split('/', StringSplitOptions.RemoveEmptyEntries)
+                .Select(Uri.EscapeDataString));
+
+    private static bool TryMatchPrefix(string normalizedPath, string normalizedPrefix, out string tail)
+    {
+        tail = string.Empty;
+        if (!normalizedPath.StartsWith(normalizedPrefix, StringComparison.OrdinalIgnoreCase))
+        {
+            return false;
+        }
+
+        if (normalizedPath.Length == normalizedPrefix.Length)
+        {
+            return true;
+        }
+
+        if (normalizedPath[normalizedPrefix.Length] == '/')
+        {
+            tail = normalizedPath[(normalizedPrefix.Length + 1)..];
+            return true;
+        }
+
+        return false;
+    }
+
+    private static string ReplacePrefixBoundaryAware(string input, string prefix, string replacement)
+    {
+        var idx = input.IndexOf(prefix, StringComparison.OrdinalIgnoreCase);
+        if (idx < 0)
+        {
+            return input;
+        }
+
+        var sb = new System.Text.StringBuilder(input.Length);
+        var cursor = 0;
+        while (idx >= 0)
+        {
+            var end = idx + prefix.Length;
+            var validEndBoundary =
+                end >= input.Length ||
+                input[end] is '/' or '\\' or '\'' or '"' or ')' or ']' or ',' or ';' or ' ' or '\t' or '\r' or '\n';
+
+            if (validEndBoundary)
+            {
+                sb.Append(input, cursor, idx - cursor);
+                sb.Append(replacement);
+                cursor = end;
+                idx = input.IndexOf(prefix, cursor, StringComparison.OrdinalIgnoreCase);
+            }
+            else
+            {
+                idx = input.IndexOf(prefix, idx + 1, StringComparison.OrdinalIgnoreCase);
+            }
+        }
+
+        sb.Append(input, cursor, input.Length - cursor);
+        return sb.ToString();
+    }
+}
+
 public static class ReportFormatter
 {
     public const int DefaultApiDiffHandoffCap = 20;
@@ -19,31 +210,63 @@ public static class ReportFormatter
         ReportFormat format,
         TextWriter writer,
         bool full = false,
-        string? baseDirectory = null)
+        string? baseDirectory = null,
+        PathRedactor? redactor = null)
     {
         ArgumentNullException.ThrowIfNull(report);
         ArgumentNullException.ThrowIfNull(writer);
 
+        if (format == ReportFormat.Sarif)
+        {
+            SarifReportRenderer.Render(report, writer, baseDirectory, redactor);
+            return;
+        }
+
+        var effectiveReport = redactor is not null ? Redact(report, redactor) : report;
+
         switch (format)
         {
             case ReportFormat.Text:
-                TextReportRenderer.Render(report, writer, full, baseDirectory);
+                TextReportRenderer.Render(effectiveReport, writer, full, baseDirectory);
                 break;
             case ReportFormat.Markdown:
-                MarkdownReportRenderer.Render(report, writer, full, baseDirectory);
+                MarkdownReportRenderer.Render(effectiveReport, writer, full, baseDirectory);
                 break;
             case ReportFormat.Json:
-                JsonReportRenderer.Render(report, writer);
-                break;
-            case ReportFormat.Sarif:
-                SarifReportRenderer.Render(report, writer, baseDirectory);
+                JsonReportRenderer.Render(effectiveReport, writer);
                 break;
             default:
                 throw new ArgumentOutOfRangeException(nameof(format), format, "Unsupported report format.");
         }
     }
 
-    public static void Format(SymbolMappingReport report, ReportFormat format, TextWriter writer)
+    public static DoctorReport Redact(DoctorReport report, PathRedactor redactor)
+    {
+        ArgumentNullException.ThrowIfNull(report);
+        ArgumentNullException.ThrowIfNull(redactor);
+
+        var redactedScanned = report.ScannedAssemblies
+            .Select(p => redactor.RedactPath(p))
+            .ToArray();
+
+        var redactedDiags = report.Diagnostics
+            .Select(d => d with
+            {
+                AssemblyPath = d.AssemblyPath is not null ? redactor.RedactPath(d.AssemblyPath, preserveDllSuffix: true) : null,
+                FilePath = d.FilePath is not null ? redactor.RedactPath(d.FilePath) : null,
+                Message = redactor.RedactText(d.Message),
+                RecommendedFix = d.RecommendedFix is not null ? redactor.RedactText(d.RecommendedFix) : null,
+            })
+            .ToArray();
+
+        var redactedNotices = report.FreshnessNotices
+            .Select(redactor.RedactText)
+            .ToArray();
+
+        return report.WithRedactedContent(redactedScanned, redactedDiags, redactedNotices);
+    }
+
+    public static void Format(SymbolMappingReport report, ReportFormat format, TextWriter writer, PathRedactor? redactor = null)
     {
         ArgumentNullException.ThrowIfNull(report);
         ArgumentNullException.ThrowIfNull(writer);
@@ -51,17 +274,17 @@ public static class ReportFormatter
         switch (format)
         {
             case ReportFormat.Text:
-                SymbolReportRenderer.RenderText(report, writer);
+                SymbolReportRenderer.RenderText(report, writer, redactor: redactor);
                 break;
             case ReportFormat.Json:
-                SymbolReportRenderer.RenderJson(report, writer);
+                SymbolReportRenderer.RenderJson(report, writer, redactor: redactor);
                 break;
             default:
                 throw new ArgumentOutOfRangeException(nameof(format), format, "map-symbols supports only Text and Json formats.");
         }
     }
 
-    public static void Format(InspectReport report, ReportFormat format, TextWriter writer)
+    public static void Format(InspectReport report, ReportFormat format, TextWriter writer, PathRedactor? redactor = null)
     {
         ArgumentNullException.ThrowIfNull(report);
         ArgumentNullException.ThrowIfNull(writer);
@@ -69,10 +292,10 @@ public static class ReportFormatter
         switch (format)
         {
             case ReportFormat.Text:
-                InspectReportRenderer.RenderText(report, writer);
+                InspectReportRenderer.RenderText(report, writer, redactor: redactor);
                 break;
             case ReportFormat.Json:
-                InspectReportRenderer.RenderJson(report, writer);
+                InspectReportRenderer.RenderJson(report, writer, redactor: redactor);
                 break;
             default:
                 throw new ArgumentOutOfRangeException(nameof(format), format, "inspect supports only Text and Json formats.");
@@ -420,7 +643,8 @@ public static class ReportFormatter
 
     internal static string ResolveEffectiveRootDirectoryFromPaths(
         IReadOnlyList<string> candidatePaths,
-        string? explicitBaseDirectory)
+        string? explicitBaseDirectory,
+        bool preferCurrentWorkingDirectory = true)
     {
         if (!string.IsNullOrWhiteSpace(explicitBaseDirectory))
         {
@@ -446,7 +670,8 @@ public static class ReportFormatter
             return cwdNorm;
         }
 
-        if (rootedCandidates.All(p => TryGetRelativeForwardSlashPath(p, cwdNorm, out _)))
+        if (preferCurrentWorkingDirectory &&
+            rootedCandidates.All(p => TryGetRelativeForwardSlashPath(p, cwdNorm, out _)))
         {
             return cwdNorm;
         }

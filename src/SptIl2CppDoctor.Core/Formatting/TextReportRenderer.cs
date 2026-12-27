@@ -69,6 +69,11 @@ public static class TextReportRenderer
             writer.WriteLine($"Upstream baseline: {Style(baselineNotice, AnsiYellow, ansi)}");
         }
 
+        foreach (var freshnessNotice in report.FreshnessNotices)
+        {
+            writer.WriteLine($"Notice: {Style(freshnessNotice, AnsiYellow, ansi)}");
+        }
+
         if (report.PatchResolution is { } pr)
         {
             writer.WriteLine($"Patch resolution: {ReportFormatter.BuildPatchResolutionSummary(pr, report.Capabilities)}");

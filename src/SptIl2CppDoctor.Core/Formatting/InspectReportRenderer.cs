@@ -14,7 +14,11 @@ public static class InspectReportRenderer
     private const string AnsiYellow = "\u001b[33m";
     private const string AnsiCyan = "\u001b[36m";
 
-    public static void RenderText(InspectReport report, TextWriter writer, bool? useAnsi = null)
+    public static void RenderText(
+        InspectReport report,
+        TextWriter writer,
+        bool? useAnsi = null,
+        PathRedactor? redactor = null)
     {
         ArgumentNullException.ThrowIfNull(report);
         ArgumentNullException.ThrowIfNull(writer);
@@ -22,7 +26,8 @@ public static class InspectReportRenderer
         var ansi = useAnsi ?? TextReportRenderer.ShouldUseAnsiColor(writer);
 
         writer.WriteLine(Style($"spt-il2cpp-doctor v{report.ToolVersion} :: {report.Command}", AnsiBold, ansi));
-        writer.WriteLine($"Query: {report.Query}");
+        var displayQuery = redactor is not null ? redactor.RedactText(report.Query) : report.Query;
+        writer.WriteLine($"Query: {displayQuery}");
         var (checkScope, isDegradedScope) = ReportFormatter.BuildCheckScopeSummary(report);
         writer.WriteLine($"Check scope: {Style(checkScope, AnsiYellow, ansi && isDegradedScope)}");
         if (ReportFormatter.BuildUpstreamBaselineNotice(report.UpstreamBaseline) is { } baselineNotice)
@@ -130,7 +135,8 @@ public static class InspectReportRenderer
             writer.WriteLine($"{Style("Status:", AnsiRed, ansi)} NOT FOUND ({report.TargetKind})");
             if (!string.IsNullOrWhiteSpace(report.Notes))
             {
-                writer.WriteLine($"Note: {report.Notes}");
+                var displayNotes = redactor is not null ? redactor.RedactText(report.Notes) : report.Notes;
+                writer.WriteLine($"Note: {displayNotes}");
             }
 
             if (BuildActionableNextFooter(report, isDegradedScope) is { } notFoundNext)
@@ -282,7 +288,8 @@ public static class InspectReportRenderer
         if (!string.IsNullOrWhiteSpace(report.Notes))
         {
             writer.WriteLine();
-            writer.WriteLine($"Note: {report.Notes}");
+            var displayNotes = redactor is not null ? redactor.RedactText(report.Notes) : report.Notes;
+            writer.WriteLine($"Note: {displayNotes}");
         }
 
         if (BuildActionableNextFooter(report, isDegradedScope) is { } actionableNext)
@@ -429,15 +436,15 @@ public static class InspectReportRenderer
             $"Showing {returned} of {total} method(s) ({string.Join(", ", reasons)}; {string.Join(" or ", tips)} to show more).");
     }
 
-    public static void RenderJson(InspectReport report, TextWriter writer)
+    public static void RenderJson(InspectReport report, TextWriter writer, PathRedactor? redactor = null)
     {
         ArgumentNullException.ThrowIfNull(report);
         ArgumentNullException.ThrowIfNull(writer);
 
-        writer.WriteLine(RenderJsonToString(report));
+        writer.WriteLine(RenderJsonToString(report, redactor));
     }
 
-    private static string RenderJsonToString(InspectReport report)
+    private static string RenderJsonToString(InspectReport report, PathRedactor? redactor)
     {
         using var buffer = new MemoryStream();
         using (var json = new Utf8JsonWriter(buffer, new JsonWriterOptions { Indented = true }))
@@ -446,7 +453,7 @@ public static class InspectReportRenderer
             json.WriteNumber("schemaVersion", report.SchemaVersion);
             json.WriteString("toolVersion", report.ToolVersion);
             json.WriteString("command", report.Command);
-            json.WriteString("query", report.Query);
+            json.WriteString("query", redactor is not null ? redactor.RedactText(report.Query) : report.Query);
             json.WriteBoolean("found", report.Found);
             json.WriteString("targetKind", report.TargetKind.ToString());
 
@@ -478,7 +485,7 @@ public static class InspectReportRenderer
             if (report.Type is { } t)
             {
                 json.WritePropertyName("type");
-                WriteTypeJson(json, t);
+                WriteTypeJson(json, t, redactor);
             }
             else
             {
@@ -522,7 +529,7 @@ public static class InspectReportRenderer
                 json.WriteEndArray();
             }
 
-            json.WriteString("notes", report.Notes);
+            json.WriteString("notes", redactor is not null ? redactor.RedactText(report.Notes) : report.Notes);
             json.WriteEndObject();
         }
 
@@ -593,11 +600,11 @@ public static class InspectReportRenderer
         json.WriteEndObject();
     }
 
-    private static void WriteTypeJson(Utf8JsonWriter json, InspectedTypeInfo t)
+    private static void WriteTypeJson(Utf8JsonWriter json, InspectedTypeInfo t, PathRedactor? redactor)
     {
         json.WriteStartObject();
         json.WriteString("assemblyName", t.AssemblyName);
-        json.WriteString("assemblyPath", t.AssemblyPath);
+        json.WriteString("assemblyPath", redactor is not null ? redactor.RedactPath(t.AssemblyPath, preserveDllSuffix: true) : t.AssemblyPath);
         json.WriteString("originTier", t.OriginTier.ToString());
         json.WriteBoolean("isReferenceAssembly", t.IsReferenceAssembly);
         json.WriteString("fullName", t.FullName);

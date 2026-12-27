@@ -26,6 +26,11 @@ public static class MarkdownReportRenderer
             writer.WriteLine($"- **Upstream baseline:** {baselineNotice}");
         }
 
+        foreach (var freshnessNotice in report.FreshnessNotices)
+        {
+            writer.WriteLine($"- **Notice:** {freshnessNotice}");
+        }
+
         if (report.PatchResolution is { } pr)
         {
             writer.WriteLine($"- **Patch resolution:** {ReportFormatter.BuildPatchResolutionSummary(pr, report.Capabilities)}");

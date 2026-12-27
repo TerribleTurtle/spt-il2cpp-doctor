@@ -27,14 +27,16 @@ public sealed record AnalyzeCliCommand(
     string? Spt4Dir = null,
     bool IsExplicitSpt4Dir = false,
     IReadOnlySet<string>? ExcludeRuleIds = null,
-    string? BaselinePath = null) : ParsedCliCommand;
+    string? BaselinePath = null,
+    bool RedactPaths = false) : ParsedCliCommand;
 
 public sealed record MapSymbolsCliCommand(
     string Target,
     string Spt4Dir,
     string Spt5Dir,
     ReportFormat Format,
-    string? OutputPath) : ParsedCliCommand;
+    string? OutputPath,
+    bool RedactPaths = false) : ParsedCliCommand;
 
 public sealed record InspectCliCommand(
     string Target,
@@ -46,7 +48,8 @@ public sealed record InspectCliCommand(
     bool IncludeMembers = false,
     string? Filter = null,
     bool PatchableOnly = false,
-    int CallerDepth = 1) : ParsedCliCommand;
+    int CallerDepth = 1,
+    bool RedactPaths = false) : ParsedCliCommand;
 
 public sealed record FindCliCommand(
     string? Query,
@@ -54,7 +57,8 @@ public sealed record FindCliCommand(
     string Spt5Dir,
     ReportFormat Format,
     string? OutputPath,
-    int Limit = InteropFinder.DefaultLimit) : ParsedCliCommand;
+    int Limit = InteropFinder.DefaultLimit,
+    bool RedactPaths = false) : ParsedCliCommand;
 
 public sealed record ExplainCliCommand(
     string? RuleId,
@@ -163,6 +167,7 @@ public static class CliOptionsParser
         var patchableOnly = false;
         var callerDepth = 1;
         string? findRva = null;
+        var redactPaths = false;
         var afterDoubleDash = false;
 
         var i = 1;
@@ -455,6 +460,23 @@ public static class CliOptionsParser
                         break;
                     }
 
+                    case "--redact-paths":
+                    {
+                        if (command == "explain")
+                        {
+                            throw new CliUsageException("Option '--redact-paths' is not supported for 'explain'.");
+                        }
+
+                        if (inlineValue is not null)
+                        {
+                            throw new CliUsageException("Option '--redact-paths' does not take a value.");
+                        }
+
+                        redactPaths = true;
+                        i++;
+                        break;
+                    }
+
                     default:
                         throw new CliUsageException($"Unknown option '{optName}' for '{command}'.");
                 }
@@ -530,7 +552,8 @@ public static class CliOptionsParser
                 Spt5Dir: spt5Dir,
                 Format: resolvedFormat,
                 OutputPath: outputPath,
-                Limit: limit ?? InteropFinder.DefaultLimit);
+                Limit: limit ?? InteropFinder.DefaultLimit,
+                RedactPaths: redactPaths);
         }
 
         if (targetArg is null)
@@ -568,7 +591,7 @@ public static class CliOptionsParser
                     "Command 'map-symbols' requires both '--spt4-dir <dir>' (or $env:SPT4_DIR) and '--spt-dir <dir>' (or $env:SPT_DIR; alias --spt5-dir).");
             }
 
-            return new MapSymbolsCliCommand(targetArg, spt4Dir, spt5Dir, resolvedFormat, outputPath);
+            return new MapSymbolsCliCommand(targetArg, spt4Dir, spt5Dir, resolvedFormat, outputPath, redactPaths);
         }
 
         if (command == "inspect")
@@ -596,7 +619,8 @@ public static class CliOptionsParser
                 includeMembers,
                 inspectFilter,
                 patchableOnly,
-                callerDepth);
+                callerDepth,
+                redactPaths);
         }
 
         // Analyze commands (scan, check-project, check-patches, diff-api):
@@ -640,7 +664,8 @@ public static class CliOptionsParser
             Spt4Dir: spt4Dir,
             IsExplicitSpt4Dir: isExplicitSpt4Dir,
             ExcludeRuleIds: excludeRuleIds,
-            BaselinePath: baselinePath);
+            BaselinePath: baselinePath,
+            RedactPaths: redactPaths);
     }
 
     public static bool IsKnownCommand(string? command) =>
@@ -730,6 +755,7 @@ public static class CliOptionsParser
             or "--patchable-only"
             or "--caller-depth"
             or "--rva"
+            or "--redact-paths"
             or "-h"
             or "--help"
             or "-v"

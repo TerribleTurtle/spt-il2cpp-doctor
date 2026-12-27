@@ -2207,6 +2207,18 @@ public sealed class CliOptionsAndSlicingTests
 
             Assert.Contains("Quick Start:", baselineOverview, StringComparison.Ordinal);
 
+            // Wave 4: --redact-paths accepted on all 7 path-bearing commands and rejected on explain
+            Assert.True(Assert.IsType<AnalyzeCliCommand>(CliOptionsParser.Parse(["scan", ".", "--redact-paths"], static _ => null)).RedactPaths);
+            Assert.True(Assert.IsType<AnalyzeCliCommand>(CliOptionsParser.Parse(["check-project", ".", "--redact-paths"], static _ => null)).RedactPaths);
+            Assert.True(Assert.IsType<AnalyzeCliCommand>(CliOptionsParser.Parse(["check-patches", "./Mod.dll", "--redact-paths"], static _ => null)).RedactPaths);
+            Assert.True(Assert.IsType<AnalyzeCliCommand>(CliOptionsParser.Parse(["diff-api", "./Mod.dll", "--spt-dir", spt5Dir, "--redact-paths"], static _ => null)).RedactPaths);
+            Assert.True(Assert.IsType<InspectCliCommand>(CliOptionsParser.Parse(["inspect", "EFT.Player", "--spt-dir", spt5Dir, "--redact-paths"], static _ => null)).RedactPaths);
+            Assert.True(Assert.IsType<FindCliCommand>(CliOptionsParser.Parse(["find", "Player", "--spt-dir", spt5Dir, "--redact-paths"], static _ => null)).RedactPaths);
+            Assert.True(Assert.IsType<MapSymbolsCliCommand>(CliOptionsParser.Parse(["map-symbols", "EFT.LocalGame.method_1", "--spt4-dir", spt4Dir, "--spt-dir", spt5Dir, "--redact-paths"], static _ => null)).RedactPaths);
+
+            Assert.Throws<CliUsageException>(() => CliOptionsParser.Parse(["explain", "--redact-paths"], static _ => null));
+            Assert.Throws<CliUsageException>(() => CliOptionsParser.Parse(["scan", ".", "--redact-paths=true"], static _ => null));
+
             Assert.Throws<CliUsageException>(() =>
                 CliOptionsParser.Parse(["scan", ".", "--members"], static _ => null));
             Assert.Throws<CliUsageException>(() =>

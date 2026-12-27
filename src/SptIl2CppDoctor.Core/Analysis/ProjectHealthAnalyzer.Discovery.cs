@@ -1,3 +1,4 @@
+using System.Runtime.CompilerServices;
 using System.Text.Json;
 using System.Text.RegularExpressions;
 using System.Xml;
@@ -7,6 +8,23 @@ namespace SptIl2CppDoctor.Core.Analysis;
 
 public static partial class ProjectHealthAnalyzer
 {
+    internal sealed record ProjectOutputPathSpec(string RawValue, string DefiningDirectory);
+
+    internal sealed record ProjectOutputLayout(
+        ProjectOutputPathSpec? OutputPath,
+        ProjectOutputPathSpec? BaseOutputPath,
+        bool UseArtifactsOutput,
+        string? UseArtifactsOutputDirectory,
+        ProjectOutputPathSpec? ArtifactsPath,
+        IReadOnlyList<string> XmlChainPaths)
+    {
+        public static ProjectOutputLayout Empty { get; } = new(null, null, false, null, null, []);
+    }
+
+    private static readonly ConditionalWeakTable<DiscoveredProject, ProjectOutputLayout> ProjectOutputLayouts = new();
+
+    internal static ProjectOutputLayout GetOutputLayout(DiscoveredProject project) =>
+        ProjectOutputLayouts.TryGetValue(project, out var layout) ? layout : ProjectOutputLayout.Empty;
     private static readonly HashSet<string> LegacySptPackageOrAssemblyNames = new(StringComparer.OrdinalIgnoreCase)
     {
         "BepInEx",
@@ -288,10 +306,17 @@ public static partial class ProjectHealthAnalyzer
         var hasClientRef = false;
         var hasInvalidXml = false;
         var tfms = new List<string>();
+        ProjectOutputPathSpec? outputPathSpec = null;
+        ProjectOutputPathSpec? baseOutputPathSpec = null;
+        var useArtifactsOutput = false;
+        string? useArtifactsOutputDir = null;
+        ProjectOutputPathSpec? artifactsPathSpec = null;
+        IReadOnlyList<string> xmlChainPaths = [fullPath];
 
         try
         {
             var xmlChain = LoadProjectXmlChain(fullPath, workspaceBoundaryDir);
+            xmlChainPaths = xmlChain.Select(static x => x.Path).ToArray();
             var branchCtx = BuildActiveBranchContext(xmlChain);
             var msbuildProps = branchCtx.Properties;
             var conditionEvalProps = branchCtx.ConditionEvalProperties;
@@ -418,6 +443,39 @@ public static partial class ProjectHealthAnalyzer
                         if (string.Equals(val, "false", StringComparison.OrdinalIgnoreCase))
                         {
                             suppressesBuildOutput = true;
+                        }
+                    }
+                    else if (local.Equals("OutputPath", StringComparison.OrdinalIgnoreCase))
+                    {
+                        var val = ExpandSimpleProperties(el.Value.Trim(), msbuildProps);
+                        if (!string.IsNullOrWhiteSpace(val))
+                        {
+                            outputPathSpec = new ProjectOutputPathSpec(val, xmlDir);
+                        }
+                    }
+                    else if (local.Equals("BaseOutputPath", StringComparison.OrdinalIgnoreCase))
+                    {
+                        var val = ExpandSimpleProperties(el.Value.Trim(), msbuildProps);
+                        if (!string.IsNullOrWhiteSpace(val))
+                        {
+                            baseOutputPathSpec = new ProjectOutputPathSpec(val, xmlDir);
+                        }
+                    }
+                    else if (local.Equals("UseArtifactsOutput", StringComparison.OrdinalIgnoreCase))
+                    {
+                        var val = ExpandSimpleProperties(el.Value.Trim(), msbuildProps);
+                        if (bool.TryParse(val, out var parsedArtifacts))
+                        {
+                            useArtifactsOutput = parsedArtifacts;
+                            useArtifactsOutputDir = parsedArtifacts ? xmlDir : null;
+                        }
+                    }
+                    else if (local.Equals("ArtifactsPath", StringComparison.OrdinalIgnoreCase))
+                    {
+                        var val = ExpandSimpleProperties(el.Value.Trim(), msbuildProps);
+                        if (!string.IsNullOrWhiteSpace(val))
+                        {
+                            artifactsPathSpec = new ProjectOutputPathSpec(val, xmlDir);
                         }
                     }
                     else if (isTfmElement)
@@ -701,7 +759,7 @@ public static partial class ProjectHealthAnalyzer
             hasInvalidXml = true;
         }
 
-        return new DiscoveredProject(
+        var discoveredProject = new DiscoveredProject(
             fullPath,
             projName,
             asmName,
@@ -715,6 +773,18 @@ public static partial class ProjectHealthAnalyzer
             hasClientRef,
             hasInvalidXml,
             tfms);
+
+        ProjectOutputLayouts.AddOrUpdate(
+            discoveredProject,
+            new ProjectOutputLayout(
+                outputPathSpec,
+                baseOutputPathSpec,
+                useArtifactsOutput,
+                useArtifactsOutputDir,
+                artifactsPathSpec,
+                xmlChainPaths));
+
+        return discoveredProject;
     }
 
     private static string? TryResolveProjectReferencePath(

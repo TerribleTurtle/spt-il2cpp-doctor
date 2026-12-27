@@ -14,7 +14,11 @@ public static class SymbolReportRenderer
     private const string AnsiYellow = "\u001b[33m";
     private const string AnsiCyan = "\u001b[36m";
 
-    public static void RenderText(SymbolMappingReport report, TextWriter writer, bool? useAnsi = null)
+    public static void RenderText(
+        SymbolMappingReport report,
+        TextWriter writer,
+        bool? useAnsi = null,
+        PathRedactor? redactor = null)
     {
         ArgumentNullException.ThrowIfNull(report);
         ArgumentNullException.ThrowIfNull(writer);
@@ -22,7 +26,8 @@ public static class SymbolReportRenderer
         var ansi = useAnsi ?? TextReportRenderer.ShouldUseAnsiColor(writer);
 
         writer.WriteLine(Style($"spt-il2cpp-doctor v{report.ToolVersion} :: {report.Command}", AnsiBold, ansi));
-        writer.WriteLine($"Query: {report.TargetQuery}");
+        var displayQuery = redactor is not null ? redactor.RedactText(report.TargetQuery) : report.TargetQuery;
+        writer.WriteLine($"Query: {displayQuery}");
         writer.WriteLine(
             $"Summary: total={report.TotalEntries} | High={report.HighCount}, Medium={report.MediumCount}, " +
             $"Ambiguous={report.AmbiguousCount}, Unmatched={report.UnmatchedCount}");
@@ -70,7 +75,8 @@ public static class SymbolReportRenderer
 
             if (!string.IsNullOrWhiteSpace(entry.Notes))
             {
-                writer.WriteLine($"  Note: {entry.Notes}");
+                var displayEntryNotes = redactor is not null ? redactor.RedactText(entry.Notes) : entry.Notes;
+                writer.WriteLine($"  Note: {displayEntryNotes}");
             }
         }
 
@@ -108,15 +114,15 @@ public static class SymbolReportRenderer
             _ => AnsiRed,
         };
 
-    public static void RenderJson(SymbolMappingReport report, TextWriter writer)
+    public static void RenderJson(SymbolMappingReport report, TextWriter writer, PathRedactor? redactor = null)
     {
         ArgumentNullException.ThrowIfNull(report);
         ArgumentNullException.ThrowIfNull(writer);
 
-        writer.WriteLine(RenderJsonToString(report));
+        writer.WriteLine(RenderJsonToString(report, redactor));
     }
 
-    private static string RenderJsonToString(SymbolMappingReport report)
+    private static string RenderJsonToString(SymbolMappingReport report, PathRedactor? redactor)
     {
         using var buffer = new MemoryStream();
         using (var writer = new Utf8JsonWriter(buffer, new JsonWriterOptions { Indented = true }))
@@ -125,7 +131,7 @@ public static class SymbolReportRenderer
             writer.WriteNumber("schemaVersion", report.SchemaVersion);
             writer.WriteString("toolVersion", report.ToolVersion);
             writer.WriteString("command", report.Command);
-            writer.WriteString("query", report.TargetQuery);
+            writer.WriteString("query", redactor is not null ? redactor.RedactText(report.TargetQuery) : report.TargetQuery);
 
             writer.WriteStartObject("summary");
             writer.WriteNumber("totalEntries", report.TotalEntries);
@@ -165,7 +171,7 @@ public static class SymbolReportRenderer
                 }
                 writer.WriteEndArray();
 
-                writer.WriteString("notes", entry.Notes);
+                writer.WriteString("notes", redactor is not null ? redactor.RedactText(entry.Notes) : entry.Notes);
                 writer.WriteEndObject();
             }
             writer.WriteEndArray();

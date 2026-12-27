@@ -14,7 +14,12 @@ public static class FindReportRenderer
     private const string AnsiYellow = "\u001b[33m";
     private const string AnsiCyan = "\u001b[36m";
 
-    public static void Render(FindReport report, ReportFormat format, TextWriter writer, bool? useAnsi = null)
+    public static void Render(
+        FindReport report,
+        ReportFormat format,
+        TextWriter writer,
+        bool? useAnsi = null,
+        PathRedactor? redactor = null)
     {
         ArgumentNullException.ThrowIfNull(report);
         ArgumentNullException.ThrowIfNull(writer);
@@ -22,27 +27,32 @@ public static class FindReportRenderer
         switch (format)
         {
             case ReportFormat.Text:
-                RenderText(report, writer, useAnsi);
+                RenderText(report, writer, useAnsi, redactor);
                 break;
             case ReportFormat.Json:
-                RenderJson(report, writer);
+                RenderJson(report, writer, redactor);
                 break;
             default:
                 throw new ArgumentOutOfRangeException(nameof(format), format, "find supports only Text and Json formats.");
         }
     }
 
-    public static void RenderText(FindReport report, TextWriter writer, bool? useAnsi = null)
+    public static void RenderText(
+        FindReport report,
+        TextWriter writer,
+        bool? useAnsi = null,
+        PathRedactor? redactor = null)
     {
         ArgumentNullException.ThrowIfNull(report);
         ArgumentNullException.ThrowIfNull(writer);
 
         var ansi = useAnsi ?? TextReportRenderer.ShouldUseAnsiColor(writer);
+        var displayQuery = redactor is not null ? redactor.RedactText(report.Query) : report.Query;
 
         writer.WriteLine(Style($"spt-il2cpp-doctor v{report.ToolVersion} :: {report.Command}", AnsiBold, ansi));
         writer.WriteLine(report.Mode == FindMode.RvaLookup
-            ? $"Query: --rva {report.Query}"
-            : $"Query: {report.Query}");
+            ? $"Query: --rva {displayQuery}"
+            : $"Query: {displayQuery}");
 
         if (ReportFormatter.BuildUpstreamBaselineNotice(report.UpstreamBaseline) is { } baselineNotice)
         {
@@ -51,15 +61,15 @@ public static class FindReportRenderer
 
         if (report.Mode == FindMode.TypeSearch)
         {
-            RenderTypeSearchText(report, writer, ansi);
+            RenderTypeSearchText(report, writer, ansi, redactor);
         }
         else
         {
-            RenderRvaLookupText(report, writer, ansi);
+            RenderRvaLookupText(report, writer, ansi, redactor);
         }
     }
 
-    private static void RenderTypeSearchText(FindReport report, TextWriter writer, bool ansi)
+    private static void RenderTypeSearchText(FindReport report, TextWriter writer, bool ansi, PathRedactor? redactor)
     {
         if (!report.Found)
         {
@@ -67,7 +77,7 @@ public static class FindReportRenderer
             writer.WriteLine($"{Style("Status:", AnsiRed, ansi)} NOT FOUND (0 matching types)");
             if (!string.IsNullOrWhiteSpace(report.Notes))
             {
-                writer.WriteLine($"Note: {report.Notes}");
+                writer.WriteLine($"Note: {(redactor is not null ? redactor.RedactText(report.Notes) : report.Notes)}");
             }
 
             return;
@@ -101,11 +111,11 @@ public static class FindReportRenderer
         if (!string.IsNullOrWhiteSpace(report.Notes))
         {
             writer.WriteLine();
-            writer.WriteLine($"Note: {report.Notes}");
+            writer.WriteLine($"Note: {(redactor is not null ? redactor.RedactText(report.Notes) : report.Notes)}");
         }
     }
 
-    private static void RenderRvaLookupText(FindReport report, TextWriter writer, bool ansi)
+    private static void RenderRvaLookupText(FindReport report, TextWriter writer, bool ansi, PathRedactor? redactor)
     {
         var rva = report.RvaLookup;
         if (rva is null || !report.Found)
@@ -114,7 +124,7 @@ public static class FindReportRenderer
             writer.WriteLine($"{Style("Status:", AnsiRed, ansi)} NOT FOUND");
             if (!string.IsNullOrWhiteSpace(report.Notes))
             {
-                writer.WriteLine($"Note: {report.Notes}");
+                writer.WriteLine($"Note: {(redactor is not null ? redactor.RedactText(report.Notes) : report.Notes)}");
             }
 
             return;
@@ -173,11 +183,11 @@ public static class FindReportRenderer
         if (!string.IsNullOrWhiteSpace(report.Notes))
         {
             writer.WriteLine();
-            writer.WriteLine($"Note: {report.Notes}");
+            writer.WriteLine($"Note: {(redactor is not null ? redactor.RedactText(report.Notes) : report.Notes)}");
         }
     }
 
-    public static void RenderJson(FindReport report, TextWriter writer)
+    public static void RenderJson(FindReport report, TextWriter writer, PathRedactor? redactor = null)
     {
         ArgumentNullException.ThrowIfNull(report);
         ArgumentNullException.ThrowIfNull(writer);
@@ -190,7 +200,7 @@ public static class FindReportRenderer
             json.WriteString("toolVersion", report.ToolVersion);
             json.WriteString("command", report.Command);
             json.WriteString("mode", report.Mode.ToString());
-            json.WriteString("query", report.Query);
+            json.WriteString("query", redactor is not null ? redactor.RedactText(report.Query) : report.Query);
             json.WriteBoolean("found", report.Found);
 
             json.WriteStartObject("capabilities");
@@ -268,7 +278,7 @@ public static class FindReportRenderer
                 json.WriteEndObject();
             }
 
-            json.WriteString("notes", report.Notes);
+            json.WriteString("notes", redactor is not null ? redactor.RedactText(report.Notes) : report.Notes);
             json.WriteEndObject();
         }
 

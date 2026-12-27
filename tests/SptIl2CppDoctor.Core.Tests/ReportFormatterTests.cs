@@ -1072,6 +1072,145 @@ public sealed class ReportFormatterTests
     }
 
     [Fact]
+    public void Wave4_RedactPaths_AndSarifInvocationCautionProperties_KeepFingerprintsStableAndUrisRfc3986Valid()
+    {
+        var userHome = @"C:\Users\alice";
+        var workspaceRoot = @"C:\Users\alice\dev\MyMod";
+        var sptDir = @"D:\Games\SPT5.0";
+
+        var report = new DoctorReport(
+            Command: "scan",
+            ScannedAssemblies:
+            [
+                @"C:\Users\alice\dev\MyMod\MyMod.csproj",
+                @"C:\Users\alice\dev\MyMod\bin\Release\net10.0\MyMod.dll",
+            ],
+            Capabilities: new ScanCapabilities(true, false, true, false),
+            PatchResolution: null,
+            Diagnostics:
+            [
+                new DoctorDiagnostic(
+                    RuleId: RuleIds.Sptil008InlinedTarget,
+                    Severity: DiagnosticSeverity.Warning,
+                    Certainty: DiagnosticCertainty.ConfirmedTrap,
+                    Message: @"Patch in C:\Users\alice\dev\MyMod\Patches\Hook.cs targets D:\Games\SPT5.0\BepInEx\interop\Assembly-CSharp.dll.",
+                    RecommendedFix: @"Inspect D:\Games\SPT5.0 for callers.",
+                    AssemblyName: "MyMod",
+                    AssemblyPath: @"C:\Users\alice\dev\MyMod\bin\Release\net10.0\MyMod.dll",
+                    SourceType: "MyMod.Hook",
+                    SourceMember: "GetTargetMethod",
+                    TargetAssembly: "Assembly-CSharp",
+                    TargetType: "EFT.Player",
+                    TargetMember: "get_InRaid",
+                    FilePath: @"C:\Users\alice\dev\MyMod\Patches\Hook.cs",
+                    Line: 15,
+                    Column: 9),
+                new DoctorDiagnostic(
+                    RuleId: RuleIds.InteropAssemblyShadow,
+                    Severity: DiagnosticSeverity.Error,
+                    Certainty: DiagnosticCertainty.ConfirmedTrap,
+                    Message: @"Shadow DLL at D:\Games\SPT5.0\BepInEx\plugins\Newtonsoft.Json.dll.",
+                    RecommendedFix: "Remove shadowed DLL.",
+                    AssemblyName: "Newtonsoft.Json",
+                    AssemblyPath: @"D:\Games\SPT5.0\BepInEx\plugins\Newtonsoft.Json.dll",
+                    SourceType: null,
+                    SourceMember: null,
+                    TargetAssembly: "Newtonsoft.Json",
+                    TargetType: null,
+                    TargetMember: null),
+            ],
+            UpstreamBaseline: new UpstreamBaselineDrift(
+            [
+                new UpstreamBaselineComponentDrift(
+                    "BepInEx.Unity.IL2CPP",
+                    "BepInEx/core/BepInEx.Unity.IL2CPP.dll",
+                    "6.0.0-be.103",
+                    "6.0.0-be.102",
+                    UpstreamVersionRelation.OlderThanBaseline),
+            ]),
+            SuppressedInSourceCount: 2,
+            FreshnessNotices: [@"Compiled 'MyMod.dll' is older than 'C:\Users\alice\dev\MyMod\Patches\Hook.cs'."]);
+
+        var redactor = PathRedactor.Create(sptDir: sptDir, workspaceRoot: workspaceRoot, userProfile: userHome);
+
+        // 1. JSON redaction: longest-prefix-first (<WORKSPACE> beats <USER_HOME>), preserves .dll suffix, zero raw usernames/paths
+        using var jsonSw = new StringWriter();
+        ReportFormatter.Format(report, ReportFormat.Json, jsonSw, baseDirectory: workspaceRoot, redactor: redactor);
+        var redactedJson = jsonSw.ToString();
+        Assert.DoesNotContain("alice", redactedJson, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain(@"D:\Games\SPT5.0", redactedJson, StringComparison.OrdinalIgnoreCase);
+        using (var jdoc = JsonDocument.Parse(redactedJson))
+        {
+            var scanned0 = jdoc.RootElement.GetProperty("scannedAssemblies")[0].GetString()!;
+            Assert.StartsWith("<WORKSPACE>/", scanned0, StringComparison.Ordinal);
+
+            var diag0 = jdoc.RootElement.GetProperty("diagnostics")[0];
+            var asmPath = diag0.GetProperty("assemblyPath").GetString()!;
+            Assert.StartsWith("<WORKSPACE>/", asmPath, StringComparison.Ordinal);
+            Assert.EndsWith(".dll", asmPath, StringComparison.OrdinalIgnoreCase);
+            Assert.Contains("<SPT_DIR>", diag0.GetProperty("message").GetString()!, StringComparison.Ordinal);
+        }
+
+        // 2. SARIF redaction + BL-156 invocation caution properties:
+        //    - partialFingerprints are IDENTICAL before vs after redaction!
+        //    - originalUriBaseIds and uriBaseId are OMITTED when redacting!
+        //    - All SARIF URIs are RFC 3986-valid with ZERO '<' or '>' characters!
+        using var plainSarifSw = new StringWriter();
+        ReportFormatter.Format(report, ReportFormat.Sarif, plainSarifSw, baseDirectory: workspaceRoot);
+        using var redactedSarifSw = new StringWriter();
+        ReportFormatter.Format(report, ReportFormat.Sarif, redactedSarifSw, baseDirectory: workspaceRoot, redactor: redactor);
+
+        using var plainDoc = JsonDocument.Parse(plainSarifSw.ToString());
+        using var redDoc = JsonDocument.Parse(redactedSarifSw.ToString());
+
+        var plainRun = plainDoc.RootElement.GetProperty("runs")[0];
+        var redRun = redDoc.RootElement.GetProperty("runs")[0];
+
+        Assert.True(plainRun.TryGetProperty("originalUriBaseIds", out _));
+        Assert.False(redRun.TryGetProperty("originalUriBaseIds", out _));
+        Assert.DoesNotContain("alice", redactedSarifSw.ToString(), StringComparison.OrdinalIgnoreCase);
+
+        var plainResults = plainRun.GetProperty("results").EnumerateArray().ToArray();
+        var redResults = redRun.GetProperty("results").EnumerateArray().ToArray();
+        Assert.Equal(plainResults.Length, redResults.Length);
+
+        for (var i = 0; i < plainResults.Length; i++)
+        {
+            var plainFp = plainResults[i].GetProperty("partialFingerprints").GetProperty("primaryLocationLineHash").GetString();
+            var redFp = redResults[i].GetProperty("partialFingerprints").GetProperty("primaryLocationLineHash").GetString();
+            Assert.Equal(plainFp, redFp);
+
+            var artLoc = redResults[i].GetProperty("locations")[0].GetProperty("physicalLocation").GetProperty("artifactLocation");
+            Assert.False(artLoc.TryGetProperty("uriBaseId", out _));
+            var uri = artLoc.GetProperty("uri").GetString()!;
+            Assert.DoesNotContain('<', uri);
+            Assert.DoesNotContain('>', uri);
+            Assert.True(Uri.IsWellFormedUriString(uri, UriKind.RelativeOrAbsolute), $"Invalid RFC 3986 URI: {uri}");
+        }
+
+        // 3. BL-156 SARIF invocations[0].properties
+        var invProps = redRun.GetProperty("invocations")[0].GetProperty("properties");
+        Assert.Equal("PartialMissingNativeMaps", invProps.GetProperty("checkScopeState").GetString());
+        Assert.Equal(2, invProps.GetProperty("suppressedInSourceCount").GetInt32());
+        Assert.Equal(0, invProps.GetProperty("filteredOutDiagnostics").GetInt32());
+        var driftArr = invProps.GetProperty("upstreamBaselineDrift").EnumerateArray().ToArray();
+        Assert.Single(driftArr);
+        Assert.Equal("BepInEx/core/BepInEx.Unity.IL2CPP.dll", driftArr[0].GetProperty("localRelativePath").GetString());
+
+        // 4. Freshness notice renders in text and Markdown without breaking CLEAN status
+        var cleanWithFreshness = new DoctorReport(
+            Command: "scan",
+            ScannedAssemblies: [@"C:\Users\alice\dev\MyMod\MyMod.dll"],
+            Capabilities: new ScanCapabilities(true, false, true, true),
+            PatchResolution: null,
+            Diagnostics: [],
+            FreshnessNotices: [@"Compiled 'MyMod.dll' is older than 'Patches.cs'."]);
+        var textNotice = Render(cleanWithFreshness, ReportFormat.Text, baseDirectory: workspaceRoot);
+        Assert.Contains("Notice: Compiled 'MyMod.dll' is older than 'Patches.cs'.", textNotice, StringComparison.Ordinal);
+        Assert.Contains("Status: CLEAN (0 diagnostics", textNotice, StringComparison.Ordinal);
+    }
+
+    [Fact]
     public void SymbolReportRenderer_StylesTitleAndConfidenceBandsWhenAnsiEnabled_AndEmitsZeroAnsiOnPlainWriter()
     {
         var report = new SymbolMappingReport(
@@ -1173,7 +1312,12 @@ public sealed class ReportFormatterTests
         Assert.DoesNotContain("suppressedInSourceCount", json, StringComparison.OrdinalIgnoreCase);
 
         var sarif = Render(sliced, ReportFormat.Sarif, baseDirectory: @"C:\mods");
-        Assert.DoesNotContain("suppressedInSourceCount", sarif, StringComparison.OrdinalIgnoreCase);
+        using (var sarifDoc = JsonDocument.Parse(sarif))
+        {
+            var run = sarifDoc.RootElement.GetProperty("runs")[0];
+            Assert.Equal(2, run.GetProperty("invocations")[0].GetProperty("properties").GetProperty("suppressedInSourceCount").GetInt32());
+            Assert.Empty(run.GetProperty("results").EnumerateArray());
+        }
 
         // Zero count emits no suppression line
         var zeroReport = new DoctorReport(

@@ -125,7 +125,10 @@ public static class BaselineFilter
                     TargetMember: ReadOptionalString(elem, "targetMember")));
             }
 
-            var baselineRoot = ReportFormatter.ResolveEffectiveRootDirectoryFromPaths(candidatePaths, explicitBaseDirectory: null);
+            var baselineRoot = ReportFormatter.ResolveEffectiveRootDirectoryFromPaths(
+                candidatePaths,
+                explicitBaseDirectory: null,
+                preferCurrentWorkingDirectory: false);
             var keyCounts = new Dictionary<string, int>(StringComparer.Ordinal);
             foreach (var d in rawDiagnostics)
             {
@@ -158,7 +161,28 @@ public static class BaselineFilter
             return report;
         }
 
-        var effectiveRoot = ReportFormatter.ResolveEffectiveRootDirectory(report, baseDirectory);
+        var currentCandidatePaths = new List<string>(report.ScannedAssemblies.Count + report.Diagnostics.Count);
+        foreach (var scanned in report.ScannedAssemblies)
+        {
+            if (!string.IsNullOrWhiteSpace(scanned))
+            {
+                currentCandidatePaths.Add(scanned);
+            }
+        }
+
+        foreach (var d in report.Diagnostics)
+        {
+            var p = d.FilePath ?? d.AssemblyPath;
+            if (!string.IsNullOrWhiteSpace(p))
+            {
+                currentCandidatePaths.Add(p);
+            }
+        }
+
+        var effectiveRoot = ReportFormatter.ResolveEffectiveRootDirectoryFromPaths(
+            currentCandidatePaths,
+            explicitBaseDirectory: baseDirectory,
+            preferCurrentWorkingDirectory: false);
         var remainingCounts = new Dictionary<string, int>(baseline.KeyCounts, StringComparer.Ordinal);
         var kept = new List<DoctorDiagnostic>(report.Diagnostics.Count);
         var baselined = 0;

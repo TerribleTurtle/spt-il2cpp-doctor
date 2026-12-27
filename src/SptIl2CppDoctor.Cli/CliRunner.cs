@@ -212,19 +212,22 @@ public static class CliRunner
             : cmd.Target;
 
         var symReport = SymbolAnchorMapper.Map(effectiveQuery, spt4Full, spt5Full);
+        var redactor = cmd.RedactPaths
+            ? PathRedactor.Create(sptDir: spt5Full, spt4Dir: spt4Full, workspaceRoot: baseDir)
+            : null;
 
         if (cmd.OutputPath is not null)
         {
             var outFull = ResolvePath(cmd.OutputPath.Trim(), baseDir);
             using var buffer = new StringWriter();
-            ReportFormatter.Format(symReport, cmd.Format, buffer);
+            ReportFormatter.Format(symReport, cmd.Format, buffer, redactor);
             WriteTextFileUtf8NoBom(outFull, buffer.ToString());
             stdout.WriteLine(
                 $"Wrote {GetFormatDisplayName(cmd.Format)} symbol-mapping report ({symReport.TotalEntries} symbol(s)) to {outFull}");
             return 0;
         }
 
-        ReportFormatter.Format(symReport, cmd.Format, stdout);
+        ReportFormatter.Format(symReport, cmd.Format, stdout, redactor);
         return 0;
     }
 
@@ -266,19 +269,22 @@ public static class CliRunner
             filter: cmd.Filter,
             patchableOnly: cmd.PatchableOnly,
             callerDepth: cmd.CallerDepth);
+        var redactor = cmd.RedactPaths
+            ? PathRedactor.Create(sptDir: spt5Full, workspaceRoot: baseDir)
+            : null;
 
         if (cmd.OutputPath is not null)
         {
             var outFull = ResolvePath(cmd.OutputPath.Trim(), baseDir);
             using var buffer = new StringWriter();
-            ReportFormatter.Format(inspectReport, cmd.Format, buffer);
+            ReportFormatter.Format(inspectReport, cmd.Format, buffer, redactor);
             WriteTextFileUtf8NoBom(outFull, buffer.ToString());
             stdout.WriteLine(
                 $"Wrote {GetFormatDisplayName(cmd.Format)} inspect report ({inspectReport.ReturnedMethods}/{inspectReport.TotalMethods} method(s)) to {outFull}");
             return 0;
         }
 
-        ReportFormatter.Format(inspectReport, cmd.Format, stdout);
+        ReportFormatter.Format(inspectReport, cmd.Format, stdout, redactor);
         return 0;
     }
 
@@ -314,19 +320,22 @@ public static class CliRunner
         var findReport = cmd.Rva is not null
             ? InteropFinder.FindByRva(cmd.Rva, spt5Full, limit: cmd.Limit)
             : InteropFinder.FindTypes(cmd.Query!, spt5Full, limit: cmd.Limit);
+        var redactor = cmd.RedactPaths
+            ? PathRedactor.Create(sptDir: spt5Full, workspaceRoot: baseDir)
+            : null;
 
         if (cmd.OutputPath is not null)
         {
             var outFull = ResolvePath(cmd.OutputPath.Trim(), baseDir);
             using var buffer = new StringWriter();
-            FindReportRenderer.Render(findReport, cmd.Format, buffer);
+            FindReportRenderer.Render(findReport, cmd.Format, buffer, redactor: redactor);
             WriteTextFileUtf8NoBom(outFull, buffer.ToString());
             stdout.WriteLine(
                 $"Wrote {GetFormatDisplayName(cmd.Format)} find report ({findReport.ReturnedMatches}/{findReport.TotalMatches} match(es)) to {outFull}");
             return 0;
         }
 
-        FindReportRenderer.Render(findReport, cmd.Format, stdout);
+        FindReportRenderer.Render(findReport, cmd.Format, stdout, redactor: redactor);
         return 0;
     }
 
@@ -454,18 +463,24 @@ public static class CliRunner
         }
 
         var report = rawReport.Slice(cmd.Certainties, cmd.RuleIds, cmd.Limit, cmd.ExcludeRuleIds);
+        var workspaceRoot = Directory.Exists(targetFull)
+            ? targetFull
+            : Path.GetDirectoryName(targetFull) ?? baseDir;
+        var redactor = cmd.RedactPaths
+            ? PathRedactor.Create(sptDir: spt5Full, spt4Dir: effectiveSpt4Full, workspaceRoot: workspaceRoot)
+            : null;
 
         string? writtenSarifPath = null;
         if (cmd.SarifPath is not null)
         {
             writtenSarifPath = ResolvePath(cmd.SarifPath.Trim(), baseDir);
-            WriteReportFileUtf8NoBom(report, ReportFormat.Sarif, cmd.Full, writtenSarifPath);
+            WriteReportFileUtf8NoBom(report, ReportFormat.Sarif, cmd.Full, writtenSarifPath, redactor);
         }
 
         if (cmd.OutputPath is not null)
         {
             var writtenOutPath = ResolvePath(cmd.OutputPath.Trim(), baseDir);
-            WriteReportFileUtf8NoBom(report, cmd.Format, cmd.Full, writtenOutPath);
+            WriteReportFileUtf8NoBom(report, cmd.Format, cmd.Full, writtenOutPath, redactor);
 
             stdout.WriteLine(
                 $"Wrote {GetFormatDisplayName(cmd.Format)} report ({report.ReturnedDiagnostics}/{report.TotalDiagnostics} diagnostic(s)) to {writtenOutPath}");
@@ -481,7 +496,7 @@ public static class CliRunner
         }
         else
         {
-            FormatDoctorReport(report, cmd.Format, cmd.Full, stdout);
+            FormatDoctorReport(report, cmd.Format, cmd.Full, stdout, redactor);
         }
 
         return report.BreachesThreshold(cmd.FailOn) ? 1 : 0;
@@ -1171,10 +1186,11 @@ public static class CliRunner
         DoctorReport report,
         ReportFormat format,
         bool full,
-        string fullOutputPath)
+        string fullOutputPath,
+        PathRedactor? redactor = null)
     {
         using var buffer = new StringWriter();
-        FormatDoctorReport(report, format, full, buffer);
+        FormatDoctorReport(report, format, full, buffer, redactor);
         WriteTextFileUtf8NoBom(fullOutputPath, buffer.ToString());
     }
 
@@ -1182,9 +1198,10 @@ public static class CliRunner
         DoctorReport report,
         ReportFormat format,
         bool full,
-        TextWriter destination)
+        TextWriter destination,
+        PathRedactor? redactor = null)
     {
-        ReportFormatter.Format(report, format, destination, full: full);
+        ReportFormatter.Format(report, format, destination, full: full, redactor: redactor);
     }
 
     private static void WriteTextFileUtf8NoBom(string fullOutputPath, string content)
@@ -1447,6 +1464,7 @@ public static class CliRunner
                 writer.WriteLine("  --spt-dir <dir>          Target SPT IL2CPP root or BepInEx/interop directory (alias: --spt5-dir, mutually exclusive; defaults to $env:SPT_DIR / $env:SPT5_DIR)");
                 writer.WriteLine("  -f, --format <fmt>       Output format: text or json (inferred from -o .json)");
                 writer.WriteLine("  -o, --out <file>         Write report to file (guarded against input/SPT-dir overlap)");
+                writer.WriteLine("  --redact-paths           Scrub local user, workspace, and SPT directory prefixes from output");
                 writer.WriteLine("  -h, --help               Show command help");
                 writer.WriteLine();
                 writer.WriteLine("Examples:");
@@ -1472,6 +1490,7 @@ public static class CliRunner
                 writer.WriteLine("  --members                    Include grouped properties, non-plumbing CLR fields, and direct nested types in text and JSON output");
                 writer.WriteLine("  -f, --format <fmt>           Output format: text or json (inferred from -o .json)");
                 writer.WriteLine("  -o, --out <file>             Write report to file (guarded against input/SPT-dir overlap)");
+                writer.WriteLine("  --redact-paths               Scrub local user, workspace, and SPT directory prefixes from output");
                 writer.WriteLine("  -h, --help                   Show command help");
                 writer.WriteLine();
                 writer.WriteLine("Examples:");
@@ -1494,6 +1513,7 @@ public static class CliRunner
                 writer.WriteLine("  --limit <N>              Cap returned matches (>= 0; default: 25; 0 = summary-only)");
                 writer.WriteLine("  -f, --format <fmt>       Output format: text or json (inferred from -o .json)");
                 writer.WriteLine("  -o, --out <file>         Write report to file (guarded against input/SPT-dir overlap)");
+                writer.WriteLine("  --redact-paths           Scrub local user, workspace, and SPT directory prefixes from output");
                 writer.WriteLine("  -h, --help               Show command help");
                 writer.WriteLine();
                 writer.WriteLine("Examples:");
@@ -1554,6 +1574,7 @@ public static class CliRunner
                 writer.WriteLine("  --patchable-only             Show only Patchable methods on inspect queries");
                 writer.WriteLine("  --caller-depth <1..3>        Expand recursive [InlinedInto] callers on inspect queries (default: 1)");
                 writer.WriteLine("  --full                       Show all ApiDiffHandoff rows in text/markdown output");
+                writer.WriteLine("  --redact-paths               Scrub local user, workspace, and SPT directory prefixes from output");
                 writer.WriteLine("  --fail-on <level>            Exit 1 threshold: error (default) | warn (warning) | none");
                 writer.WriteLine("  -h, --help                   Show overview, 'help [command]', or 'spt-il2cpp-doctor <command> --help'");
                 writer.WriteLine("  -v, --version                Print tool version (alias: 'version')");
@@ -1604,6 +1625,7 @@ public static class CliRunner
         writer.WriteLine("  --baseline <file.json>   Suppress diagnostics already present in a prior doctor-report v1 JSON");
         writer.WriteLine("  --limit <N>              Cap returned diagnostics (>= 0; 0 = summary-only, preserving --fail-on truth)");
         writer.WriteLine("  --full                   Disable 20-row ApiDiffHandoff display cap in text/markdown output");
+        writer.WriteLine("  --redact-paths           Scrub local user, workspace, and SPT directory prefixes from output");
         writer.WriteLine("  --fail-on <level>        Exit 1 threshold: error (default) | warn (warning) | none");
         writer.WriteLine("  -h, --help               Show command help");
     }

@@ -97,6 +97,38 @@ public sealed class BaselineFilterTests
         Assert.Equal(1, filtered.WarningCount);
         Assert.Equal(88, Assert.Single(filtered.Diagnostics).Line);
 
+        // Regression test (CWD-independence): scanning a subpath underneath Directory.GetCurrentDirectory()
+        // against a foreign-machine baseline must compute identical common-ancestor relative paths and match!
+        var cwdSubpathRoot = Path.Combine(Directory.GetCurrentDirectory(), "SubFolderMod");
+        var cwdSubpathReport = new DoctorReport(
+            Command: "scan",
+            ScannedAssemblies: [Path.Combine(cwdSubpathRoot, "MyMod.csproj")],
+            Capabilities: new ScanCapabilities(true, false, true, true),
+            PatchResolution: null,
+            Diagnostics:
+            [
+                new DoctorDiagnostic(
+                    RuleId: RuleIds.Sptil008InlinedTarget,
+                    Severity: DiagnosticSeverity.Warning,
+                    Certainty: DiagnosticCertainty.ConfirmedTrap,
+                    Message: "Same finding under CWD subpath",
+                    RecommendedFix: "Fix",
+                    AssemblyName: "MyMod",
+                    AssemblyPath: Path.Combine(cwdSubpathRoot, "bin", "Release", "net10.0", "MyMod.dll"),
+                    SourceType: "MyMod.PatchA",
+                    SourceMember: "GetTargetMethod",
+                    TargetAssembly: "Assembly-CSharp",
+                    TargetType: "EFT.Player",
+                    TargetMember: "get_InRaid",
+                    FilePath: Path.Combine(cwdSubpathRoot, "Patches", "PatchA.cs"),
+                    Line: 99,
+                    Column: 5),
+            ]);
+
+        var cwdFiltered = BaselineFilter.Apply(cwdSubpathReport, snapshot);
+        Assert.Equal(1, cwdFiltered.BaselinedDiagnosticsCount);
+        Assert.Equal(0, cwdFiltered.TotalDiagnostics);
+
         // Reject truncated baseline (summary.omittedDiagnostics > 0)
         var truncatedReport = currentReport.Slice(limit: 1);
         string truncatedJson;

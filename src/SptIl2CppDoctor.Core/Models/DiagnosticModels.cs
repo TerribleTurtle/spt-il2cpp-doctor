@@ -210,7 +210,8 @@ public sealed class DoctorReport
         string? ToolVersion = null,
         UpstreamBaselineDrift? UpstreamBaseline = null,
         int SuppressedInSourceCount = 0,
-        bool Spt4EnrichmentActive = false)
+        bool Spt4EnrichmentActive = false,
+        IReadOnlyList<string>? FreshnessNotices = null)
     {
         ArgumentNullException.ThrowIfNull(Command);
         ArgumentNullException.ThrowIfNull(ScannedAssemblies);
@@ -231,6 +232,7 @@ public sealed class DoctorReport
         this.UpstreamBaseline = UpstreamBaseline;
         this.SuppressedInSourceCount = SuppressedInSourceCount;
         this.Spt4EnrichmentActive = Spt4EnrichmentActive;
+        this.FreshnessNotices = FreshnessNotices ?? [];
         TotalDiagnostics = Diagnostics.Count;
         OmittedDiagnostics = 0;
         _matchedRuleCounts = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
@@ -294,7 +296,8 @@ public sealed class DoctorReport
         int suppressedInSourceCount,
         int baselinedDiagnosticsCount,
         bool spt4EnrichmentActive,
-        bool hasNumberedMissingMember)
+        bool hasNumberedMissingMember,
+        IReadOnlyList<string> freshnessNotices)
     {
         Command = command;
         ScannedAssemblies = scannedAssemblies;
@@ -319,6 +322,7 @@ public sealed class DoctorReport
         BaselinedDiagnosticsCount = baselinedDiagnosticsCount;
         Spt4EnrichmentActive = spt4EnrichmentActive;
         _hasNumberedMissingMember = hasNumberedMissingMember;
+        FreshnessNotices = freshnessNotices;
     }
 
     public int SchemaVersion { get; }
@@ -340,6 +344,8 @@ public sealed class DoctorReport
     public int BaselinedDiagnosticsCount { get; }
     [JsonIgnore]
     public bool Spt4EnrichmentActive { get; }
+    [JsonIgnore]
+    public IReadOnlyList<string> FreshnessNotices { get; }
     [JsonIgnore]
     public IReadOnlyDictionary<string, int> MatchedRuleCounts => _matchedRuleCounts;
     [JsonIgnore]
@@ -563,8 +569,39 @@ public sealed class DoctorReport
             suppressedInSourceCount: SuppressedInSourceCount,
             baselinedDiagnosticsCount: BaselinedDiagnosticsCount,
             spt4EnrichmentActive: active,
-            hasNumberedMissingMember: _hasNumberedMissingMember);
+            hasNumberedMissingMember: _hasNumberedMissingMember,
+            freshnessNotices: FreshnessNotices);
     }
+
+    internal DoctorReport WithRedactedContent(
+        IReadOnlyList<string> redactedScannedAssemblies,
+        IReadOnlyList<DoctorDiagnostic> redactedDiagnostics,
+        IReadOnlyList<string> redactedFreshnessNotices) =>
+        new(
+            command: Command,
+            scannedAssemblies: redactedScannedAssemblies,
+            capabilities: Capabilities,
+            patchResolution: PatchResolution,
+            diagnostics: redactedDiagnostics,
+            schemaVersion: SchemaVersion,
+            toolVersion: ToolVersion,
+            totalDiagnostics: TotalDiagnostics,
+            omittedDiagnostics: OmittedDiagnostics,
+            errorCount: ErrorCount,
+            warningCount: WarningCount,
+            infoCount: InfoCount,
+            confirmedTrapCount: ConfirmedTrapCount,
+            manualCheckCount: ManualCheckCount,
+            apiDiffHandoffCount: ApiDiffHandoffCount,
+            matchedRuleCounts: _matchedRuleCounts,
+            upstreamBaseline: UpstreamBaseline,
+            isFiltered: IsFiltered,
+            filteredOutDiagnostics: FilteredOutDiagnostics,
+            suppressedInSourceCount: SuppressedInSourceCount,
+            baselinedDiagnosticsCount: BaselinedDiagnosticsCount,
+            spt4EnrichmentActive: Spt4EnrichmentActive,
+            hasNumberedMissingMember: _hasNumberedMissingMember,
+            freshnessNotices: redactedFreshnessNotices);
 
     internal DoctorReport WithBaselineApplied(
         IReadOnlyList<DoctorDiagnostic> remainingDiagnostics,
@@ -643,7 +680,8 @@ public sealed class DoctorReport
             suppressedInSourceCount: SuppressedInSourceCount,
             baselinedDiagnosticsCount: BaselinedDiagnosticsCount + baselinedDiagnosticsCount,
             spt4EnrichmentActive: Spt4EnrichmentActive,
-            hasNumberedMissingMember: hasNumberedMissing);
+            hasNumberedMissingMember: hasNumberedMissing,
+            freshnessNotices: FreshnessNotices);
     }
 
     public DoctorReport Slice(
@@ -776,7 +814,8 @@ public sealed class DoctorReport
             suppressedInSourceCount: SuppressedInSourceCount,
             baselinedDiagnosticsCount: BaselinedDiagnosticsCount,
             spt4EnrichmentActive: Spt4EnrichmentActive,
-            hasNumberedMissingMember: hasNumberedMissing);
+            hasNumberedMissingMember: hasNumberedMissing,
+            freshnessNotices: FreshnessNotices);
     }
 
     private static bool IsNumberedMissingDiagnostic(DoctorDiagnostic d) =>

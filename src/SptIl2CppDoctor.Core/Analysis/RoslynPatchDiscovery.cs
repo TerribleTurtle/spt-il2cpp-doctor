@@ -133,6 +133,229 @@ internal static class RoslynPatchDiscovery
             ref suppressedInSourceCount);
     }
 
+    public static void AnalyzeBuiltCompilationParity(
+        CSharpCompilation compilation,
+        ProjectHealthAnalyzer.DiscoveredProject project,
+        InteropUniverse universe,
+        List<DoctorDiagnostic> existingDiagnostics,
+        List<DoctorDiagnostic> results,
+        UnbuiltPatchSummaryAccumulator accumulator,
+        ref int suppressedInSourceCount)
+    {
+        var lazyPrivateProbe = new Lazy<CSharpCompilation>(
+            () => Il2CppSymbols.CreatePrivateMetadataProbe(compilation),
+            LazyThreadSafetyMode.ExecutionAndPublication);
+
+        var existingInlinedByTarget = new HashSet<(string SourceType, string SourceMember, string TargetType, string TargetMember)>();
+        var existingInlinedByLocation = new HashSet<(string FilePath, int Line)>();
+        var existingEngineAKeys = new HashSet<(string AssemblyName, string RuleId, string SourceType, string SourceMember, string TargetType, string TargetMember)>(
+            TupleKeyComparer.Instance);
+
+        foreach (var d in existingDiagnostics)
+        {
+            if (string.Equals(d.RuleId, RuleIds.Sptil008InlinedTarget, StringComparison.Ordinal))
+            {
+                if (!string.IsNullOrWhiteSpace(d.FilePath) && d.Line.HasValue)
+                {
+                    existingInlinedByLocation.Add((d.FilePath!, d.Line.Value));
+                }
+
+                if (!string.IsNullOrWhiteSpace(d.SourceType) &&
+                    !string.IsNullOrWhiteSpace(d.TargetType) &&
+                    !string.IsNullOrWhiteSpace(d.TargetMember))
+                {
+                    existingInlinedByTarget.Add((d.SourceType!, d.SourceMember ?? string.Empty, d.TargetType!, d.TargetMember!));
+                }
+            }
+
+            if (!string.IsNullOrWhiteSpace(d.SourceType))
+            {
+                existingEngineAKeys.Add((
+                    d.AssemblyName,
+                    d.RuleId,
+                    d.SourceType!,
+                    d.SourceMember ?? string.Empty,
+                    d.TargetType ?? string.Empty,
+                    d.TargetMember ?? string.Empty));
+            }
+        }
+
+        // 1. Keep imperative harmony.Patch(...) checks active even when a built .dll exists, deduped against Engine A
+        var imperativeResults = new List<DoctorDiagnostic>();
+        AnalyzeImperativeHarmonyPatchCalls(
+            compilation,
+            project,
+            universe,
+            lazyPrivateProbe,
+            existingInlinedByTarget,
+            existingInlinedByLocation,
+            imperativeResults,
+            accumulator,
+            ref suppressedInSourceCount);
+
+        foreach (var d in imperativeResults)
+        {
+            var key = (
+                d.AssemblyName,
+                d.RuleId,
+                d.SourceType ?? string.Empty,
+                d.SourceMember ?? string.Empty,
+                d.TargetType ?? string.Empty,
+                d.TargetMember ?? string.Empty);
+            if (!existingEngineAKeys.Contains(key))
+            {
+                results.Add(d);
+            }
+        }
+
+        // 2. Share (SourceType, SourceMember) symbol lookup to:
+        //    (a) honor inline [SuppressMessage("SptIl2CppDoctor", "SHARED_NATIVE_BODY"|"UNRESOLVED_DYNAMIC_TARGET")] waivers on built scans, and
+        //    (b) backfill FilePath:Line:Column provenance on built-project SHARED_NATIVE_BODY, MISSING_TARGET, and UNRESOLVED_DYNAMIC_TARGET diagnostics.
+        var typeLookup = BuildSourceTypeLookup(compilation);
+        for (var i = existingDiagnostics.Count - 1; i >= 0; i--)
+        {
+            var d = existingDiagnostics[i];
+            if (!string.Equals(d.AssemblyName, project.AssemblyName, StringComparison.OrdinalIgnoreCase) ||
+                string.IsNullOrWhiteSpace(d.SourceType))
+            {
+                continue;
+            }
+
+            var isWaivableBinaryRule =
+                string.Equals(d.RuleId, RuleIds.SharedNativeBody, StringComparison.Ordinal) ||
+                string.Equals(d.RuleId, RuleIds.UnresolvedDynamicTarget, StringComparison.Ordinal);
+            var isProvenanceBackfillRule =
+                isWaivableBinaryRule ||
+                string.Equals(d.RuleId, RuleIds.MissingTarget, StringComparison.Ordinal);
+
+            if (!isProvenanceBackfillRule)
+            {
+                continue;
+            }
+
+            if (!TryLookupSourcePatchSymbol(typeLookup, d.SourceType!, d.SourceMember, out var enclosingType, out var enclosingMember, out var providerLocation))
+            {
+                continue;
+            }
+
+            if (isWaivableBinaryRule &&
+                IsRuleSuppressedInSource(
+                    compilation,
+                    providerLocation ?? Location.None,
+                    enclosingMember,
+                    enclosingType,
+                    d.RuleId))
+            {
+                existingDiagnostics.RemoveAt(i);
+                suppressedInSourceCount++;
+                continue;
+            }
+
+            if (d.FilePath is null && providerLocation is { IsInSource: true })
+            {
+                var (filePath, line, column, endLine) = ExtractLocation(providerLocation, project.CsprojPath);
+                existingDiagnostics[i] = d with
+                {
+                    FilePath = filePath,
+                    Line = line,
+                    Column = column,
+                    EndLine = endLine,
+                };
+            }
+        }
+    }
+
+    private sealed class TupleKeyComparer : IEqualityComparer<(string A, string B, string C, string D, string E, string F)>
+    {
+        public static readonly TupleKeyComparer Instance = new();
+
+        public bool Equals((string A, string B, string C, string D, string E, string F) x, (string A, string B, string C, string D, string E, string F) y) =>
+            string.Equals(x.A, y.A, StringComparison.OrdinalIgnoreCase) &&
+            string.Equals(x.B, y.B, StringComparison.Ordinal) &&
+            string.Equals(x.C, y.C, StringComparison.Ordinal) &&
+            string.Equals(x.D, y.D, StringComparison.Ordinal) &&
+            string.Equals(x.E, y.E, StringComparison.Ordinal) &&
+            string.Equals(x.F, y.F, StringComparison.Ordinal);
+
+        public int GetHashCode((string A, string B, string C, string D, string E, string F) obj) =>
+            HashCode.Combine(
+                StringComparer.OrdinalIgnoreCase.GetHashCode(obj.A),
+                StringComparer.Ordinal.GetHashCode(obj.B),
+                StringComparer.Ordinal.GetHashCode(obj.C),
+                StringComparer.Ordinal.GetHashCode(obj.D),
+                StringComparer.Ordinal.GetHashCode(obj.E),
+                StringComparer.Ordinal.GetHashCode(obj.F));
+    }
+
+    private static Dictionary<string, INamedTypeSymbol> BuildSourceTypeLookup(CSharpCompilation compilation)
+    {
+        var types = new HashSet<INamedTypeSymbol>(SymbolEqualityComparer.Default);
+        CollectAllSourceClasses(compilation.Assembly.GlobalNamespace, types);
+        var map = new Dictionary<string, INamedTypeSymbol>(types.Count, StringComparer.Ordinal);
+        foreach (var t in types)
+        {
+            var clrName = Il2CppSymbols.BuildClrMetadataTypeName(t.OriginalDefinition);
+            map.TryAdd(clrName, t);
+        }
+
+        return map;
+    }
+
+    private static bool TryLookupSourcePatchSymbol(
+        Dictionary<string, INamedTypeSymbol> typeLookup,
+        string sourceTypeName,
+        string? sourceMemberName,
+        out INamedTypeSymbol? enclosingType,
+        out ISymbol? enclosingMember,
+        out Location? providerLocation)
+    {
+        enclosingType = null;
+        enclosingMember = null;
+        providerLocation = null;
+
+        if (!typeLookup.TryGetValue(sourceTypeName, out var namedType))
+        {
+            return false;
+        }
+
+        enclosingType = namedType;
+
+        // Class-level [HarmonyPatch] attribute
+        if (string.IsNullOrWhiteSpace(sourceMemberName) ||
+            string.Equals(sourceMemberName, "[HarmonyPatch]", StringComparison.Ordinal))
+        {
+            var classAttrs = CollectHarmonyPatchAttrs(namedType);
+            providerLocation = classAttrs.Count > 0
+                ? classAttrs[0].ApplicationSyntaxReference?.GetSyntax().GetLocation() ?? Il2CppSymbols.GetPrimaryLocation(namedType)
+                : Il2CppSymbols.GetPrimaryLocation(namedType);
+            return true;
+        }
+
+        foreach (var member in namedType.GetMembers(sourceMemberName))
+        {
+            if (member.IsImplicitlyDeclared)
+            {
+                continue;
+            }
+
+            enclosingMember = member;
+            providerLocation = Il2CppSymbols.GetPrimaryLocation(member);
+            return true;
+        }
+
+        // Fall back to inherited GetTargetMethod if declared on a base ModulePatch helper class
+        if (string.Equals(sourceMemberName, "GetTargetMethod", StringComparison.Ordinal) &&
+            HarmonyPatchSafetyAnalyzer.FindInheritedGetTargetMethod(namedType) is { } inherited)
+        {
+            enclosingMember = inherited;
+            providerLocation = Il2CppSymbols.GetPrimaryLocation(namedType);
+            return true;
+        }
+
+        providerLocation = Il2CppSymbols.GetPrimaryLocation(namedType);
+        return true;
+    }
+
     private static void CollectAllSourceClasses(INamespaceSymbol ns, HashSet<INamedTypeSymbol> results)
     {
         foreach (var type in ns.GetTypeMembers())
@@ -322,7 +545,14 @@ internal static class RoslynPatchDiscovery
         {
             accumulator.TotalPatches++;
             accumulator.UnresolvedDynamicPatches++;
-            var (filePath, line, column, endLine) = ExtractLocation(Il2CppSymbols.GetPrimaryLocation(harmonyTargetMethods), project.CsprojPath);
+            var tmLoc = Il2CppSymbols.GetPrimaryLocation(harmonyTargetMethods);
+            if (IsRuleSuppressedInSource(compilation, tmLoc, harmonyTargetMethods, namedType, RuleIds.UnresolvedDynamicTarget))
+            {
+                suppressedInSourceCount++;
+                return;
+            }
+
+            var (filePath, line, column, endLine) = ExtractLocation(tmLoc, project.CsprojPath);
             results.Add(new DoctorDiagnostic(
                 RuleId: RuleIds.UnresolvedDynamicTarget,
                 Severity: DoctorSeverity.Info,
@@ -572,6 +802,12 @@ internal static class RoslynPatchDiscovery
             {
                 accumulator.TotalPatches++;
                 accumulator.UnresolvedDynamicPatches++;
+                if (IsRuleSuppressedInSource(compilation, target.ProviderLocation, enclosingMember, enclosingType, RuleIds.UnresolvedDynamicTarget))
+                {
+                    suppressedInSourceCount++;
+                    return;
+                }
+
                 var (filePath, line, column, endLine) = ExtractLocation(target.ProviderLocation, project.CsprojPath);
                 results.Add(new DoctorDiagnostic(
                     RuleId: RuleIds.UnresolvedDynamicTarget,
@@ -630,21 +866,59 @@ internal static class RoslynPatchDiscovery
             if (sharedCount > 1)
             {
                 reportedSharedBody = true;
-                var sharerNames = db.GetSharers(targetRva, maxResults: 5)
-                    .Select(universe.FormatSharerDescription);
-                var guardStatus = InteropInspector.EvaluateSharedBodyGuard(
-                    universe,
-                    definingAsm,
-                    indexedType,
-                    indexedMethod,
-                    targetRva,
-                    sharedCount);
-                var guardSuffix = InteropInspector.FormatSharedBodyGuardSuffix(guardStatus);
+                if (IsRuleSuppressedInSource(compilation, target.ProviderLocation, enclosingMember, enclosingType, RuleIds.SharedNativeBody))
+                {
+                    suppressedInSourceCount++;
+                }
+                else
+                {
+                    var sharerNames = db.GetSharers(targetRva, maxResults: 5)
+                        .Select(universe.FormatSharerDescription);
+                    var guardStatus = InteropInspector.EvaluateSharedBodyGuard(
+                        universe,
+                        definingAsm,
+                        indexedType,
+                        indexedMethod,
+                        targetRva,
+                        sharedCount);
+                    var guardSuffix = InteropInspector.FormatSharedBodyGuardSuffix(guardStatus);
+                    results.Add(new DoctorDiagnostic(
+                        RuleId: RuleIds.SharedNativeBody,
+                        Severity: DoctorSeverity.Warning,
+                        Certainty: DiagnosticCertainty.ConfirmedTrap,
+                        Message: $"Target '{indexedType.FullName}.{indexedMethod.Name}' shares native RVA 0x{targetRva:X} with {sharedCount - 1} other method(s) ({string.Join(", ", sharerNames)}); a native detour intercepts all of them with mismatched arguments.{guardSuffix}",
+                        RecommendedFix: "Patch a caller or callee that owns an unshared native body (Il2CppInterop 1.6.16+ SharedBodyGuard checks distinct class slots on Win64, not primitives, byref args, value-type 'this', Il2CppSystem.Object, generics, interfaces, or non-{1,2,4,8}B (>8B) struct return buffers).",
+                        AssemblyName: project.AssemblyName,
+                        AssemblyPath: null,
+                        SourceType: sourceTypeName,
+                        SourceMember: sourceMemberName,
+                        TargetAssembly: definingAsm.ShortAssemblyName,
+                        TargetType: indexedType.FullName,
+                        TargetMember: indexedMethod.Name,
+                        FilePath: diagFile,
+                        Line: diagLine,
+                        Column: diagCol,
+                        EndLine: diagEndLine));
+                }
+            }
+        }
+
+        if (!reportedSharedBody && indexedMethod.SharedBody is { Count: > 1 } sharedBodyAttr)
+        {
+            if (IsRuleSuppressedInSource(compilation, target.ProviderLocation, enclosingMember, enclosingType, RuleIds.SharedNativeBody))
+            {
+                suppressedInSourceCount++;
+            }
+            else
+            {
+                var sharerList = sharedBodyAttr.Methods.Count > 0
+                    ? string.Join(", ", sharedBodyAttr.Methods.Take(5))
+                    : $"{sharedBodyAttr.Count - 1} other method(s)";
                 results.Add(new DoctorDiagnostic(
                     RuleId: RuleIds.SharedNativeBody,
                     Severity: DoctorSeverity.Warning,
                     Certainty: DiagnosticCertainty.ConfirmedTrap,
-                    Message: $"Target '{indexedType.FullName}.{indexedMethod.Name}' shares native RVA 0x{targetRva:X} with {sharedCount - 1} other method(s) ({string.Join(", ", sharerNames)}); a native detour intercepts all of them with mismatched arguments.{guardSuffix}",
+                    Message: $"Target '{indexedType.FullName}.{indexedMethod.Name}' carries [SharedBody] sharing a native body with {sharedBodyAttr.Count - 1} other method(s) ({sharerList}); a native detour intercepts all of them with mismatched arguments.",
                     RecommendedFix: "Patch a caller or callee that owns an unshared native body (Il2CppInterop 1.6.16+ SharedBodyGuard checks distinct class slots on Win64, not primitives, byref args, value-type 'this', Il2CppSystem.Object, generics, interfaces, or non-{1,2,4,8}B (>8B) struct return buffers).",
                     AssemblyName: project.AssemblyName,
                     AssemblyPath: null,
@@ -658,30 +932,6 @@ internal static class RoslynPatchDiscovery
                     Column: diagCol,
                     EndLine: diagEndLine));
             }
-        }
-
-        if (!reportedSharedBody && indexedMethod.SharedBody is { Count: > 1 } sharedBodyAttr)
-        {
-            var sharerList = sharedBodyAttr.Methods.Count > 0
-                ? string.Join(", ", sharedBodyAttr.Methods.Take(5))
-                : $"{sharedBodyAttr.Count - 1} other method(s)";
-            results.Add(new DoctorDiagnostic(
-                RuleId: RuleIds.SharedNativeBody,
-                Severity: DoctorSeverity.Warning,
-                Certainty: DiagnosticCertainty.ConfirmedTrap,
-                Message: $"Target '{indexedType.FullName}.{indexedMethod.Name}' carries [SharedBody] sharing a native body with {sharedBodyAttr.Count - 1} other method(s) ({sharerList}); a native detour intercepts all of them with mismatched arguments.",
-                RecommendedFix: "Patch a caller or callee that owns an unshared native body (Il2CppInterop 1.6.16+ SharedBodyGuard checks distinct class slots on Win64, not primitives, byref args, value-type 'this', Il2CppSystem.Object, generics, interfaces, or non-{1,2,4,8}B (>8B) struct return buffers).",
-                AssemblyName: project.AssemblyName,
-                AssemblyPath: null,
-                SourceType: sourceTypeName,
-                SourceMember: sourceMemberName,
-                TargetAssembly: definingAsm.ShortAssemblyName,
-                TargetType: indexedType.FullName,
-                TargetMember: indexedMethod.Name,
-                FilePath: diagFile,
-                Line: diagLine,
-                Column: diagCol,
-                EndLine: diagEndLine));
         }
 
         // 2. GameAssembly.dll .pdata unmarked leaf-function SPTIL008 fallback
@@ -739,25 +989,28 @@ internal static class RoslynPatchDiscovery
         INamedTypeSymbol? enclosingType,
         string ruleId)
     {
-        if (HasSuppressMessageAttribute(enclosingMember, ruleId))
+        var requireDoctorCategory = !ruleId.StartsWith("SPTIL", StringComparison.OrdinalIgnoreCase);
+
+        if (HasSuppressMessageAttribute(enclosingMember, ruleId, requireDoctorCategory, isAssemblyLevel: false))
         {
             return true;
         }
 
         for (var cur = enclosingType; cur is not null; cur = cur.ContainingType)
         {
-            if (HasSuppressMessageAttribute(cur, ruleId))
+            if (HasSuppressMessageAttribute(cur, ruleId, requireDoctorCategory, isAssemblyLevel: false))
             {
                 return true;
             }
         }
 
-        if (HasSuppressMessageAttribute(compilation.Assembly, ruleId))
+        if (HasSuppressMessageAttribute(compilation.Assembly, ruleId, requireDoctorCategory, isAssemblyLevel: true))
         {
             return true;
         }
 
-        if (!location.IsInSource || location.SourceTree is null)
+        // Skip #pragma warning disable for non-SPTIL### binary rules (e.g. SHARED_NATIVE_BODY / UNRESOLVED_DYNAMIC_TARGET) to avoid CS1691 warnings
+        if (requireDoctorCategory || !location.IsInSource || location.SourceTree is null)
         {
             return false;
         }
@@ -794,7 +1047,11 @@ internal static class RoslynPatchDiscovery
         return isDisabled;
     }
 
-    private static bool HasSuppressMessageAttribute(ISymbol? symbol, string ruleId)
+    private static bool HasSuppressMessageAttribute(
+        ISymbol? symbol,
+        string ruleId,
+        bool requireDoctorCategory,
+        bool isAssemblyLevel)
     {
         if (symbol is null)
         {
@@ -805,13 +1062,52 @@ internal static class RoslynPatchDiscovery
         {
             if (!Il2CppSymbols.IsExactType(attr.AttributeClass, "System.Diagnostics.CodeAnalysis", "SuppressMessageAttribute") ||
                 attr.ConstructorArguments.Length < 2 ||
+                attr.ConstructorArguments[0].Value is not string category ||
                 attr.ConstructorArguments[1].Value is not string checkId)
             {
                 continue;
             }
 
-            if (string.Equals(checkId, ruleId, StringComparison.OrdinalIgnoreCase) ||
-                checkId.StartsWith(ruleId + ":", StringComparison.OrdinalIgnoreCase))
+            if (requireDoctorCategory &&
+                !string.Equals(category.Trim(), "SptIl2CppDoctor", StringComparison.OrdinalIgnoreCase))
+            {
+                continue;
+            }
+
+            if (!string.Equals(checkId, ruleId, StringComparison.OrdinalIgnoreCase) &&
+                !checkId.StartsWith(ruleId + ":", StringComparison.OrdinalIgnoreCase))
+            {
+                continue;
+            }
+
+            if (isAssemblyLevel && HasScopedAssemblySuppressMessage(attr))
+            {
+                // Scoped [assembly: SuppressMessage(..., Scope="member"|"type"|"namespace", Target="...")] must NOT globally suppress the whole assembly
+                continue;
+            }
+
+            return true;
+        }
+
+        return false;
+    }
+
+    private static bool HasScopedAssemblySuppressMessage(AttributeData attr)
+    {
+        foreach (var named in attr.NamedArguments)
+        {
+            if (string.Equals(named.Key, "Target", StringComparison.Ordinal) &&
+                named.Value.Value is string target &&
+                !string.IsNullOrWhiteSpace(target))
+            {
+                return true;
+            }
+
+            if (string.Equals(named.Key, "Scope", StringComparison.Ordinal) &&
+                named.Value.Value is string scope &&
+                !string.IsNullOrWhiteSpace(scope) &&
+                !string.Equals(scope.Trim(), "module", StringComparison.OrdinalIgnoreCase) &&
+                !string.Equals(scope.Trim(), "assembly", StringComparison.OrdinalIgnoreCase))
             {
                 return true;
             }
