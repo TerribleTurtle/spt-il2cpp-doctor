@@ -11,6 +11,21 @@ public static class InteropInspector
     private const int MaxHierarchyDepth = 24;
     private const int MaxDisplaySharers = 5;
     private const int MaxEvaluatedSharers = 32;
+    private const int MaxCallerNodesPerMethod = 64;
+    private const int MaxCallerNodesPerReport = 256;
+    private const int MaxOverloadMismatchHints = 5;
+
+    private static readonly HashSet<string> CSharpQueryLeadingModifiers = new(StringComparer.Ordinal)
+    {
+        "public", "private", "protected", "internal", "file",
+        "static", "virtual", "override", "abstract", "sealed", "extern", "unsafe", "async",
+        "readonly", "new", "partial", "ref", "const", "volatile", "required",
+    };
+
+    private static readonly HashSet<string> CSharpTypeDeclarationKeywords = new(StringComparer.Ordinal)
+    {
+        "class", "struct", "interface", "enum", "record",
+    };
 
     private static readonly HashSet<string> UnityEngineMessageNames = new(StringComparer.Ordinal)
     {
@@ -45,7 +60,10 @@ public static class InteropInspector
         IEnumerable<string>? additionalDirectories = null,
         int? limit = null,
         bool includeFieldAccessors = false,
-        bool includeMembers = false)
+        bool includeMembers = false,
+        string? filter = null,
+        bool patchableOnly = false,
+        int callerDepth = 1)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(typeOrMemberQuery);
         ArgumentException.ThrowIfNullOrWhiteSpace(spt5Dir);
@@ -54,8 +72,13 @@ public static class InteropInspector
             throw new ArgumentOutOfRangeException(nameof(limit), limit, "Limit must be >= 0.");
         }
 
+        if (callerDepth is < 1 or > 3)
+        {
+            throw new ArgumentOutOfRangeException(nameof(callerDepth), callerDepth, "Caller depth must be between 1 and 3.");
+        }
+
         using var universe = InteropUniverse.Open(spt5Dir, additionalDirectories, loadNativeMaps: true);
-        return Inspect(typeOrMemberQuery, universe, limit, includeFieldAccessors, includeMembers);
+        return Inspect(typeOrMemberQuery, universe, limit, includeFieldAccessors, includeMembers, filter, patchableOnly, callerDepth);
     }
 
     public static InspectReport Inspect(
@@ -63,7 +86,10 @@ public static class InteropInspector
         InteropUniverse universe,
         int? limit = null,
         bool includeFieldAccessors = false,
-        bool includeMembers = false)
+        bool includeMembers = false,
+        string? filter = null,
+        bool patchableOnly = false,
+        int callerDepth = 1)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(typeOrMemberQuery);
         ArgumentNullException.ThrowIfNull(universe);
@@ -72,8 +98,24 @@ public static class InteropInspector
             throw new ArgumentOutOfRangeException(nameof(limit), limit, "Limit must be >= 0.");
         }
 
+        if (callerDepth is < 1 or > 3)
+        {
+            throw new ArgumentOutOfRangeException(nameof(callerDepth), callerDepth, "Caller depth must be between 1 and 3.");
+        }
+
         var rawReport = InspectCore(typeOrMemberQuery, universe, includeMembers);
-        return rawReport.Slice(includeFieldAccessors: includeFieldAccessors, limit: limit);
+        var sliced = rawReport.Slice(
+            includeFieldAccessors: includeFieldAccessors,
+            limit: limit,
+            filter: filter,
+            patchableOnly: patchableOnly);
+
+        if (callerDepth > 1 && sliced.Found && sliced.Methods.Count > 0)
+        {
+            return ExpandCallerTreesPostSlice(sliced, universe, callerDepth);
+        }
+
+        return sliced;
     }
 
     private static InspectReport InspectCore(string typeOrMemberQuery, InteropUniverse universe, bool includeMembers)
@@ -107,9 +149,9 @@ public static class InteropInspector
             }
 
             var typeInfo = BuildInspectedTypeInfo(paramDeclType, paramDefAsm, universe);
-            var (paramProps, paramFields) = includeMembers
-                ? (BuildInspectedProperties(paramDeclType, paramDefAsm), BuildInspectedFields(paramDeclType))
-                : (null, null);
+            var (paramProps, paramFields, paramNested) = includeMembers
+                ? (BuildInspectedProperties(paramDeclType, paramDefAsm), BuildInspectedFields(paramDeclType), BuildInspectedNestedTypes(paramDeclType, paramDefAsm))
+                : (null, null, null);
             var candidates = FindMatchingMemberMethods(paramDeclType, paramMemberName, includePropertyFallback: false);
             var filtered = candidates
                 .Where(m => MatchesParameterList(m.Parameters, paramTokens))
@@ -117,6 +159,23 @@ public static class InteropInspector
 
             if (filtered.Count == 0)
             {
+                string mismatchNote;
+                if (candidates.Count == 0 &&
+                    TryFindInheritedMember(paramDeclType, paramMemberName, includePropertyAndFieldFallback: false, universe, out var baseDeclType, out var baseDeclAsm) &&
+                    baseDeclType is not null &&
+                    baseDeclAsm is not null)
+                {
+                    mismatchNote = BuildInheritedMemberNote(paramDeclType, paramMemberName, baseDeclType, baseDeclAsm);
+                }
+                else if (candidates.Count > 0)
+                {
+                    mismatchNote = BuildOverloadMismatchNote(paramDeclType, paramDefAsm, paramMemberName, rawParamSlice, candidates, universe);
+                }
+                else
+                {
+                    mismatchNote = $"Type '{paramDeclType.FullName}' was found in '{paramDefAsm.ShortAssemblyName}', but no overload of '{paramMemberName}({rawParamSlice})' matched.";
+                }
+
                 return new InspectReport(
                     Query: typeOrMemberQuery,
                     Found: false,
@@ -124,10 +183,11 @@ public static class InteropInspector
                     Capabilities: universe.Capabilities,
                     Type: typeInfo,
                     Methods: [],
-                    Notes: $"Type '{paramDeclType.FullName}' was found in '{paramDefAsm.ShortAssemblyName}', but no overload of '{paramMemberName}({rawParamSlice})' matched.",
+                    Notes: mismatchNote,
                     UpstreamBaseline: universe.UpstreamBaseline,
                     Properties: paramProps,
-                    Fields: paramFields);
+                    Fields: paramFields,
+                    NestedTypes: paramNested);
             }
 
             var inspectedOverloads = filtered
@@ -143,7 +203,8 @@ public static class InteropInspector
                 Methods: inspectedOverloads,
                 UpstreamBaseline: universe.UpstreamBaseline,
                 Properties: paramProps,
-                Fields: paramFields);
+                Fields: paramFields,
+                NestedTypes: paramNested);
         }
 
         // 2. Check if query resolves directly to an entire type
@@ -152,9 +213,9 @@ public static class InteropInspector
             wholeAsm is not null)
         {
             var wholeTypeInfo = BuildInspectedTypeInfo(wholeType, wholeAsm, universe);
-            var (wholeProps, wholeFields) = includeMembers
-                ? (BuildInspectedProperties(wholeType, wholeAsm), BuildInspectedFields(wholeType))
-                : (null, null);
+            var (wholeProps, wholeFields, wholeNested) = includeMembers
+                ? (BuildInspectedProperties(wholeType, wholeAsm), BuildInspectedFields(wholeType), BuildInspectedNestedTypes(wholeType, wholeAsm))
+                : (null, null, null);
             var methods = wholeType.AllMethods
                 .Select(m => BuildInspectedMethodInfo(m, wholeType, wholeAsm, universe, resolveOneHopCallers: true))
                 .ToArray();
@@ -168,7 +229,8 @@ public static class InteropInspector
                 Methods: methods,
                 UpstreamBaseline: universe.UpstreamBaseline,
                 Properties: wholeProps,
-                Fields: wholeFields);
+                Fields: wholeFields,
+                NestedTypes: wholeNested);
         }
 
         // 3. Split TypeFullName + MemberName via longest-prefix type resolution
@@ -180,15 +242,27 @@ public static class InteropInspector
         }
 
         var declTypeInfo = BuildInspectedTypeInfo(declType, defAsm, universe);
-        var (declProps, declFields) = includeMembers
-            ? (BuildInspectedProperties(declType, defAsm), BuildInspectedFields(declType))
-            : (null, null);
+        var (declProps, declFields, declNested) = includeMembers
+            ? (BuildInspectedProperties(declType, defAsm), BuildInspectedFields(declType), BuildInspectedNestedTypes(declType, defAsm))
+            : (null, null, null);
         var matchedMethods = FindMatchingMemberMethods(declType, memberName, includePropertyFallback: true);
         if (matchedMethods.Count == 0)
         {
-            var fieldNote = declType.HasField(memberName)
-                ? $"Member '{memberName}' on '{declType.FullName}' is a CLR field definition with no method or property accessor wrapper."
-                : $"Type '{declType.FullName}' was found in '{defAsm.ShortAssemblyName}', but member '{memberName}' was not found.";
+            string missingNote;
+            if (declType.HasField(memberName))
+            {
+                missingNote = $"Member '{memberName}' on '{declType.FullName}' is a CLR field definition with no method or property accessor wrapper.";
+            }
+            else if (TryFindInheritedMember(declType, memberName, includePropertyAndFieldFallback: true, universe, out var baseDeclType, out var baseDeclAsm) &&
+                     baseDeclType is not null &&
+                     baseDeclAsm is not null)
+            {
+                missingNote = BuildInheritedMemberNote(declType, memberName, baseDeclType, baseDeclAsm);
+            }
+            else
+            {
+                missingNote = $"Type '{declType.FullName}' was found in '{defAsm.ShortAssemblyName}', but member '{memberName}' was not found.";
+            }
 
             return new InspectReport(
                 Query: typeOrMemberQuery,
@@ -197,10 +271,11 @@ public static class InteropInspector
                 Capabilities: universe.Capabilities,
                 Type: declTypeInfo,
                 Methods: [],
-                Notes: fieldNote,
+                Notes: missingNote,
                 UpstreamBaseline: universe.UpstreamBaseline,
                 Properties: declProps,
-                Fields: declFields);
+                Fields: declFields,
+                NestedTypes: declNested);
         }
 
         var inspectedMethods = matchedMethods
@@ -216,7 +291,8 @@ public static class InteropInspector
             Methods: inspectedMethods,
             UpstreamBaseline: universe.UpstreamBaseline,
             Properties: declProps,
-            Fields: declFields);
+            Fields: declFields,
+            NestedTypes: declNested);
     }
 
     private static InspectReport BuildNotFoundReport(
@@ -495,6 +571,341 @@ public static class InteropInspector
         return results;
     }
 
+    private static List<InspectedNestedTypeInfo> BuildInspectedNestedTypes(
+        IndexedType type,
+        InteropAssemblyIndex definingAsm)
+    {
+        var nested = definingAsm.GetDirectNestedTypes(
+            type,
+            System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.NonPublic);
+        if (nested.Count == 0)
+        {
+            return [];
+        }
+
+        var results = new List<InspectedNestedTypeInfo>(nested.Count);
+        foreach (var nt in nested)
+        {
+            var isPublic = (nt.Attributes & System.Reflection.TypeAttributes.VisibilityMask) ==
+                           System.Reflection.TypeAttributes.NestedPublic;
+            var plusIdx = nt.FullName.LastIndexOf('+');
+            var shortName = plusIdx >= 0 && plusIdx + 1 < nt.FullName.Length
+                ? nt.FullName[(plusIdx + 1)..]
+                : nt.FullName;
+
+            results.Add(new InspectedNestedTypeInfo(
+                FullName: nt.FullName,
+                Name: shortName,
+                TypeKind: ClassifyTypeKind(nt),
+                IsPublic: isPublic,
+                ObfuscatedName: nt.ObfuscatedName,
+                MethodCount: nt.AllMethods.Count));
+        }
+
+        results.Sort(static (a, b) => StringComparer.Ordinal.Compare(a.FullName, b.FullName));
+        return results;
+    }
+
+    private static string ClassifyTypeKind(IndexedType type)
+    {
+        if (type.IsInterface)
+        {
+            return "Interface";
+        }
+
+        return type.BaseType?.FullName switch
+        {
+            "System.Enum" => "Enum",
+            "System.ValueType" => "Struct",
+            "System.MulticastDelegate" or "System.Delegate" => "Delegate",
+            _ => (type.IsAbstract && type.IsSealed) ? "StaticClass" : "Class",
+        };
+    }
+
+    private static bool TryFindInheritedMember(
+        IndexedType startType,
+        string memberName,
+        bool includePropertyAndFieldFallback,
+        InteropUniverse universe,
+        out IndexedType? declaringBaseType,
+        out InteropAssemblyIndex? declaringBaseAsm)
+    {
+        declaringBaseType = null;
+        declaringBaseAsm = null;
+
+        var currentSig = startType.BaseType;
+        var depth = 0;
+        while (currentSig is not null && depth++ < MaxHierarchyDepth)
+        {
+            if (currentSig.FullName == "System.Object")
+            {
+                break;
+            }
+
+            var resolvedBase = universe.ResolveType(currentSig.AssemblyName, currentSig.FullName, out var baseAsm);
+            if (resolvedBase is null || baseAsm is null)
+            {
+                break;
+            }
+
+            if (FindMatchingMemberMethods(resolvedBase, memberName, includePropertyAndFieldFallback).Count > 0 ||
+                (includePropertyAndFieldFallback && resolvedBase.HasField(memberName)))
+            {
+                declaringBaseType = resolvedBase;
+                declaringBaseAsm = baseAsm;
+                return true;
+            }
+
+            currentSig = resolvedBase.BaseType?.Substitute(currentSig.GenericArguments, null);
+        }
+
+        return false;
+    }
+
+    private static string BuildInheritedMemberNote(
+        IndexedType queriedType,
+        string memberName,
+        IndexedType declaringBaseType,
+        InteropAssemblyIndex declaringBaseAsm) =>
+        $"Member '{memberName}' is not declared on '{queriedType.FullName}'; it is inherited from base type '{declaringBaseType.FullName}' (in '{declaringBaseAsm.ShortAssemblyName}'). " +
+        $"Warning (SPTIL035): Harmony patching must target the declaring base type '{declaringBaseType.FullName}.{memberName}' — patching a subclass that does not override it fails or misses. " +
+        $"Run 'inspect {declaringBaseType.FullName}.{memberName}' to inspect the declaring implementation.";
+
+    private static string BuildOverloadMismatchNote(
+        IndexedType declaringType,
+        InteropAssemblyIndex definingAsm,
+        string memberName,
+        string rawParamSlice,
+        IReadOnlyList<IndexedMethod> candidates,
+        InteropUniverse universe)
+    {
+        var ordered = candidates
+            .OrderBy(m => m.HasNegativeOverloadPriority || IsSyntheticPointerConstructor(universe, declaringType, m) ? 1 : 0)
+            .ToArray();
+
+        var shown = ordered
+            .Take(MaxOverloadMismatchHints)
+            .Select(FormatMethodSignature)
+            .ToArray();
+
+        var overflow = ordered.Length - shown.Length;
+        var suffix = overflow > 0
+            ? string.Create(CultureInfo.InvariantCulture, $" (and {overflow} more).")
+            : ".";
+
+        return $"Type '{declaringType.FullName}' was found in '{definingAsm.ShortAssemblyName}', but no overload of '{memberName}({rawParamSlice})' matched. " +
+               $"Available overload(s): {string.Join("; ", shown)}{suffix}";
+    }
+
+    private static InspectReport ExpandCallerTreesPostSlice(
+        InspectReport sliced,
+        InteropUniverse universe,
+        int maxDepth)
+    {
+        var reportNodesRemaining = MaxCallerNodesPerReport;
+        var reportBudgetTripped = false;
+        var updatedMethods = new List<InspectedMethodInfo>(sliced.Methods.Count);
+
+        foreach (var method in sliced.Methods)
+        {
+            if (method.OneHopCallers.Count == 0)
+            {
+                updatedMethods.Add(method);
+                continue;
+            }
+
+            var visited = new HashSet<(string AssemblyName, int MetadataToken)>();
+            if (sliced.Type is not null && TryParseHexMetadataToken(method.MetadataToken, out var rootToken))
+            {
+                visited.Add((sliced.Type.AssemblyName.ToUpperInvariant(), rootToken));
+            }
+
+            var methodNodesRemaining = MaxCallerNodesPerMethod;
+            var methodBudgetTripped = false;
+
+            var expandedHops = ExpandCallerList(
+                method.OneHopCallers,
+                currentDepth: 1,
+                maxDepth: maxDepth,
+                universe: universe,
+                visited: visited,
+                methodNodesRemaining: ref methodNodesRemaining,
+                reportNodesRemaining: ref reportNodesRemaining,
+                methodBudgetTripped: ref methodBudgetTripped,
+                reportBudgetTripped: ref reportBudgetTripped);
+
+            IReadOnlyList<string> updatedNotes = method.PatchNotes;
+            if (methodBudgetTripped)
+            {
+                var nextNotes = new List<string>(method.PatchNotes.Count + 1);
+                nextNotes.AddRange(method.PatchNotes);
+                nextNotes.Add(string.Create(
+                    CultureInfo.InvariantCulture,
+                    $"Caller tree truncated at --caller-depth {maxDepth} ({MaxCallerNodesPerMethod}-node per-method / {MaxCallerNodesPerReport}-node per-report budget reached)."));
+                updatedNotes = nextNotes;
+            }
+
+            updatedMethods.Add(method with
+            {
+                OneHopCallers = expandedHops,
+                PatchNotes = updatedNotes,
+            });
+        }
+
+        var reportNote = reportBudgetTripped
+            ? string.Create(
+                CultureInfo.InvariantCulture,
+                $"Multi-hop caller expansion reached the {MaxCallerNodesPerReport}-node per-report budget and was truncated.")
+            : null;
+
+        return sliced.WithExpandedCallers(updatedMethods, reportNote);
+    }
+
+    private static IReadOnlyList<InspectedCallerResolution> ExpandCallerList(
+        IReadOnlyList<InspectedCallerResolution> hops,
+        int currentDepth,
+        int maxDepth,
+        InteropUniverse universe,
+        HashSet<(string AssemblyName, int MetadataToken)> visited,
+        ref int methodNodesRemaining,
+        ref int reportNodesRemaining,
+        ref bool methodBudgetTripped,
+        ref bool reportBudgetTripped)
+    {
+        if (hops.Count == 0)
+        {
+            return hops;
+        }
+
+        var results = new List<InspectedCallerResolution>(hops.Count);
+        foreach (var hop in hops)
+        {
+            if (hop.Status != CallerResolutionStatus.Resolved ||
+                hop.IsGlobalEngineOrBcl ||
+                hop.Candidates.Count != 1)
+            {
+                results.Add(hop);
+                continue;
+            }
+
+            var cand = hop.Candidates[0];
+            if (cand.Verdict == PatchabilityVerdict.Patchable)
+            {
+                results.Add(hop);
+                continue;
+            }
+
+            if (!TryParseHexMetadataToken(cand.MetadataToken, out var token))
+            {
+                results.Add(hop);
+                continue;
+            }
+
+            var visitKey = (cand.AssemblyName.ToUpperInvariant(), token);
+            if (visited.Contains(visitKey))
+            {
+                var updatedNotes = string.IsNullOrWhiteSpace(hop.Notes)
+                    ? "Already expanded above."
+                    : $"{hop.Notes} Already expanded above.";
+                results.Add(hop with { Notes = updatedNotes });
+                continue;
+            }
+
+            if (currentDepth >= maxDepth)
+            {
+                results.Add(hop);
+                continue;
+            }
+
+            var resolvedMethod = universe.TryGetAssembly(cand.AssemblyName)?.FindMethodByMetadataToken(token);
+            if (resolvedMethod?.InlinedInto is not { } inlined)
+            {
+                results.Add(hop);
+                continue;
+            }
+
+            visited.Add(visitKey);
+
+            var rawTargets = new List<(string Raw, CallerRelationKind Relation)>(inlined.Callers.Count + 1);
+            foreach (var rawCaller in inlined.Callers)
+            {
+                if (!string.IsNullOrWhiteSpace(rawCaller))
+                {
+                    rawTargets.Add((rawCaller.Trim(), CallerRelationKind.InlinedCaller));
+                }
+            }
+
+            if (!string.IsNullOrWhiteSpace(inlined.ForwardsTo))
+            {
+                rawTargets.Add((inlined.ForwardsTo.Trim(), CallerRelationKind.ForwardsTo));
+            }
+
+            if (rawTargets.Count == 0)
+            {
+                results.Add(hop);
+                continue;
+            }
+
+            var childResolutions = new List<InspectedCallerResolution>(rawTargets.Count);
+            foreach (var (rawTarget, relation) in rawTargets)
+            {
+                if (methodNodesRemaining <= 0 || reportNodesRemaining <= 0)
+                {
+                    methodBudgetTripped = true;
+                    if (reportNodesRemaining <= 0)
+                    {
+                        reportBudgetTripped = true;
+                    }
+
+                    break;
+                }
+
+                methodNodesRemaining--;
+                reportNodesRemaining--;
+                childResolutions.Add(ResolveOneHopTarget(rawTarget, relation, universe));
+            }
+
+            if (childResolutions.Count == 0)
+            {
+                results.Add(hop);
+                continue;
+            }
+
+            var expandedChildren = ExpandCallerList(
+                childResolutions,
+                currentDepth: currentDepth + 1,
+                maxDepth: maxDepth,
+                universe: universe,
+                visited: visited,
+                methodNodesRemaining: ref methodNodesRemaining,
+                reportNodesRemaining: ref reportNodesRemaining,
+                methodBudgetTripped: ref methodBudgetTripped,
+                reportBudgetTripped: ref reportBudgetTripped);
+
+            var updatedCandidate = cand with { Callers = expandedChildren };
+            results.Add(hop with { Candidates = [updatedCandidate] });
+        }
+
+        return results;
+    }
+
+    private static bool TryParseHexMetadataToken(string tokenHex, out int token)
+    {
+        token = 0;
+        if (string.IsNullOrWhiteSpace(tokenHex))
+        {
+            return false;
+        }
+
+        var span = tokenHex.AsSpan().Trim();
+        if (span.StartsWith("0x", StringComparison.OrdinalIgnoreCase))
+        {
+            span = span[2..];
+        }
+
+        return int.TryParse(span, NumberStyles.HexNumber, CultureInfo.InvariantCulture, out token);
+    }
+
     private static bool IsIl2CppPlumbingFieldName(string fieldName) =>
         fieldName.StartsWith("NativeFieldInfoPtr_", StringComparison.Ordinal) ||
         fieldName.StartsWith("NativeFieldOffset_", StringComparison.Ordinal) ||
@@ -512,20 +923,7 @@ public static class InteropInspector
         var interfaces = type.Interfaces.Select(static i => i.ToDisplayString()).ToArray();
         var isIl2CppObj = universe.IsIl2CppObjectType(type);
         var isClrStruct = type.BaseType?.FullName == "System.ValueType";
-        var isEnum = type.BaseType?.FullName == "System.Enum";
-        var isDelegate = type.BaseType?.FullName is "System.MulticastDelegate" or "System.Delegate";
-
-        var typeKind = type.IsInterface
-            ? "Interface"
-            : isEnum
-                ? "Enum"
-                : isClrStruct
-                    ? "Struct"
-                    : isDelegate
-                        ? "Delegate"
-                        : (type.IsAbstract && type.IsSealed)
-                            ? "StaticClass"
-                            : "Class";
+        var typeKind = ClassifyTypeKind(type);
 
         var isNonBlittableValueTypeBox =
             inheritsIl2CppValueType &&
@@ -1109,24 +1507,219 @@ public static class InteropInspector
     {
         assemblyHint = null;
         var rest = trimmedQuery;
+        var strippedAt = false;
 
-        if (rest.StartsWith('['))
+        // 1. Strip .NET stack-trace frame prefix ('at ') and trailing source location (' in <file>:line N')
+        if (rest.StartsWith("at ", StringComparison.Ordinal))
         {
-            var closeBracket = rest.IndexOf(']');
-            if (closeBracket > 1 && closeBracket < rest.Length - 1)
+            strippedAt = true;
+            rest = rest[3..].Trim();
+            rest = StripTrailingStackTraceFileLocation(rest);
+        }
+
+        // 2. Bail out early on file paths to preserve actionable file-path hints in BuildNotFoundReport
+        if (!strippedAt && LooksLikeFilePath(trimmedQuery))
+        {
+            symbolBody = trimmedQuery;
+            return;
+        }
+
+        // 3. Extract optional [AssemblyName] prefix
+        TryExtractAssemblyHint(ref rest, ref assemblyHint);
+
+        // 4. Strip Rider / XML doc-ID member prefixes (M:, T:, P:, F:)
+        if (rest.Length > 2 && rest[1] == ':' && rest[0] is 'M' or 'T' or 'P' or 'F')
+        {
+            rest = rest[2..].Trim();
+            TryExtractAssemblyHint(ref rest, ref assemblyHint);
+        }
+
+        // 5. Split trailing parameter list so normalization operates strictly before '('
+        var hasParams = TrySplitTrailingParameterList(rest, out var head, out var rawParams);
+        if (!hasParams)
+        {
+            head = rest;
+        }
+
+        // 6. Strip leading C# modifiers and return types strictly outside '<...>' / '[...]'
+        head = StripLeadingModifiersAndReturnType(head);
+        TryExtractAssemblyHint(ref head, ref assemblyHint);
+
+        const string globalPrefix = "global::";
+        if (head.StartsWith(globalPrefix, StringComparison.Ordinal))
+        {
+            head = head[globalPrefix.Length..];
+        }
+
+        // 7. Normalize Rider constructor markers, C++ '::', Harmony single ':', and dnSpy '/' nested separators
+        head = head
+            .Replace(".#ctor", "..ctor", StringComparison.Ordinal)
+            .Replace(".#cctor", "..cctor", StringComparison.Ordinal)
+            .Replace("::", ".", StringComparison.Ordinal)
+            .Replace(':', '.')
+            .Replace('/', '+')
+            .Trim();
+
+        symbolBody = hasParams ? $"{head}({rawParams})" : head;
+    }
+
+    private static bool LooksLikeFilePath(string query)
+    {
+        if (query.Contains('\\', StringComparison.Ordinal))
+        {
+            return true;
+        }
+
+        if (query.Length >= 3 &&
+            char.IsAsciiLetter(query[0]) &&
+            query[1] == ':' &&
+            (query[2] == '\\' || query[2] == '/'))
+        {
+            return true;
+        }
+
+        return query.StartsWith("./", StringComparison.Ordinal) ||
+               query.StartsWith("../", StringComparison.Ordinal) ||
+               query.StartsWith('/') ||
+               query.EndsWith(".dll", StringComparison.OrdinalIgnoreCase) ||
+               query.EndsWith(".csproj", StringComparison.OrdinalIgnoreCase) ||
+               query.EndsWith(".sln", StringComparison.OrdinalIgnoreCase) ||
+               query.EndsWith(".slnx", StringComparison.OrdinalIgnoreCase);
+    }
+
+    private static string StripTrailingStackTraceFileLocation(string text)
+    {
+        var lastCloseParen = text.LastIndexOf(')');
+        if (lastCloseParen < 0 || lastCloseParen >= text.Length - 1)
+        {
+            return text;
+        }
+
+        var tail = text[(lastCloseParen + 1)..];
+        if (tail.StartsWith(" in ", StringComparison.Ordinal))
+        {
+            return text[..(lastCloseParen + 1)].Trim();
+        }
+
+        return text;
+    }
+
+    private static void TryExtractAssemblyHint(ref string rest, ref string? assemblyHint)
+    {
+        if (assemblyHint is not null || !rest.StartsWith('['))
+        {
+            return;
+        }
+
+        var closeBracket = rest.IndexOf(']');
+        if (closeBracket > 1 && closeBracket < rest.Length - 1)
+        {
+            assemblyHint = rest[1..closeBracket].Trim();
+            rest = rest[(closeBracket + 1)..].Trim();
+        }
+    }
+
+    private static string StripLeadingModifiersAndReturnType(string head)
+    {
+        var tokens = SplitWhitespaceOutsideBrackets(head);
+        if (tokens.Count <= 1)
+        {
+            return head.Trim();
+        }
+
+        var idx = 0;
+        while (idx < tokens.Count - 1 && CSharpQueryLeadingModifiers.Contains(tokens[idx]))
+        {
+            idx++;
+        }
+
+        var sawTypeKeyword = false;
+        while (idx < tokens.Count - 1 && CSharpTypeDeclarationKeywords.Contains(tokens[idx]))
+        {
+            sawTypeKeyword = true;
+            idx++;
+        }
+
+        // Type declaration headers ('public sealed class EFT.Derived : EFT.Base') take the declared type token immediately after the keyword
+        if (sawTypeKeyword)
+        {
+            return tokens[idx].TrimEnd(':', ';');
+        }
+
+        if (idx < tokens.Count - 1 && string.Equals(tokens[idx], "delegate", StringComparison.Ordinal))
+        {
+            idx++;
+            while (idx < tokens.Count - 1 && CSharpQueryLeadingModifiers.Contains(tokens[idx]))
             {
-                assemblyHint = rest[1..closeBracket].Trim();
-                rest = rest[(closeBracket + 1)..].Trim();
+                idx++;
             }
         }
 
-        const string globalPrefix = "global::";
-        if (rest.StartsWith(globalPrefix, StringComparison.Ordinal))
+        // Truncate before C# body/inheritance/constraint clauses (':', '=>', '=', '{', 'where')
+        var end = idx + 1;
+        while (end < tokens.Count)
         {
-            rest = rest[globalPrefix.Length..];
+            var tok = tokens[end];
+            if (tok is ":" or "=>" or "=" or "{" or "where" ||
+                tok.StartsWith("=>", StringComparison.Ordinal) ||
+                tok.StartsWith('{'))
+            {
+                break;
+            }
+
+            end++;
         }
 
-        symbolBody = rest.Replace("::", ".", StringComparison.Ordinal).Trim();
+        return tokens[end - 1].TrimEnd(':', ';');
+    }
+
+    private static List<string> SplitWhitespaceOutsideBrackets(string input)
+    {
+        var tokens = new List<string>();
+        var angleDepth = 0;
+        var squareDepth = 0;
+        var tokenStart = -1;
+
+        for (var i = 0; i < input.Length; i++)
+        {
+            var ch = input[i];
+            if (ch == '<')
+            {
+                angleDepth++;
+            }
+            else if (ch == '>' && angleDepth > 0)
+            {
+                angleDepth--;
+            }
+            else if (ch == '[')
+            {
+                squareDepth++;
+            }
+            else if (ch == ']' && squareDepth > 0)
+            {
+                squareDepth--;
+            }
+
+            if (char.IsWhiteSpace(ch) && angleDepth == 0 && squareDepth == 0)
+            {
+                if (tokenStart >= 0)
+                {
+                    tokens.Add(input[tokenStart..i]);
+                    tokenStart = -1;
+                }
+            }
+            else if (tokenStart < 0)
+            {
+                tokenStart = i;
+            }
+        }
+
+        if (tokenStart >= 0)
+        {
+            tokens.Add(input[tokenStart..]);
+        }
+
+        return tokens;
     }
 
     private static bool TrySplitTrailingParameterList(
@@ -1580,18 +2173,48 @@ public static class InteropInspector
             return false;
         }
 
-        // Support human C# ref/out/in modifier prefixes in addition to ECMA/AsmResolver trailing '&'
-        if (token.StartsWith("ref ", StringComparison.Ordinal))
+        // Support human C# parameter prefixes (params/this/ref/out/in) and optional parameter names (e.g. 'Single impulse' from stack traces)
+        var isByRefPrefix = false;
+        while (true)
         {
-            token = $"{token[4..].Trim()}&";
+            if (token.StartsWith("params ", StringComparison.Ordinal))
+            {
+                token = token[7..].Trim();
+            }
+            else if (token.StartsWith("this ", StringComparison.Ordinal))
+            {
+                token = token[5..].Trim();
+            }
+            else if (token.StartsWith("ref ", StringComparison.Ordinal))
+            {
+                token = token[4..].Trim();
+                isByRefPrefix = true;
+            }
+            else if (token.StartsWith("out ", StringComparison.Ordinal))
+            {
+                token = token[4..].Trim();
+                isByRefPrefix = true;
+            }
+            else if (token.StartsWith("in ", StringComparison.Ordinal))
+            {
+                token = token[3..].Trim();
+                isByRefPrefix = true;
+            }
+            else
+            {
+                break;
+            }
         }
-        else if (token.StartsWith("out ", StringComparison.Ordinal))
+
+        var paramParts = SplitWhitespaceOutsideBrackets(token);
+        if (paramParts.Count > 1)
         {
-            token = $"{token[4..].Trim()}&";
+            token = paramParts[0];
         }
-        else if (token.StartsWith("in ", StringComparison.Ordinal))
+
+        if (isByRefPrefix && !token.EndsWith('&'))
         {
-            token = $"{token[3..].Trim()}&";
+            token = $"{token}&";
         }
 
         // 1. ByRef trailing '&'
@@ -1879,7 +2502,19 @@ public static class InteropInspector
         IndexedType? CheckableClass,
         TypeSig? ObjectSig);
 
-    private static SharedBodyGuardStatus EvaluateSharedBodyGuard(
+    internal static string FormatSharedBodyGuardSuffix(SharedBodyGuardStatus status) =>
+        status switch
+        {
+            SharedBodyGuardStatus.Win64SlotGuarded =>
+                " [SharedBodyGuard: Win64SlotGuarded — disjoint Win64 reference-class slot(s) checked at runtime]",
+            SharedBodyGuardStatus.PartiallyCheckable =>
+                " [SharedBodyGuard: PartiallyCheckable — slot guard cannot distinguish all sharers; detour may still fire on sibling calls]",
+            SharedBodyGuardStatus.Unguarded =>
+                " [SharedBodyGuard: Unguarded — no distinct checkable reference-class slot survives across sharers]",
+            _ => string.Empty,
+        };
+
+    internal static SharedBodyGuardStatus EvaluateSharedBodyGuard(
         InteropUniverse universe,
         InteropAssemblyIndex definingAsm,
         IndexedType declaringType,

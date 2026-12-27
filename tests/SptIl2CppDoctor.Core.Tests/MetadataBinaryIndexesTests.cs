@@ -46,6 +46,28 @@ public sealed class MetadataBinaryIndexesTests
         Assert.Contains(sharers, s => s.ShortAssemblyName == "UnityEngine.CoreModule" && s.MetadataToken == 0x06000010);
 
         Assert.False(db.TryGetRva("Assembly-CSharp", 0x06009999, out _));
+
+        // TryFindFloorRva finds exact and interior RVAs while skipping rva <= 0 sentinel rows
+        Assert.True(db.TryFindFloorRva(0x1000L, out var floorExact));
+        Assert.Equal(0x1000L, floorExact);
+        Assert.True(db.TryFindFloorRva(0x20FFL, out var floorMid));
+        Assert.Equal(0x2000L, floorMid);
+        Assert.True(db.TryFindFloorRva(0x9000L, out var floorHigh));
+        Assert.Equal(0x3500L, floorHigh);
+        Assert.False(db.TryFindFloorRva(0x0500L, out _));
+        Assert.False(db.TryFindFloorRva(0L, out _));
+
+        var dbWithSentinels = MethodAddressDb.Parse(BuildSyntheticMethodAddressDb(
+            assemblies: ["Assembly-CSharp"],
+            entries:
+            [
+                (Rva: -1L, Token: 0x06000001, AssemblyIndex: 0),
+                (Rva: 0L, Token: 0x06000002, AssemblyIndex: 0),
+                (Rva: 0x1000L, Token: 0x06000003, AssemblyIndex: 0),
+            ]));
+        Assert.False(dbWithSentinels.TryFindFloorRva(0x500L, out _));
+        Assert.True(dbWithSentinels.TryFindFloorRva(0x1020L, out var nonSentinelFloor));
+        Assert.Equal(0x1000L, nonSentinelFloor);
     }
 
     [Fact]
@@ -79,6 +101,12 @@ public sealed class MetadataBinaryIndexesTests
         Assert.True(pdata.Contains(0x103FL));
         Assert.True(pdata.Contains(0x1080L));
         Assert.True(pdata.Contains(0x2000L));
+
+        Assert.True(pdata.TryGetFunctionRange(0x1024L, out var begin1, out var end1));
+        Assert.Equal(0x1000u, begin1);
+        Assert.Equal(0x1040u, end1);
+        Assert.False(pdata.TryGetFunctionRange(0x1040L, out _, out _));
+        Assert.False(pdata.TryGetFunctionRange(0x1050L, out _, out _));
 
         // Leaf functions between entries or at/past End return false
         Assert.False(pdata.Contains(0x1040L));

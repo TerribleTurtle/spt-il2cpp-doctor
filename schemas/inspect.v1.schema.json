@@ -86,6 +86,13 @@
         "$ref": "#/$defs/inspectedField"
       }
     },
+    "nestedTypes": {
+      "type": "array",
+      "description": "Optional direct nested types emitted only when --members is passed.",
+      "items": {
+        "$ref": "#/$defs/inspectedNestedType"
+      }
+    },
     "notes": {
       "type": "string"
     }
@@ -138,6 +145,10 @@
           "minimum": 0
         },
         "omittedFieldAccessors": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "omittedByFilter": {
           "type": "integer",
           "minimum": 0
         },
@@ -629,6 +640,13 @@
         },
         "verdict": {
           "$ref": "#/$defs/patchabilityVerdict"
+        },
+        "callers": {
+          "type": "array",
+          "description": "Optional recursive caller hops emitted only when --caller-depth > 1 and further hops were expanded.",
+          "items": {
+            "$ref": "#/$defs/inspectedCallerResolution"
+          }
         }
       }
     },
@@ -697,6 +715,52 @@
         },
         "isPublic": {
           "type": "boolean"
+        }
+      }
+    },
+    "inspectedNestedType": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "fullName",
+        "name",
+        "typeKind",
+        "isPublic",
+        "obfuscatedName",
+        "methodCount"
+      ],
+      "properties": {
+        "fullName": {
+          "type": "string",
+          "minLength": 1
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1
+        },
+        "typeKind": {
+          "type": "string",
+          "enum": [
+            "Class",
+            "StaticClass",
+            "Interface",
+            "Struct",
+            "Enum",
+            "Delegate"
+          ]
+        },
+        "isPublic": {
+          "type": "boolean"
+        },
+        "obfuscatedName": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "methodCount": {
+          "type": "integer",
+          "minimum": 0
         }
       }
     },

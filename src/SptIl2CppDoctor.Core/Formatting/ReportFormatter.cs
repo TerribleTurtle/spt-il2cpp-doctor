@@ -3,6 +3,272 @@ using SptIl2CppDoctor.Core.Models;
 
 namespace SptIl2CppDoctor.Core.Formatting;
 
+public sealed class PathRedactor
+{
+    private readonly (string ForwardPrefix, string BackslashPrefix, string Placeholder, string UriSafePlaceholder)[] _rules;
+    private readonly string? _workspaceForwardPrefix;
+
+    private PathRedactor(
+        (string ForwardPrefix, string BackslashPrefix, string Placeholder, string UriSafePlaceholder)[] rules,
+        string? workspaceForwardPrefix)
+    {
+        _rules = rules;
+        _workspaceForwardPrefix = workspaceForwardPrefix;
+    }
+
+    public static PathRedactor Create(
+        string? sptDir = null,
+        string? spt4Dir = null,
+        string? workspaceRoot = null,
+        string? userProfile = null)
+    {
+        var resolvedUserProfile = userProfile ?? Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+        string? normalizedWorkspacePrefix = null;
+        if (!string.IsNullOrWhiteSpace(workspaceRoot))
+        {
+            var wsNorm = ReportFormatter.NormalizeSlashPath(workspaceRoot).TrimEnd('/');
+            if (!string.IsNullOrEmpty(wsNorm) && wsNorm != "/" && !(wsNorm.Length == 2 && ReportFormatter.IsWindowsDrivePath(wsNorm)))
+            {
+                normalizedWorkspacePrefix = wsNorm;
+            }
+        }
+
+        var rawEntries = new (string? Path, string Placeholder, string UriSafe)[]
+        {
+            (sptDir, "<SPT_DIR>", "SPT_DIR"),
+            (spt4Dir, "<SPT4_DIR>", "SPT4_DIR"),
+            (workspaceRoot, "<WORKSPACE>", "WORKSPACE"),
+            (resolvedUserProfile, "<USER_HOME>", "USER_HOME"),
+        };
+
+        var byPrefix = new Dictionary<string, (string Forward, string Backslash, string Placeholder, string UriSafe)>(StringComparer.OrdinalIgnoreCase);
+        foreach (var (rawPath, placeholder, uriSafe) in rawEntries)
+        {
+            if (string.IsNullOrWhiteSpace(rawPath))
+            {
+                continue;
+            }
+
+            var norm = ReportFormatter.NormalizeSlashPath(rawPath).TrimEnd('/');
+            if (string.IsNullOrEmpty(norm) || norm == "/" || (norm.Length == 2 && ReportFormatter.IsWindowsDrivePath(norm)))
+            {
+                continue;
+            }
+
+            byPrefix.TryAdd(norm, (norm, norm.Replace('/', '\\'), placeholder, uriSafe));
+        }
+
+        var ordered = byPrefix.Values
+            .OrderByDescending(static e => e.Forward.Length)
+            .ThenBy(static e => e.Placeholder, StringComparer.Ordinal)
+            .ToArray();
+
+        return new PathRedactor(ordered, normalizedWorkspacePrefix);
+    }
+
+    public string RedactText(string text)
+    {
+        if (string.IsNullOrEmpty(text) || _rules.Length == 0)
+        {
+            return text;
+        }
+
+        var result = text;
+        foreach (var (fwd, bwd, placeholder, _) in _rules)
+        {
+            result = ReplacePrefixBoundaryAware(result, fwd, placeholder);
+            if (!string.Equals(bwd, fwd, StringComparison.Ordinal))
+            {
+                result = ReplacePrefixBoundaryAware(result, bwd, placeholder);
+            }
+        }
+
+        return result;
+    }
+
+    public string RedactPath(string rawPath, bool preserveDllSuffix = false)
+    {
+        if (string.IsNullOrWhiteSpace(rawPath))
+        {
+            return rawPath;
+        }
+
+        var norm = ReportFormatter.NormalizeSlashPath(rawPath);
+        foreach (var (fwd, _, placeholder, _) in _rules)
+        {
+            if (TryMatchPrefix(norm, fwd, out var tail))
+            {
+                return string.IsNullOrEmpty(tail) ? placeholder : $"{placeholder}/{tail}";
+            }
+        }
+
+        if (ReportFormatter.IsRootedCrossPlatformPath(norm))
+        {
+            var lastSlash = norm.LastIndexOf('/');
+            var leaf = lastSlash >= 0 && lastSlash + 1 < norm.Length ? norm[(lastSlash + 1)..] : string.Empty;
+            if (!string.IsNullOrEmpty(leaf))
+            {
+                return $"<REDACTED>/{leaf}";
+            }
+
+            return preserveDllSuffix ? "<REDACTED>/assembly.dll" : "<REDACTED>";
+        }
+
+        return norm;
+    }
+
+    public bool TryGetWorkspaceRelativeUri(string rawPath, out string relativeUri)
+    {
+        relativeUri = string.Empty;
+        if (string.IsNullOrWhiteSpace(rawPath) || string.IsNullOrEmpty(_workspaceForwardPrefix))
+        {
+            return false;
+        }
+
+        var norm = ReportFormatter.NormalizeSlashPath(rawPath);
+        if (TryMatchPrefix(norm, _workspaceForwardPrefix, out var tail) && !string.IsNullOrEmpty(tail))
+        {
+            relativeUri = EscapeUriSegments(tail);
+            return true;
+        }
+
+        return false;
+    }
+
+    public string RedactUriSafePath(string rawPath)
+    {
+        if (string.IsNullOrWhiteSpace(rawPath))
+        {
+            return string.Empty;
+        }
+
+        var norm = ReportFormatter.NormalizeSlashPath(rawPath);
+        foreach (var (fwd, _, _, uriSafe) in _rules)
+        {
+            if (TryMatchPrefix(norm, fwd, out var tail))
+            {
+                var combined = string.IsNullOrEmpty(tail) ? uriSafe : $"{uriSafe}/{tail}";
+                return EscapeUriSegments(combined);
+            }
+        }
+
+        if (ReportFormatter.IsRootedCrossPlatformPath(norm))
+        {
+            var lastSlash = norm.LastIndexOf('/');
+            var leaf = lastSlash >= 0 && lastSlash + 1 < norm.Length ? norm[(lastSlash + 1)..] : "file";
+            return EscapeUriSegments($"REDACTED/{leaf}");
+        }
+
+        return EscapeUriSegments(norm);
+    }
+
+    private static string EscapeUriSegments(string slashPath) =>
+        string.Join(
+            '/',
+            slashPath
+                .Split('/', StringSplitOptions.RemoveEmptyEntries)
+                .Select(Uri.EscapeDataString));
+
+    private static bool TryMatchPrefix(string normalizedPath, string normalizedPrefix, out string tail)
+    {
+        tail = string.Empty;
+        if (!normalizedPath.StartsWith(normalizedPrefix, StringComparison.OrdinalIgnoreCase))
+        {
+            return false;
+        }
+
+        if (normalizedPath.Length == normalizedPrefix.Length)
+        {
+            return true;
+        }
+
+        if (normalizedPath[normalizedPrefix.Length] == '/')
+        {
+            tail = normalizedPath[(normalizedPrefix.Length + 1)..];
+            return true;
+        }
+
+        return false;
+    }
+
+    private static string ReplacePrefixBoundaryAware(string input, string prefix, string replacement)
+    {
+        var idx = input.IndexOf(prefix, StringComparison.OrdinalIgnoreCase);
+        if (idx < 0)
+        {
+            return input;
+        }
+
+        var sb = new System.Text.StringBuilder(input.Length);
+        var cursor = 0;
+        while (idx >= 0)
+        {
+            var end = idx + prefix.Length;
+            if (IsValidPrefixStartBoundary(input, idx) && IsValidPrefixEndBoundary(input, end))
+            {
+                sb.Append(input, cursor, idx - cursor);
+                sb.Append(replacement);
+                cursor = end;
+                idx = input.IndexOf(prefix, cursor, StringComparison.OrdinalIgnoreCase);
+            }
+            else
+            {
+                idx = input.IndexOf(prefix, idx + 1, StringComparison.OrdinalIgnoreCase);
+            }
+        }
+
+        sb.Append(input, cursor, input.Length - cursor);
+        return sb.ToString();
+    }
+
+    private static bool IsValidPrefixStartBoundary(string input, int idx)
+    {
+        if (idx == 0)
+        {
+            return true;
+        }
+
+        var prev = input[idx - 1];
+        if (prev is ' ' or '\t' or '\r' or '\n' or '\'' or '"' or '`' or '(' or '[' or '{' or '<' or '=' or ':' or ',' or ';')
+        {
+            return true;
+        }
+
+        // Allow 'file:///C:/...' and 'file:///root/...' URI prefixes while rejecting mid-path '/var/data/root/...'
+        if (prev == '/')
+        {
+            return (idx >= 7 && input.AsSpan(idx - 7, 7).Equals("file://", StringComparison.OrdinalIgnoreCase)) ||
+                   (idx >= 8 && input.AsSpan(idx - 8, 8).Equals("file:///", StringComparison.OrdinalIgnoreCase));
+        }
+
+        return false;
+    }
+
+    private static bool IsValidPrefixEndBoundary(string input, int end)
+    {
+        if (end >= input.Length)
+        {
+            return true;
+        }
+
+        var next = input[end];
+        if (next is '/' or '\\' or '\'' or '"' or '`' or ')' or ']' or '}' or '>' or ',' or ';' or ':' or ' ' or '\t' or '\r' or '\n')
+        {
+            return true;
+        }
+
+        // Sentence-ending period ("Inspect D:\Games\SPT5.0.") is a boundary, whereas '.smith' in 'C:\Users\alice.smith' is NOT
+        if (next == '.')
+        {
+            return end + 1 >= input.Length ||
+                   char.IsWhiteSpace(input[end + 1]) ||
+                   input[end + 1] is '\'' or '"' or '`' or ')' or ']' or '}' or '>' or ',' or ';';
+        }
+
+        return false;
+    }
+}
+
 public static class ReportFormatter
 {
     public const int DefaultApiDiffHandoffCap = 20;
@@ -19,31 +285,63 @@ public static class ReportFormatter
         ReportFormat format,
         TextWriter writer,
         bool full = false,
-        string? baseDirectory = null)
+        string? baseDirectory = null,
+        PathRedactor? redactor = null)
     {
         ArgumentNullException.ThrowIfNull(report);
         ArgumentNullException.ThrowIfNull(writer);
 
+        if (format == ReportFormat.Sarif)
+        {
+            SarifReportRenderer.Render(report, writer, baseDirectory, redactor);
+            return;
+        }
+
+        var effectiveReport = redactor is not null ? Redact(report, redactor) : report;
+
         switch (format)
         {
             case ReportFormat.Text:
-                TextReportRenderer.Render(report, writer, full, baseDirectory);
+                TextReportRenderer.Render(effectiveReport, writer, full, baseDirectory);
                 break;
             case ReportFormat.Markdown:
-                MarkdownReportRenderer.Render(report, writer, full, baseDirectory);
+                MarkdownReportRenderer.Render(effectiveReport, writer, full, baseDirectory);
                 break;
             case ReportFormat.Json:
-                JsonReportRenderer.Render(report, writer);
-                break;
-            case ReportFormat.Sarif:
-                SarifReportRenderer.Render(report, writer, baseDirectory);
+                JsonReportRenderer.Render(effectiveReport, writer);
                 break;
             default:
                 throw new ArgumentOutOfRangeException(nameof(format), format, "Unsupported report format.");
         }
     }
 
-    public static void Format(SymbolMappingReport report, ReportFormat format, TextWriter writer)
+    public static DoctorReport Redact(DoctorReport report, PathRedactor redactor)
+    {
+        ArgumentNullException.ThrowIfNull(report);
+        ArgumentNullException.ThrowIfNull(redactor);
+
+        var redactedScanned = report.ScannedAssemblies
+            .Select(p => redactor.RedactPath(p))
+            .ToArray();
+
+        var redactedDiags = report.Diagnostics
+            .Select(d => d with
+            {
+                AssemblyPath = d.AssemblyPath is not null ? redactor.RedactPath(d.AssemblyPath, preserveDllSuffix: true) : null,
+                FilePath = d.FilePath is not null ? redactor.RedactPath(d.FilePath) : null,
+                Message = redactor.RedactText(d.Message),
+                RecommendedFix = d.RecommendedFix is not null ? redactor.RedactText(d.RecommendedFix) : null,
+            })
+            .ToArray();
+
+        var redactedNotices = report.FreshnessNotices
+            .Select(redactor.RedactText)
+            .ToArray();
+
+        return report.WithRedactedContent(redactedScanned, redactedDiags, redactedNotices);
+    }
+
+    public static void Format(SymbolMappingReport report, ReportFormat format, TextWriter writer, PathRedactor? redactor = null)
     {
         ArgumentNullException.ThrowIfNull(report);
         ArgumentNullException.ThrowIfNull(writer);
@@ -51,17 +349,17 @@ public static class ReportFormatter
         switch (format)
         {
             case ReportFormat.Text:
-                SymbolReportRenderer.RenderText(report, writer);
+                SymbolReportRenderer.RenderText(report, writer, redactor: redactor);
                 break;
             case ReportFormat.Json:
-                SymbolReportRenderer.RenderJson(report, writer);
+                SymbolReportRenderer.RenderJson(report, writer, redactor: redactor);
                 break;
             default:
                 throw new ArgumentOutOfRangeException(nameof(format), format, "map-symbols supports only Text and Json formats.");
         }
     }
 
-    public static void Format(InspectReport report, ReportFormat format, TextWriter writer)
+    public static void Format(InspectReport report, ReportFormat format, TextWriter writer, PathRedactor? redactor = null)
     {
         ArgumentNullException.ThrowIfNull(report);
         ArgumentNullException.ThrowIfNull(writer);
@@ -69,10 +367,10 @@ public static class ReportFormatter
         switch (format)
         {
             case ReportFormat.Text:
-                InspectReportRenderer.RenderText(report, writer);
+                InspectReportRenderer.RenderText(report, writer, redactor: redactor);
                 break;
             case ReportFormat.Json:
-                InspectReportRenderer.RenderJson(report, writer);
+                InspectReportRenderer.RenderJson(report, writer, redactor: redactor);
                 break;
             default:
                 throw new ArgumentOutOfRangeException(nameof(format), format, "inspect supports only Text and Json formats.");
@@ -160,10 +458,15 @@ public static class ReportFormatter
             return scopeState switch
             {
                 CheckScopeState.DegradedNoInterop => (
-                    "Degraded — no SPT 5.0 interop assemblies loaded; pass --spt-dir <SPT root> to diff against SPT 5.0 APIs.",
+                    cap.DetectedInstallKind switch
+                    {
+                        SptInstallKind.Spt4Mono => "Degraded — --spt-dir points to an SPT 4.1 Mono install (EscapeFromTarkov_Data/Managed found, no BepInEx/interop); pass that path to --spt4-dir and point --spt-dir (or $env:SPT_DIR) at your SPT 5.0 IL2CPP install.",
+                        SptInstallKind.UnlaunchedSpt5Il2Cpp => "Degraded — unlaunched SPT 5.0 IL2CPP install detected (GameAssembly.dll found, but BepInEx/interop has not been generated yet); launch SPT 5.0 once so Il2CppInterop generates BepInEx/interop DLLs, then re-run with --spt-dir (or $env:SPT_DIR).",
+                        _ => "Degraded — no SPT 5.0 interop assemblies loaded; pass --spt-dir <SPT root> (or $env:SPT_DIR) to diff against SPT 5.0 APIs.",
+                    },
                     isDegraded),
                 CheckScopeState.PartialReferenceStubs => (
-                    "Partial SPT 5.0 API diff (reference stubs only; pass full --spt-dir <SPT root> for runtime BepInEx/interop DLLs).",
+                    "Partial SPT 5.0 API diff (reference stubs only; pass full --spt-dir <SPT root> (or $env:SPT_DIR) for runtime BepInEx/interop DLLs).",
                     isDegraded),
                 _ => ("Full SPT 5.0 API diff (interop assemblies loaded).", isDegraded),
             };
@@ -172,7 +475,7 @@ public static class ReportFormatter
         if (scopeState == CheckScopeState.PartialUnbuiltProject)
         {
             return report.HasMatchedRule(RuleIds.UnbuiltProjectAssembly)
-                ? ("Partial SPT 5.0 checks (interop DLLs loaded; no compiled mod .dll found — run 'dotnet build' for compiled-IL, diff-api, and bin/-sibling shadow checks; pass full --spt-dir for MethodAddressToToken.db and GameAssembly.dll .pdata checks).", isDegraded)
+                ? ("Partial SPT 5.0 checks (interop DLLs loaded; no compiled mod .dll found — run 'dotnet build' for compiled-IL, diff-api, and bin/-sibling shadow checks; pass full --spt-dir (or $env:SPT_DIR) for MethodAddressToToken.db and GameAssembly.dll .pdata checks).", isDegraded)
                 : ("Partial SPT 5.0 checks (interop DLLs loaded; no compiled mod .dll scanned — build a client .dll for compiled-IL, diff-api, and bin/-sibling shadow checks).", isDegraded);
         }
 
@@ -183,10 +486,20 @@ public static class ReportFormatter
     {
         if (!cap.InteropAssembliesLoaded)
         {
+            if (cap.DetectedInstallKind == SptInstallKind.Spt4Mono)
+            {
+                return ("Degraded — --spt-dir points to an SPT 4.1 Mono install (EscapeFromTarkov_Data/Managed found, no BepInEx/interop); pass that path to --spt4-dir and point --spt-dir (or $env:SPT_DIR) at your SPT 5.0 IL2CPP install.", true);
+            }
+
+            if (cap.DetectedInstallKind == SptInstallKind.UnlaunchedSpt5Il2Cpp)
+            {
+                return ("Degraded — unlaunched SPT 5.0 IL2CPP install detected (GameAssembly.dll found, but BepInEx/interop has not been generated yet); launch SPT 5.0 once so Il2CppInterop generates BepInEx/interop DLLs, then re-run with --spt-dir (or $env:SPT_DIR).", true);
+            }
+
             var loadedMaps = FormatLoadedNativeMaps(cap.MethodAddressDbLoaded, cap.PdataLoaded);
             return loadedMaps is null
-                ? ("Degraded — no SPT 5.0 interop loaded; pass --spt-dir <SPT root> for interop, MethodAddressToToken.db, and GameAssembly.dll .pdata checks.", true)
-                : ($"Degraded — no SPT 5.0 interop assemblies loaded ({loadedMaps} found, but BepInEx/interop DLLs missing; launch SPT 5.0 once or pass --spt-dir with interop DLLs).", true);
+                ? ("Degraded — no SPT 5.0 interop loaded; pass --spt-dir <SPT root> (or $env:SPT_DIR) for interop, MethodAddressToToken.db, and GameAssembly.dll .pdata checks.", true)
+                : ($"Degraded — no SPT 5.0 interop assemblies loaded ({loadedMaps} found, but BepInEx/interop DLLs missing; launch SPT 5.0 once or pass --spt-dir (or $env:SPT_DIR) with interop DLLs).", true);
         }
 
         if (cap.ReferenceStubsOnly)
@@ -196,15 +509,15 @@ public static class ReportFormatter
 
             if (loadedMaps is null)
             {
-                return ("Partial SPT 5.0 checks (reference stubs only; MethodAddressToToken.db and GameAssembly.dll .pdata not loaded — pass full --spt-dir <SPT root> for runtime interop and inlining checks).", true);
+                return ("Partial SPT 5.0 checks (reference stubs only; MethodAddressToToken.db and GameAssembly.dll .pdata not loaded — pass full --spt-dir <SPT root> (or $env:SPT_DIR) for runtime interop and inlining checks).", true);
             }
 
             if (missingMaps is null)
             {
-                return ($"Partial SPT 5.0 checks (reference stubs only with {loadedMaps}; pass full --spt-dir <SPT root> for runtime BepInEx/interop DLLs).", true);
+                return ($"Partial SPT 5.0 checks (reference stubs only with {loadedMaps}; pass full --spt-dir <SPT root> (or $env:SPT_DIR) for runtime BepInEx/interop DLLs).", true);
             }
 
-            return ($"Partial SPT 5.0 checks (reference stubs only with {loadedMaps}; {missingMaps} not loaded — pass full --spt-dir <SPT root> for runtime interop and native checks).", true);
+            return ($"Partial SPT 5.0 checks (reference stubs only with {loadedMaps}; {missingMaps} not loaded — pass full --spt-dir <SPT root> (or $env:SPT_DIR) for runtime interop and native checks).", true);
         }
 
         if (cap.MethodAddressDbLoaded && cap.PdataLoaded)
@@ -222,7 +535,7 @@ public static class ReportFormatter
             return ("Partial SPT 5.0 checks (interop DLLs and GameAssembly.dll .pdata; MethodAddressToToken.db not loaded — shared native RVA checks skipped).", true);
         }
 
-        return ("Partial SPT 5.0 checks (interop DLLs only; MethodAddressToToken.db and GameAssembly.dll .pdata not loaded — pass full --spt-dir <SPT root> for RVA and inlining checks).", true);
+        return ("Partial SPT 5.0 checks (interop DLLs only; MethodAddressToToken.db and GameAssembly.dll .pdata not loaded — pass full --spt-dir <SPT root> (or $env:SPT_DIR) for RVA and inlining checks).", true);
     }
 
     internal static string BuildPatchResolutionSummary(PatchResolutionSummary pr, ScanCapabilities capabilities)
@@ -262,6 +575,44 @@ public static class ReportFormatter
             (true, false) => "GameAssembly.dll .pdata",
             _ => null,
         };
+
+    internal static string? BuildTopRulesSummary(DoctorReport report, int maxShown = 8)
+    {
+        if (report.TotalDiagnostics <= 0 || report.MatchedRuleCounts.Count == 0)
+        {
+            return null;
+        }
+
+        var ordered = report.MatchedRuleCounts
+            .OrderByDescending(static kv => kv.Value)
+            .ThenBy(static kv => GetRuleCertaintyDisplayOrder(kv.Key))
+            .ThenBy(static kv => kv.Key, StringComparer.Ordinal)
+            .ToArray();
+
+        var shown = ordered
+            .Take(maxShown)
+            .Select(static kv => $"{kv.Key} ({kv.Value.ToString(CultureInfo.InvariantCulture)})");
+
+        var remaining = ordered.Length - Math.Min(ordered.Length, maxShown);
+        return remaining > 0
+            ? $"{string.Join(", ", shown)} (+{remaining.ToString(CultureInfo.InvariantCulture)} more)"
+            : string.Join(", ", shown);
+    }
+
+    private static int GetRuleCertaintyDisplayOrder(string ruleId)
+    {
+        if (!RuleCatalog.TryGet(ruleId, out var desc))
+        {
+            return 3;
+        }
+
+        return desc.DefaultCertainty switch
+        {
+            DiagnosticCertainty.ConfirmedTrap => 0,
+            DiagnosticCertainty.ApiDiffHandoff => 1,
+            _ => 2,
+        };
+    }
 
     internal static string BuildOmittedPerRuleSummary(IReadOnlyList<DoctorDiagnostic> omitted)
     {
@@ -362,6 +713,22 @@ public static class ReportFormatter
             }
         }
 
+        return ResolveEffectiveRootDirectoryFromPaths(candidatePaths, explicitBaseDirectory: null);
+    }
+
+    internal static string ResolveEffectiveRootDirectoryFromPaths(
+        IReadOnlyList<string> candidatePaths,
+        string? explicitBaseDirectory,
+        bool preferCurrentWorkingDirectory = true)
+    {
+        if (!string.IsNullOrWhiteSpace(explicitBaseDirectory))
+        {
+            var trimmedExplicit = explicitBaseDirectory.Trim();
+            return IsRootedCrossPlatformPath(trimmedExplicit)
+                ? NormalizeSlashPath(trimmedExplicit)
+                : NormalizeSlashPath(Path.GetFullPath(trimmedExplicit));
+        }
+
         var cwdNorm = NormalizeSlashPath(Directory.GetCurrentDirectory());
         if (candidatePaths.Count == 0)
         {
@@ -378,7 +745,8 @@ public static class ReportFormatter
             return cwdNorm;
         }
 
-        if (rootedCandidates.All(p => TryGetRelativeForwardSlashPath(p, cwdNorm, out _)))
+        if (preferCurrentWorkingDirectory &&
+            rootedCandidates.All(p => TryGetRelativeForwardSlashPath(p, cwdNorm, out _)))
         {
             return cwdNorm;
         }
@@ -392,7 +760,7 @@ public static class ReportFormatter
         {
             if (!TryGetCommonRootedDirectory(common, candidateDirs[i], out var narrowed))
             {
-                break;
+                continue;
             }
 
             common = narrowed;

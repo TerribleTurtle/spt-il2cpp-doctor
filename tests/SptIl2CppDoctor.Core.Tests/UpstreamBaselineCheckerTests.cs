@@ -443,8 +443,15 @@ public sealed class UpstreamBaselineCheckerTests
         Assert.DoesNotContain("1.6.19", doctorJson, StringComparison.Ordinal);
 
         var doctorSarif = RenderDoctor(doctorReport, ReportFormat.Sarif);
-        Assert.DoesNotContain("upstreamBaseline", doctorSarif, StringComparison.OrdinalIgnoreCase);
-        Assert.DoesNotContain("1.6.19", doctorSarif, StringComparison.Ordinal);
+        using (var sarifDoc = JsonDocument.Parse(doctorSarif))
+        {
+            var run = sarifDoc.RootElement.GetProperty("runs")[0];
+            var driftArr = run.GetProperty("invocations")[0].GetProperty("properties").GetProperty("upstreamBaselineDrift").EnumerateArray().ToArray();
+            Assert.Single(driftArr);
+            Assert.Equal("BepInEx/core/Il2CppInterop.Runtime.dll", driftArr[0].GetProperty("localRelativePath").GetString());
+            Assert.Equal("1.6.19", driftArr[0].GetProperty("localVersion").GetString());
+            Assert.Empty(run.GetProperty("results").EnumerateArray());
+        }
 
         var directDoctorJson = JsonSerializer.Serialize(doctorReport);
         Assert.DoesNotContain("UpstreamBaseline", directDoctorJson, StringComparison.OrdinalIgnoreCase);

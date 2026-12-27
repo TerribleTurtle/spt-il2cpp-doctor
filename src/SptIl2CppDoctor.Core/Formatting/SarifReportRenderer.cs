@@ -11,15 +11,19 @@ public static class SarifReportRenderer
     private const string SarifSchemaUrl = "https://json.schemastore.org/sarif-2.1.0.json";
     private const string SrcRootBaseId = "%SRCROOT%";
 
-    public static void Render(DoctorReport report, TextWriter writer, string? baseDirectory = null)
+    public static void Render(
+        DoctorReport report,
+        TextWriter writer,
+        string? baseDirectory = null,
+        PathRedactor? redactor = null)
     {
         ArgumentNullException.ThrowIfNull(report);
         ArgumentNullException.ThrowIfNull(writer);
 
-        writer.WriteLine(RenderToString(report, baseDirectory));
+        writer.WriteLine(RenderToString(report, baseDirectory, redactor));
     }
 
-    private static string RenderToString(DoctorReport report, string? baseDirectory)
+    private static string RenderToString(DoctorReport report, string? baseDirectory, PathRedactor? redactor)
     {
         var normalizedRoot = ReportFormatter.ResolveEffectiveRootDirectory(report, baseDirectory);
         var srcRootFileUri = BuildDirectoryFileUri(normalizedRoot);
@@ -93,23 +97,44 @@ public static class SarifReportRenderer
             writer.WriteEndObject(); // driver
             writer.WriteEndObject(); // tool
 
-            writer.WriteStartObject("originalUriBaseIds");
-            writer.WriteStartObject(SrcRootBaseId);
-            writer.WriteString("uri", srcRootFileUri);
-            writer.WriteEndObject();
-            writer.WriteEndObject();
+            if (redactor is null)
+            {
+                writer.WriteStartObject("originalUriBaseIds");
+                writer.WriteStartObject(SrcRootBaseId);
+                writer.WriteString("uri", srcRootFileUri);
+                writer.WriteEndObject();
+                writer.WriteEndObject();
+            }
 
             writer.WriteStartArray("invocations");
             writer.WriteStartObject();
             writer.WriteBoolean("executionSuccessful", true);
             writer.WriteStartObject("properties");
             writer.WriteString("command", report.Command);
+            writer.WriteString("checkScopeState", report.GetCheckScopeState().ToString());
+            writer.WriteNumber("suppressedInSourceCount", report.SuppressedInSourceCount);
+            writer.WriteNumber("filteredOutDiagnostics", report.FilteredOutDiagnostics);
             writer.WriteStartObject("capabilities");
             writer.WriteBoolean("interopAssembliesLoaded", report.Capabilities.InteropAssembliesLoaded);
             writer.WriteBoolean("referenceStubsOnly", report.Capabilities.ReferenceStubsOnly);
             writer.WriteBoolean("methodAddressDbLoaded", report.Capabilities.MethodAddressDbLoaded);
             writer.WriteBoolean("pdataLoaded", report.Capabilities.PdataLoaded);
             writer.WriteEndObject();
+            writer.WriteStartArray("upstreamBaselineDrift");
+            if (report.UpstreamBaseline is { HasDrift: true } drift)
+            {
+                foreach (var c in drift.DriftedComponents)
+                {
+                    writer.WriteStartObject();
+                    writer.WriteString("packageId", c.PackageId);
+                    writer.WriteString("localRelativePath", c.LocalRelativePath);
+                    writer.WriteString("baselineVersion", c.BaselineVersion);
+                    writer.WriteString("localVersion", c.LocalVersion);
+                    writer.WriteString("relation", c.Relation.ToString());
+                    writer.WriteEndObject();
+                }
+            }
+            writer.WriteEndArray();
             writer.WriteEndObject();
             writer.WriteEndObject();
             writer.WriteEndArray(); // invocations
@@ -122,13 +147,6 @@ public static class SarifReportRenderer
                 writer.WriteNumber("ruleIndex", ruleIndexById[d.RuleId]);
                 writer.WriteString("level", ToSarifLevel(d.Severity));
 
-                writer.WriteStartObject("message");
-                var fullMessage = string.IsNullOrWhiteSpace(d.RecommendedFix)
-                    ? d.Message
-                    : $"{d.Message} Fix: {d.RecommendedFix}";
-                writer.WriteString("text", fullMessage);
-                writer.WriteEndObject();
-
                 var rawPhysicalPath = d.FilePath ?? d.AssemblyPath;
                 var fingerprintPathKey = ResolveFingerprintAndArtifactLocation(
                     rawPhysicalPath,
@@ -136,15 +154,43 @@ public static class SarifReportRenderer
                     out var sarifArtifactUri,
                     out var useSrcRootBaseId);
 
+                // Compute partialFingerprints from UNREDACTED diagnostics before applying render-time redaction
+                var fingerprint = ComputePrimaryLocationFingerprint(d, fingerprintPathKey, normalizedRoot);
+
+                var renderedMessage = redactor is not null ? redactor.RedactText(d.Message) : d.Message;
+                var renderedFix = d.RecommendedFix is not null && redactor is not null
+                    ? redactor.RedactText(d.RecommendedFix)
+                    : d.RecommendedFix;
+
+                writer.WriteStartObject("message");
+                var fullMessage = string.IsNullOrWhiteSpace(renderedFix)
+                    ? renderedMessage
+                    : $"{renderedMessage} Fix: {renderedFix}";
+                writer.WriteString("text", fullMessage);
+                writer.WriteEndObject();
+
+                var emittedUri = sarifArtifactUri;
+                var emitBaseId = useSrcRootBaseId;
+                if (redactor is not null)
+                {
+                    emitBaseId = false;
+                    if (!string.IsNullOrWhiteSpace(rawPhysicalPath))
+                    {
+                        emittedUri = redactor.TryGetWorkspaceRelativeUri(rawPhysicalPath, out var workspaceRelativeUri)
+                            ? workspaceRelativeUri
+                            : redactor.RedactUriSafePath(rawPhysicalPath);
+                    }
+                }
+
                 writer.WriteStartArray("locations");
                 writer.WriteStartObject();
 
-                if (!string.IsNullOrEmpty(sarifArtifactUri))
+                if (!string.IsNullOrEmpty(emittedUri))
                 {
                     writer.WriteStartObject("physicalLocation");
                     writer.WriteStartObject("artifactLocation");
-                    writer.WriteString("uri", sarifArtifactUri);
-                    if (useSrcRootBaseId)
+                    writer.WriteString("uri", emittedUri);
+                    if (emitBaseId)
                     {
                         writer.WriteString("uriBaseId", SrcRootBaseId);
                     }
@@ -188,17 +234,15 @@ public static class SarifReportRenderer
                 writer.WriteEndArray(); // locations
 
                 writer.WriteStartObject("partialFingerprints");
-                writer.WriteString(
-                    "primaryLocationLineHash",
-                    ComputePrimaryLocationFingerprint(d, fingerprintPathKey, normalizedRoot));
+                writer.WriteString("primaryLocationLineHash", fingerprint);
                 writer.WriteEndObject();
 
                 writer.WriteStartObject("properties");
                 writer.WriteString("category", d.Category);
                 writer.WriteString("certainty", d.Certainty.ToString());
-                if (!string.IsNullOrWhiteSpace(d.RecommendedFix))
+                if (!string.IsNullOrWhiteSpace(renderedFix))
                 {
-                    writer.WriteString("recommendedFix", d.RecommendedFix);
+                    writer.WriteString("recommendedFix", renderedFix);
                 }
                 if (ReportFormatter.FormatSymbol(d.SourceType, d.SourceMember) is { } srcSym)
                 {

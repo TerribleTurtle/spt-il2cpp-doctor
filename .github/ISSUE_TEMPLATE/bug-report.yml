@@ -24,7 +24,7 @@ body:
     attributes:
       label: Tool version & install method
       description: Run `spt-il2cpp-doctor --version` or check your `SptIl2CppDoctor.Analyzers` package version.
-      placeholder: "e.g. 1.4.0 (SptIl2CppDoctor.Analyzers / dotnet tool / win-x64.zip / dnx)"
+      placeholder: "e.g. 1.5.0 (SptIl2CppDoctor.Analyzers / dotnet tool / win-x64.zip / dnx)"
     validations:
       required: true
 
@@ -36,11 +36,34 @@ body:
     validations:
       required: false
 
+  - type: input
+    id: check_scope
+    attributes:
+      label: CLI Check scope or SPT 5.0 baseline (optional)
+      description: Paste the `Check scope:` header line from CLI output, or note whether `--spt-dir` / `SPT_DIR` was set.
+      placeholder: "e.g. Full SPT 5.0 checks (interop DLLs, MethodAddressToToken.db, and GameAssembly.dll .pdata)"
+    validations:
+      required: false
+
+  - type: dropdown
+    id: coexistence_mode
+    attributes:
+      label: IDE coexistence mode (optional)
+      description: If reporting an IDE analyzer squiggle or CodeFix issue, which `SptIl2CppDoctorCoexistenceMode` is active?
+      options:
+        - auto (default alongside SPTushonka.Analyzers.IL2CPP)
+        - full
+        - defer
+        - Not applicable (CLI only)
+    validations:
+      required: false
+
   - type: textarea
     id: repro
     attributes:
       label: Minimal reproduction
-      description: Paste a minimal C# snippet or CLI output. Please do not upload EFT or SPT game DLLs.
+      description: >-
+        Paste a minimal C# snippet or CLI output (tip: run `spt-il2cpp-doctor scan <path> --format markdown --redact-paths` for paste-ready Markdown with local paths scrubbed). Please do not upload EFT or SPT game DLLs.
     validations:
       required: true
 

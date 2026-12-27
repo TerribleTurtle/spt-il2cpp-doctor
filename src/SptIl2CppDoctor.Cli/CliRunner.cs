@@ -1,3 +1,4 @@
+using System.Runtime.InteropServices;
 using System.Text;
 using System.Text.Json;
 using SptIl2CppDoctor.Core.Analysis;
@@ -97,6 +98,9 @@ public static class CliRunner
                 case InspectCliCommand inspectCmd:
                     return ExecuteInspect(inspectCmd, baseDir, envProtectedDirs, stdout, stderr);
 
+                case FindCliCommand findCmd:
+                    return ExecuteFind(findCmd, baseDir, envProtectedDirs, stdout, stderr);
+
                 case AnalyzeCliCommand analyzeCmd:
                     return ExecuteAnalyze(analyzeCmd, baseDir, envProtectedDirs, stdout, stderr);
 
@@ -114,6 +118,15 @@ public static class CliRunner
                                    (ex is ArgumentException && ex is not ArgumentNullException))
         {
             stderr.WriteLine($"Analysis failed: {ex.Message}");
+            return 2;
+        }
+        catch (Exception ex) when (ex is not OutOfMemoryException)
+        {
+            stderr.WriteLine(
+                $"Unexpected error in spt-il2cpp-doctor v{DoctorReport.CurrentToolVersion} " +
+                $"({RuntimeInformation.OSDescription.Trim()} / {RuntimeInformation.ProcessArchitecture}):");
+            stderr.WriteLine(ex.ToString());
+            stderr.WriteLine("Please report this bug: https://github.com/TerribleTurtle/spt-il2cpp-doctor/issues/new?template=bug-report.yml");
             return 2;
         }
     }
@@ -192,26 +205,35 @@ public static class CliRunner
         }
 
         var candidateTargetPath = ResolvePath(cmd.Target, baseDir);
-        var effectiveQuery = (File.Exists(candidateTargetPath) &&
-                              candidateTargetPath.EndsWith(".dll", StringComparison.OrdinalIgnoreCase)) ||
-                             Directory.Exists(candidateTargetPath)
+        var isPathTarget = (File.Exists(candidateTargetPath) &&
+                            candidateTargetPath.EndsWith(".dll", StringComparison.OrdinalIgnoreCase)) ||
+                           Directory.Exists(candidateTargetPath);
+        var effectiveQuery = isPathTarget
             ? candidateTargetPath
             : cmd.Target;
 
         var symReport = SymbolAnchorMapper.Map(effectiveQuery, spt4Full, spt5Full);
+        var mapWorkspaceRoot = isPathTarget
+            ? (Directory.Exists(candidateTargetPath)
+                ? candidateTargetPath
+                : Path.GetDirectoryName(candidateTargetPath) ?? baseDir)
+            : baseDir;
+        var redactor = cmd.RedactPaths
+            ? PathRedactor.Create(sptDir: spt5Full, spt4Dir: spt4Full, workspaceRoot: mapWorkspaceRoot)
+            : null;
 
         if (cmd.OutputPath is not null)
         {
             var outFull = ResolvePath(cmd.OutputPath.Trim(), baseDir);
             using var buffer = new StringWriter();
-            ReportFormatter.Format(symReport, cmd.Format, buffer);
+            ReportFormatter.Format(symReport, cmd.Format, buffer, redactor);
             WriteTextFileUtf8NoBom(outFull, buffer.ToString());
             stdout.WriteLine(
                 $"Wrote {GetFormatDisplayName(cmd.Format)} symbol-mapping report ({symReport.TotalEntries} symbol(s)) to {outFull}");
             return 0;
         }
 
-        ReportFormatter.Format(symReport, cmd.Format, stdout);
+        ReportFormatter.Format(symReport, cmd.Format, stdout, redactor);
         return 0;
     }
 
@@ -249,20 +271,77 @@ public static class CliRunner
             spt5Full,
             limit: cmd.Limit,
             includeFieldAccessors: cmd.IncludeFieldAccessors,
-            includeMembers: cmd.IncludeMembers);
+            includeMembers: cmd.IncludeMembers,
+            filter: cmd.Filter,
+            patchableOnly: cmd.PatchableOnly,
+            callerDepth: cmd.CallerDepth);
+        var redactor = cmd.RedactPaths
+            ? PathRedactor.Create(sptDir: spt5Full, workspaceRoot: baseDir)
+            : null;
 
         if (cmd.OutputPath is not null)
         {
             var outFull = ResolvePath(cmd.OutputPath.Trim(), baseDir);
             using var buffer = new StringWriter();
-            ReportFormatter.Format(inspectReport, cmd.Format, buffer);
+            ReportFormatter.Format(inspectReport, cmd.Format, buffer, redactor);
             WriteTextFileUtf8NoBom(outFull, buffer.ToString());
             stdout.WriteLine(
                 $"Wrote {GetFormatDisplayName(cmd.Format)} inspect report ({inspectReport.ReturnedMethods}/{inspectReport.TotalMethods} method(s)) to {outFull}");
             return 0;
         }
 
-        ReportFormatter.Format(inspectReport, cmd.Format, stdout);
+        ReportFormatter.Format(inspectReport, cmd.Format, stdout, redactor);
+        return 0;
+    }
+
+    private static int ExecuteFind(
+        FindCliCommand cmd,
+        string baseDir,
+        IReadOnlyList<(string Path, string Label)> envProtectedDirs,
+        TextWriter stdout,
+        TextWriter stderr)
+    {
+        var spt5Full = ResolvePath(cmd.Spt5Dir, baseDir);
+
+        if (cmd.OutputPath is not null)
+        {
+            EnsureOutputDoesNotOverlapInput(
+                rawOutputPath: cmd.OutputPath,
+                optionLabel: "--out",
+                baseDir: baseDir,
+                targetArg: null,
+                isMapSymbolsTarget: false,
+                spt5Dir: spt5Full,
+                spt4Dir: null,
+                extraProtectedDirs: envProtectedDirs,
+                exampleOutsidePath: GetExampleOutsideOutputPath(cmd.Format));
+        }
+
+        if (!Directory.Exists(spt5Full))
+        {
+            stderr.WriteLine($"Specified --spt-dir does not exist: '{cmd.Spt5Dir}'.");
+            return 2;
+        }
+
+        var findReport = cmd.Rva is not null
+            ? InteropFinder.FindByRva(cmd.Rva, spt5Full, limit: cmd.Limit)
+            : InteropFinder.FindTypes(cmd.Query!, spt5Full, limit: cmd.Limit);
+        var redactor = cmd.RedactPaths
+            ? PathRedactor.Create(sptDir: spt5Full, workspaceRoot: baseDir)
+            : null;
+
+        if (cmd.OutputPath is not null)
+        {
+            var outFull = ResolvePath(cmd.OutputPath.Trim(), baseDir);
+            using var buffer = new StringWriter();
+            FindReportRenderer.Render(findReport, cmd.Format, buffer, redactor: redactor);
+            WriteTextFileUtf8NoBom(outFull, buffer.ToString());
+            stdout.WriteLine(
+                $"Wrote {GetFormatDisplayName(cmd.Format)} find report ({findReport.ReturnedMatches}/{findReport.TotalMatches} match(es)) to {outFull}");
+            return 0;
+        }
+
+        FindReportRenderer.Render(findReport, cmd.Format, stdout, redactor: redactor);
         return 0;
     }
 
@@ -276,10 +355,21 @@ public static class CliRunner
         var targetFull = ResolvePath(cmd.Target, baseDir);
         var spt5Full = cmd.Spt5Dir is not null ? ResolvePath(cmd.Spt5Dir, baseDir) : null;
         var spt4Full = cmd.Spt4Dir is not null ? ResolvePath(cmd.Spt4Dir, baseDir) : null;
+        var baselineFull = cmd.BaselinePath is not null ? ResolvePath(cmd.BaselinePath.Trim(), baseDir) : null;
 
         if (cmd.OutputPath is not null && cmd.SarifPath is not null)
         {
             EnsureDistinctOutputPaths(cmd.OutputPath, cmd.SarifPath, baseDir);
+        }
+
+        if (cmd.BaselinePath is not null && cmd.OutputPath is not null)
+        {
+            EnsureOutputDoesNotOverlapBaseline(cmd.OutputPath, "--out", cmd.BaselinePath, baseDir);
+        }
+
+        if (cmd.BaselinePath is not null && cmd.SarifPath is not null)
+        {
+            EnsureOutputDoesNotOverlapBaseline(cmd.SarifPath, "--sarif", cmd.BaselinePath, baseDir);
         }
 
         if (cmd.OutputPath is not null)
@@ -327,6 +417,19 @@ public static class CliRunner
             ? spt4Full
             : null;
 
+        BaselineSnapshot? baselineSnapshot = null;
+        if (baselineFull is not null)
+        {
+            try
+            {
+                baselineSnapshot = BaselineFilter.LoadFromFile(baselineFull);
+            }
+            catch (Exception ex) when (ex is FileNotFoundException or InvalidDataException or IOException or UnauthorizedAccessException)
+            {
+                throw new CliUsageException(ex.Message);
+            }
+        }
+
         DoctorReport rawReport;
         switch (cmd.CommandName)
         {
@@ -355,19 +458,35 @@ public static class CliRunner
                 break;
         }
 
-        var report = rawReport.Slice(cmd.Certainties, cmd.RuleIds, cmd.Limit);
+        if (effectiveSpt4Full is not null)
+        {
+            rawReport = rawReport.WithSpt4EnrichmentActive(true);
+        }
+
+        if (baselineSnapshot is not null)
+        {
+            rawReport = BaselineFilter.Apply(rawReport, baselineSnapshot);
+        }
+
+        var report = rawReport.Slice(cmd.Certainties, cmd.RuleIds, cmd.Limit, cmd.ExcludeRuleIds);
+        var workspaceRoot = Directory.Exists(targetFull)
+            ? targetFull
+            : Path.GetDirectoryName(targetFull) ?? baseDir;
+        var redactor = cmd.RedactPaths
+            ? PathRedactor.Create(sptDir: spt5Full, spt4Dir: effectiveSpt4Full, workspaceRoot: workspaceRoot)
+            : null;
 
         string? writtenSarifPath = null;
         if (cmd.SarifPath is not null)
         {
             writtenSarifPath = ResolvePath(cmd.SarifPath.Trim(), baseDir);
-            WriteReportFileUtf8NoBom(report, ReportFormat.Sarif, cmd.Full, writtenSarifPath);
+            WriteReportFileUtf8NoBom(report, ReportFormat.Sarif, cmd.Full, writtenSarifPath, redactor);
         }
 
         if (cmd.OutputPath is not null)
         {
             var writtenOutPath = ResolvePath(cmd.OutputPath.Trim(), baseDir);
-            WriteReportFileUtf8NoBom(report, cmd.Format, cmd.Full, writtenOutPath);
+            WriteReportFileUtf8NoBom(report, cmd.Format, cmd.Full, writtenOutPath, redactor);
 
             stdout.WriteLine(
                 $"Wrote {GetFormatDisplayName(cmd.Format)} report ({report.ReturnedDiagnostics}/{report.TotalDiagnostics} diagnostic(s)) to {writtenOutPath}");
@@ -383,7 +502,7 @@ public static class CliRunner
         }
         else
         {
-            FormatDoctorReport(report, cmd.Format, cmd.Full, stdout);
+            FormatDoctorReport(report, cmd.Format, cmd.Full, stdout, redactor);
         }
 
         return report.BreachesThreshold(cmd.FailOn) ? 1 : 0;
@@ -403,6 +522,27 @@ public static class CliRunner
         {
             throw new CliUsageException(
                 $"Options '--out' ('{rawOutputPath}') and '--sarif' ('{rawSarifPath}') must point to distinct report files.");
+        }
+    }
+
+    private static void EnsureOutputDoesNotOverlapBaseline(
+        string rawOutputPath,
+        string optionLabel,
+        string rawBaselinePath,
+        string baseDir)
+    {
+        var cmp = GetPlatformPathComparison();
+        var trimmedOut = rawOutputPath.Trim();
+        var trimmedBaseline = rawBaselinePath.Trim();
+        var fullOut = TrimNonRootTrailingSeparator(ResolvePath(trimmedOut, baseDir));
+        var fullBaseline = TrimNonRootTrailingSeparator(ResolvePath(trimmedBaseline, baseDir));
+        var canonOut = TrimNonRootTrailingSeparator(ResolveCanonicalPath(trimmedOut, baseDir));
+        var canonBaseline = TrimNonRootTrailingSeparator(ResolveCanonicalPath(trimmedBaseline, baseDir));
+
+        if (string.Equals(fullOut, fullBaseline, cmp) || string.Equals(canonOut, canonBaseline, cmp))
+        {
+            throw new CliUsageException(
+                $"Refusing to overwrite '--baseline' ('{rawBaselinePath}') via '{optionLabel}' ('{rawOutputPath}').");
         }
     }
 
@@ -1052,10 +1192,11 @@ public static class CliRunner
         DoctorReport report,
         ReportFormat format,
         bool full,
-        string fullOutputPath)
+        string fullOutputPath,
+        PathRedactor? redactor = null)
     {
         using var buffer = new StringWriter();
-        FormatDoctorReport(report, format, full, buffer);
+        FormatDoctorReport(report, format, full, buffer, redactor);
         WriteTextFileUtf8NoBom(fullOutputPath, buffer.ToString());
     }
 
@@ -1063,9 +1204,10 @@ public static class CliRunner
         DoctorReport report,
         ReportFormat format,
         bool full,
-        TextWriter destination)
+        TextWriter destination,
+        PathRedactor? redactor = null)
     {
-        ReportFormatter.Format(report, format, destination, full: full);
+        ReportFormatter.Format(report, format, destination, full: full, redactor: redactor);
     }
 
     private static void WriteTextFileUtf8NoBom(string fullOutputPath, string content)
@@ -1328,6 +1470,7 @@ public static class CliRunner
                 writer.WriteLine("  --spt-dir <dir>          Target SPT IL2CPP root or BepInEx/interop directory (alias: --spt5-dir, mutually exclusive; defaults to $env:SPT_DIR / $env:SPT5_DIR)");
                 writer.WriteLine("  -f, --format <fmt>       Output format: text or json (inferred from -o .json)");
                 writer.WriteLine("  -o, --out <file>         Write report to file (guarded against input/SPT-dir overlap)");
+                writer.WriteLine("  --redact-paths           Scrub local user, workspace, and SPT directory prefixes from output");
                 writer.WriteLine("  -h, --help               Show command help");
                 writer.WriteLine();
                 writer.WriteLine("Examples:");
@@ -1341,21 +1484,48 @@ public static class CliRunner
                 writer.WriteLine("  Whole-type queries hide unpatchable generated field accessors by default (pass --include-field-accessors to show all; explicit Type.Member queries always include them).");
                 writer.WriteLine();
                 writer.WriteLine("Usage:");
-                writer.WriteLine("  spt-il2cpp-doctor inspect <TypeOrMember> --spt-dir <dir> [--limit <N>] [--include-field-accessors] [--members] [--format text|json] [-o <file>]");
+                writer.WriteLine("  spt-il2cpp-doctor inspect <TypeOrMember> --spt-dir <dir> [--filter <text>] [--patchable-only] [--caller-depth <1..3>] [--limit <N>] [--include-field-accessors] [--members] [--format text|json] [-o <file>]");
                 writer.WriteLine();
                 writer.WriteLine("Options:");
                 writer.WriteLine("  --spt-dir <dir>              Target SPT IL2CPP root or BepInEx/interop directory (alias: --spt5-dir, mutually exclusive; defaults to $env:SPT_DIR / $env:SPT5_DIR)");
+                writer.WriteLine("  --filter <substring>         Case-insensitive substring filter over method name, signature, and [ObfuscatedName]");
+                writer.WriteLine("  --patchable-only             Show only methods with verdict Patchable (mutually exclusive with --include-field-accessors)");
+                writer.WriteLine("  --caller-depth <1..3>        Expand [InlinedInto] caller hops up to depth 1-3 (default: 1; stops at Patchable/global/unmapped)");
                 writer.WriteLine("  --limit <N>                  Cap returned methods (>= 0; 0 = summary-only, preserving full type summary counts)");
                 writer.WriteLine("  --include-field-accessors    Include unpatchable generated field accessors on whole-type queries");
-                writer.WriteLine("  --members                    Include grouped properties and non-plumbing CLR fields in text and JSON output");
+                writer.WriteLine("  --members                    Include grouped properties, non-plumbing CLR fields, and direct nested types in text and JSON output");
                 writer.WriteLine("  -f, --format <fmt>           Output format: text or json (inferred from -o .json)");
                 writer.WriteLine("  -o, --out <file>             Write report to file (guarded against input/SPT-dir overlap)");
+                writer.WriteLine("  --redact-paths               Scrub local user, workspace, and SPT directory prefixes from output");
                 writer.WriteLine("  -h, --help                   Show command help");
                 writer.WriteLine();
                 writer.WriteLine("Examples:");
                 writer.WriteLine("  spt-il2cpp-doctor inspect EFT.Player --spt-dir D:\\SPT5.0 --limit 10");
                 writer.WriteLine("  spt-il2cpp-doctor inspect 'EFT.HealthSystem.BaseHealthController`1+BodyPartHealHelper' --spt-dir D:\\SPT5.0 --members");
                 writer.WriteLine("  spt-il2cpp-doctor inspect EFT.AbstractGame.get_InRaid --spt-dir D:\\SPT5.0 --format json");
+                break;
+
+            case "find":
+                writer.WriteLine("Command: find");
+                writer.WriteLine("  Search SPT 5.0 interop types and [ObfuscatedName] attributes offline, or symbolicate crash-offset RVAs via MethodAddressToToken.db and GameAssembly.dll .pdata.");
+                writer.WriteLine();
+                writer.WriteLine("Usage:");
+                writer.WriteLine("  spt-il2cpp-doctor find <query> --spt-dir <dir> [--limit <N>] [--format text|json] [-o <file>]");
+                writer.WriteLine("  spt-il2cpp-doctor find --rva <addr> --spt-dir <dir> [--limit <N>] [--format text|json] [-o <file>]");
+                writer.WriteLine();
+                writer.WriteLine("Options:");
+                writer.WriteLine("  --rva <addr>             Symbolicate a native RVA (0xHEX, plain hex, sub_<HEX>, GameAssembly.dll+0xHEX; mutually exclusive with <query>)");
+                writer.WriteLine("  --spt-dir <dir>          Target SPT IL2CPP root or BepInEx/interop directory (alias: --spt5-dir, mutually exclusive; defaults to $env:SPT_DIR / $env:SPT5_DIR)");
+                writer.WriteLine("  --limit <N>              Cap returned matches (>= 0; default: 25; 0 = summary-only)");
+                writer.WriteLine("  -f, --format <fmt>       Output format: text or json (inferred from -o .json)");
+                writer.WriteLine("  -o, --out <file>         Write report to file (guarded against input/SPT-dir overlap)");
+                writer.WriteLine("  --redact-paths           Scrub local user, workspace, and SPT directory prefixes from output");
+                writer.WriteLine("  -h, --help               Show command help");
+                writer.WriteLine();
+                writer.WriteLine("Examples:");
+                writer.WriteLine("  spt-il2cpp-doctor find HealthController --spt-dir D:\\SPT5.0");
+                writer.WriteLine("  spt-il2cpp-doctor find GClass3921 --spt-dir D:\\SPT5.0 --format json");
+                writer.WriteLine("  spt-il2cpp-doctor find --rva 0x1A2B30 --spt-dir D:\\SPT5.0");
                 break;
 
             case "explain":
@@ -1377,9 +1547,16 @@ public static class CliRunner
                 break;
 
             default:
+                writer.WriteLine("Quick Start:");
+                writer.WriteLine("  $env:SPT_DIR = \"D:\\SPT5.0\"                           # Set once per shell (optional; or pass --spt-dir)");
+                writer.WriteLine("  spt-il2cpp-doctor scan .                            # Audit project, .dll patches, API diffs, & C# IL2CPP rules");
+                writer.WriteLine("  spt-il2cpp-doctor inspect EFT.Player --limit 10     # Inspect type methods, RVAs, & 1-hop inlined callers");
+                writer.WriteLine("  spt-il2cpp-doctor find HealthController             # Search types/[ObfuscatedName] or --rva crash offsets");
+                writer.WriteLine();
                 writer.WriteLine("Commands:");
                 writer.WriteLine("  scan [path]              Unified SPT 5.0 manifest, binary detour/API, and Roslyn IL2CPP scan (defaults to '.')");
                 writer.WriteLine("  inspect <type|member>    Inspect SPT 5.0 type/method metadata, RVAs, SharedBodyGuard, & 1-hop callers");
+                writer.WriteLine("  find <query|--rva>       Search SPT 5.0 types/[ObfuscatedName] or symbolicate crash-offset RVAs");
                 writer.WriteLine("  check-project [path]     Check .sln/.slnx/.csproj TFM, nuget.config mappings, and manifest traps (defaults to '.')");
                 writer.WriteLine("  check-patches <dll|dir>  Check Harmony & ModulePatch targets for inlining, shared RVAs, and signatures");
                 writer.WriteLine($"  explain [ruleId]         List all {RuleCatalog.All.Count} diagnostic rules or explain a specific rule ID");
@@ -1389,15 +1566,21 @@ public static class CliRunner
                 writer.WriteLine("Common Options:");
                 writer.WriteLine("  --spt-dir <dir>              Target SPT IL2CPP root or BepInEx/interop directory (alias: --spt5-dir, mutually exclusive; falls back to $env:SPT_DIR / $env:SPT5_DIR)");
                 writer.WriteLine("  --spt4-dir <dir>             SPT 4.1 root directory for map-symbols & inline enrichment on scan/check-patches/diff-api (falls back to $env:SPT4_DIR)");
-                writer.WriteLine("  -f, --format <fmt>           text | markdown (md) | json | sarif (text | json for inspect, map-symbols & explain)");
+                writer.WriteLine("  -f, --format <fmt>           text | markdown (md) | json | sarif (text | json for inspect, find, map-symbols & explain)");
                 writer.WriteLine("  -o, --out <file>             Write report to file (inferred format from .md/.json/.sarif; overlap-guarded)");
                 writer.WriteLine("  --sarif <file>               Also emit SARIF 2.1.0 report in the same analysis pass");
                 writer.WriteLine("  --certainty <tiers>          Filter by ConfirmedTrap, ManualCheck, ApiDiffHandoff (repeatable/comma-separated)");
                 writer.WriteLine("  --rule <ids>                 Filter by rule ID(s) (repeatable/comma-separated, case-insensitive)");
+                writer.WriteLine("  --exclude-rule <ids>         Exclude rule ID(s) (mutually exclusive with --rule; repeatable/comma-separated)");
+                writer.WriteLine("  --baseline <file.json>       Suppress diagnostics already present in a prior doctor-report v1 JSON");
                 writer.WriteLine("  --limit <N>                  Cap returned diagnostics/methods (0 = summary-only; preserves full summary & --fail-on)");
                 writer.WriteLine("  --include-field-accessors    Include unpatchable generated field accessors on whole-type inspect queries");
-                writer.WriteLine("  --members                    Include grouped properties and non-plumbing CLR fields on inspect queries");
+                writer.WriteLine("  --members                    Include grouped properties, non-plumbing CLR fields, and nested types on inspect queries");
+                writer.WriteLine("  --filter <substring>         Filter inspect methods by name, signature, or [ObfuscatedName]");
+                writer.WriteLine("  --patchable-only             Show only Patchable methods on inspect queries");
+                writer.WriteLine("  --caller-depth <1..3>        Expand recursive [InlinedInto] callers on inspect queries (default: 1)");
                 writer.WriteLine("  --full                       Show all ApiDiffHandoff rows in text/markdown output");
+                writer.WriteLine("  --redact-paths               Scrub local user, workspace, and SPT directory prefixes from output");
                 writer.WriteLine("  --fail-on <level>            Exit 1 threshold: error (default) | warn (warning) | none");
                 writer.WriteLine("  -h, --help                   Show overview, 'help [command]', or 'spt-il2cpp-doctor <command> --help'");
                 writer.WriteLine("  -v, --version                Print tool version (alias: 'version')");
@@ -1409,14 +1592,14 @@ public static class CliRunner
 
         writer.WriteLine();
         writer.WriteLine("Exit codes:");
-        if (topic is "inspect" or "map-symbols" or "explain")
+        if (topic is "inspect" or "find" or "map-symbols" or "explain")
         {
             writer.WriteLine("  0  Success");
             writer.WriteLine("  2  Invalid CLI usage, unsafe output path, or unreadable target/SPT directory");
         }
         else if (topic is null)
         {
-            writer.WriteLine("  0  Clean run (or findings below --fail-on threshold; inspect, map-symbols, and explain exit 0 or 2)");
+            writer.WriteLine("  0  Clean run (or findings below --fail-on threshold; find, inspect, map-symbols, and explain exit 0 or 2)");
             writer.WriteLine("  1  Analysis command (scan, check-project, check-patches, diff-api) breached --fail-on threshold (default: error; use --fail-on warn to also fail on warnings like SPTIL008 and MOVED_ASSEMBLY; note: --certainty ConfirmedTrap excludes all ApiDiffHandoff rules, including Error-level MISSING_TYPE/MISSING_MEMBER)");
             writer.WriteLine("  2  Invalid CLI usage, unsafe output path, or unreadable target/SPT directory");
         }
@@ -1444,8 +1627,11 @@ public static class CliRunner
         writer.WriteLine("  --sarif <file>           Also write SARIF 2.1.0 sidecar file in the same analysis pass");
         writer.WriteLine("  --certainty <tiers>      Filter by ConfirmedTrap, ManualCheck, ApiDiffHandoff (repeatable/comma-separated)");
         writer.WriteLine("  --rule <ids>             Filter by rule ID(s) (repeatable/comma-separated, case-insensitive)");
+        writer.WriteLine("  --exclude-rule <ids>     Exclude rule ID(s) (mutually exclusive with --rule; repeatable/comma-separated)");
+        writer.WriteLine("  --baseline <file.json>   Suppress diagnostics already present in a prior doctor-report v1 JSON");
         writer.WriteLine("  --limit <N>              Cap returned diagnostics (>= 0; 0 = summary-only, preserving --fail-on truth)");
         writer.WriteLine("  --full                   Disable 20-row ApiDiffHandoff display cap in text/markdown output");
+        writer.WriteLine("  --redact-paths           Scrub local user, workspace, and SPT directory prefixes from output");
         writer.WriteLine("  --fail-on <level>        Exit 1 threshold: error (default) | warn (warning) | none");
         writer.WriteLine("  -h, --help               Show command help");
     }

@@ -1,0 +1,289 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://raw.githubusercontent.com/TerribleTurtle/spt-il2cpp-doctor/main/schemas/find.v1.schema.json",
+  "title": "spt-il2cpp-doctor Interop Find Report (v1)",
+  "description": "Read-only offline SPT 5.0 type/[ObfuscatedName] discovery and crash-offset RVA symbolication report emitted by spt-il2cpp-doctor find (--format json).",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schemaVersion",
+    "toolVersion",
+    "command",
+    "mode",
+    "query",
+    "found",
+    "capabilities",
+    "summary",
+    "notes"
+  ],
+  "properties": {
+    "schemaVersion": {
+      "type": "integer",
+      "const": 1,
+      "description": "Integer report contract version."
+    },
+    "toolVersion": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Semantic version of spt-il2cpp-doctor that produced this report."
+    },
+    "command": {
+      "type": "string",
+      "const": "find"
+    },
+    "mode": {
+      "type": "string",
+      "enum": [
+        "TypeSearch",
+        "RvaLookup"
+      ]
+    },
+    "query": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Input substring query or raw RVA string."
+    },
+    "found": {
+      "type": "boolean"
+    },
+    "capabilities": {
+      "$ref": "#/$defs/scanCapabilities"
+    },
+    "summary": {
+      "$ref": "#/$defs/findSummary"
+    },
+    "types": {
+      "type": "array",
+      "description": "Matching types emitted in TypeSearch mode.",
+      "items": {
+        "$ref": "#/$defs/foundTypeMatch"
+      }
+    },
+    "rvaLookup": {
+      "$ref": "#/$defs/findRvaLookupResult"
+    },
+    "notes": {
+      "type": "string"
+    }
+  },
+  "$defs": {
+    "scanCapabilities": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "interopAssembliesLoaded",
+        "referenceStubsOnly",
+        "methodAddressDbLoaded",
+        "pdataLoaded"
+      ],
+      "properties": {
+        "interopAssembliesLoaded": {
+          "type": "boolean"
+        },
+        "referenceStubsOnly": {
+          "type": "boolean"
+        },
+        "methodAddressDbLoaded": {
+          "type": "boolean"
+        },
+        "pdataLoaded": {
+          "type": "boolean"
+        }
+      }
+    },
+    "findSummary": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "totalMatches",
+        "returnedMatches",
+        "omittedByLimit"
+      ],
+      "properties": {
+        "totalMatches": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "returnedMatches": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "omittedByLimit": {
+          "type": "integer",
+          "minimum": 0
+        }
+      }
+    },
+    "foundTypeMatch": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "assemblyName",
+        "fullName",
+        "obfuscatedName",
+        "typeKind",
+        "matchedOn"
+      ],
+      "properties": {
+        "assemblyName": {
+          "type": "string",
+          "minLength": 1
+        },
+        "fullName": {
+          "type": "string",
+          "minLength": 1
+        },
+        "obfuscatedName": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "typeKind": {
+          "type": "string",
+          "enum": [
+            "Class",
+            "StaticClass",
+            "Interface",
+            "Struct",
+            "Enum",
+            "Delegate"
+          ]
+        },
+        "matchedOn": {
+          "type": "string",
+          "enum": [
+            "FullName",
+            "ObfuscatedName",
+            "FullName+ObfuscatedName"
+          ]
+        }
+      }
+    },
+    "findRvaLookupResult": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "queriedRva",
+        "matchKind",
+        "resolvedRva",
+        "offsetFromStart",
+        "pdataBegin",
+        "pdataEnd",
+        "hasPdataUnwindEntry",
+        "isPdataLeaf",
+        "nativeSubroutine",
+        "sharedRvaCount",
+        "methods"
+      ],
+      "properties": {
+        "queriedRva": {
+          "type": "string",
+          "minLength": 1
+        },
+        "matchKind": {
+          "type": "string",
+          "enum": [
+            "None",
+            "Exact",
+            "PdataFunctionStart",
+            "NativeSubroutine",
+            "ApproximateFloor"
+          ]
+        },
+        "resolvedRva": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "offsetFromStart": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 0
+        },
+        "pdataBegin": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "pdataEnd": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "hasPdataUnwindEntry": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "isPdataLeaf": {
+          "type": "boolean"
+        },
+        "nativeSubroutine": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "sharedRvaCount": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "methods": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/foundRvaMethodMatch"
+          }
+        }
+      }
+    },
+    "foundRvaMethodMatch": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "assemblyName",
+        "declaringType",
+        "methodName",
+        "signature",
+        "metadataToken",
+        "rva",
+        "isPdataLeaf"
+      ],
+      "properties": {
+        "assemblyName": {
+          "type": "string",
+          "minLength": 1
+        },
+        "declaringType": {
+          "type": "string",
+          "minLength": 1
+        },
+        "methodName": {
+          "type": "string",
+          "minLength": 1
+        },
+        "signature": {
+          "type": "string",
+          "minLength": 1
+        },
+        "metadataToken": {
+          "type": "string",
+          "minLength": 1
+        },
+        "rva": {
+          "type": "string",
+          "minLength": 1
+        },
+        "isPdataLeaf": {
+          "type": "boolean"
+        }
+      }
+    }
+  }
+}

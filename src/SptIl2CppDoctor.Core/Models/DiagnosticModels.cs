@@ -134,11 +134,20 @@ public sealed record DoctorDiagnostic
     public string? TargetMember { get; init; }
 }
 
+public enum SptInstallKind
+{
+    Unknown = 0,
+    Spt5Il2Cpp = 1,
+    Spt4Mono = 2,
+    UnlaunchedSpt5Il2Cpp = 3,
+}
+
 public sealed record ScanCapabilities(
     bool InteropAssembliesLoaded,
     bool ReferenceStubsOnly,
     bool MethodAddressDbLoaded,
-    bool PdataLoaded);
+    bool PdataLoaded,
+    [property: JsonIgnore] SptInstallKind DetectedInstallKind = SptInstallKind.Unknown);
 
 public enum UpstreamVersionRelation
 {
@@ -188,7 +197,8 @@ public sealed class DoctorReport
         typeof(DoctorReport).Assembly.GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion,
         typeof(DoctorReport).Assembly.GetName().Version);
 
-    private readonly HashSet<string> _matchedRuleIds;
+    private readonly Dictionary<string, int> _matchedRuleCounts;
+    private readonly bool _hasNumberedMissingMember;
 
     public DoctorReport(
         string Command,
@@ -199,7 +209,9 @@ public sealed class DoctorReport
         int SchemaVersion = SchemaConstants.CurrentSchemaVersion,
         string? ToolVersion = null,
         UpstreamBaselineDrift? UpstreamBaseline = null,
-        int SuppressedInSourceCount = 0)
+        int SuppressedInSourceCount = 0,
+        bool Spt4EnrichmentActive = false,
+        IReadOnlyList<string>? FreshnessNotices = null)
     {
         ArgumentNullException.ThrowIfNull(Command);
         ArgumentNullException.ThrowIfNull(ScannedAssemblies);
@@ -219,13 +231,20 @@ public sealed class DoctorReport
         this.ToolVersion = string.IsNullOrWhiteSpace(ToolVersion) ? CurrentToolVersion : ToolVersion;
         this.UpstreamBaseline = UpstreamBaseline;
         this.SuppressedInSourceCount = SuppressedInSourceCount;
+        this.Spt4EnrichmentActive = Spt4EnrichmentActive;
+        this.FreshnessNotices = FreshnessNotices ?? [];
         TotalDiagnostics = Diagnostics.Count;
         OmittedDiagnostics = 0;
-        _matchedRuleIds = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        _matchedRuleCounts = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
 
         foreach (var d in Diagnostics)
         {
-            _matchedRuleIds.Add(d.RuleId);
+            _matchedRuleCounts[d.RuleId] = _matchedRuleCounts.TryGetValue(d.RuleId, out var c) ? c + 1 : 1;
+            if (IsNumberedMissingDiagnostic(d))
+            {
+                _hasNumberedMissingMember = true;
+            }
+
             switch (d.Severity)
             {
                 case DiagnosticSeverity.Error:
@@ -270,11 +289,15 @@ public sealed class DoctorReport
         int confirmedTrapCount,
         int manualCheckCount,
         int apiDiffHandoffCount,
-        HashSet<string> matchedRuleIds,
+        Dictionary<string, int> matchedRuleCounts,
         UpstreamBaselineDrift? upstreamBaseline,
         bool isFiltered,
         int filteredOutDiagnostics,
-        int suppressedInSourceCount)
+        int suppressedInSourceCount,
+        int baselinedDiagnosticsCount,
+        bool spt4EnrichmentActive,
+        bool hasNumberedMissingMember,
+        IReadOnlyList<string> freshnessNotices)
     {
         Command = command;
         ScannedAssemblies = scannedAssemblies;
@@ -291,11 +314,15 @@ public sealed class DoctorReport
         ConfirmedTrapCount = confirmedTrapCount;
         ManualCheckCount = manualCheckCount;
         ApiDiffHandoffCount = apiDiffHandoffCount;
-        _matchedRuleIds = matchedRuleIds;
+        _matchedRuleCounts = matchedRuleCounts;
         UpstreamBaseline = upstreamBaseline;
         IsFiltered = isFiltered;
         FilteredOutDiagnostics = filteredOutDiagnostics;
         SuppressedInSourceCount = suppressedInSourceCount;
+        BaselinedDiagnosticsCount = baselinedDiagnosticsCount;
+        Spt4EnrichmentActive = spt4EnrichmentActive;
+        _hasNumberedMissingMember = hasNumberedMissingMember;
+        FreshnessNotices = freshnessNotices;
     }
 
     public int SchemaVersion { get; }
@@ -313,6 +340,16 @@ public sealed class DoctorReport
     public int FilteredOutDiagnostics { get; }
     [JsonIgnore]
     public int SuppressedInSourceCount { get; }
+    [JsonIgnore]
+    public int BaselinedDiagnosticsCount { get; }
+    [JsonIgnore]
+    public bool Spt4EnrichmentActive { get; }
+    [JsonIgnore]
+    public IReadOnlyList<string> FreshnessNotices { get; }
+    [JsonIgnore]
+    public IReadOnlyDictionary<string, int> MatchedRuleCounts => _matchedRuleCounts;
+    [JsonIgnore]
+    public bool HasNumberedMissingMember => _hasNumberedMissingMember;
 
     public int TotalDiagnostics { get; }
     public int ReturnedDiagnostics => Diagnostics.Count;
@@ -386,25 +423,43 @@ public sealed class DoctorReport
             var scopeState = GetCheckScopeState();
             var isDiffApi = string.Equals(Command, "diff-api", StringComparison.OrdinalIgnoreCase);
 
+            var degradedSuffix = scopeState switch
+            {
+                CheckScopeState.Full => string.Empty,
+                CheckScopeState.PartialUnbuiltProject =>
+                    " and run 'dotnet build' so compiled-IL, diff-api, and bin/-sibling shadow checks run",
+                CheckScopeState.DegradedNoInterop => isDiffApi
+                    ? " and pass '--spt-dir <SPT root>' (or $env:SPT_DIR) to diff against SPT 5.0 APIs"
+                    : " and pass '--spt-dir <SPT root>' (or $env:SPT_DIR) for full interop/native checks",
+                CheckScopeState.PartialReferenceStubs => isDiffApi
+                    ? " and pass full '--spt-dir <SPT root>' (or $env:SPT_DIR) for runtime BepInEx/interop DLLs"
+                    : " and pass full '--spt-dir <SPT root>' (or $env:SPT_DIR) for runtime BepInEx/interop DLLs and native checks",
+                _ => " and pass full '--spt-dir <SPT root>' (or $env:SPT_DIR) for complete native RVA and inlining checks",
+            };
+
+            if (BaselinedDiagnosticsCount > 0)
+            {
+                var baselined = BaselinedDiagnosticsCount.ToString(CultureInfo.InvariantCulture);
+                if (IsFiltered && FilteredOutDiagnostics > 0)
+                {
+                    var hidden = FilteredOutDiagnostics.ToString(CultureInfo.InvariantCulture);
+                    var totalSuppressed = (BaselinedDiagnosticsCount + FilteredOutDiagnostics).ToString(CultureInfo.InvariantCulture);
+                    return (
+                        $"BASELINE CLEAN (0 new matching diagnostics; {baselined} baselined, {hidden} other diagnostic(s) hidden by filter).",
+                        $"Re-run without --baseline or --certainty/--rule/--exclude-rule filters to review all {totalSuppressed} suppressed diagnostic(s){degradedSuffix}.");
+                }
+
+                return (
+                    $"BASELINE CLEAN (0 new diagnostics; {baselined} existing diagnostic(s) matched baseline).",
+                    $"Re-run without --baseline to review the {baselined} existing baselined diagnostic(s){degradedSuffix}.");
+            }
+
             if (IsFiltered && FilteredOutDiagnostics > 0)
             {
                 var hidden = FilteredOutDiagnostics.ToString(CultureInfo.InvariantCulture);
-                var degradedSuffix = scopeState switch
-                {
-                    CheckScopeState.Full => string.Empty,
-                    CheckScopeState.PartialUnbuiltProject =>
-                        " and run 'dotnet build' so compiled-IL, diff-api, and bin/-sibling shadow checks run",
-                    CheckScopeState.DegradedNoInterop => isDiffApi
-                        ? " and pass '--spt-dir <SPT root>' to diff against SPT 5.0 APIs"
-                        : " and pass '--spt-dir <SPT root>' for full interop/native checks",
-                    CheckScopeState.PartialReferenceStubs => isDiffApi
-                        ? " and pass full '--spt-dir <SPT root>' for runtime BepInEx/interop DLLs"
-                        : " and pass full '--spt-dir <SPT root>' for runtime BepInEx/interop DLLs and native checks",
-                    _ => " and pass full '--spt-dir <SPT root>' for complete native RVA and inlining checks",
-                };
                 return (
                     $"FILTERED CLEAN (0 matching diagnostics; {hidden} other diagnostic(s) hidden by filter).",
-                    $"Re-run without --certainty/--rule filters to review all {hidden} hidden diagnostic(s){degradedSuffix}.");
+                    $"Re-run without --certainty/--rule/--exclude-rule filters to review all {hidden} hidden diagnostic(s){degradedSuffix}.");
             }
 
             var targetCount = ScannedAssemblies.Count.ToString(CultureInfo.InvariantCulture);
@@ -452,18 +507,22 @@ public sealed class DoctorReport
             }
         }
 
+        var spt4AutoMapHint = !Spt4EnrichmentActive && _hasNumberedMissingMember
+            ? " Pass --spt4-dir <SPT 4.1 root> (or set $env:SPT4_DIR) to auto-map numbered method_N/smethod_N targets inline."
+            : string.Empty;
+
         if (ConfirmedTrapCount > 0)
         {
             return (
                 $"ACTION REQUIRED ({ConfirmedTrapCount} ConfirmedTrap, {ApiDiffHandoffCount} ApiDiffHandoff, {ManualCheckCount} ManualCheck).",
-                $"Fix ConfirmedTrap findings first, then re-run 'spt-il2cpp-doctor {Command}' to verify zero traps remain.");
+                $"Fix ConfirmedTrap findings first, then re-run 'spt-il2cpp-doctor {Command}' to verify zero traps remain.{spt4AutoMapHint}");
         }
 
         if (ApiDiffHandoffCount > 0)
         {
             return (
                 $"API MIGRATION NEEDED (0 ConfirmedTrap, {ApiDiffHandoffCount} ApiDiffHandoff, {ManualCheckCount} ManualCheck).",
-                "Migrate relocated or removed 4.1 types and members (use 'spt-il2cpp-doctor map-symbols' for numbered method_N targets), then recompile for net10.0.");
+                $"Migrate relocated or removed 4.1 types and members (use 'spt-il2cpp-doctor map-symbols' for numbered method_N targets), then recompile for net10.0.{spt4AutoMapHint}");
         }
 
         var nextManual = HasMatchedRule(RuleIds.UnbuiltProjectAssembly)
@@ -478,12 +537,158 @@ public sealed class DoctorReport
     }
 
     public bool HasMatchedRule(string ruleId) =>
-        !string.IsNullOrWhiteSpace(ruleId) && _matchedRuleIds.Contains(ruleId);
+        !string.IsNullOrWhiteSpace(ruleId) && _matchedRuleCounts.ContainsKey(ruleId);
+
+    public DoctorReport WithSpt4EnrichmentActive(bool active)
+    {
+        if (Spt4EnrichmentActive == active)
+        {
+            return this;
+        }
+
+        return new DoctorReport(
+            command: Command,
+            scannedAssemblies: ScannedAssemblies,
+            capabilities: Capabilities,
+            patchResolution: PatchResolution,
+            diagnostics: Diagnostics,
+            schemaVersion: SchemaVersion,
+            toolVersion: ToolVersion,
+            totalDiagnostics: TotalDiagnostics,
+            omittedDiagnostics: OmittedDiagnostics,
+            errorCount: ErrorCount,
+            warningCount: WarningCount,
+            infoCount: InfoCount,
+            confirmedTrapCount: ConfirmedTrapCount,
+            manualCheckCount: ManualCheckCount,
+            apiDiffHandoffCount: ApiDiffHandoffCount,
+            matchedRuleCounts: _matchedRuleCounts,
+            upstreamBaseline: UpstreamBaseline,
+            isFiltered: IsFiltered,
+            filteredOutDiagnostics: FilteredOutDiagnostics,
+            suppressedInSourceCount: SuppressedInSourceCount,
+            baselinedDiagnosticsCount: BaselinedDiagnosticsCount,
+            spt4EnrichmentActive: active,
+            hasNumberedMissingMember: _hasNumberedMissingMember,
+            freshnessNotices: FreshnessNotices);
+    }
+
+    internal DoctorReport WithRedactedContent(
+        IReadOnlyList<string> redactedScannedAssemblies,
+        IReadOnlyList<DoctorDiagnostic> redactedDiagnostics,
+        IReadOnlyList<string> redactedFreshnessNotices) =>
+        new(
+            command: Command,
+            scannedAssemblies: redactedScannedAssemblies,
+            capabilities: Capabilities,
+            patchResolution: PatchResolution,
+            diagnostics: redactedDiagnostics,
+            schemaVersion: SchemaVersion,
+            toolVersion: ToolVersion,
+            totalDiagnostics: TotalDiagnostics,
+            omittedDiagnostics: OmittedDiagnostics,
+            errorCount: ErrorCount,
+            warningCount: WarningCount,
+            infoCount: InfoCount,
+            confirmedTrapCount: ConfirmedTrapCount,
+            manualCheckCount: ManualCheckCount,
+            apiDiffHandoffCount: ApiDiffHandoffCount,
+            matchedRuleCounts: _matchedRuleCounts,
+            upstreamBaseline: UpstreamBaseline,
+            isFiltered: IsFiltered,
+            filteredOutDiagnostics: FilteredOutDiagnostics,
+            suppressedInSourceCount: SuppressedInSourceCount,
+            baselinedDiagnosticsCount: BaselinedDiagnosticsCount,
+            spt4EnrichmentActive: Spt4EnrichmentActive,
+            hasNumberedMissingMember: _hasNumberedMissingMember,
+            freshnessNotices: redactedFreshnessNotices);
+
+    internal DoctorReport WithBaselineApplied(
+        IReadOnlyList<DoctorDiagnostic> remainingDiagnostics,
+        int baselinedDiagnosticsCount)
+    {
+        ArgumentNullException.ThrowIfNull(remainingDiagnostics);
+        if (baselinedDiagnosticsCount < 0)
+        {
+            throw new ArgumentOutOfRangeException(nameof(baselinedDiagnosticsCount), baselinedDiagnosticsCount, "BaselinedDiagnosticsCount must be >= 0.");
+        }
+
+        var matchedRuleCounts = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+        var errorCount = 0;
+        var warningCount = 0;
+        var infoCount = 0;
+        var confirmedTrapCount = 0;
+        var manualCheckCount = 0;
+        var apiDiffHandoffCount = 0;
+        var hasNumberedMissing = false;
+
+        foreach (var d in remainingDiagnostics)
+        {
+            matchedRuleCounts[d.RuleId] = matchedRuleCounts.TryGetValue(d.RuleId, out var c) ? c + 1 : 1;
+            if (IsNumberedMissingDiagnostic(d))
+            {
+                hasNumberedMissing = true;
+            }
+
+            switch (d.Severity)
+            {
+                case DiagnosticSeverity.Error:
+                    errorCount++;
+                    break;
+                case DiagnosticSeverity.Warning:
+                    warningCount++;
+                    break;
+                default:
+                    infoCount++;
+                    break;
+            }
+
+            switch (d.Certainty)
+            {
+                case DiagnosticCertainty.ConfirmedTrap:
+                    confirmedTrapCount++;
+                    break;
+                case DiagnosticCertainty.ManualCheck:
+                    manualCheckCount++;
+                    break;
+                case DiagnosticCertainty.ApiDiffHandoff:
+                    apiDiffHandoffCount++;
+                    break;
+            }
+        }
+
+        return new DoctorReport(
+            command: Command,
+            scannedAssemblies: ScannedAssemblies,
+            capabilities: Capabilities,
+            patchResolution: PatchResolution,
+            diagnostics: remainingDiagnostics,
+            schemaVersion: SchemaVersion,
+            toolVersion: ToolVersion,
+            totalDiagnostics: remainingDiagnostics.Count,
+            omittedDiagnostics: 0,
+            errorCount: errorCount,
+            warningCount: warningCount,
+            infoCount: infoCount,
+            confirmedTrapCount: confirmedTrapCount,
+            manualCheckCount: manualCheckCount,
+            apiDiffHandoffCount: apiDiffHandoffCount,
+            matchedRuleCounts: matchedRuleCounts,
+            upstreamBaseline: UpstreamBaseline,
+            isFiltered: IsFiltered,
+            filteredOutDiagnostics: FilteredOutDiagnostics,
+            suppressedInSourceCount: SuppressedInSourceCount,
+            baselinedDiagnosticsCount: BaselinedDiagnosticsCount + baselinedDiagnosticsCount,
+            spt4EnrichmentActive: Spt4EnrichmentActive,
+            hasNumberedMissingMember: hasNumberedMissing,
+            freshnessNotices: FreshnessNotices);
+    }
 
     public DoctorReport Slice(
         IReadOnlySet<DiagnosticCertainty>? certainties = null,
         IReadOnlySet<string>? ruleIds = null,
-        int? limit = null)
+        int? limit = null,
+        IReadOnlySet<string>? excludeRuleIds = null)
     {
         if (limit is < 0)
         {
@@ -494,20 +699,24 @@ public sealed class DoctorReport
         var filterRuleIds = ruleIds is { Count: > 0 }
             ? new HashSet<string>(ruleIds, StringComparer.OrdinalIgnoreCase)
             : null;
+        var filterExcludeRuleIds = excludeRuleIds is { Count: > 0 }
+            ? new HashSet<string>(excludeRuleIds, StringComparer.OrdinalIgnoreCase)
+            : null;
 
-        if (filterCertainties is null && filterRuleIds is null && !limit.HasValue)
+        if (filterCertainties is null && filterRuleIds is null && filterExcludeRuleIds is null && !limit.HasValue)
         {
             return this;
         }
 
         var matched = new List<DoctorDiagnostic>(Diagnostics.Count);
-        var matchedRuleIds = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var matchedRuleCounts = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
         var errorCount = 0;
         var warningCount = 0;
         var infoCount = 0;
         var confirmedTrapCount = 0;
         var manualCheckCount = 0;
         var apiDiffHandoffCount = 0;
+        var hasNumberedMissing = false;
 
         foreach (var d in Diagnostics)
         {
@@ -521,8 +730,17 @@ public sealed class DoctorReport
                 continue;
             }
 
+            if (filterExcludeRuleIds is not null && filterExcludeRuleIds.Contains(d.RuleId))
+            {
+                continue;
+            }
+
             matched.Add(d);
-            matchedRuleIds.Add(d.RuleId);
+            matchedRuleCounts[d.RuleId] = matchedRuleCounts.TryGetValue(d.RuleId, out var c) ? c + 1 : 1;
+            if (IsNumberedMissingDiagnostic(d))
+            {
+                hasNumberedMissing = true;
+            }
 
             switch (d.Severity)
             {
@@ -569,7 +787,7 @@ public sealed class DoctorReport
 
         var totalDiagnostics = matched.Count;
         var omittedDiagnostics = totalDiagnostics - returned.Count;
-        var appliedFilter = filterCertainties is not null || filterRuleIds is not null;
+        var appliedFilter = filterCertainties is not null || filterRuleIds is not null || filterExcludeRuleIds is not null;
         var isFiltered = IsFiltered || appliedFilter;
         var filteredOutDiagnostics = FilteredOutDiagnostics + (Diagnostics.Count - matched.Count);
 
@@ -589,11 +807,61 @@ public sealed class DoctorReport
             confirmedTrapCount: confirmedTrapCount,
             manualCheckCount: manualCheckCount,
             apiDiffHandoffCount: apiDiffHandoffCount,
-            matchedRuleIds: matchedRuleIds,
+            matchedRuleCounts: matchedRuleCounts,
             upstreamBaseline: UpstreamBaseline,
             isFiltered: isFiltered,
             filteredOutDiagnostics: filteredOutDiagnostics,
-            suppressedInSourceCount: SuppressedInSourceCount);
+            suppressedInSourceCount: SuppressedInSourceCount,
+            baselinedDiagnosticsCount: BaselinedDiagnosticsCount,
+            spt4EnrichmentActive: Spt4EnrichmentActive,
+            hasNumberedMissingMember: hasNumberedMissing,
+            freshnessNotices: FreshnessNotices);
+    }
+
+    private static bool IsNumberedMissingDiagnostic(DoctorDiagnostic d) =>
+        (string.Equals(d.RuleId, RuleIds.MissingTarget, StringComparison.OrdinalIgnoreCase) ||
+         string.Equals(d.RuleId, RuleIds.MissingMember, StringComparison.OrdinalIgnoreCase)) &&
+        IsNumberedObfuscatedMethodName(d.TargetMember);
+
+    internal static bool IsNumberedObfuscatedMethodName(string? memberName)
+    {
+        if (string.IsNullOrWhiteSpace(memberName))
+        {
+            return false;
+        }
+
+        ReadOnlySpan<char> span = memberName.AsSpan().Trim();
+        int prefixLen;
+        if (span.StartsWith("method_", StringComparison.Ordinal))
+        {
+            prefixLen = 7;
+        }
+        else if (span.StartsWith("smethod_", StringComparison.Ordinal) ||
+                 span.StartsWith("vmethod_", StringComparison.Ordinal) ||
+                 span.StartsWith("gmethod_", StringComparison.Ordinal))
+        {
+            prefixLen = 8;
+        }
+        else
+        {
+            return false;
+        }
+
+        var tail = span[prefixLen..];
+        if (tail.IsEmpty)
+        {
+            return false;
+        }
+
+        foreach (var ch in tail)
+        {
+            if (!char.IsAsciiDigit(ch))
+            {
+                return false;
+            }
+        }
+
+        return true;
     }
 
     internal static string ResolveCurrentToolVersion(

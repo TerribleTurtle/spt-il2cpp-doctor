@@ -4,6 +4,35 @@ All notable changes to `spt-il2cpp-doctor` are documented in this file.
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.5.0] - 2026-12-27
+
+### Added
+- **Offline `find` command & interior crash-offset RVA symbolication (`schemas/find.v1.schema.json`):**
+  - `find <query>` streams `BepInEx/interop/*.dll` via transient `PEReader` metadata readers (without loading native maps) to search type `FullName` and type-level `[ObfuscatedName]` (`GClass*` / `Class*`) substrings case-insensitively.
+  - `find --rva <addr>` accepts `0xHEX`, plain hex, `sub_<HEX>`, `GameAssembly.dll+0xHEX`, and `GameAssembly+0xHEX` (with an explicit note when a full `0x7FF...` virtual address is pasted) and resolves crash offsets in `O(log N)` across `MethodAddressToToken.db` and `GameAssembly.dll` `.pdata` into four explicit match kinds: `Exact`, `PdataFunctionStart`, `NativeSubroutine` (preventing false attribution of native C++ `.pdata` ranges to earlier managed methods), and `ApproximateFloor`.
+- **`inspect` power upgrades (`schemas/inspect.v1.schema.json` additive optional fields):**
+  - `--filter <substring>` (case-insensitive match across method `Name`, `Signature`, and `ObfuscatedName`), `--patchable-only` (strict `Patchable` filter), and additive `summary.omittedByFilter` preserving the method count partition invariant while keeping default JSON output unchanged.
+  - Root-level `nestedTypes` under `--members` (including closure and state-machine nested types) and bounded post-slice `--caller-depth <1..3>` recursive `[InlinedInto]` caller trees (`64`-node per-method / `256`-node per-report budgets with diamond re-visit markers).
+  - Inherited-member `BaseChain` guidance (with an explicit `SPTIL035` warning), native-first overload listings on parameter-list mismatches, and copy-paste query normalization (Rider `M:`/`T:`/`P:`/`F:` and `.#ctor`, C# stack-trace `at ...` / modifier / return-type prefixes, C++ `::`, Harmony `:`, and dnSpy `/` nested-type separators while preserving file-path hints).
+- **Portable baselines, scan triage & daily C# workflow parity:**
+  - `--baseline <prev-report.json>` filters known `doctor-report.v1` findings via a line-shift-resilient multiset key before slicing and threshold gating (`BASELINE CLEAN`, overlap-guarded against `-o`/`--out` and `--sarif`, rejecting truncated baselines).
+  - `--exclude-rule <ids>` (mutually exclusive with `--rule`) and a pre-limit `Rules:` count breakdown in text and Markdown reports.
+  - Post-build `.NET` `artifacts/bin/` (`UseArtifactsOutput` / `ArtifactsPath`) and custom `<OutputPath>` / `<BaseOutputPath>` compiled-DLL discovery, non-diagnostic header notices when `.cs`/`.csproj` sources are newer than the scanned `.dll`, active imperative `Harmony.Patch(...)` source checks alongside built `.dll`s, and `FilePath:Line:Column` source-location backfilling on built-project `SHARED_NATIVE_BODY`, `MISSING_TARGET`, and `UNRESOLVED_DYNAMIC_TARGET` findings.
+  - Inline `[SuppressMessage("SptIl2CppDoctor", "SHARED_NATIVE_BODY"|"UNRESOLVED_DYNAMIC_TARGET")]` waivers evaluated from in-memory Roslyn compilations across both built and unbuilt project scans.
+  - Opt-in `--redact-paths` across `scan`, `check-project`, `check-patches`, `diff-api`, `inspect`, `find`, and `map-symbols` (computing SARIF `partialFingerprints` before redaction and keeping redacted SARIF URIs RFC 3986-valid), plus SARIF `invocations[0].properties` caution metadata (`checkScopeState`, `suppressedInSourceCount`, `filteredOutDiagnostics`, `upstreamBaselineDrift`).
+- **Self-teaching CLI UX, docs, issue templates & release trust:**
+  - Smart `--spt-dir .../BepInEx` root normalization, SPT 4.1 Mono vs. unlaunched SPT 5.0 install detection hints, `RuleCatalog` `Did you mean:` typo suggestions on `explain`/`--rule`/`--exclude-rule`, actionable `Next:` footers, top-level `--help` Quick Start, and an unhandled-exception crash boundary.
+  - Rider (`$SelectedText$`) / Visual Studio (`$(CurText)`) External Tool and degraded-CI GitHub Actions SARIF setup in [README.md](https://github.com/TerribleTurtle/spt-il2cpp-doctor/blob/main/README.md), `.github/ISSUE_TEMPLATE/config.yml` + optional scope/coexistence fields in `bug-report.yml`, `<PackageReleaseNotes>` in `Directory.Build.props`, `-p:ContinuousIntegrationBuild=true` + inner `spt-il2cpp-doctor.exe` SLSA attestation in `.github/workflows/release.yml`, and isolated-temp `spt-il2cpp-doctor.exe` VirusTotal/SHA-256 + always-on SLSA/SmartScreen verification notes in `.github/scripts/update-vt-notes.ps1`.
+
+### Changed
+- Surface computed Win64 `SharedBodyGuard` verdicts (`Win64SlotGuarded`, `PartiallyCheckable`, `Unguarded`, guarding `.db`-absent `[SharedBody]` fallbacks as `NotApplicable`) directly in `scan` `SHARED_NATIVE_BODY` diagnostic messages, tighten NuGet `<Description>` summaries in `SptIl2CppDoctor.Cli` and `SptIl2CppDoctor.Analyzers`, and bump package and CLI versions to `1.5.0`.
+
+### Fixed
+- Prevent scoped `[assembly: SuppressMessage(..., Scope = ..., Target = ...)]` attributes from globally suppressing patch diagnostics across unrelated members in the assembly.
+
+### Verification
+- `586/586` unit tests passing (`dotnet build -c Release -warnaserror`, `dotnet test -c Release --no-build`, `dotnet pack -c Release --no-build`, compressed single-file `win-x64` Engine B smoke publish verified `1.5.0`), Draft 2020-12 JSON schema parity verified (`doctor-report`, `symbol-mapping`, `inspect`, `find`, `explain`), and `Microsoft.CodeAnalysis.CSharp.Workspaces` kept isolated to `SptIl2CppDoctor.CodeFixes`.
+
 ## [1.4.0] - 2026-12-26
 
 ### Added

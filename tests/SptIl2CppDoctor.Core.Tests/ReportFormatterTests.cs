@@ -1001,6 +1001,216 @@ public sealed class ReportFormatterTests
     }
 
     [Fact]
+    public void Wave3Ux_RulesSummary_ExplainTip_NumberedSpt4HintGate_AndActionableFooters_AreDeterministic()
+    {
+        // 1. Rules summary (top 8 + (+N more)) renders even with --limit 0, and is omitted on 0-diagnostic clean runs
+        var nineRuleDiags = new[]
+        {
+            RuleIds.Sptil001BaseUnityPluginOnIl2Cpp,
+            RuleIds.Sptil002StrandedUnityMessageOnBasePlugin,
+            RuleIds.Sptil004RemovedPatchKind,
+            RuleIds.Sptil005TripleUnderscoreField,
+            RuleIds.Sptil006PatchSignatureMismatch,
+            RuleIds.Sptil007SyntheticOrFieldAccessorTarget,
+            RuleIds.Sptil008InlinedTarget,
+            RuleIds.Sptil009GenericSharedBody,
+            RuleIds.MissingMember,
+        }.Select(id => new DoctorDiagnostic(
+            RuleId: id,
+            Severity: DiagnosticSeverity.Error,
+            Certainty: DiagnosticCertainty.ConfirmedTrap,
+            Message: $"Msg for {id}",
+            RecommendedFix: "Fix",
+            AssemblyName: "Mod",
+            AssemblyPath: @"C:\mods\Mod.dll",
+            SourceType: null,
+            SourceMember: null,
+            TargetAssembly: "Assembly-CSharp",
+            TargetType: "EFT.Player",
+            TargetMember: id == RuleIds.MissingMember ? "method_42" : "Run")).ToArray();
+
+        var nineReport = new DoctorReport(
+            Command: "scan",
+            ScannedAssemblies: [@"C:\mods\Mod.dll"],
+            Capabilities: new ScanCapabilities(true, false, true, true),
+            PatchResolution: null,
+            Diagnostics: nineRuleDiags,
+            Spt4EnrichmentActive: false);
+
+        var limitZero = nineReport.Slice(limit: 0);
+        var limitZeroText = Render(limitZero, ReportFormat.Text, baseDirectory: @"C:\mods");
+        Assert.Contains("Rules: ", limitZeroText, StringComparison.Ordinal);
+        Assert.Contains("(+1 more)", limitZeroText, StringComparison.Ordinal);
+        Assert.DoesNotContain("explain ", limitZeroText, StringComparison.Ordinal); // 0 visible diagnostics -> no explain tip
+
+        var fullText = Render(nineReport, ReportFormat.Text, baseDirectory: @"C:\mods");
+        Assert.Contains("explain SPTIL001", fullText, StringComparison.Ordinal);
+        Assert.Contains("--spt4-dir", fullText, StringComparison.Ordinal); // numbered method_42 + !Spt4EnrichmentActive
+
+        // When Spt4EnrichmentActive is true, suppress the --spt4-dir auto-map hint
+        var spt4Active = nineReport.WithSpt4EnrichmentActive(true);
+        var spt4ActiveText = Render(spt4Active, ReportFormat.Text, baseDirectory: @"C:\mods");
+        Assert.DoesNotContain("auto-map numbered", spt4ActiveText, StringComparison.Ordinal);
+
+        // Clean 0-diagnostic run omits Rules: line and explain tip
+        var cleanReport = new DoctorReport(
+            Command: "scan",
+            ScannedAssemblies: [@"C:\mods\Mod.dll"],
+            Capabilities: new ScanCapabilities(true, false, true, true),
+            PatchResolution: null,
+            Diagnostics: []);
+        var cleanText = Render(cleanReport, ReportFormat.Text, baseDirectory: @"C:\mods");
+        Assert.DoesNotContain("Rules:", cleanText, StringComparison.Ordinal);
+        Assert.DoesNotContain("explain ", cleanText, StringComparison.Ordinal);
+
+        // --exclude-rule excludes specified rule and updates FilteredOutDiagnostics
+        var excluded = nineReport.Slice(excludeRuleIds: new HashSet<string>(StringComparer.OrdinalIgnoreCase) { RuleIds.MissingMember });
+        Assert.Equal(8, excluded.TotalDiagnostics);
+        Assert.Equal(1, excluded.FilteredOutDiagnostics);
+        Assert.False(excluded.HasMatchedRule(RuleIds.MissingMember));
+        Assert.False(excluded.HasNumberedMissingMember);
+    }
+
+    [Fact]
+    public void Wave4_RedactPaths_AndSarifInvocationCautionProperties_KeepFingerprintsStableAndUrisRfc3986Valid()
+    {
+        var userHome = @"C:\Users\alice";
+        var workspaceRoot = @"C:\Users\alice\dev\MyMod";
+        var sptDir = @"D:\Games\SPT5.0";
+
+        var report = new DoctorReport(
+            Command: "scan",
+            ScannedAssemblies:
+            [
+                @"C:\Users\alice\dev\MyMod\MyMod.csproj",
+                @"C:\Users\alice\dev\MyMod\bin\Release\net10.0\MyMod.dll",
+            ],
+            Capabilities: new ScanCapabilities(true, false, true, false),
+            PatchResolution: null,
+            Diagnostics:
+            [
+                new DoctorDiagnostic(
+                    RuleId: RuleIds.Sptil008InlinedTarget,
+                    Severity: DiagnosticSeverity.Warning,
+                    Certainty: DiagnosticCertainty.ConfirmedTrap,
+                    Message: @"Patch in C:\Users\alice\dev\MyMod\Patches\Hook.cs targets D:\Games\SPT5.0\BepInEx\interop\Assembly-CSharp.dll.",
+                    RecommendedFix: @"Inspect D:\Games\SPT5.0 for callers.",
+                    AssemblyName: "MyMod",
+                    AssemblyPath: @"C:\Users\alice\dev\MyMod\bin\Release\net10.0\MyMod.dll",
+                    SourceType: "MyMod.Hook",
+                    SourceMember: "GetTargetMethod",
+                    TargetAssembly: "Assembly-CSharp",
+                    TargetType: "EFT.Player",
+                    TargetMember: "get_InRaid",
+                    FilePath: @"C:\Users\alice\dev\MyMod\Patches\Hook.cs",
+                    Line: 15,
+                    Column: 9),
+                new DoctorDiagnostic(
+                    RuleId: RuleIds.InteropAssemblyShadow,
+                    Severity: DiagnosticSeverity.Error,
+                    Certainty: DiagnosticCertainty.ConfirmedTrap,
+                    Message: @"Shadow DLL at D:\Games\SPT5.0\BepInEx\plugins\Newtonsoft.Json.dll.",
+                    RecommendedFix: "Remove shadowed DLL.",
+                    AssemblyName: "Newtonsoft.Json",
+                    AssemblyPath: @"D:\Games\SPT5.0\BepInEx\plugins\Newtonsoft.Json.dll",
+                    SourceType: null,
+                    SourceMember: null,
+                    TargetAssembly: "Newtonsoft.Json",
+                    TargetType: null,
+                    TargetMember: null),
+            ],
+            UpstreamBaseline: new UpstreamBaselineDrift(
+            [
+                new UpstreamBaselineComponentDrift(
+                    "BepInEx.Unity.IL2CPP",
+                    "BepInEx/core/BepInEx.Unity.IL2CPP.dll",
+                    "6.0.0-be.103",
+                    "6.0.0-be.102",
+                    UpstreamVersionRelation.OlderThanBaseline),
+            ]),
+            SuppressedInSourceCount: 2,
+            FreshnessNotices: [@"Compiled 'MyMod.dll' is older than 'C:\Users\alice\dev\MyMod\Patches\Hook.cs'."]);
+
+        var redactor = PathRedactor.Create(sptDir: sptDir, workspaceRoot: workspaceRoot, userProfile: userHome);
+
+        // 1. JSON redaction: longest-prefix-first (<WORKSPACE> beats <USER_HOME>), preserves .dll suffix, zero raw usernames/paths
+        using var jsonSw = new StringWriter();
+        ReportFormatter.Format(report, ReportFormat.Json, jsonSw, baseDirectory: workspaceRoot, redactor: redactor);
+        var redactedJson = jsonSw.ToString();
+        Assert.DoesNotContain("alice", redactedJson, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain(@"D:\Games\SPT5.0", redactedJson, StringComparison.OrdinalIgnoreCase);
+        using (var jdoc = JsonDocument.Parse(redactedJson))
+        {
+            var scanned0 = jdoc.RootElement.GetProperty("scannedAssemblies")[0].GetString()!;
+            Assert.StartsWith("<WORKSPACE>/", scanned0, StringComparison.Ordinal);
+
+            var diag0 = jdoc.RootElement.GetProperty("diagnostics")[0];
+            var asmPath = diag0.GetProperty("assemblyPath").GetString()!;
+            Assert.StartsWith("<WORKSPACE>/", asmPath, StringComparison.Ordinal);
+            Assert.EndsWith(".dll", asmPath, StringComparison.OrdinalIgnoreCase);
+            Assert.Contains("<SPT_DIR>", diag0.GetProperty("message").GetString()!, StringComparison.Ordinal);
+        }
+
+        // 2. SARIF redaction + BL-156 invocation caution properties:
+        //    - partialFingerprints are IDENTICAL before vs after redaction!
+        //    - originalUriBaseIds and uriBaseId are OMITTED when redacting!
+        //    - All SARIF URIs are RFC 3986-valid with ZERO '<' or '>' characters!
+        using var plainSarifSw = new StringWriter();
+        ReportFormatter.Format(report, ReportFormat.Sarif, plainSarifSw, baseDirectory: workspaceRoot);
+        using var redactedSarifSw = new StringWriter();
+        ReportFormatter.Format(report, ReportFormat.Sarif, redactedSarifSw, baseDirectory: workspaceRoot, redactor: redactor);
+
+        using var plainDoc = JsonDocument.Parse(plainSarifSw.ToString());
+        using var redDoc = JsonDocument.Parse(redactedSarifSw.ToString());
+
+        var plainRun = plainDoc.RootElement.GetProperty("runs")[0];
+        var redRun = redDoc.RootElement.GetProperty("runs")[0];
+
+        Assert.True(plainRun.TryGetProperty("originalUriBaseIds", out _));
+        Assert.False(redRun.TryGetProperty("originalUriBaseIds", out _));
+        Assert.DoesNotContain("alice", redactedSarifSw.ToString(), StringComparison.OrdinalIgnoreCase);
+
+        var plainResults = plainRun.GetProperty("results").EnumerateArray().ToArray();
+        var redResults = redRun.GetProperty("results").EnumerateArray().ToArray();
+        Assert.Equal(plainResults.Length, redResults.Length);
+
+        for (var i = 0; i < plainResults.Length; i++)
+        {
+            var plainFp = plainResults[i].GetProperty("partialFingerprints").GetProperty("primaryLocationLineHash").GetString();
+            var redFp = redResults[i].GetProperty("partialFingerprints").GetProperty("primaryLocationLineHash").GetString();
+            Assert.Equal(plainFp, redFp);
+
+            var artLoc = redResults[i].GetProperty("locations")[0].GetProperty("physicalLocation").GetProperty("artifactLocation");
+            Assert.False(artLoc.TryGetProperty("uriBaseId", out _));
+            var uri = artLoc.GetProperty("uri").GetString()!;
+            Assert.DoesNotContain('<', uri);
+            Assert.DoesNotContain('>', uri);
+            Assert.True(Uri.IsWellFormedUriString(uri, UriKind.RelativeOrAbsolute), $"Invalid RFC 3986 URI: {uri}");
+        }
+
+        // 3. BL-156 SARIF invocations[0].properties
+        var invProps = redRun.GetProperty("invocations")[0].GetProperty("properties");
+        Assert.Equal("PartialMissingNativeMaps", invProps.GetProperty("checkScopeState").GetString());
+        Assert.Equal(2, invProps.GetProperty("suppressedInSourceCount").GetInt32());
+        Assert.Equal(0, invProps.GetProperty("filteredOutDiagnostics").GetInt32());
+        var driftArr = invProps.GetProperty("upstreamBaselineDrift").EnumerateArray().ToArray();
+        Assert.Single(driftArr);
+        Assert.Equal("BepInEx/core/BepInEx.Unity.IL2CPP.dll", driftArr[0].GetProperty("localRelativePath").GetString());
+
+        // 4. Freshness notice renders in text and Markdown without breaking CLEAN status
+        var cleanWithFreshness = new DoctorReport(
+            Command: "scan",
+            ScannedAssemblies: [@"C:\Users\alice\dev\MyMod\MyMod.dll"],
+            Capabilities: new ScanCapabilities(true, false, true, true),
+            PatchResolution: null,
+            Diagnostics: [],
+            FreshnessNotices: [@"Compiled 'MyMod.dll' is older than 'Patches.cs'."]);
+        var textNotice = Render(cleanWithFreshness, ReportFormat.Text, baseDirectory: workspaceRoot);
+        Assert.Contains("Notice: Compiled 'MyMod.dll' is older than 'Patches.cs'.", textNotice, StringComparison.Ordinal);
+        Assert.Contains("Status: CLEAN (0 diagnostics", textNotice, StringComparison.Ordinal);
+    }
+
+    [Fact]
     public void SymbolReportRenderer_StylesTitleAndConfidenceBandsWhenAnsiEnabled_AndEmitsZeroAnsiOnPlainWriter()
     {
         var report = new SymbolMappingReport(
@@ -1102,7 +1312,12 @@ public sealed class ReportFormatterTests
         Assert.DoesNotContain("suppressedInSourceCount", json, StringComparison.OrdinalIgnoreCase);
 
         var sarif = Render(sliced, ReportFormat.Sarif, baseDirectory: @"C:\mods");
-        Assert.DoesNotContain("suppressedInSourceCount", sarif, StringComparison.OrdinalIgnoreCase);
+        using (var sarifDoc = JsonDocument.Parse(sarif))
+        {
+            var run = sarifDoc.RootElement.GetProperty("runs")[0];
+            Assert.Equal(2, run.GetProperty("invocations")[0].GetProperty("properties").GetProperty("suppressedInSourceCount").GetInt32());
+            Assert.Empty(run.GetProperty("results").EnumerateArray());
+        }
 
         // Zero count emits no suppression line
         var zeroReport = new DoctorReport(
@@ -1113,6 +1328,114 @@ public sealed class ReportFormatterTests
             Diagnostics: []);
         Assert.DoesNotContain("Suppressed in source", Render(zeroReport, ReportFormat.Text), StringComparison.Ordinal);
         Assert.DoesNotContain("Suppressed in source", Render(zeroReport, ReportFormat.Markdown), StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void RedactPaths_FixesSameDriveSarifLeak_PrefixBoundaries_SymbolQuery_AndMultiDriveEffectiveRoot()
+    {
+        // 1. Same-drive SARIF redaction with baseDirectory: null (real CliRunner path!) must NEVER leak username or SPT install paths
+        var workspaceRoot = @"C:\Users\alice\dev\MyMod";
+        var sameDriveSptDir = @"C:\Games\SPT5.0";
+        var redactor = PathRedactor.Create(
+            sptDir: sameDriveSptDir,
+            spt4Dir: @"C:\Games\SPT4.1",
+            workspaceRoot: workspaceRoot,
+            userProfile: @"C:\Users\alice");
+
+        var sameDriveReport = new DoctorReport(
+            Command: "scan",
+            ScannedAssemblies: [@"C:\Users\alice\dev\MyMod\MyMod.csproj"],
+            Capabilities: new ScanCapabilities(true, false, false, false),
+            PatchResolution: null,
+            Diagnostics:
+            [
+                new DoctorDiagnostic(
+                    RuleId: "SPTIL008",
+                    Severity: DiagnosticSeverity.Warning,
+                    Certainty: DiagnosticCertainty.ConfirmedTrap,
+                    Message: @"Check `C:\Users\alice\dev\MyMod\src\Patch.cs` against C:\Games\SPT5.0.",
+                    RecommendedFix: @"Inspect C:\Games\SPT5.0: or C:\Users\alice.smith\OtherMod\KeepSiblingIntact.cs",
+                    AssemblyName: "MyMod",
+                    AssemblyPath: null,
+                    SourceType: "MyMod.Patch",
+                    SourceMember: "Prefix",
+                    TargetAssembly: "Assembly-CSharp",
+                    TargetType: "EFT.Player",
+                    TargetMember: "Init",
+                    FilePath: @"C:\Users\alice\dev\MyMod\src\Patch.cs",
+                    Line: 10),
+                new DoctorDiagnostic(
+                    RuleId: RuleIds.InteropAssemblyShadow,
+                    Severity: DiagnosticSeverity.Error,
+                    Certainty: DiagnosticCertainty.ConfirmedTrap,
+                    Message: "Shadow DLL.",
+                    RecommendedFix: "Remove.",
+                    AssemblyName: "Newtonsoft.Json",
+                    AssemblyPath: @"C:\Games\SPT5.0\BepInEx\plugins\Newtonsoft.Json.dll",
+                    SourceType: null,
+                    SourceMember: null,
+                    TargetAssembly: "Newtonsoft.Json",
+                    TargetType: null,
+                    TargetMember: null),
+            ]);
+
+        using var sarifSw = new StringWriter();
+        ReportFormatter.Format(sameDriveReport, ReportFormat.Sarif, sarifSw, baseDirectory: null, redactor: redactor);
+        var sarifJson = sarifSw.ToString();
+        Assert.DoesNotContain("Users/alice", sarifJson, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain(@"Users\alice", sarifJson, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain("Games/SPT5.0", sarifJson, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain(@"Games\SPT5.0", sarifJson, StringComparison.OrdinalIgnoreCase);
+        // Ensure sibling user 'alice.smith' was NOT half-corrupted into '<USER_HOME>.smith'
+        Assert.DoesNotContain("<USER_HOME>.smith", sarifJson, StringComparison.Ordinal);
+
+        using (var doc = JsonDocument.Parse(sarifJson))
+        {
+            var results = doc.RootElement.GetProperty("runs")[0].GetProperty("results");
+            var uri0 = results[0].GetProperty("locations")[0].GetProperty("physicalLocation").GetProperty("artifactLocation").GetProperty("uri").GetString();
+            var uri1 = results[1].GetProperty("locations")[0].GetProperty("physicalLocation").GetProperty("artifactLocation").GetProperty("uri").GetString();
+            Assert.Equal("src/Patch.cs", uri0);
+            Assert.Equal("SPT_DIR/BepInEx/plugins/Newtonsoft.Json.dll", uri1);
+
+            var msg0 = results[0].GetProperty("message").GetProperty("text").GetString()!;
+            Assert.Contains(@"`<WORKSPACE>\src\Patch.cs`", msg0, StringComparison.Ordinal);
+            Assert.Contains("against <SPT_DIR>.", msg0, StringComparison.Ordinal);
+            Assert.Contains("Inspect <SPT_DIR>:", msg0, StringComparison.Ordinal);
+        }
+
+        // 2. Start-boundary check on Unix '/root' userProfile must NOT corrupt '/var/data/root/MyMod/Plugin.cs'
+        var rootHomeRedactor = PathRedactor.Create(
+            sptDir: "/opt/spt5",
+            workspaceRoot: "/var/data/root/MyMod",
+            userProfile: "/root");
+        var uncorrupted = rootHomeRedactor.RedactText("Path /var/data/extra_root/file.cs and /var/data/root/other.cs vs /root/secret.txt");
+        Assert.Contains("/var/data/extra_root/file.cs", uncorrupted, StringComparison.Ordinal);
+        Assert.Contains("/var/data/root/other.cs", uncorrupted, StringComparison.Ordinal);
+        Assert.DoesNotContain("<USER_HOME>/other.cs", uncorrupted, StringComparison.Ordinal);
+        Assert.Contains("<USER_HOME>/secret.txt", uncorrupted, StringComparison.Ordinal);
+
+        // 3. SymbolReportRenderer redacts external rooted TargetQuery in both Text and JSON
+        var symReport = new SymbolMappingReport(
+            TargetQuery: @"E:\SecretPrivateMods\Legacy41Mod.dll",
+            Entries: []);
+        using (var symTextSw = new StringWriter())
+        using (var symJsonSw = new StringWriter())
+        {
+            SymbolReportRenderer.RenderText(symReport, symTextSw, useAnsi: false, redactor: redactor);
+            SymbolReportRenderer.RenderJson(symReport, symJsonSw, redactor: redactor);
+            Assert.DoesNotContain("SecretPrivateMods", symTextSw.ToString(), StringComparison.OrdinalIgnoreCase);
+            Assert.Contains("<REDACTED>/Legacy41Mod.dll", symTextSw.ToString(), StringComparison.Ordinal);
+            Assert.DoesNotContain("SecretPrivateMods", symJsonSw.ToString(), StringComparison.OrdinalIgnoreCase);
+            using var symDoc = JsonDocument.Parse(symJsonSw.ToString());
+            Assert.Equal("<REDACTED>/Legacy41Mod.dll", symDoc.RootElement.GetProperty("query").GetString());
+        }
+
+        // 4. Multi-drive ResolveEffectiveRootDirectoryFromPaths continues narrowing same-drive candidates past a cross-drive entry
+        var commonRoot = ReportFormatter.ResolveEffectiveRootDirectoryFromPaths(
+            [@"C:\dev\MyMod\ProjA\PatchA.cs", @"D:\SPT5\BepInEx\plugins\Shadow.dll", @"C:\dev\MyMod\ProjB\PatchB.cs"],
+            explicitBaseDirectory: null,
+            preferCurrentWorkingDirectory: false);
+        Assert.Equal("C:/dev/MyMod", commonRoot);
     }
 
     private static int CountOccurrences(string haystack, string needle)

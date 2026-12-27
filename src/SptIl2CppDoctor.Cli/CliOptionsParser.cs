@@ -1,4 +1,5 @@
 using System.Globalization;
+using SptIl2CppDoctor.Core.Analysis;
 using SptIl2CppDoctor.Core.Models;
 
 namespace SptIl2CppDoctor.Cli;
@@ -24,14 +25,18 @@ public sealed record AnalyzeCliCommand(
     IReadOnlySet<string>? RuleIds,
     int? Limit,
     string? Spt4Dir = null,
-    bool IsExplicitSpt4Dir = false) : ParsedCliCommand;
+    bool IsExplicitSpt4Dir = false,
+    IReadOnlySet<string>? ExcludeRuleIds = null,
+    string? BaselinePath = null,
+    bool RedactPaths = false) : ParsedCliCommand;
 
 public sealed record MapSymbolsCliCommand(
     string Target,
     string Spt4Dir,
     string Spt5Dir,
     ReportFormat Format,
-    string? OutputPath) : ParsedCliCommand;
+    string? OutputPath,
+    bool RedactPaths = false) : ParsedCliCommand;
 
 public sealed record InspectCliCommand(
     string Target,
@@ -40,7 +45,20 @@ public sealed record InspectCliCommand(
     string? OutputPath,
     int? Limit = null,
     bool IncludeFieldAccessors = false,
-    bool IncludeMembers = false) : ParsedCliCommand;
+    bool IncludeMembers = false,
+    string? Filter = null,
+    bool PatchableOnly = false,
+    int CallerDepth = 1,
+    bool RedactPaths = false) : ParsedCliCommand;
+
+public sealed record FindCliCommand(
+    string? Query,
+    string? Rva,
+    string Spt5Dir,
+    ReportFormat Format,
+    string? OutputPath,
+    int Limit = InteropFinder.DefaultLimit,
+    bool RedactPaths = false) : ParsedCliCommand;
 
 public sealed record ExplainCliCommand(
     string? RuleId,
@@ -57,6 +75,7 @@ public static class CliOptionsParser
         "diff-api",
         "map-symbols",
         "inspect",
+        "find",
         "explain",
     ];
 
@@ -95,7 +114,7 @@ public static class CliOptionsParser
                 }
 
                 throw new CliUsageException(
-                    $"Unknown help topic '{args[1]}'. Expected 'scan', 'check-project', 'check-patches', 'diff-api', 'map-symbols', 'inspect', or 'explain'.");
+                    $"Unknown help topic '{args[1]}'. Expected 'scan', 'check-project', 'check-patches', 'diff-api', 'map-symbols', 'inspect', 'find', or 'explain'.");
             }
 
             throw new CliUsageException($"Unexpected extra argument '{args[2]}' after '{first}'.");
@@ -122,7 +141,7 @@ public static class CliOptionsParser
             }
 
             throw new CliUsageException(
-                $"Unknown command '{command}'. Expected 'scan', 'check-project', 'check-patches', 'diff-api', 'map-symbols', 'inspect', or 'explain'. Run 'spt-il2cpp-doctor --help' for usage.");
+                $"Unknown command '{command}'. Expected 'scan', 'check-project', 'check-patches', 'diff-api', 'map-symbols', 'inspect', 'find', or 'explain'. Run 'spt-il2cpp-doctor --help' for usage.");
         }
 
         var isAnalyzeCommand = command is "scan" or "check-project" or "check-patches" or "diff-api";
@@ -139,9 +158,16 @@ public static class CliOptionsParser
         string? sarifPath = null;
         HashSet<DiagnosticCertainty>? certainties = null;
         HashSet<string>? ruleIds = null;
+        HashSet<string>? excludeRuleIds = null;
+        string? baselinePath = null;
         int? limit = null;
         var includeFieldAccessors = false;
         var includeMembers = false;
+        string? inspectFilter = null;
+        var patchableOnly = false;
+        var callerDepth = 1;
+        string? findRva = null;
+        var redactPaths = false;
         var afterDoubleDash = false;
 
         var i = 1;
@@ -288,13 +314,37 @@ public static class CliOptionsParser
 
                         var rawRule = ConsumeRequiredOptionValue(args, ref i, optName, inlineValue, "RULE_ID");
                         ruleIds ??= new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-                        ParseRuleIds(rawRule, ruleIds);
+                        ParseRuleIds(rawRule, ruleIds, "--rule");
+                        break;
+                    }
+
+                    case "--exclude-rule":
+                    {
+                        if (!isAnalyzeCommand)
+                        {
+                            throw new CliUsageException($"Option '--exclude-rule' is not supported for '{command}'.");
+                        }
+
+                        var rawExclude = ConsumeRequiredOptionValue(args, ref i, optName, inlineValue, "RULE_ID");
+                        excludeRuleIds ??= new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                        ParseRuleIds(rawExclude, excludeRuleIds, "--exclude-rule");
+                        break;
+                    }
+
+                    case "--baseline":
+                    {
+                        if (!isAnalyzeCommand)
+                        {
+                            throw new CliUsageException($"Option '--baseline' is not supported for '{command}'.");
+                        }
+
+                        baselinePath = ConsumeRequiredOptionValue(args, ref i, optName, inlineValue, "baseline JSON file path");
                         break;
                     }
 
                     case "--limit":
                     {
-                        if (!isAnalyzeCommand && command != "inspect")
+                        if (!isAnalyzeCommand && command is not ("inspect" or "find"))
                         {
                             throw new CliUsageException($"Option '--limit' is not supported for '{command}'.");
                         }
@@ -345,6 +395,88 @@ public static class CliOptionsParser
                         break;
                     }
 
+                    case "--filter":
+                    {
+                        if (command != "inspect")
+                        {
+                            throw new CliUsageException($"Option '--filter' is not supported for '{command}'.");
+                        }
+
+                        inspectFilter = ConsumeRequiredOptionValue(args, ref i, optName, inlineValue, "substring");
+                        break;
+                    }
+
+                    case "--patchable-only":
+                    {
+                        if (command != "inspect")
+                        {
+                            throw new CliUsageException($"Option '--patchable-only' is not supported for '{command}'.");
+                        }
+
+                        if (inlineValue is not null)
+                        {
+                            throw new CliUsageException("Option '--patchable-only' does not take a value.");
+                        }
+
+                        patchableOnly = true;
+                        i++;
+                        break;
+                    }
+
+                    case "--caller-depth":
+                    {
+                        if (command != "inspect")
+                        {
+                            throw new CliUsageException($"Option '--caller-depth' is not supported for '{command}'.");
+                        }
+
+                        var rawDepth = ConsumeRequiredOptionValue(args, ref i, optName, inlineValue, "integer (1..3)");
+                        if (!int.TryParse(rawDepth, NumberStyles.Integer, CultureInfo.InvariantCulture, out var parsedDepth) ||
+                            parsedDepth is < 1 or > 3)
+                        {
+                            throw new CliUsageException(
+                                $"Invalid --caller-depth '{rawDepth}'. Expected an integer between 1 and 3.");
+                        }
+
+                        callerDepth = parsedDepth;
+                        break;
+                    }
+
+                    case "--rva":
+                    {
+                        if (command != "find")
+                        {
+                            throw new CliUsageException($"Option '--rva' is not supported for '{command}'.");
+                        }
+
+                        var rawRva = ConsumeRequiredOptionValue(args, ref i, optName, inlineValue, "hex RVA");
+                        if (!InteropFinder.TryParseRva(rawRva, out _))
+                        {
+                            throw new CliUsageException(
+                                $"Invalid --rva '{rawRva}'. Expected hex offset such as '0x1A2B30', '1A2B30', 'sub_1A2B30', or 'GameAssembly.dll+0x1A2B30'.");
+                        }
+
+                        findRva = rawRva;
+                        break;
+                    }
+
+                    case "--redact-paths":
+                    {
+                        if (command == "explain")
+                        {
+                            throw new CliUsageException("Option '--redact-paths' is not supported for 'explain'.");
+                        }
+
+                        if (inlineValue is not null)
+                        {
+                            throw new CliUsageException("Option '--redact-paths' does not take a value.");
+                        }
+
+                        redactPaths = true;
+                        i++;
+                        break;
+                    }
+
                     default:
                         throw new CliUsageException($"Unknown option '{optName}' for '{command}'.");
                 }
@@ -376,14 +508,52 @@ public static class CliOptionsParser
 
                 if (!RuleCatalog.TryGet(targetArg, out var descriptor))
                 {
+                    var didYouMean = FormatDidYouMeanRules(targetArg);
                     throw new CliUsageException(
-                        $"Unknown rule ID '{targetArg}'. Run 'spt-il2cpp-doctor explain' to list all {RuleCatalog.All.Count} rules.");
+                        $"Unknown rule ID '{targetArg}'.{didYouMean} Run 'spt-il2cpp-doctor explain' to list all {RuleCatalog.All.Count} rules.");
                 }
 
                 canonicalRuleId = descriptor.Id;
             }
 
             return new ExplainCliCommand(canonicalRuleId, resolvedFormat, outputPath);
+        }
+
+        if (command == "find")
+        {
+            if (targetArg is not null && findRva is not null)
+            {
+                throw new CliUsageException(
+                    "Command 'find' accepts either a positional type/obfuscated query OR '--rva <addr>', not both.");
+            }
+
+            if (targetArg is null && findRva is null)
+            {
+                throw new CliUsageException(
+                    "Command 'find' requires a positional type/obfuscated query or '--rva <addr>'. Run 'spt-il2cpp-doctor find --help' for usage.");
+            }
+
+            if (targetArg is not null && string.IsNullOrWhiteSpace(targetArg))
+            {
+                throw new CliUsageException(
+                    "Query argument for 'find' cannot be empty. Run 'spt-il2cpp-doctor find --help' for usage.");
+            }
+
+            spt5Dir ??= readEnv("SPT_DIR") ?? readEnv("SPT5_DIR");
+            if (string.IsNullOrWhiteSpace(spt5Dir))
+            {
+                throw new CliUsageException(
+                    "Command 'find' requires '--spt-dir <dir>' (or $env:SPT_DIR; alias --spt5-dir).");
+            }
+
+            return new FindCliCommand(
+                Query: targetArg,
+                Rva: findRva,
+                Spt5Dir: spt5Dir,
+                Format: resolvedFormat,
+                OutputPath: outputPath,
+                Limit: limit ?? InteropFinder.DefaultLimit,
+                RedactPaths: redactPaths);
         }
 
         if (targetArg is null)
@@ -421,11 +591,17 @@ public static class CliOptionsParser
                     "Command 'map-symbols' requires both '--spt4-dir <dir>' (or $env:SPT4_DIR) and '--spt-dir <dir>' (or $env:SPT_DIR; alias --spt5-dir).");
             }
 
-            return new MapSymbolsCliCommand(targetArg, spt4Dir, spt5Dir, resolvedFormat, outputPath);
+            return new MapSymbolsCliCommand(targetArg, spt4Dir, spt5Dir, resolvedFormat, outputPath, redactPaths);
         }
 
         if (command == "inspect")
         {
+            if (patchableOnly && includeFieldAccessors)
+            {
+                throw new CliUsageException(
+                    "Options '--patchable-only' and '--include-field-accessors' cannot be used together (field accessors are always unpatchable).");
+            }
+
             spt5Dir ??= readEnv("SPT_DIR") ?? readEnv("SPT5_DIR");
             if (string.IsNullOrWhiteSpace(spt5Dir))
             {
@@ -440,7 +616,11 @@ public static class CliOptionsParser
                 outputPath,
                 limit,
                 includeFieldAccessors,
-                includeMembers);
+                includeMembers,
+                inspectFilter,
+                patchableOnly,
+                callerDepth,
+                redactPaths);
         }
 
         // Analyze commands (scan, check-project, check-patches, diff-api):
@@ -456,6 +636,11 @@ public static class CliOptionsParser
         if (command == "diff-api" && string.IsNullOrWhiteSpace(spt5Dir))
         {
             throw new CliUsageException("Command 'diff-api' requires '--spt-dir <dir>' (or $env:SPT_DIR; alias --spt5-dir).");
+        }
+
+        if (ruleIds is not null && excludeRuleIds is not null)
+        {
+            throw new CliUsageException("Options '--rule' and '--exclude-rule' cannot be used together.");
         }
 
         if (isExplicitSpt4Dir && string.IsNullOrWhiteSpace(spt5Dir))
@@ -477,11 +662,14 @@ public static class CliOptionsParser
             RuleIds: ruleIds,
             Limit: limit,
             Spt4Dir: spt4Dir,
-            IsExplicitSpt4Dir: isExplicitSpt4Dir);
+            IsExplicitSpt4Dir: isExplicitSpt4Dir,
+            ExcludeRuleIds: excludeRuleIds,
+            BaselinePath: baselinePath,
+            RedactPaths: redactPaths);
     }
 
     public static bool IsKnownCommand(string? command) =>
-        command is "scan" or "check-project" or "check-patches" or "diff-api" or "map-symbols" or "inspect" or "explain";
+        command is "scan" or "check-project" or "check-patches" or "diff-api" or "map-symbols" or "inspect" or "find" or "explain";
 
     private static bool LooksLikePathTarget(string token)
     {
@@ -558,9 +746,16 @@ public static class CliOptionsParser
             or "--fail-on"
             or "--certainty"
             or "--rule"
+            or "--exclude-rule"
+            or "--baseline"
             or "--limit"
             or "--include-field-accessors"
             or "--members"
+            or "--filter"
+            or "--patchable-only"
+            or "--caller-depth"
+            or "--rva"
+            or "--redact-paths"
             or "-h"
             or "--help"
             or "-v"
@@ -723,23 +918,32 @@ public static class CliOptionsParser
         }
     }
 
-    private static void ParseRuleIds(string rawRule, HashSet<string> destination)
+    private static void ParseRuleIds(string rawRule, HashSet<string> destination, string optionName)
     {
         var parts = rawRule.Split(',', StringSplitOptions.TrimEntries);
         if (parts.Length == 0 || parts.Any(string.IsNullOrWhiteSpace))
         {
-            throw new CliUsageException("Option '--rule' requires one or more comma-separated rule IDs.");
+            throw new CliUsageException($"Option '{optionName}' requires one or more comma-separated rule IDs.");
         }
 
         foreach (var part in parts)
         {
             if (!RuleCatalog.TryGet(part, out var descriptor))
             {
+                var didYouMean = FormatDidYouMeanRules(part);
                 throw new CliUsageException(
-                    $"Unknown rule ID '{part}' in '--rule'. Run 'spt-il2cpp-doctor explain' to list valid rule IDs.");
+                    $"Unknown rule ID '{part}' in '{optionName}'.{didYouMean} Run 'spt-il2cpp-doctor explain' to list valid rule IDs.");
             }
 
             destination.Add(descriptor.Id);
         }
+    }
+
+    private static string FormatDidYouMeanRules(string unknownToken)
+    {
+        var suggestions = RuleCatalog.SuggestSimilarRules(unknownToken, max: 5);
+        return suggestions.Count > 0
+            ? $" Did you mean: {string.Join(", ", suggestions)}?"
+            : string.Empty;
     }
 }

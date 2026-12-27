@@ -69,6 +69,11 @@ public static class TextReportRenderer
             writer.WriteLine($"Upstream baseline: {Style(baselineNotice, AnsiYellow, ansi)}");
         }
 
+        foreach (var freshnessNotice in report.FreshnessNotices)
+        {
+            writer.WriteLine($"Notice: {Style(freshnessNotice, AnsiYellow, ansi)}");
+        }
+
         if (report.PatchResolution is { } pr)
         {
             writer.WriteLine($"Patch resolution: {ReportFormatter.BuildPatchResolutionSummary(pr, report.Capabilities)}");
@@ -77,6 +82,17 @@ public static class TextReportRenderer
         writer.WriteLine(
             $"Summary: errors={report.ErrorCount}, warnings={report.WarningCount}, info={report.InfoCount} | " +
             $"ConfirmedTrap={report.ConfirmedTrapCount}, ApiDiffHandoff={report.ApiDiffHandoffCount}, ManualCheck={report.ManualCheckCount}");
+
+        if (ReportFormatter.BuildTopRulesSummary(report) is { } rulesSummary)
+        {
+            writer.WriteLine($"Rules: {rulesSummary}");
+        }
+
+        if (report.BaselinedDiagnosticsCount > 0)
+        {
+            writer.WriteLine(
+                Style($"Baseline: {report.BaselinedDiagnosticsCount} existing diagnostic(s) suppressed by --baseline.", AnsiDim, ansi));
+        }
 
         if (report.SuppressedInSourceCount > 0)
         {
@@ -87,7 +103,7 @@ public static class TextReportRenderer
         if (report.FilteredOutDiagnostics > 0 && (report.Diagnostics.Count > 0 || report.OmittedDiagnostics > 0))
         {
             writer.WriteLine(
-                Style($"Filter: {report.FilteredOutDiagnostics} other diagnostic(s) hidden by --certainty/--rule.", AnsiDim, ansi));
+                Style($"Filter: {report.FilteredOutDiagnostics} other diagnostic(s) hidden by --certainty/--rule/--exclude-rule.", AnsiDim, ansi));
         }
 
         if (report.Diagnostics.Count == 0)
@@ -100,7 +116,12 @@ public static class TextReportRenderer
             else if (report.FilteredOutDiagnostics > 0)
             {
                 writer.WriteLine(
-                    $"0 matching diagnostic(s) shown ({report.FilteredOutDiagnostics} other diagnostic(s) hidden by --certainty/--rule).");
+                    $"0 matching diagnostic(s) shown ({report.FilteredOutDiagnostics} other diagnostic(s) hidden by --certainty/--rule/--exclude-rule).");
+            }
+            else if (report.BaselinedDiagnosticsCount > 0)
+            {
+                writer.WriteLine(
+                    $"0 new diagnostic(s) ({report.BaselinedDiagnosticsCount} existing diagnostic(s) matched --baseline).");
             }
             else
             {
@@ -183,6 +204,11 @@ public static class TextReportRenderer
                 : AnsiGreen;
         writer.WriteLine($"{Style("Status:", statusColor, ansi)} {status}");
         writer.WriteLine($"{Style("Next:", AnsiCyan, ansi)} {next}");
+        if (report.Diagnostics.Count > 0)
+        {
+            var sampleRuleId = report.Diagnostics[0].RuleId;
+            writer.WriteLine(Style($"Tip: run 'spt-il2cpp-doctor explain {sampleRuleId}' for Before/After C# fix guidance.", AnsiDim, ansi));
+        }
     }
 
     private static string Style(string text, string ansiCode, bool enabled) =>

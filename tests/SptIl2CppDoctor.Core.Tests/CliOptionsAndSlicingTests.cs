@@ -2121,6 +2121,103 @@ public sealed class CliOptionsAndSlicingTests
             var parsedDefault = Assert.IsType<InspectCliCommand>(
                 CliOptionsParser.Parse(["inspect", "EFT.LocalGame", "--spt-dir", spt5Dir], static _ => null));
             Assert.False(parsedDefault.IncludeMembers);
+            Assert.Null(parsedDefault.Filter);
+            Assert.False(parsedDefault.PatchableOnly);
+            Assert.Equal(1, parsedDefault.CallerDepth);
+
+            var parsedPowerFlags = Assert.IsType<InspectCliCommand>(
+                CliOptionsParser.Parse(
+                    ["inspect", "EFT.LocalGame", "--spt-dir", spt5Dir, "--filter", "Tick", "--patchable-only", "--caller-depth", "3"],
+                    static _ => null));
+            Assert.Equal("Tick", parsedPowerFlags.Filter);
+            Assert.True(parsedPowerFlags.PatchableOnly);
+            Assert.Equal(3, parsedPowerFlags.CallerDepth);
+
+            // --filter + --include-field-accessors is allowed; --patchable-only + --include-field-accessors is rejected
+            var parsedFilterWithFields = Assert.IsType<InspectCliCommand>(
+                CliOptionsParser.Parse(
+                    ["inspect", "EFT.LocalGame", "--spt-dir", spt5Dir, "--filter", "Tick", "--include-field-accessors"],
+                    static _ => null));
+            Assert.Equal("Tick", parsedFilterWithFields.Filter);
+            Assert.True(parsedFilterWithFields.IncludeFieldAccessors);
+
+            foreach (var badInspectArgs in new string[][]
+                     {
+                         ["inspect", "EFT.LocalGame", "--spt-dir", spt5Dir, "--patchable-only", "--include-field-accessors"],
+                         ["inspect", "EFT.LocalGame", "--spt-dir", spt5Dir, "--caller-depth", "0"],
+                         ["inspect", "EFT.LocalGame", "--spt-dir", spt5Dir, "--caller-depth", "4"],
+                         ["inspect", "EFT.LocalGame", "--spt-dir", spt5Dir, "--caller-depth", "abc"],
+                         ["inspect", "EFT.LocalGame", "--spt-dir", spt5Dir, "--filter", "--patchable-only"],
+                         ["inspect", "EFT.LocalGame", "--spt-dir", spt5Dir, "--patchable-only=true"],
+                         ["scan", ".", "--filter", "Foo"],
+                         ["scan", ".", "--patchable-only"],
+                         ["scan", ".", "--caller-depth", "2"],
+                         ["scan", ".", "--rva", "0x1000"],
+                         ["find", "--spt-dir", spt5Dir],
+                         ["find", "Player", "--rva", "0x1000", "--spt-dir", spt5Dir],
+                         ["find", "--rva", "not_hex", "--spt-dir", spt5Dir],
+                         ["find", "Player", "--spt-dir", spt5Dir, "--format", "markdown"],
+                         ["find", "Player", "--spt-dir", spt5Dir, "--limit", "-1"],
+                     })
+            {
+                Assert.Throws<CliUsageException>(() => CliOptionsParser.Parse(badInspectArgs, static _ => null));
+            }
+
+            var parsedFindQuery = Assert.IsType<FindCliCommand>(
+                CliOptionsParser.Parse(["find", "HealthController", "--spt-dir", spt5Dir], static _ => null));
+            Assert.Equal("HealthController", parsedFindQuery.Query);
+            Assert.Null(parsedFindQuery.Rva);
+            Assert.Equal(25, parsedFindQuery.Limit);
+
+            var parsedFindRva = Assert.IsType<FindCliCommand>(
+                CliOptionsParser.Parse(["find", "--rva", "GameAssembly.dll+0x1A2B30", "--spt-dir", spt5Dir, "--limit", "10"], static _ => null));
+            Assert.Null(parsedFindRva.Query);
+            Assert.Equal("GameAssembly.dll+0x1A2B30", parsedFindRva.Rva);
+            Assert.Equal(10, parsedFindRva.Limit);
+
+            // Wave 3: --exclude-rule, --baseline, Did you mean: rule suggestions, and Quick Start in overview --help
+            var parsedExclude = Assert.IsType<AnalyzeCliCommand>(
+                CliOptionsParser.Parse(["scan", ".", "--exclude-rule", "SPTIL008,SHARED_NATIVE_BODY", "--baseline", "prev.json"], static _ => null));
+            Assert.NotNull(parsedExclude.ExcludeRuleIds);
+            Assert.Contains(RuleIds.Sptil008InlinedTarget, parsedExclude.ExcludeRuleIds);
+            Assert.Contains(RuleIds.SharedNativeBody, parsedExclude.ExcludeRuleIds);
+            Assert.Equal("prev.json", parsedExclude.BaselinePath);
+
+            Assert.Throws<CliUsageException>(() =>
+                CliOptionsParser.Parse(["scan", ".", "--rule", "SPTIL008", "--exclude-rule", "SPTIL009"], static _ => null));
+            Assert.Throws<CliUsageException>(() =>
+                CliOptionsParser.Parse(["inspect", "EFT.Player", "--spt-dir", spt5Dir, "--exclude-rule", "SPTIL008"], static _ => null));
+            Assert.Throws<CliUsageException>(() =>
+                CliOptionsParser.Parse(["inspect", "EFT.Player", "--spt-dir", spt5Dir, "--baseline", "prev.json"], static _ => null));
+
+            var exExplainTypo = Assert.Throws<CliUsageException>(() =>
+                CliOptionsParser.Parse(["explain", "SPTIL15"], static _ => null));
+            Assert.Contains("Did you mean:", exExplainTypo.Message, StringComparison.Ordinal);
+            Assert.Contains("SPTIL015", exExplainTypo.Message, StringComparison.Ordinal);
+
+            var exRuleTypo = Assert.Throws<CliUsageException>(() =>
+                CliOptionsParser.Parse(["scan", ".", "--rule", "SHAREDNATIVEBODY"], static _ => null));
+            Assert.Contains("Did you mean:", exRuleTypo.Message, StringComparison.Ordinal);
+            Assert.Contains("SHARED_NATIVE_BODY", exRuleTypo.Message, StringComparison.Ordinal);
+
+            var exExcludeTypo = Assert.Throws<CliUsageException>(() =>
+                CliOptionsParser.Parse(["scan", ".", "--exclude-rule", "SPTIL08"], static _ => null));
+            Assert.Contains("Did you mean:", exExcludeTypo.Message, StringComparison.Ordinal);
+            Assert.Contains("SPTIL008", exExcludeTypo.Message, StringComparison.Ordinal);
+
+            Assert.Contains("Quick Start:", baselineOverview, StringComparison.Ordinal);
+
+            // Wave 4: --redact-paths accepted on all 7 path-bearing commands and rejected on explain
+            Assert.True(Assert.IsType<AnalyzeCliCommand>(CliOptionsParser.Parse(["scan", ".", "--redact-paths"], static _ => null)).RedactPaths);
+            Assert.True(Assert.IsType<AnalyzeCliCommand>(CliOptionsParser.Parse(["check-project", ".", "--redact-paths"], static _ => null)).RedactPaths);
+            Assert.True(Assert.IsType<AnalyzeCliCommand>(CliOptionsParser.Parse(["check-patches", "./Mod.dll", "--redact-paths"], static _ => null)).RedactPaths);
+            Assert.True(Assert.IsType<AnalyzeCliCommand>(CliOptionsParser.Parse(["diff-api", "./Mod.dll", "--spt-dir", spt5Dir, "--redact-paths"], static _ => null)).RedactPaths);
+            Assert.True(Assert.IsType<InspectCliCommand>(CliOptionsParser.Parse(["inspect", "EFT.Player", "--spt-dir", spt5Dir, "--redact-paths"], static _ => null)).RedactPaths);
+            Assert.True(Assert.IsType<FindCliCommand>(CliOptionsParser.Parse(["find", "Player", "--spt-dir", spt5Dir, "--redact-paths"], static _ => null)).RedactPaths);
+            Assert.True(Assert.IsType<MapSymbolsCliCommand>(CliOptionsParser.Parse(["map-symbols", "EFT.LocalGame.method_1", "--spt4-dir", spt4Dir, "--spt-dir", spt5Dir, "--redact-paths"], static _ => null)).RedactPaths);
+
+            Assert.Throws<CliUsageException>(() => CliOptionsParser.Parse(["explain", "--redact-paths"], static _ => null));
+            Assert.Throws<CliUsageException>(() => CliOptionsParser.Parse(["scan", ".", "--redact-paths=true"], static _ => null));
 
             Assert.Throws<CliUsageException>(() =>
                 CliOptionsParser.Parse(["scan", ".", "--members"], static _ => null));
@@ -2145,6 +2242,44 @@ public sealed class CliOptionsAndSlicingTests
                 using var doc = JsonDocument.Parse(stdout.ToString());
                 Assert.Equal("TickRaidTimer", doc.RootElement.GetProperty("entries")[0].GetProperty("bestMatch").GetProperty("targetMethod").GetString());
             }
+
+            // External .dll target passed to map-symbols --redact-paths from another CWD must redact Query / "query"
+            var externalModDir = Path.Combine(tempRoot, "ExternalSecretMod");
+            var unrelatedCwd = Path.Combine(tempRoot, "WorkCwd");
+            Directory.CreateDirectory(externalModDir);
+            Directory.CreateDirectory(unrelatedCwd);
+            var externalDllPath = SyntheticAssemblyCompiler.WriteAssembly(
+                externalModDir,
+                "ExternalLegacyMod",
+                "namespace ExternalLegacyMod { public sealed class Dummy { } }");
+
+            using (var stdout = new StringWriter())
+            using (var stderr = new StringWriter())
+            {
+                var exit = CliRunner.Run(
+                    ["map-symbols", externalDllPath, "--spt4-dir", spt4Dir, "--spt-dir", spt5Dir, "--redact-paths", "--format", "json"],
+                    stdout,
+                    stderr,
+                    getEnvironmentVariable: static _ => null,
+                    workingDirectory: unrelatedCwd);
+                Assert.Equal(0, exit);
+                Assert.DoesNotContain("ExternalSecretMod", stdout.ToString(), StringComparison.OrdinalIgnoreCase);
+            }
+
+            // Empty BepInEx/interop/ folder alongside GameAssembly.dll still detects UnlaunchedSpt5Il2Cpp
+            var emptyInteropRoot = Path.Combine(tempRoot, "EmptyInteropSpt5");
+            Directory.CreateDirectory(Path.Combine(emptyInteropRoot, "BepInEx", "interop"));
+            File.WriteAllBytes(Path.Combine(emptyInteropRoot, "GameAssembly.dll"), CreateMinimalNativePe64WithoutClrMetadata());
+            using (var emptyInteropUniv = SptIl2CppDoctor.Core.Metadata.InteropUniverse.Open(emptyInteropRoot))
+            {
+                Assert.False(emptyInteropUniv.Capabilities.InteropAssembliesLoaded);
+                Assert.Equal(SptIl2CppDoctor.Core.Models.SptInstallKind.UnlaunchedSpt5Il2Cpp, emptyInteropUniv.Capabilities.DetectedInstallKind);
+            }
+
+            // Punctuation-only rule typos return zero bogus suggestions
+            Assert.Empty(RuleCatalog.SuggestSimilarRules("---"));
+            Assert.Empty(RuleCatalog.SuggestSimilarRules("_"));
+            Assert.Empty(RuleCatalog.SuggestSimilarRules("???"));
         }
         finally
         {

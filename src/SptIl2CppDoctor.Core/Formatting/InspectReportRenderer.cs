@@ -12,8 +12,13 @@ public static class InspectReportRenderer
     private const string AnsiRed = "\u001b[31m";
     private const string AnsiGreen = "\u001b[32m";
     private const string AnsiYellow = "\u001b[33m";
+    private const string AnsiCyan = "\u001b[36m";
 
-    public static void RenderText(InspectReport report, TextWriter writer, bool? useAnsi = null)
+    public static void RenderText(
+        InspectReport report,
+        TextWriter writer,
+        bool? useAnsi = null,
+        PathRedactor? redactor = null)
     {
         ArgumentNullException.ThrowIfNull(report);
         ArgumentNullException.ThrowIfNull(writer);
@@ -21,7 +26,8 @@ public static class InspectReportRenderer
         var ansi = useAnsi ?? TextReportRenderer.ShouldUseAnsiColor(writer);
 
         writer.WriteLine(Style($"spt-il2cpp-doctor v{report.ToolVersion} :: {report.Command}", AnsiBold, ansi));
-        writer.WriteLine($"Query: {report.Query}");
+        var displayQuery = redactor is not null ? redactor.RedactText(report.Query) : report.Query;
+        writer.WriteLine($"Query: {displayQuery}");
         var (checkScope, isDegradedScope) = ReportFormatter.BuildCheckScopeSummary(report);
         writer.WriteLine($"Check scope: {Style(checkScope, AnsiYellow, ansi && isDegradedScope)}");
         if (ReportFormatter.BuildUpstreamBaselineNotice(report.UpstreamBaseline) is { } baselineNotice)
@@ -99,6 +105,28 @@ public static class InspectReportRenderer
                     }
                 }
             }
+
+            if (report.NestedTypes is { } nestedTypes)
+            {
+                writer.WriteLine();
+                if (nestedTypes.Count == 0)
+                {
+                    writer.WriteLine("Nested Types (0): (none)");
+                }
+                else
+                {
+                    writer.WriteLine($"Nested Types ({nestedTypes.Count.ToString(CultureInfo.InvariantCulture)}):");
+                    foreach (var nt in nestedTypes)
+                    {
+                        var vis = nt.IsPublic ? "public" : "non-public";
+                        var nestedObf = !string.IsNullOrWhiteSpace(nt.ObfuscatedName)
+                            ? $" [ObfuscatedName(\"{nt.ObfuscatedName}\")]"
+                            : string.Empty;
+                        writer.WriteLine(
+                            $"  {nt.FullName} ({nt.TypeKind}, {vis}, methods={nt.MethodCount.ToString(CultureInfo.InvariantCulture)}){nestedObf}");
+                    }
+                }
+            }
         }
 
         if (!report.Found)
@@ -107,7 +135,13 @@ public static class InspectReportRenderer
             writer.WriteLine($"{Style("Status:", AnsiRed, ansi)} NOT FOUND ({report.TargetKind})");
             if (!string.IsNullOrWhiteSpace(report.Notes))
             {
-                writer.WriteLine($"Note: {report.Notes}");
+                var displayNotes = redactor is not null ? redactor.RedactText(report.Notes) : report.Notes;
+                writer.WriteLine($"Note: {displayNotes}");
+            }
+
+            if (BuildActionableNextFooter(report, isDegradedScope) is { } notFoundNext)
+            {
+                writer.WriteLine($"{Style("Next:", AnsiCyan, ansi)} {notFoundNext}");
             }
 
             return;
@@ -152,7 +186,14 @@ public static class InspectReportRenderer
 
             if (!string.IsNullOrWhiteSpace(report.Notes))
             {
-                writer.WriteLine($"Note: {report.Notes}");
+                var displayEmptyNotes = redactor is not null ? redactor.RedactText(report.Notes) : report.Notes;
+                writer.WriteLine($"Note: {displayEmptyNotes}");
+            }
+
+            if (BuildActionableNextFooter(report, isDegradedScope) is { } emptyNext)
+            {
+                writer.WriteLine();
+                writer.WriteLine($"{Style("Next:", AnsiCyan, ansi)} {emptyNext}");
             }
 
             return;
@@ -235,44 +276,7 @@ public static class InspectReportRenderer
             if (m.OneHopCallers.Count > 0)
             {
                 writer.WriteLine("  1-Hop Callers & Forwarders:");
-                foreach (var hop in m.OneHopCallers)
-                {
-                    var engineTag = hop.IsGlobalEngineOrBcl ? " [GlobalEngine/BCL]" : string.Empty;
-                    var ambigTag = hop.AmbiguousOverload ? $" {Style("[AMBIGUOUS OVERLOAD]", AnsiYellow, ansi)}" : string.Empty;
-
-                    if (hop.Status == CallerResolutionStatus.Resolved && hop.Candidates.Count == 1)
-                    {
-                        var c = hop.Candidates[0];
-                        var rvaPart = c.NativeRva is not null ? $", rva={c.NativeRva}" : string.Empty;
-                        var candVerdict = Style($"[{c.Verdict}]", GetVerdictAnsiColor(c.Verdict), ansi);
-                        writer.WriteLine(
-                            $"    - ({hop.Relation}) {hop.RawDescription} -> {candVerdict} [{c.AssemblyName}]{c.DeclaringType}.{c.MethodName} " +
-                            $"(token={c.MetadataToken}{rvaPart}){engineTag}");
-                        if (!string.IsNullOrWhiteSpace(hop.Notes))
-                        {
-                            writer.WriteLine($"      {hop.Notes}");
-                        }
-                    }
-                    else if (hop.Status == CallerResolutionStatus.AmbiguousOverload)
-                    {
-                        writer.WriteLine($"    - ({hop.Relation}) {hop.RawDescription}{ambigTag}{engineTag}");
-                        foreach (var c in hop.Candidates)
-                        {
-                            var candVerdict = Style($"[{c.Verdict}]", GetVerdictAnsiColor(c.Verdict), ansi);
-                            writer.WriteLine(
-                                $"      * {candVerdict} [{c.AssemblyName}]{c.DeclaringType} :: {c.Signature} (token={c.MetadataToken})");
-                        }
-                    }
-                    else
-                    {
-                        var subRva = hop.NativeRva is not null ? $" (rva={hop.NativeRva})" : string.Empty;
-                        writer.WriteLine($"    - ({hop.Relation}) {hop.RawDescription} -> [{hop.Status}]{subRva}{engineTag}");
-                        if (!string.IsNullOrWhiteSpace(hop.Notes))
-                        {
-                            writer.WriteLine($"      {hop.Notes}");
-                        }
-                    }
-                }
+                RenderCallerResolutions(m.OneHopCallers, indentLevel: 0, writer, ansi);
             }
         }
 
@@ -285,15 +289,112 @@ public static class InspectReportRenderer
         if (!string.IsNullOrWhiteSpace(report.Notes))
         {
             writer.WriteLine();
-            writer.WriteLine($"Note: {report.Notes}");
+            var displayNotes = redactor is not null ? redactor.RedactText(report.Notes) : report.Notes;
+            writer.WriteLine($"Note: {displayNotes}");
+        }
+
+        if (BuildActionableNextFooter(report, isDegradedScope) is { } actionableNext)
+        {
+            writer.WriteLine();
+            writer.WriteLine($"{Style("Next:", AnsiCyan, ansi)} {actionableNext}");
+        }
+    }
+
+    private static string? BuildActionableNextFooter(InspectReport report, bool isDegradedScope)
+    {
+        if (!report.Found)
+        {
+            if (!report.Capabilities.InteropAssembliesLoaded)
+            {
+                return "Point --spt-dir (or $env:SPT_DIR) at a launched SPT 5.0 install directory and re-run.";
+            }
+
+            if (report.Notes.Contains("SPTIL035", StringComparison.Ordinal))
+            {
+                return "Inspect the declaring base type noted above and target it in Harmony.";
+            }
+
+            if (report.Notes.Contains("Did you mean:", StringComparison.Ordinal))
+            {
+                return "Re-run 'spt-il2cpp-doctor inspect' with one of the suggested symbol names above.";
+            }
+
+            return "Run 'spt-il2cpp-doctor find <keyword> --spt-dir <SPT root>' to search available SPT 5.0 types.";
+        }
+
+        if (report.Methods.Any(static m => m.IsInlined))
+        {
+            return "Inspect one of the 1-hop callers above (or pass --caller-depth 2) to find a safe non-inlined detour target.";
+        }
+
+        if (isDegradedScope)
+        {
+            return "Re-run with a full launched SPT 5.0 --spt-dir (or $env:SPT_DIR) to verify MethodAddressToToken.db and GameAssembly.dll .pdata.";
+        }
+
+        return null;
+    }
+
+    private static void RenderCallerResolutions(
+        IReadOnlyList<InspectedCallerResolution> callers,
+        int indentLevel,
+        TextWriter writer,
+        bool ansi)
+    {
+        var itemIndent = new string(' ', 4 + (indentLevel * 4));
+        var detailIndent = new string(' ', 6 + (indentLevel * 4));
+
+        foreach (var hop in callers)
+        {
+            var engineTag = hop.IsGlobalEngineOrBcl ? " [GlobalEngine/BCL]" : string.Empty;
+            var ambigTag = hop.AmbiguousOverload ? $" {Style("[AMBIGUOUS OVERLOAD]", AnsiYellow, ansi)}" : string.Empty;
+
+            if (hop.Status == CallerResolutionStatus.Resolved && hop.Candidates.Count == 1)
+            {
+                var c = hop.Candidates[0];
+                var rvaPart = c.NativeRva is not null ? $", rva={c.NativeRva}" : string.Empty;
+                var candVerdict = Style($"[{c.Verdict}]", GetVerdictAnsiColor(c.Verdict), ansi);
+                writer.WriteLine(
+                    $"{itemIndent}- ({hop.Relation}) {hop.RawDescription} -> {candVerdict} [{c.AssemblyName}]{c.DeclaringType}.{c.MethodName} " +
+                    $"(token={c.MetadataToken}{rvaPart}){engineTag}");
+                if (!string.IsNullOrWhiteSpace(hop.Notes))
+                {
+                    writer.WriteLine($"{detailIndent}{hop.Notes}");
+                }
+
+                if (c.Callers is { Count: > 0 })
+                {
+                    RenderCallerResolutions(c.Callers, indentLevel + 1, writer, ansi);
+                }
+            }
+            else if (hop.Status == CallerResolutionStatus.AmbiguousOverload)
+            {
+                writer.WriteLine($"{itemIndent}- ({hop.Relation}) {hop.RawDescription}{ambigTag}{engineTag}");
+                foreach (var c in hop.Candidates)
+                {
+                    var candVerdict = Style($"[{c.Verdict}]", GetVerdictAnsiColor(c.Verdict), ansi);
+                    writer.WriteLine(
+                        $"{detailIndent}* {candVerdict} [{c.AssemblyName}]{c.DeclaringType} :: {c.Signature} (token={c.MetadataToken})");
+                }
+            }
+            else
+            {
+                var subRva = hop.NativeRva is not null ? $" (rva={hop.NativeRva})" : string.Empty;
+                writer.WriteLine($"{itemIndent}- ({hop.Relation}) {hop.RawDescription} -> [{hop.Status}]{subRva}{engineTag}");
+                if (!string.IsNullOrWhiteSpace(hop.Notes))
+                {
+                    writer.WriteLine($"{detailIndent}{hop.Notes}");
+                }
+            }
         }
     }
 
     private static string? BuildOmissionHint(InspectReport report)
     {
         var omittedFields = report.OmittedFieldAccessors;
+        var omittedFilter = report.OmittedByFilter;
         var omittedLimit = report.OmittedByLimit;
-        if (omittedFields <= 0 && omittedLimit <= 0)
+        if (omittedFields <= 0 && omittedFilter <= 0 && omittedLimit <= 0)
         {
             return null;
         }
@@ -301,44 +402,50 @@ public static class InspectReportRenderer
         var returned = report.ReturnedMethods.ToString(CultureInfo.InvariantCulture);
         var total = report.TotalMethods.ToString(CultureInfo.InvariantCulture);
 
-        if (omittedFields > 0 && omittedLimit > 0)
-        {
-            var limitPart = report.ReturnedMethods == 0
-                ? string.Create(CultureInfo.InvariantCulture, $"{omittedLimit} omitted by --limit 0")
-                : string.Create(CultureInfo.InvariantCulture, $"{omittedLimit} omitted by --limit");
-            return string.Create(
-                CultureInfo.InvariantCulture,
-                $"Showing {returned} of {total} method(s) ({omittedFields} unpatchable field accessor(s) hidden by default, {limitPart}; pass --include-field-accessors or raise/omit --limit to show more).");
-        }
-
-        if (omittedFields > 0)
-        {
-            return string.Create(
-                CultureInfo.InvariantCulture,
-                $"Showing {returned} of {total} method(s) ({omittedFields} unpatchable field accessor(s) hidden by default; pass --include-field-accessors to show all).");
-        }
-
-        if (report.ReturnedMethods == 0)
+        if (omittedFields == 0 && omittedFilter == 0 && report.ReturnedMethods == 0 && omittedLimit > 0)
         {
             return string.Create(
                 CultureInfo.InvariantCulture,
                 $"Showing 0 of {total} method(s) (--limit 0 summary-only; {omittedLimit} omitted).");
         }
 
+        var reasons = new List<string>(3);
+        var tips = new List<string>(3);
+
+        if (omittedFields > 0)
+        {
+            reasons.Add(string.Create(CultureInfo.InvariantCulture, $"{omittedFields} unpatchable field accessor(s) hidden by default"));
+            tips.Add("pass --include-field-accessors");
+        }
+
+        if (omittedFilter > 0)
+        {
+            reasons.Add(string.Create(CultureInfo.InvariantCulture, $"{omittedFilter} omitted by --filter/--patchable-only"));
+            tips.Add("broaden/omit --filter or --patchable-only");
+        }
+
+        if (omittedLimit > 0)
+        {
+            reasons.Add(report.ReturnedMethods == 0
+                ? string.Create(CultureInfo.InvariantCulture, $"{omittedLimit} omitted by --limit 0")
+                : string.Create(CultureInfo.InvariantCulture, $"{omittedLimit} omitted by --limit"));
+            tips.Add("raise/omit --limit");
+        }
+
         return string.Create(
             CultureInfo.InvariantCulture,
-            $"Showing {returned} of {total} method(s) ({omittedLimit} omitted by --limit; raise or omit --limit to show more).");
+            $"Showing {returned} of {total} method(s) ({string.Join(", ", reasons)}; {string.Join(" or ", tips)} to show more).");
     }
 
-    public static void RenderJson(InspectReport report, TextWriter writer)
+    public static void RenderJson(InspectReport report, TextWriter writer, PathRedactor? redactor = null)
     {
         ArgumentNullException.ThrowIfNull(report);
         ArgumentNullException.ThrowIfNull(writer);
 
-        writer.WriteLine(RenderJsonToString(report));
+        writer.WriteLine(RenderJsonToString(report, redactor));
     }
 
-    private static string RenderJsonToString(InspectReport report)
+    private static string RenderJsonToString(InspectReport report, PathRedactor? redactor)
     {
         using var buffer = new MemoryStream();
         using (var json = new Utf8JsonWriter(buffer, new JsonWriterOptions { Indented = true }))
@@ -347,7 +454,7 @@ public static class InspectReportRenderer
             json.WriteNumber("schemaVersion", report.SchemaVersion);
             json.WriteString("toolVersion", report.ToolVersion);
             json.WriteString("command", report.Command);
-            json.WriteString("query", report.Query);
+            json.WriteString("query", redactor is not null ? redactor.RedactText(report.Query) : report.Query);
             json.WriteBoolean("found", report.Found);
             json.WriteString("targetKind", report.TargetKind.ToString());
 
@@ -362,6 +469,10 @@ public static class InspectReportRenderer
             json.WriteNumber("totalMethods", report.TotalMethods);
             json.WriteNumber("returnedMethods", report.ReturnedMethods);
             json.WriteNumber("omittedFieldAccessors", report.OmittedFieldAccessors);
+            if (report.OmittedByFilter > 0)
+            {
+                json.WriteNumber("omittedByFilter", report.OmittedByFilter);
+            }
             json.WriteNumber("omittedByLimit", report.OmittedByLimit);
             json.WriteNumber("patchableCount", report.PatchableCount);
             json.WriteNumber("inlinedCount", report.InlinedCount);
@@ -375,7 +486,7 @@ public static class InspectReportRenderer
             if (report.Type is { } t)
             {
                 json.WritePropertyName("type");
-                WriteTypeJson(json, t);
+                WriteTypeJson(json, t, redactor);
             }
             else
             {
@@ -409,7 +520,17 @@ public static class InspectReportRenderer
                 json.WriteEndArray();
             }
 
-            json.WriteString("notes", report.Notes);
+            if (report.NestedTypes is { } nestedTypes)
+            {
+                json.WriteStartArray("nestedTypes");
+                foreach (var nt in nestedTypes)
+                {
+                    WriteNestedTypeJson(json, nt);
+                }
+                json.WriteEndArray();
+            }
+
+            json.WriteString("notes", redactor is not null ? redactor.RedactText(report.Notes) : report.Notes);
             json.WriteEndObject();
         }
 
@@ -468,11 +589,23 @@ public static class InspectReportRenderer
         json.WriteEndObject();
     }
 
-    private static void WriteTypeJson(Utf8JsonWriter json, InspectedTypeInfo t)
+    private static void WriteNestedTypeJson(Utf8JsonWriter json, InspectedNestedTypeInfo nt)
+    {
+        json.WriteStartObject();
+        json.WriteString("fullName", nt.FullName);
+        json.WriteString("name", nt.Name);
+        json.WriteString("typeKind", nt.TypeKind);
+        json.WriteBoolean("isPublic", nt.IsPublic);
+        json.WriteString("obfuscatedName", nt.ObfuscatedName);
+        json.WriteNumber("methodCount", nt.MethodCount);
+        json.WriteEndObject();
+    }
+
+    private static void WriteTypeJson(Utf8JsonWriter json, InspectedTypeInfo t, PathRedactor? redactor)
     {
         json.WriteStartObject();
         json.WriteString("assemblyName", t.AssemblyName);
-        json.WriteString("assemblyPath", t.AssemblyPath);
+        json.WriteString("assemblyPath", redactor is not null ? redactor.RedactPath(t.AssemblyPath, preserveDllSuffix: true) : t.AssemblyPath);
         json.WriteString("originTier", t.OriginTier.ToString());
         json.WriteBoolean("isReferenceAssembly", t.IsReferenceAssembly);
         json.WriteString("fullName", t.FullName);
@@ -652,6 +785,15 @@ public static class InspectReportRenderer
         json.WriteBoolean("isSharedNativeBody", cand.IsSharedNativeBody);
         json.WriteBoolean("isGenericSharedBody", cand.IsGenericSharedBody);
         json.WriteString("verdict", cand.Verdict.ToString());
+        if (cand.Callers is { Count: > 0 })
+        {
+            json.WriteStartArray("callers");
+            foreach (var nestedHop in cand.Callers)
+            {
+                WriteCallerResolutionJson(json, nestedHop);
+            }
+            json.WriteEndArray();
+        }
         json.WriteEndObject();
     }
 

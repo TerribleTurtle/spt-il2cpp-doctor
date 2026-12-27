@@ -246,11 +246,18 @@ public static partial class UnifiedEngineScanner
                 var roslynRanIl2CppByCsproj = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
                 var unbuiltPatchAccumulator = new UnbuiltPatchSummaryAccumulator();
                 var suppressedInSourceCount = 0;
+                var freshnessNotices = new List<string>();
                 foreach (var proj in projects)
                 {
                     if (proj.IsDedicatedServerMod || proj.IsTestOrBenchmarkProject || proj.IsStandaloneExecutableUtility || proj.SuppressesBuildOutput)
                     {
                         continue;
+                    }
+
+                    if (builtDllByCsproj.TryGetValue(proj.CsprojPath, out var staleCheckDll) &&
+                        TryBuildStaleCompiledDllNotice(proj, staleCheckDll, workspaceBoundaryDir) is { } staleNotice)
+                    {
+                        freshnessNotices.Add(staleNotice);
                     }
 
                     var roslynDiagnostics = AnalyzeProjectWithRoslynInMemory(
@@ -352,7 +359,9 @@ public static partial class UnifiedEngineScanner
                     PatchResolution: patchSummary,
                     Diagnostics: combinedDiagnostics,
                     UpstreamBaseline: upstreamBaseline,
-                    SuppressedInSourceCount: suppressedInSourceCount);
+                    SuppressedInSourceCount: suppressedInSourceCount,
+                    Spt4EnrichmentActive: !string.IsNullOrWhiteSpace(spt4Dir),
+                    FreshnessNotices: freshnessNotices);
             }
             finally
             {
@@ -484,7 +493,8 @@ public static partial class UnifiedEngineScanner
             Capabilities: patchReport.Capabilities,
             PatchResolution: patchReport.PatchResolution,
             Diagnostics: diagnostics,
-            UpstreamBaseline: sharedUniverse.UpstreamBaseline);
+            UpstreamBaseline: sharedUniverse.UpstreamBaseline,
+            Spt4EnrichmentActive: !string.IsNullOrWhiteSpace(spt4Dir));
     }
 
     public static string[] EnumerateDeployedDirectoryDlls(string rootDir)
@@ -1303,18 +1313,30 @@ public static partial class UnifiedEngineScanner
             }
         }
 
-        // BL-114: Run .db (SHARED_NATIVE_BODY), .pdata (SPTIL008 leaf), and UNRESOLVED_DYNAMIC_TARGET on unbuilt SPT 5.0 projects
-        if (sharedUniverse is not null &&
-            roslynRanIl2Cpp &&
-            !builtDllByCsproj.ContainsKey(project.CsprojPath))
+        // BL-114 & BL-153/BL-155: Run .db/.pdata/imperative discovery on unbuilt projects AND built-project imperative parity + provenance backfill + [SuppressMessage] waivers
+        if (sharedUniverse is not null && roslynRanIl2Cpp)
         {
-            RoslynPatchDiscovery.AnalyzeUnbuiltCompilation(
-                compilation,
-                project,
-                sharedUniverse,
-                results,
-                unbuiltPatchAccumulator,
-                ref suppressedInSourceCount);
+            if (!builtDllByCsproj.ContainsKey(project.CsprojPath))
+            {
+                RoslynPatchDiscovery.AnalyzeUnbuiltCompilation(
+                    compilation,
+                    project,
+                    sharedUniverse,
+                    results,
+                    unbuiltPatchAccumulator,
+                    ref suppressedInSourceCount);
+            }
+            else
+            {
+                RoslynPatchDiscovery.AnalyzeBuiltCompilationParity(
+                    compilation,
+                    project,
+                    sharedUniverse,
+                    existingDiagnostics,
+                    results,
+                    unbuiltPatchAccumulator,
+                    ref suppressedInSourceCount);
+            }
         }
 
         return results;
@@ -2272,9 +2294,11 @@ public static partial class UnifiedEngineScanner
         ProjectHealthAnalyzer.DiscoveredProject project,
         string workspaceBoundaryDir)
     {
+        const int maxOutputProbeDepth = 8;
         var fileName = $"{project.AssemblyName}.dll";
         var candidates = new List<(string Path, int TfmMatchRank)>();
         var projectTfms = project.TargetFrameworks ?? [];
+        var canonicalWorkspaceBoundary = ProjectHealthAnalyzer.TryCanonicalizeDirectoryForCycleGuard(workspaceBoundaryDir);
 
         void CollectFrom(string searchRoot)
         {
@@ -2284,14 +2308,20 @@ public static partial class UnifiedEngineScanner
             }
 
             var visitedDirs = new HashSet<string>(ProjectHealthAnalyzer.FileSystemPathComparer);
-            var stack = new Stack<string>();
+            var stack = new Stack<(string Dir, int Depth)>();
             var fullSearchRoot = Path.GetFullPath(searchRoot);
-            visitedDirs.Add(ProjectHealthAnalyzer.TryCanonicalizeDirectoryForCycleGuard(fullSearchRoot));
-            stack.Push(fullSearchRoot);
+            var canonicalRoot = ProjectHealthAnalyzer.TryCanonicalizeDirectoryForCycleGuard(fullSearchRoot);
+            if (!IsWithinWorkspaceBoundary(canonicalRoot, canonicalWorkspaceBoundary))
+            {
+                return;
+            }
+
+            visitedDirs.Add(canonicalRoot);
+            stack.Push((fullSearchRoot, 0));
 
             while (stack.Count > 0)
             {
-                var dir = stack.Pop();
+                var (dir, depth) = stack.Pop();
                 IEnumerable<string> matchingDlls;
                 try
                 {
@@ -2308,7 +2338,8 @@ public static partial class UnifiedEngineScanner
 
                 foreach (var dll in matchingDlls)
                 {
-                    if (IsReferenceAssemblySubdirectory(dll))
+                    if (IsReferenceAssemblySubdirectory(dll) ||
+                        !IsResolvedFileWithinWorkspaceBoundary(dll, canonicalWorkspaceBoundary))
                     {
                         continue;
                     }
@@ -2338,6 +2369,11 @@ public static partial class UnifiedEngineScanner
                     candidates.Add((fullDll, tfmMatchRank));
                 }
 
+                if (depth >= maxOutputProbeDepth)
+                {
+                    continue;
+                }
+
                 IEnumerable<string> subDirs;
                 try
                 {
@@ -2350,16 +2386,114 @@ public static partial class UnifiedEngineScanner
 
                 foreach (var sub in subDirs)
                 {
-                    if (visitedDirs.Add(ProjectHealthAnalyzer.TryCanonicalizeDirectoryForCycleGuard(sub)))
+                    var subLeaf = Path.GetFileName(Path.TrimEndingDirectorySeparator(sub));
+                    if (IsExcludedOutputProbeDirectoryName(subLeaf))
                     {
-                        stack.Push(sub);
+                        continue;
+                    }
+
+                    var canonicalSub = ProjectHealthAnalyzer.TryCanonicalizeDirectoryForCycleGuard(sub);
+                    if (!IsWithinWorkspaceBoundary(canonicalSub, canonicalWorkspaceBoundary))
+                    {
+                        continue;
+                    }
+
+                    if (visitedDirs.Add(canonicalSub))
+                    {
+                        stack.Push((sub, depth + 1));
                     }
                 }
             }
         }
 
-        CollectFrom(Path.Combine(project.ProjectDirectory, "bin"));
-        CollectFrom(Path.Combine(workspaceBoundaryDir, "Build"));
+        var probedRoots = new HashSet<string>(ProjectHealthAnalyzer.FileSystemPathComparer);
+        void CollectOnceFrom(string? searchRoot)
+        {
+            if (string.IsNullOrWhiteSpace(searchRoot))
+            {
+                return;
+            }
+
+            string full;
+            try
+            {
+                full = Path.GetFullPath(searchRoot);
+            }
+            catch (Exception ex) when (ex is ArgumentException or NotSupportedException or PathTooLongException)
+            {
+                return;
+            }
+
+            var canonical = ProjectHealthAnalyzer.TryCanonicalizeDirectoryForCycleGuard(full);
+            if (!IsWithinWorkspaceBoundary(canonical, canonicalWorkspaceBoundary))
+            {
+                return;
+            }
+
+            if (probedRoots.Add(canonical))
+            {
+                CollectFrom(full);
+            }
+        }
+
+        CollectOnceFrom(Path.Combine(project.ProjectDirectory, "bin"));
+        CollectOnceFrom(Path.Combine(workspaceBoundaryDir, "Build"));
+
+        // BL-153: Probe MSBuild artifacts/bin/ (UseArtifactsOutput / ArtifactsPath) and custom <OutputPath> / <BaseOutputPath>
+        var layout = ProjectHealthAnalyzer.GetOutputLayout(project);
+        foreach (var artSpec in layout.ArtifactsPaths)
+        {
+            foreach (var root in ResolveCustomOutputProbeRoots(artSpec.RawValue, artSpec.DefiningDirectory, project, workspaceBoundaryDir, canonicalWorkspaceBoundary))
+            {
+                var projectPivotDir = Path.Combine(root, "bin", project.ProjectName);
+                if (Directory.Exists(projectPivotDir))
+                {
+                    CollectOnceFrom(projectPivotDir);
+                }
+                else
+                {
+                    CollectOnceFrom(Path.Combine(root, "bin"));
+                }
+            }
+        }
+
+        if (layout.UseArtifactsOutput && !string.IsNullOrWhiteSpace(layout.UseArtifactsOutputDirectory))
+        {
+            var projectPivotDir = Path.Combine(layout.UseArtifactsOutputDirectory, "artifacts", "bin", project.ProjectName);
+            if (Directory.Exists(projectPivotDir))
+            {
+                CollectOnceFrom(projectPivotDir);
+            }
+            else
+            {
+                CollectOnceFrom(Path.Combine(layout.UseArtifactsOutputDirectory, "artifacts", "bin"));
+            }
+        }
+
+        foreach (var ancestorDir in ProjectHealthAnalyzer.EnumerateAncestorsUpToBoundary(project.ProjectDirectory, workspaceBoundaryDir))
+        {
+            var ancestorArtifactsBin = Path.Combine(ancestorDir, "artifacts", "bin");
+            if (layout.UseArtifactsOutput || Directory.Exists(ancestorArtifactsBin))
+            {
+                CollectOnceFrom(Path.Combine(ancestorArtifactsBin, project.ProjectName));
+            }
+        }
+
+        foreach (var outSpec in layout.OutputPaths)
+        {
+            foreach (var root in ResolveCustomOutputProbeRoots(outSpec.RawValue, outSpec.DefiningDirectory, project, workspaceBoundaryDir, canonicalWorkspaceBoundary))
+            {
+                CollectOnceFrom(root);
+            }
+        }
+
+        foreach (var baseOutSpec in layout.BaseOutputPaths)
+        {
+            foreach (var root in ResolveCustomOutputProbeRoots(baseOutSpec.RawValue, baseOutSpec.DefiningDirectory, project, workspaceBoundaryDir, canonicalWorkspaceBoundary))
+            {
+                CollectOnceFrom(root);
+            }
+        }
 
         if (candidates.Count == 0)
         {
@@ -2373,6 +2507,251 @@ public static partial class UnifiedEngineScanner
             .ThenBy(static c => c.Path, StringComparer.OrdinalIgnoreCase)
             .First()
             .Path;
+    }
+
+    private static bool IsExcludedOutputProbeDirectoryName(string leafName) =>
+        leafName.Equals("obj", StringComparison.OrdinalIgnoreCase) ||
+        leafName.Equals(".git", StringComparison.OrdinalIgnoreCase) ||
+        leafName.Equals(".vs", StringComparison.OrdinalIgnoreCase) ||
+        leafName.Equals(".hg", StringComparison.OrdinalIgnoreCase) ||
+        leafName.Equals(".svn", StringComparison.OrdinalIgnoreCase) ||
+        leafName.Equals("node_modules", StringComparison.OrdinalIgnoreCase);
+
+    private static bool IsWithinWorkspaceBoundary(string canonicalDir, string canonicalBoundary)
+    {
+        var cmp = OperatingSystem.IsWindows() || OperatingSystem.IsMacOS()
+            ? StringComparison.OrdinalIgnoreCase
+            : StringComparison.Ordinal;
+        if (string.Equals(canonicalDir, canonicalBoundary, cmp))
+        {
+            return true;
+        }
+
+        var prefix = canonicalBoundary.EndsWith(Path.DirectorySeparatorChar)
+            ? canonicalBoundary
+            : canonicalBoundary + Path.DirectorySeparatorChar;
+        return canonicalDir.StartsWith(prefix, cmp);
+    }
+
+    private static bool IsResolvedFileWithinWorkspaceBoundary(string filePath, string canonicalBoundary)
+    {
+        string resolvedFile;
+        try
+        {
+            resolvedFile = Path.GetFullPath(filePath);
+            var fileInfo = new FileInfo(resolvedFile);
+            if (fileInfo.ResolveLinkTarget(returnFinalTarget: true) is { } target)
+            {
+                resolvedFile = Path.GetFullPath(target.FullName);
+            }
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or System.Security.SecurityException)
+        {
+            return false;
+        }
+
+        var parentDir = Path.GetDirectoryName(resolvedFile);
+        if (string.IsNullOrEmpty(parentDir))
+        {
+            return false;
+        }
+
+        var canonicalParent = ProjectHealthAnalyzer.TryCanonicalizeDirectoryForCycleGuard(parentDir);
+        return IsWithinWorkspaceBoundary(canonicalParent, canonicalBoundary);
+    }
+
+    private static IEnumerable<string> ResolveCustomOutputProbeRoots(
+        string rawPath,
+        string definingDir,
+        ProjectHealthAnalyzer.DiscoveredProject project,
+        string workspaceBoundaryDir,
+        string canonicalWorkspaceBoundary)
+    {
+        if (string.IsNullOrWhiteSpace(rawPath) || ProjectHealthAnalyzer.IsUnsafeUncOrDevicePath(rawPath))
+        {
+            yield break;
+        }
+
+        var canonicalProjectDir = ProjectHealthAnalyzer.TryCanonicalizeDirectoryForCycleGuard(project.ProjectDirectory);
+        var pathCmp = OperatingSystem.IsWindows() || OperatingSystem.IsMacOS()
+            ? StringComparison.OrdinalIgnoreCase
+            : StringComparison.Ordinal;
+
+        var substituted = rawPath.Trim()
+            .Replace("$(MSBuildThisFileDirectory)", definingDir + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase)
+            .Replace("$(MSBuildProjectDirectory)", project.ProjectDirectory + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase)
+            .Replace("$(ProjectDir)", project.ProjectDirectory + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase)
+            .Replace("$(SolutionDir)", workspaceBoundaryDir + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase)
+            .Replace("$(AssemblyName)", project.AssemblyName, StringComparison.OrdinalIgnoreCase)
+            .Replace("$(MSBuildProjectName)", project.ProjectName, StringComparison.OrdinalIgnoreCase)
+            .Replace("$(ProjectName)", project.ProjectName, StringComparison.OrdinalIgnoreCase);
+
+        var candidates = new List<string>();
+        if (substituted.Contains("$(Configuration)", StringComparison.OrdinalIgnoreCase))
+        {
+            candidates.Add(substituted.Replace("$(Configuration)", "Release", StringComparison.OrdinalIgnoreCase));
+            candidates.Add(substituted.Replace("$(Configuration)", "Debug", StringComparison.OrdinalIgnoreCase));
+        }
+        else
+        {
+            candidates.Add(substituted);
+        }
+
+        foreach (var cand in candidates)
+        {
+            var cleaned = cand;
+            var wasMacroStripped = false;
+            var macroIdx = cleaned.IndexOf("$(", StringComparison.Ordinal);
+            if (macroIdx >= 0)
+            {
+                // Strip from the first remaining unexpanded $(...) segment back to a clean parent directory
+                var prefix = cleaned[..macroIdx];
+                var lastSep = prefix.LastIndexOfAny(['\\', '/']);
+                if (lastSep <= 0)
+                {
+                    continue;
+                }
+
+                cleaned = prefix[..lastSep];
+                wasMacroStripped = true;
+            }
+
+            // Never allow bare Windows drive-relative specifiers like 'C:' (which resolve to process CWD on C:)
+            if (string.IsNullOrWhiteSpace(cleaned) ||
+                (cleaned.Length == 2 && char.IsAsciiLetter(cleaned[0]) && cleaned[1] == ':') ||
+                ProjectHealthAnalyzer.IsUnsafeUncOrDevicePath(cleaned))
+            {
+                continue;
+            }
+
+            var normalized = cleaned
+                .Replace('\\', Path.DirectorySeparatorChar)
+                .Replace('/', Path.DirectorySeparatorChar);
+            string resolved;
+            try
+            {
+                resolved = Path.GetFullPath(Path.Combine(definingDir, normalized));
+            }
+            catch (Exception ex) when (ex is ArgumentException or NotSupportedException or PathTooLongException)
+            {
+                continue;
+            }
+
+            var canonicalResolved = ProjectHealthAnalyzer.TryCanonicalizeDirectoryForCycleGuard(resolved);
+            if (!IsWithinWorkspaceBoundary(canonicalResolved, canonicalWorkspaceBoundary))
+            {
+                continue;
+            }
+
+            // Macro-stripped fallbacks (e.g. '.\$(UnknownMacro)') must not degrade into crawling the entire project or workspace root
+            if (wasMacroStripped &&
+                (string.Equals(canonicalResolved, canonicalProjectDir, pathCmp) ||
+                 string.Equals(canonicalResolved, canonicalWorkspaceBoundary, pathCmp)))
+            {
+                continue;
+            }
+
+            yield return resolved;
+        }
+    }
+
+    private static string? TryBuildStaleCompiledDllNotice(
+        ProjectHealthAnalyzer.DiscoveredProject project,
+        string compiledDllPath,
+        string workspaceBoundaryDir)
+    {
+        DateTime dllMtimeUtc;
+        try
+        {
+            dllMtimeUtc = File.GetLastWriteTimeUtc(compiledDllPath);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            return null;
+        }
+
+        var threshold = dllMtimeUtc + TimeSpan.FromSeconds(2);
+        var newestTime = DateTime.MinValue;
+        string? newestPath = null;
+
+        void CheckFile(string filePath)
+        {
+            if (IsInsideObjDirectory(filePath, workspaceBoundaryDir))
+            {
+                return;
+            }
+
+            try
+            {
+                if (!File.Exists(filePath))
+                {
+                    return;
+                }
+
+                var mtime = File.GetLastWriteTimeUtc(filePath);
+                if (mtime > threshold && mtime > newestTime)
+                {
+                    newestTime = mtime;
+                    newestPath = filePath;
+                }
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                // Ignore unreadable files
+            }
+        }
+
+        var layout = ProjectHealthAnalyzer.GetOutputLayout(project);
+        foreach (var xmlFile in layout.XmlChainPaths)
+        {
+            CheckFile(xmlFile);
+        }
+
+        CheckFile(project.CsprojPath);
+
+        if (Directory.Exists(project.ProjectDirectory))
+        {
+            foreach (var csFile in ProjectHealthAnalyzer.EnumerateNonBuildFiles(
+                         project.ProjectDirectory,
+                         "*.cs",
+                         excludeNestedProjectDirectories: true))
+            {
+                CheckFile(csFile);
+            }
+        }
+
+        if (newestPath is null)
+        {
+            return null;
+        }
+
+        return $"Compiled '{Path.GetFileName(compiledDllPath)}' is older than source '{Path.GetFileName(newestPath)}' — run 'dotnet build' to refresh compiled-IL and diff-api checks.";
+    }
+
+    private static bool IsInsideObjDirectory(string filePath, string stopAtBoundaryDir)
+    {
+        var cmp = OperatingSystem.IsWindows() || OperatingSystem.IsMacOS()
+            ? StringComparison.OrdinalIgnoreCase
+            : StringComparison.Ordinal;
+        var trimmedBoundary = Path.TrimEndingDirectorySeparator(Path.GetFullPath(stopAtBoundaryDir));
+        var dir = Path.GetDirectoryName(Path.GetFullPath(filePath));
+        while (!string.IsNullOrEmpty(dir))
+        {
+            var trimmedDir = Path.TrimEndingDirectorySeparator(dir);
+            if (string.Equals(trimmedDir, trimmedBoundary, cmp))
+            {
+                break;
+            }
+
+            if (string.Equals(Path.GetFileName(trimmedDir), "obj", StringComparison.OrdinalIgnoreCase))
+            {
+                return true;
+            }
+
+            dir = Path.GetDirectoryName(trimmedDir);
+        }
+
+        return false;
     }
 
     private static int EvaluateCompiledDllTargetFrameworkMatch(
@@ -2433,9 +2812,21 @@ public static partial class UnifiedEngineScanner
         var segments = rel.Split([Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar], StringSplitOptions.RemoveEmptyEntries);
         for (var i = segments.Length - 1; i >= 0; i--)
         {
-            if (TfmDirectorySegmentRegex().IsMatch(segments[i]))
+            var seg = segments[i];
+            if (TfmDirectorySegmentRegex().IsMatch(seg))
             {
-                return segments[i];
+                return seg;
+            }
+
+            // Support MSBuild UseArtifactsOutput combined segments such as 'release_net10.0' or 'debug_netstandard2.1'
+            var underscoreIdx = seg.IndexOf('_', StringComparison.Ordinal);
+            if (underscoreIdx > 0 && underscoreIdx + 1 < seg.Length)
+            {
+                var tail = seg[(underscoreIdx + 1)..];
+                if (TfmDirectorySegmentRegex().IsMatch(tail))
+                {
+                    return tail;
+                }
             }
         }
 
