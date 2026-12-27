@@ -2,6 +2,7 @@ using System.Reflection.Emit;
 using System.Reflection.Metadata;
 using System.Reflection.Metadata.Ecma335;
 using System.Reflection.PortableExecutable;
+using SptIl2CppDoctor.Analyzers;
 using SptIl2CppDoctor.Core.Metadata;
 using SptIl2CppDoctor.Core.Models;
 
@@ -69,6 +70,173 @@ public static partial class CompiledIlTrapAnalyzer
         return diagnostics;
     }
 
+    private static void AnalyzeBepInDependencyAttributes(
+        MetadataReader mr,
+        EcmaTypeSigProvider sigProvider,
+        string assemblyName,
+        string fullPath,
+        TypeDefinition typeDef,
+        string rawTypeName,
+        List<DoctorDiagnostic> diagnostics)
+    {
+        foreach (var caHandle in typeDef.GetCustomAttributes())
+        {
+            var ca = mr.GetCustomAttribute(caHandle);
+            if (!IsExactCustomAttributeType(mr, ca.Constructor, "BepInEx", "BepInDependency"))
+            {
+                continue;
+            }
+
+            if (!TryDecodeBepInDependencyConstructorSignature(mr, sigProvider, ca.Constructor, out var hasVersionStringParam))
+            {
+                continue;
+            }
+
+            if (ca.Value.IsNil)
+            {
+                continue;
+            }
+
+            string? rawGuid;
+            string? rawVersion = null;
+            try
+            {
+                var blob = mr.GetBlobReader(ca.Value);
+                if (blob.RemainingBytes < 2 || blob.ReadUInt16() != 0x0001)
+                {
+                    continue;
+                }
+
+                rawGuid = blob.ReadSerializedString();
+                if (hasVersionStringParam)
+                {
+                    rawVersion = blob.ReadSerializedString();
+                }
+            }
+            catch (BadImageFormatException)
+            {
+                continue;
+            }
+
+            var hasLegacyGuid = BepInDependencyAnalyzer.TryMapLegacySptGuid(rawGuid, out var replacementGuid);
+            var hasBadVersionRange = hasVersionStringParam && !BepInDependencyAnalyzer.IsValidExplicitSemVerRange(rawVersion);
+            if (!hasLegacyGuid && !hasBadVersionRange)
+            {
+                continue;
+            }
+
+            var message = BepInDependencyAnalyzer.BuildDiagnosticMessage(
+                rawGuid,
+                replacementGuid,
+                hasLegacyGuid,
+                rawVersion,
+                hasBadVersionRange);
+            var recommendedFix = BepInDependencyAnalyzer.BuildRecommendedFix(
+                rawGuid,
+                replacementGuid,
+                hasLegacyGuid,
+                rawVersion,
+                hasBadVersionRange);
+
+            diagnostics.Add(new DoctorDiagnostic(
+                RuleId: RuleIds.Sptil003BepInDependencyRangeOrLegacyGuid,
+                Severity: DiagnosticSeverity.Warning,
+                Certainty: DiagnosticCertainty.ConfirmedTrap,
+                Message: message,
+                RecommendedFix: recommendedFix,
+                AssemblyName: assemblyName,
+                AssemblyPath: fullPath,
+                SourceType: rawTypeName,
+                SourceMember: null,
+                TargetAssembly: null,
+                TargetType: null,
+                TargetMember: null));
+        }
+    }
+
+    internal static bool IsExactCustomAttributeType(
+        MetadataReader mr,
+        EntityHandle ctorHandle,
+        string expectedNamespace,
+        string expectedName)
+    {
+        if (ctorHandle.Kind == HandleKind.MemberReference)
+        {
+            var memRef = mr.GetMemberReference((MemberReferenceHandle)ctorHandle);
+            if (memRef.Parent.Kind == HandleKind.TypeReference)
+            {
+                var tr = mr.GetTypeReference((TypeReferenceHandle)memRef.Parent);
+                return string.Equals(mr.GetString(tr.Namespace), expectedNamespace, StringComparison.Ordinal) &&
+                       string.Equals(mr.GetString(tr.Name), expectedName, StringComparison.Ordinal);
+            }
+
+            if (memRef.Parent.Kind == HandleKind.TypeDefinition)
+            {
+                var td = mr.GetTypeDefinition((TypeDefinitionHandle)memRef.Parent);
+                return string.Equals(mr.GetString(td.Namespace), expectedNamespace, StringComparison.Ordinal) &&
+                       string.Equals(mr.GetString(td.Name), expectedName, StringComparison.Ordinal);
+            }
+
+            return false;
+        }
+
+        if (ctorHandle.Kind == HandleKind.MethodDefinition)
+        {
+            var md = mr.GetMethodDefinition((MethodDefinitionHandle)ctorHandle);
+            var decl = md.GetDeclaringType();
+            if (decl.IsNil)
+            {
+                return false;
+            }
+
+            var td = mr.GetTypeDefinition(decl);
+            return string.Equals(mr.GetString(td.Namespace), expectedNamespace, StringComparison.Ordinal) &&
+                   string.Equals(mr.GetString(td.Name), expectedName, StringComparison.Ordinal);
+        }
+
+        return false;
+    }
+
+    private static bool TryDecodeBepInDependencyConstructorSignature(
+        MetadataReader mr,
+        EcmaTypeSigProvider sigProvider,
+        EntityHandle ctorHandle,
+        out bool hasVersionStringParam)
+    {
+        hasVersionStringParam = false;
+        try
+        {
+            MethodSignature<TypeSig> sig;
+            if (ctorHandle.Kind == HandleKind.MemberReference)
+            {
+                sig = mr.GetMemberReference((MemberReferenceHandle)ctorHandle).DecodeMethodSignature(sigProvider, default);
+            }
+            else if (ctorHandle.Kind == HandleKind.MethodDefinition)
+            {
+                sig = mr.GetMethodDefinition((MethodDefinitionHandle)ctorHandle).DecodeSignature(sigProvider, default);
+            }
+            else
+            {
+                return false;
+            }
+
+            if (sig.ParameterTypes.Length == 0 ||
+                !string.Equals(sig.ParameterTypes[0].FullName, "System.String", StringComparison.Ordinal))
+            {
+                return false;
+            }
+
+            hasVersionStringParam =
+                sig.ParameterTypes.Length >= 2 &&
+                string.Equals(sig.ParameterTypes[1].FullName, "System.String", StringComparison.Ordinal);
+            return true;
+        }
+        catch (BadImageFormatException)
+        {
+            return false;
+        }
+    }
+
     private static void AnalyzeAssembly(
         string fullPath,
         InteropUniverse? universe,
@@ -122,10 +290,20 @@ public static partial class CompiledIlTrapAnalyzer
                         diagnostics);
                 }
 
+                // SPTIL003: Compiled-DLL [BepInDependency] SemVer range / legacy com.spt.*/com.aki.* GUID check
                 // SPTIL030: Non-abstract generic managed subclass of Il2CppObjectBase
                 // SPTIL032: Plain managed class implementing IIl2CppObjectBase without inheriting Il2CppObjectBase
                 if (assemblyReferencesIl2Cpp)
                 {
+                    AnalyzeBepInDependencyAttributes(
+                        mr,
+                        sigProvider,
+                        assemblyName,
+                        fullPath,
+                        typeDef,
+                        rawTypeName,
+                        diagnostics);
+
                     AnalyzeGenericManagedIl2CppSubclass(
                         assemblyName,
                         fullPath,

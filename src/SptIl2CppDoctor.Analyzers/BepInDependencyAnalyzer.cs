@@ -88,7 +88,7 @@ public sealed class BepInDependencyAnalyzer : DiagnosticAnalyzer
         }
     }
 
-    private static string BuildRecommendedFix(
+    internal static string BuildRecommendedFix(
         string? rawGuid,
         string replacementGuid,
         bool hasLegacyGuid,
@@ -109,7 +109,7 @@ public sealed class BepInDependencyAnalyzer : DiagnosticAnalyzer
         return $"Use an explicit 3-part SemVer range (e.g. '{suggestedRange}') in [BepInDependency].";
     }
 
-    private static string BuildDiagnosticMessage(
+    internal static string BuildDiagnosticMessage(
         string? rawGuid,
         string replacementGuid,
         bool hasLegacyGuid,

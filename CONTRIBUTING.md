@@ -21,7 +21,7 @@ Pull requests target `main` and must pass the dual-OS CI check (`Build, Test & P
 
 ## Solution Layout
 
-- `src/SptIl2CppDoctor.Core` (`net10.0`): binary and manifest analysis (`System.Reflection.Metadata` + XML/text), `InteropUniverse`, `inspect`, `map-symbols`, `RuleCatalog`, and report formatters.
+- `src/SptIl2CppDoctor.Core` (`net10.0`): binary and manifest analysis (`System.Reflection.Metadata` + XML/text), `InteropUniverse`, `find`, `inspect`, `map-symbols`, `RuleCatalog`, and report formatters.
 - `src/SptIl2CppDoctor.Analyzers` (`netstandard2.0`): Roslyn C# analyzers (`SPTIL001`–`SPTIL035`, `SPTIL037`), coexistence policy, and IDE suppressors (`SPTSUP01`–`SPTSUP02`).
 - `src/SptIl2CppDoctor.CodeFixes` (`netstandard2.0`): deterministic `BatchFixer` IDE CodeFixes and `buildTransitive/` MSBuild targets packed into `SptIl2CppDoctor.Analyzers.nupkg`.
 - `src/SptIl2CppDoctor.Cli` (`net10.0`): read-only CLI host (`DotnetTool` and single-file `win-x64`).

@@ -1252,12 +1252,14 @@ public static class CliRunner
 
         if (Directory.Exists(resolvedTargetPath))
         {
-            var allFound = UnifiedEngineScanner.EnumerateDeployedDirectoryDlls(resolvedTargetPath);
+            var (allFound, skippedCore, skippedCoreDir) = UnifiedEngineScanner.EnumerateDeployedDirectoryDllsPartitioned(resolvedTargetPath);
 
             if (allFound.Length == 0)
             {
                 dllPaths = [];
-                error = $"Directory '{displayTargetPath}' contains zero .dll files.";
+                error = skippedCore.Length > 0 && skippedCoreDir is not null
+                    ? $"Directory '{displayTargetPath}' contains zero mod .dll files outside skipped core directory '{skippedCoreDir}' ({skippedCore.Length} core .dll(s)); pass that folder directly to inspect SPTushonka core modules."
+                    : $"Directory '{displayTargetPath}' contains zero .dll files.";
                 return false;
             }
 

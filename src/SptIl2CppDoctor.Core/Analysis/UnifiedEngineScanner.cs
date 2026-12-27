@@ -208,6 +208,9 @@ public static partial class UnifiedEngineScanner
                     AppendUniqueDiagnostics(
                         combinedDiagnostics,
                         ProjectHealthAnalyzer.ScanCompiledAssembliesForPrePatchVersionGate(builtDlls, spt5Dir));
+                    AppendUniqueDiagnostics(
+                        combinedDiagnostics,
+                        ScanDuplicatePluginGuids(builtDlls, skippedCoreDlls: [], spt5Dir));
 
                     foreach (var d in patchReport.Diagnostics)
                     {
@@ -243,6 +246,7 @@ public static partial class UnifiedEngineScanner
                 // Engine B: In-memory Roslyn semantic analysis (SPTIL001-SPTIL037) + BL-114 unbuilt .db/.pdata patch discovery
                 var roslynAnalyzedIl2CppDlls = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
                 var roslynAnalyzedTaskDlls = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                var roslynAnalyzedBepInExIl2CppDlls = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
                 var roslynRanIl2CppByCsproj = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
                 var unbuiltPatchAccumulator = new UnbuiltPatchSummaryAccumulator();
                 var suppressedInSourceCount = 0;
@@ -271,6 +275,7 @@ public static partial class UnifiedEngineScanner
                         unbuiltPatchAccumulator,
                         out var roslynRanIl2Cpp,
                         out var roslynRanTask,
+                        out var roslynRanBepInExIl2Cpp,
                         out var projectSuppressedCount);
                     suppressedInSourceCount += projectSuppressedCount;
                     if (roslynRanIl2Cpp)
@@ -288,6 +293,11 @@ public static partial class UnifiedEngineScanner
                         if (roslynRanTask)
                         {
                             roslynAnalyzedTaskDlls.Add(analyzedDll);
+                        }
+
+                        if (roslynRanBepInExIl2Cpp)
+                        {
+                            roslynAnalyzedBepInExIl2CppDlls.Add(analyzedDll);
                         }
                     }
 
@@ -328,9 +338,11 @@ public static partial class UnifiedEngineScanner
 
                 patchSummary = unbuiltPatchAccumulator.MergeWith(patchSummary);
 
-                // Engine A compiled-IL trap parity (SPTIL023, SPTIL024, SPTIL026-SPTIL034): run only on built DLLs where Roslyn Engine B did not cover that rule
+                // Engine A compiled-IL trap parity (SPTIL003, SPTIL023, SPTIL024, SPTIL026-SPTIL034): run only on built DLLs where Roslyn Engine B did not cover that rule
                 var dllsNeedingCompiledTraps = builtDlls
-                    .Where(dll => !roslynAnalyzedIl2CppDlls.Contains(dll) || !roslynAnalyzedTaskDlls.Contains(dll))
+                    .Where(dll => !roslynAnalyzedIl2CppDlls.Contains(dll) ||
+                                  !roslynAnalyzedTaskDlls.Contains(dll) ||
+                                  !roslynAnalyzedBepInExIl2CppDlls.Contains(dll))
                     .ToArray();
                 if (dllsNeedingCompiledTraps.Length > 0)
                 {
@@ -344,9 +356,17 @@ public static partial class UnifiedEngineScanner
                             }
 
                             var fullDll = Path.GetFullPath(d.AssemblyPath);
-                            return string.Equals(d.RuleId, RuleIds.Sptil023BareAwaitOnIl2CppTask, StringComparison.Ordinal)
-                                ? !roslynAnalyzedTaskDlls.Contains(fullDll)
-                                : !roslynAnalyzedIl2CppDlls.Contains(fullDll);
+                            if (string.Equals(d.RuleId, RuleIds.Sptil023BareAwaitOnIl2CppTask, StringComparison.Ordinal))
+                            {
+                                return !roslynAnalyzedTaskDlls.Contains(fullDll);
+                            }
+
+                            if (string.Equals(d.RuleId, RuleIds.Sptil003BepInDependencyRangeOrLegacyGuid, StringComparison.Ordinal))
+                            {
+                                return !roslynAnalyzedBepInExIl2CppDlls.Contains(fullDll);
+                            }
+
+                            return !roslynAnalyzedIl2CppDlls.Contains(fullDll);
                         })
                         .ToList();
                     AppendUniqueDiagnostics(combinedDiagnostics, filteredCompiledTraps);
@@ -373,8 +393,11 @@ public static partial class UnifiedEngineScanner
         if (Directory.Exists(targetPath))
         {
             var fullDir = Path.GetFullPath(targetPath);
-            var allDlls = EnumerateDeployedDirectoryDlls(fullDir);
+            var (allDlls, skippedCoreDlls, skippedCoreDir) = EnumerateDeployedDirectoryDllsPartitioned(fullDir);
             var managedDlls = allDlls
+                .Where(HasEcma335Metadata)
+                .ToArray();
+            var managedSkippedCoreDlls = skippedCoreDlls
                 .Where(HasEcma335Metadata)
                 .ToArray();
 
@@ -386,7 +409,30 @@ public static partial class UnifiedEngineScanner
                         $"Directory '{targetPath}' contains {allDlls.Length} native/non-ECMA-335 or corrupt .dll file(s) and zero managed .NET assemblies to scan.");
                 }
 
-                return ScanCompiledAssembliesOnly(managedDlls, spt5Dir, spt4Dir, directoryScanRoot: fullDir);
+                return ScanCompiledAssembliesOnly(
+                    managedDlls,
+                    spt5Dir,
+                    spt4Dir,
+                    directoryScanRoot: fullDir,
+                    skippedCoreDlls: managedSkippedCoreDlls,
+                    skippedCoreDirectory: skippedCoreDir);
+            }
+
+            if (managedSkippedCoreDlls.Length > 0 && skippedCoreDir is not null)
+            {
+                using var coreOnlyUniverse = InteropUniverse.Open(spt5Dir);
+                return new DoctorReport(
+                    Command: "scan",
+                    ScannedAssemblies: [],
+                    Capabilities: coreOnlyUniverse.Capabilities,
+                    PatchResolution: null,
+                    Diagnostics: [],
+                    UpstreamBaseline: coreOnlyUniverse.UpstreamBaseline,
+                    Spt4EnrichmentActive: !string.IsNullOrWhiteSpace(spt4Dir),
+                    FreshnessNotices:
+                    [
+                        BuildSkippedCoreDirectoryNotice(skippedCoreDir, managedSkippedCoreDlls.Length),
+                    ]);
             }
 
             if (!string.IsNullOrWhiteSpace(projectError) &&
@@ -455,7 +501,9 @@ public static partial class UnifiedEngineScanner
         IReadOnlyList<string> dllPaths,
         string? spt5Dir,
         string? spt4Dir,
-        string? directoryScanRoot)
+        string? directoryScanRoot,
+        string[]? skippedCoreDlls = null,
+        string? skippedCoreDirectory = null)
     {
         var extraDirs = CollectAssemblyDirectories(dllPaths);
         using var sharedUniverse = InteropUniverse.Open(spt5Dir, extraDirs);
@@ -475,6 +523,9 @@ public static partial class UnifiedEngineScanner
         AppendUniqueDiagnostics(
             diagnostics,
             ProjectHealthAnalyzer.ScanCompiledAssembliesForPrePatchVersionGate(dllPaths, spt5Dir));
+        AppendUniqueDiagnostics(
+            diagnostics,
+            ScanDuplicatePluginGuids(dllPaths, skippedCoreDlls ?? [], spt5Dir));
 
         if (!string.IsNullOrWhiteSpace(spt5Dir))
         {
@@ -487,6 +538,10 @@ public static partial class UnifiedEngineScanner
             SymbolAnchorMapper.EnrichDiagnostics(diagnostics, sharedUniverse, spt4Dir);
         }
 
+        var notices = skippedCoreDirectory is not null && skippedCoreDlls is { Length: > 0 }
+            ? new[] { BuildSkippedCoreDirectoryNotice(skippedCoreDirectory, skippedCoreDlls.Length) }
+            : [];
+
         return new DoctorReport(
             Command: "scan",
             ScannedAssemblies: dllPaths,
@@ -494,21 +549,32 @@ public static partial class UnifiedEngineScanner
             PatchResolution: patchReport.PatchResolution,
             Diagnostics: diagnostics,
             UpstreamBaseline: sharedUniverse.UpstreamBaseline,
-            Spt4EnrichmentActive: !string.IsNullOrWhiteSpace(spt4Dir));
+            Spt4EnrichmentActive: !string.IsNullOrWhiteSpace(spt4Dir),
+            FreshnessNotices: notices);
     }
 
-    public static string[] EnumerateDeployedDirectoryDlls(string rootDir)
+    private static string BuildSkippedCoreDirectoryNotice(string skippedCoreDirectory, int coreDllCount) =>
+        $"Skipped core directory '{skippedCoreDirectory}' ({coreDllCount.ToString(CultureInfo.InvariantCulture)} core DLL(s)); pass that folder directly to scan SPTushonka core modules.";
+
+    public static string[] EnumerateDeployedDirectoryDlls(string rootDir) =>
+        EnumerateDeployedDirectoryDllsPartitioned(rootDir, skipSptushonkaCoreSubdir: true).ModDlls;
+
+    public static (string[] ModDlls, string[] SkippedCoreDlls, string? SkippedCoreDirectory) EnumerateDeployedDirectoryDllsPartitioned(
+        string rootDir,
+        bool skipSptushonkaCoreSubdir = true)
     {
-        var results = new List<string>();
+        var modResults = new List<string>();
+        var coreResults = new List<string>();
+        string? skippedCoreDir = null;
         var visitedDirs = new HashSet<string>(ProjectHealthAnalyzer.FileSystemPathComparer);
-        var stack = new Stack<string>();
+        var stack = new Stack<(string Dir, bool InSkippedCore)>();
         var fullRoot = Path.GetFullPath(rootDir);
         visitedDirs.Add(ProjectHealthAnalyzer.TryCanonicalizeDirectoryForCycleGuard(fullRoot));
-        stack.Push(fullRoot);
+        stack.Push((fullRoot, false));
 
         while (stack.Count > 0)
         {
-            var dir = stack.Pop();
+            var (dir, inSkippedCore) = stack.Pop();
             IEnumerable<string> files;
             try
             {
@@ -519,9 +585,10 @@ public static partial class UnifiedEngineScanner
                 continue;
             }
 
+            var targetList = inSkippedCore ? coreResults : modResults;
             foreach (var file in files)
             {
-                results.Add(Path.GetFullPath(file));
+                targetList.Add(Path.GetFullPath(file));
             }
 
             IEnumerable<string> subDirs;
@@ -547,12 +614,277 @@ public static partial class UnifiedEngineScanner
                     continue;
                 }
 
-                stack.Push(sub);
+                // Skip sptushonka/ strictly when it is a subdirectory of a broader scan (never when explicitly targeted as rootDir)
+                var isCoreSubdir = inSkippedCore ||
+                                   (skipSptushonkaCoreSubdir &&
+                                    name.Equals("sptushonka", StringComparison.OrdinalIgnoreCase));
+                if (isCoreSubdir && !inSkippedCore && skippedCoreDir is null)
+                {
+                    skippedCoreDir = Path.GetFullPath(sub);
+                }
+
+                stack.Push((sub, isCoreSubdir));
             }
         }
 
-        results.Sort(StringComparer.OrdinalIgnoreCase);
-        return [.. results];
+        modResults.Sort(StringComparer.OrdinalIgnoreCase);
+        coreResults.Sort(StringComparer.OrdinalIgnoreCase);
+        return ([.. modResults], [.. coreResults], skippedCoreDir);
+    }
+
+    private sealed record DiscoveredPluginGuid(
+        string Guid,
+        string TypeFullName,
+        string AssemblyName,
+        string AssemblyPath,
+        bool IsCorePlugin);
+
+    private static List<DoctorDiagnostic> ScanDuplicatePluginGuids(
+        IReadOnlyList<string> scannedDlls,
+        string[] skippedCoreDlls,
+        string? spt5Dir)
+    {
+        if (scannedDlls.Count == 0)
+        {
+            return [];
+        }
+
+        var entries = new List<DiscoveredPluginGuid>();
+        var seenPaths = new HashSet<string>(ProjectHealthAnalyzer.FileSystemPathComparer);
+        var scannedAssemblyNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+        foreach (var dll in scannedDlls)
+        {
+            var full = Path.GetFullPath(dll);
+            if (seenPaths.Add(full))
+            {
+                var beforeCount = entries.Count;
+                CollectPluginGuidsFromAssembly(full, isCorePlugin: false, entries);
+                for (var i = beforeCount; i < entries.Count; i++)
+                {
+                    scannedAssemblyNames.Add(entries[i].AssemblyName);
+                }
+
+                var stem = Path.GetFileNameWithoutExtension(full);
+                if (!string.IsNullOrWhiteSpace(stem))
+                {
+                    scannedAssemblyNames.Add(stem);
+                }
+            }
+        }
+
+        foreach (var coreDll in skippedCoreDlls)
+        {
+            var full = Path.GetFullPath(coreDll);
+            if (seenPaths.Add(full))
+            {
+                CollectPluginGuidsFromAssembly(full, isCorePlugin: true, entries);
+            }
+        }
+
+        if (skippedCoreDlls.Length == 0 && !string.IsNullOrWhiteSpace(spt5Dir))
+        {
+            foreach (var coreDir in ProbeSpt5CorePluginDirectories(spt5Dir))
+            {
+                IEnumerable<string> coreFiles;
+                try
+                {
+                    coreFiles = Directory.EnumerateFiles(coreDir, "*.dll", SearchOption.AllDirectories);
+                }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+                {
+                    continue;
+                }
+
+                foreach (var coreDll in coreFiles)
+                {
+                    var full = Path.GetFullPath(coreDll);
+                    var coreStem = Path.GetFileNameWithoutExtension(full);
+                    if (!string.IsNullOrWhiteSpace(coreStem) && scannedAssemblyNames.Contains(coreStem))
+                    {
+                        continue;
+                    }
+
+                    if (seenPaths.Add(full) && HasEcma335Metadata(full))
+                    {
+                        CollectPluginGuidsFromAssembly(full, isCorePlugin: true, entries);
+                    }
+                }
+            }
+        }
+
+        if (entries.Count < 2)
+        {
+            return [];
+        }
+
+        var diagnostics = new List<DoctorDiagnostic>();
+        foreach (var group in entries
+            .GroupBy(static e => e.Guid, StringComparer.OrdinalIgnoreCase)
+            .OrderBy(static g => g.Key, StringComparer.OrdinalIgnoreCase))
+        {
+            var members = group
+                .OrderBy(static e => e.IsCorePlugin ? 1 : 0)
+                .ThenBy(static e => e.AssemblyPath, StringComparer.OrdinalIgnoreCase)
+                .ThenBy(static e => e.TypeFullName, StringComparer.Ordinal)
+                .ToList();
+            if (members.Count < 2)
+            {
+                continue;
+            }
+
+            foreach (var member in members)
+            {
+                if (member.IsCorePlugin)
+                {
+                    continue;
+                }
+
+                var others = members.Where(other => !ReferenceEquals(other, member)).ToList();
+                var coreCollision = others.FirstOrDefault(static o => o.IsCorePlugin);
+                string message;
+                if (coreCollision is not null)
+                {
+                    var coreFile = Path.GetFileName(coreCollision.AssemblyPath);
+                    message =
+                        $"Plugin type '{member.TypeFullName}' declares [BepInPlugin] GUID '{member.Guid}', which collides with core SPT plugin '{coreCollision.TypeFullName}' in '{coreFile}'.";
+                }
+                else
+                {
+                    var firstOther = others[0];
+                    var otherFile = Path.GetFileName(firstOther.AssemblyPath);
+                    var extraCount = others.Count - 1;
+                    var extraSuffix = extraCount > 0
+                        ? $" and {extraCount.ToString(CultureInfo.InvariantCulture)} other plugin(s)"
+                        : string.Empty;
+                    message =
+                        $"Plugin type '{member.TypeFullName}' declares duplicate [BepInPlugin] GUID '{member.Guid}' (also declared by '{firstOther.TypeFullName}' in '{otherFile}'{extraSuffix}).";
+                }
+
+                diagnostics.Add(new DoctorDiagnostic(
+                    RuleId: RuleIds.DuplicatePluginGuid,
+                    Severity: DoctorSeverity.Error,
+                    Certainty: DiagnosticCertainty.ConfirmedTrap,
+                    Message: message,
+                    RecommendedFix: "Remove the duplicate mod copy or assign a unique reverse-DNS [BepInPlugin] GUID that does not collide with another plugin or com.sptushonka.* core module.",
+                    AssemblyName: member.AssemblyName,
+                    AssemblyPath: member.AssemblyPath,
+                    SourceType: member.TypeFullName,
+                    SourceMember: null,
+                    TargetAssembly: null,
+                    TargetType: null,
+                    TargetMember: null,
+                    Category: "Manifest"));
+            }
+        }
+
+        return diagnostics;
+    }
+
+    private static IEnumerable<string> ProbeSpt5CorePluginDirectories(string spt5Dir)
+    {
+        var full = Path.TrimEndingDirectorySeparator(Path.GetFullPath(spt5Dir.Trim()));
+        var direct = Path.Combine(full, "BepInEx", "plugins", "sptushonka");
+        if (Directory.Exists(direct))
+        {
+            yield return direct;
+            yield break;
+        }
+
+        var leaf = Path.GetFileName(full);
+        if (string.Equals(leaf, "BepInEx", StringComparison.OrdinalIgnoreCase))
+        {
+            var underBepInEx = Path.Combine(full, "plugins", "sptushonka");
+            if (Directory.Exists(underBepInEx))
+            {
+                yield return underBepInEx;
+                yield break;
+            }
+        }
+
+        if (string.Equals(leaf, "interop", StringComparison.OrdinalIgnoreCase))
+        {
+            var parentBepInEx = Path.GetDirectoryName(full);
+            if (!string.IsNullOrWhiteSpace(parentBepInEx))
+            {
+                var siblingCore = Path.Combine(parentBepInEx, "plugins", "sptushonka");
+                if (Directory.Exists(siblingCore))
+                {
+                    yield return siblingCore;
+                }
+            }
+        }
+    }
+
+    private static void CollectPluginGuidsFromAssembly(
+        string fullPath,
+        bool isCorePlugin,
+        List<DiscoveredPluginGuid> entries)
+    {
+        try
+        {
+            using var fs = new FileStream(fullPath, FileMode.Open, FileAccess.Read, FileShare.Read);
+            using var peReader = new PEReader(fs);
+            if (!peReader.HasMetadata)
+            {
+                return;
+            }
+
+            var mr = peReader.GetMetadataReader();
+            var asmName = mr.IsAssembly
+                ? MethodAddressDb.NormalizeShortAssemblyName(mr.GetString(mr.GetAssemblyDefinition().Name))
+                : Path.GetFileNameWithoutExtension(fullPath);
+
+            foreach (var tdHandle in mr.TypeDefinitions)
+            {
+                var td = mr.GetTypeDefinition(tdHandle);
+                if ((td.Attributes & TypeAttributes.Abstract) != 0)
+                {
+                    continue;
+                }
+
+                foreach (var caHandle in td.GetCustomAttributes())
+                {
+                    var ca = mr.GetCustomAttribute(caHandle);
+                    if (!CompiledIlTrapAnalyzer.IsExactCustomAttributeType(mr, ca.Constructor, "BepInEx", "BepInPlugin") || ca.Value.IsNil)
+                    {
+                        continue;
+                    }
+
+                    string? rawGuid;
+                    try
+                    {
+                        var blob = mr.GetBlobReader(ca.Value);
+                        if (blob.RemainingBytes < 2 || blob.ReadUInt16() != 0x0001)
+                        {
+                            continue;
+                        }
+
+                        rawGuid = blob.ReadSerializedString();
+                    }
+                    catch (BadImageFormatException)
+                    {
+                        continue;
+                    }
+
+                    if (string.IsNullOrWhiteSpace(rawGuid))
+                    {
+                        continue;
+                    }
+
+                    var typeName = MetadataNameHelper.GetTypeDefinitionFullName(mr, tdHandle);
+                    entries.Add(new DiscoveredPluginGuid(
+                        rawGuid.Trim(),
+                        typeName,
+                        asmName,
+                        fullPath,
+                        isCorePlugin));
+                }
+            }
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or BadImageFormatException)
+        {
+        }
     }
 
     private static List<DoctorDiagnostic> ScanDirectoryForInteropShadows(
@@ -907,10 +1239,12 @@ public static partial class UnifiedEngineScanner
         UnbuiltPatchSummaryAccumulator unbuiltPatchAccumulator,
         out bool roslynRanIl2Cpp,
         out bool roslynRanTask,
+        out bool roslynRanBepInExIl2Cpp,
         out int suppressedInSourceCount)
     {
         roslynRanIl2Cpp = false;
         roslynRanTask = false;
+        roslynRanBepInExIl2Cpp = false;
         suppressedInSourceCount = 0;
         List<(string Path, XDocument Doc)> xmlChain;
         try
@@ -1208,6 +1542,7 @@ public static partial class UnifiedEngineScanner
 
         var hasBepInExIl2Cpp = compilation.ReferencedAssemblyNames.Any(static id =>
             string.Equals(id.Name, "BepInEx.Unity.IL2CPP", StringComparison.OrdinalIgnoreCase));
+        roslynRanBepInExIl2Cpp = hasBepInExIl2Cpp;
         roslynRanIl2Cpp =
             hasBepInExIl2Cpp &&
             compilation.GetTypeByMetadataName("Il2CppInterop.Runtime.InteropTypes.Il2CppObjectBase") is not null;

@@ -3,7 +3,7 @@ name: spt-il2cpp-porting
 description: Use when porting SPT 4.1 client mods to SPT 5.0 or writing and auditing SPT 5.0 .NET 10 IL2CPP client mods with spt-il2cpp-doctor.
 ---
 
-<!-- last_verified: 2026-12-26 -->
+<!-- last_verified: 2026-12-27 -->
 
 # SPT 4.1 -> 5.0 Porting & SPT 5.0 Client Mod Loop
 
@@ -30,7 +30,7 @@ spt-il2cpp-doctor explain SPTIL018 --format json
 - **Done when:** `dotnet build -c Release` succeeds and `scan --certainty ConfirmedTrap --limit 0 --format json` reports `summary.confirmedTrapCount == 0`.
 
 ## 3. Run Full Compiled-Binary + Source Verification
-Once the `net10.0` `.dll` builds, run an unfiltered `scan` to check `MethodAddressToToken.db`, `GameAssembly.dll` `.pdata`, `diff-api`, and all 52 rules together:
+Once the `net10.0` `.dll` builds, run an unfiltered `scan` to check `MethodAddressToToken.db`, `GameAssembly.dll` `.pdata`, `diff-api`, and all 53 rules together:
 ```powershell
 spt-il2cpp-doctor scan ./MyMod.sln --format json --fail-on warn
 ```

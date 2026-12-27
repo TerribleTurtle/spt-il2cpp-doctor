@@ -1,6 +1,6 @@
 # Diagnostic Rule Reference (`spt-il2cpp-doctor`)
 
-Reference for all **52 diagnostic rules** (`SPTIL001`–`SPTIL035`, `SPTIL037` plus 16 compiled-DLL, API-diff, and manifest rules), **10 IDE CodeFixes**, and **2 IDE suppressors** (`SPTSUP01`–`SPTSUP02`) used for porting SPT 4.1 client mods to SPT 5.0 (`BepInXDX`, Unity 6 IL2CPP) and auditing SPT 5.0 client mods.
+Reference for all **53 diagnostic rules** (`SPTIL001`–`SPTIL035`, `SPTIL037` plus 17 compiled-DLL, API-diff, and manifest rules), **10 IDE CodeFixes**, and **2 IDE suppressors** (`SPTSUP01`–`SPTSUP02`) used for porting SPT 4.1 client mods to SPT 5.0 (`BepInXDX`, Unity 6 IL2CPP) and auditing SPT 5.0 client mods.
 
 Every diagnostic carries a **Severity** (`Error`, `Warning`, `Info`) and a **Certainty Tier**:
 - **`ConfirmedTrap`**: Deterministic compile-time, load-time, or silent in-raid IL2CPP bug. Fix these first.
@@ -23,7 +23,7 @@ CLI exit gating defaults to `--fail-on error`; pass `--fail-on warn` in CI to al
 | :--- | :--- | :--- | :--- | :--- | :--- |
 | [`SPTIL001`](#sptil001) | `Lifecycle` | `Error` | `ConfirmedTrap` | Engine B | Mono `BaseUnityPlugin` cannot load under BepInEx 6 IL2CPP; inherit `BasePlugin` and override `Load()`. |
 | [`SPTIL002`](#sptil002) | `Lifecycle` | `Error` | `ConfirmedTrap` | Engine B | Unity `MonoBehaviour` lifecycle methods declared on `BasePlugin` are never invoked at runtime. |
-| [`SPTIL003`](#sptil003) | `Manifest` | `Warning` | `ConfirmedTrap` | Engine B | `[BepInDependency]` uses a bare exact-match version string or legacy `com.spt.*` / `com.aki.*` GUID. |
+| [`SPTIL003`](#sptil003) | `Manifest` | `Warning` | `ConfirmedTrap` | Engine A + B | `[BepInDependency]` uses a bare exact-match version string or legacy `com.spt.*` / `com.aki.*` GUID. |
 | [`SPTIL004`](#sptil004) | `Patching` | `Error` | `ConfirmedTrap` | Engine A + B | Removed IL transpiler or `ILManipulator` patch attribute targets an IL2CPP method. |
 | [`SPTIL005`](#sptil005) | `Patching` | `Error` | `ConfirmedTrap` | Engine A + B | Harmony triple-underscore (`___field`) injection fails on IL2CPP property-backed fields. |
 | [`SPTIL006`](#sptil006) | `Patching` | `Error` | `ConfirmedTrap` | Engine A + B | Patch parameter or return type conflicts with the IL2CPP target signature (`PatchSignatureCheck` parity). |
@@ -66,9 +66,9 @@ CLI exit gating defaults to `--fail-on error`; pass `--fail-on warn` in CI to al
 | [`MISSING_TARGET`](#missing_target) | `Patching` | `Error` | `ConfirmedTrap` | Engine A | Static patch target type or method could not be found in SPT 5.0 assemblies. |
 | [`UNRESOLVED_DYNAMIC_TARGET`](#unresolved_dynamic_target) | `Patching` | `Info` | `ManualCheck` | Engine A | Dynamic `GetTargetMethod()` body cannot be resolved statically; verify startup registration in `LogOutput.log`. |
 | [`CI_DEGRADED_MODE`](#ci_degraded_mode) | `Environment` | `Info` | `ManualCheck` | Engine A | Optional SPT 5.0 binary artifacts (`--spt-dir`, `.db`, `.pdata`) were omitted; binary-only checks were skipped. |
-| [`MOVED_ASSEMBLY`](#moved_assembly) | `ApiDiff` | `Warning` | `ApiDiffHandoff` | Engine A | Referenced EFT type moved out of `Assembly-CSharp` into a split SPT 5.0 assembly. |
-| [`MISSING_TYPE`](#missing_type) | `ApiDiff` | `Error` | `ApiDiffHandoff` | Engine A | Referenced EFT or Unity type no longer exists in SPT 5.0 assemblies. |
-| [`MISSING_MEMBER`](#missing_member) | `ApiDiff` | `Error` | `ApiDiffHandoff` | Engine A | Referenced method, field, or property no longer exists on the SPT 5.0 target type. |
+| [`MOVED_ASSEMBLY`](#moved_assembly) | `ApiDiff` | `Warning` | `ApiDiffHandoff` | Engine A | Referenced EFT type moved out of its original assembly into another target SPT assembly. |
+| [`MISSING_TYPE`](#missing_type) | `ApiDiff` | `Error` | `ApiDiffHandoff` | Engine A | Referenced EFT or Unity type no longer exists in target SPT assemblies. |
+| [`MISSING_MEMBER`](#missing_member) | `ApiDiff` | `Error` | `ApiDiffHandoff` | Engine A | Referenced method, field, or property signature no longer exists on the target SPT type. |
 | [`LEGACY_FRAMEWORK`](#legacy_framework) | `ApiDiff` | `Error` | `ApiDiffHandoff` | Engine A | Assembly references legacy SPT 4.1 / BepInEx 5 Mono packages or server-only `SPTarkov.*` assemblies. |
 | [`TARGET_FRAMEWORK_MISMATCH`](#target_framework_mismatch) | `Manifest` | `Error` | `ConfirmedTrap` | Engine A | Client project `<TargetFramework>` must be `net10.0` for SPT 5.0 CoreCLR 10. |
 | [`NUGET_SOURCE_MAPPING`](#nuget_source_mapping) | `Manifest` | `Warning` | `ConfirmedTrap` | Engine A | `nuget.config` must map SPT 5.0 packages exclusively to `nuget.sp-tushonka.com` via `<packageSourceMapping>`. |
@@ -77,6 +77,7 @@ CLI exit gating defaults to `--fail-on error`; pass `--fail-on warn` in CI to al
 | [`LEGACY_SPT_GUID`](#legacy_spt_guid) | `Manifest` | `Warning` | `ConfirmedTrap` | Engine A | Legacy `com.spt.*` or `com.aki.*` plugin GUID literal must be migrated to `com.sptushonka.*`. |
 | [`LEGACY_SPT_DATA_PATH`](#legacy_spt_data_path) | `Manifest` | `Warning` | `ConfirmedTrap` | Engine A | Root-level `SPT_Data` or `Aki_Data` path literal moved under `SPT_Runtime` in SPT 5.0. |
 | [`INTEROP_ASSEMBLY_SHADOW`](#interop_assembly_shadow) | `Manifest` | `Error` | `ConfirmedTrap` | Engine A | Plugin package, build output, or assembly reference collides with an assembly name shipped in `BepInEx/interop/`. |
+| [`DUPLICATE_PLUGIN_GUID`](#duplicate_plugin_guid) | `Manifest` | `Error` | `ConfirmedTrap` | Engine A | Two or more deployed BepInEx plugins declare the same `[BepInPlugin]` GUID (or collide with a core `sptushonka/` plugin GUID). |
 | [`UNBUILT_PROJECT_ASSEMBLY`](#unbuilt_project_assembly) | `Environment` | `Info` | `ManualCheck` | Engine A | No compiled output `.dll` was found on disk for project; ran manifest, Roslyn semantic, and source-level `.db`/`.pdata` checks (compiled-IL checks skipped). |
 
 ### Roslyn IDE Diagnostic Suppressors
@@ -119,7 +120,7 @@ When `SptIl2CppDoctor.Analyzers` runs inside an IDE or `dotnet build` alongside 
 | `SPTIL030` | `Error` | Narrowed | `SPT0401` | `Error` | Always active for non-`[GameClass]` generic managed `Il2CppObjectBase` subclasses (abstract and concrete) plus concrete subclasses inheriting closed managed generic bases; defers `[GameClass]` generics to `SPT0401` |
 | `SPTIL031` | `Error` | Narrowed | `SPT0103` | `Hint` (`Info`) (CodeFix) | Defers `default` / `default(T)` assignments to `SPT0103`; stays active on `null` assignments (and its `new T()` CodeFix) where `SPT0103` does not fire |
 
-- **Always active:** `SPTIL002`, `SPTIL003` (+ CodeFix), `SPTIL012` (+ CodeFix), `SPTIL015`, `SPTIL022` (+ CodeFix), `SPTIL023` (+ CodeFix), `SPTIL024` (+ CodeFix), `SPTIL026`, `SPTIL027`, `SPTIL028`, `SPTIL029`, `SPTIL032`, `SPTIL033`, `SPTIL034`, `SPTIL035`, `SPTIL037`, `SPTSUP01`–`SPTSUP02`, and all 52 CLI `scan` rules. CodeFixes for deferred rules emit zero competing lightbulbs because no `SPTIL*` diagnostic is raised where upstream rules fire.
+- **Always active:** `SPTIL002`, `SPTIL003` (+ CodeFix), `SPTIL012` (+ CodeFix), `SPTIL015`, `SPTIL022` (+ CodeFix), `SPTIL023` (+ CodeFix), `SPTIL024` (+ CodeFix), `SPTIL026`, `SPTIL027`, `SPTIL028`, `SPTIL029`, `SPTIL032`, `SPTIL033`, `SPTIL034`, `SPTIL035`, `SPTIL037`, `SPTSUP01`–`SPTSUP02`, and all 53 CLI `scan` rules. CodeFixes for deferred rules emit zero competing lightbulbs because no `SPTIL*` diagnostic is raised where upstream rules fire.
 
 > **Severity & `.editorconfig` note:** Several upstream `SPT*` diagnostics default to lower severity than their `SPTIL*` counterparts (`SPT0304`/`SPT0005`/`SPT0007`/`SPT0008`/`SPT0010`/`SPT0101`/`SPT0102`/`SPT0301`/`SPT0305` are `Warning` vs `Error`; `SPT0004`/`SPT0306`/`SPT0105` are `Hint` / `Info` vs `Warning` / `Error`; `SPT0106` and `SPT0305` also lack `SPTIL014`/`SPTIL020`'s CodeFixes), and `auto` mode still defers if you disable upstream `SPT*` rules in `.editorconfig`. To keep strict build-breaking errors or override disabled upstream rules, set `<SptIl2CppDoctorCoexistenceMode>full</SptIl2CppDoctorCoexistenceMode>` (or elevate upstream IDs with `<WarningsAsErrors>`).
 
@@ -209,8 +210,8 @@ public sealed class HotkeyBehaviour : MonoBehaviour
 
 ### SPTIL003
 **`[BepInDependency]` uses bare exact-version string or legacy SPT GUID**
-- **Category:** `Manifest` · **Severity:** `Warning` · **Certainty:** `ConfirmedTrap` · **Engine:** `Engine B (Roslyn)`
-- **Trigger:** `[BepInDependency(guid, version)]` specifies a bare `Major.Minor.Patch` string without a BepInEx 6 npm-style SemVer range operator (`>=`, `>`, `<=`, `<`, `=`, `^`, `~`, `*`/`x`/`X`, `||`, or hyphen range; NuGet interval brackets `[` / `(` are rejected) or references a legacy official first-party SPT module GUID (`com.spt.{core,custom,singleplayer,debugging,common,reflection,prepatch}`, `com.aki.*` equivalents, or bare `com.spt` / `com.aki`, case-insensitive; third-party mod GUIDs starting with `com.spt.` are ignored).
+- **Category:** `Manifest` · **Severity:** `Warning` · **Certainty:** `ConfirmedTrap` · **Engine:** `Engine A (compiled IL2CPP DLLs) + Engine B (Roslyn)`
+- **Trigger:** `[BepInDependency(guid, version)]` specifies a bare `Major.Minor.Patch` string without a BepInEx 6 npm-style SemVer range operator (`>=`, `>`, `<=`, `<`, `=`, `^`, `~`, `*`/`x`/`X`, `||`, or hyphen range; NuGet interval brackets `[` / `(` are rejected) or references a legacy official first-party SPT module GUID (`com.spt.{core,custom,singleplayer,debugging,prepatch}`, `com.aki.*` equivalents, or bare `com.spt` / `com.aki`, case-insensitive; third-party mod GUIDs starting with `com.spt.` are ignored). Compiled-DLL checks run on IL2CPP-referencing assemblies when Roslyn Engine B did not already analyze the project.
 - **Why it breaks in SPT 5.0 IL2CPP:** BepInEx 5 treated `"5.0.0"` as a minimum version (`>= 5.0.0`), whereas BepInEx 6 `SemanticVersioning.Range` parses a bare `"5.0.0"` as an **exact-only** match, breaking your mod on `5.0.1` or `5.0.0-pre.*`. In addition, all first-party SPT 5.0 client plugins migrated from `com.spt.*` to `com.sptushonka.*`.
 - **IDE CodeFix (`Alt+Enter` / Fix All):** Rewrites legacy official `com.spt.*` / `com.aki.*` module GUIDs to `com.sptushonka.*` and normalizes bare or 4-part version strings to explicit 3-part SemVer ranges (`>=Major.Minor.Patch`, `BatchFixer`-enabled). CLI `scan` tailors `RecommendedFix` to match whether only the GUID, only the version string, or both failed.
 
@@ -1204,10 +1205,10 @@ spt-il2cpp-doctor scan ./MyMod.sln --spt-dir D:\SPT5.0
 ---
 
 ### MOVED_ASSEMBLY
-**Referenced EFT type moved out of `Assembly-CSharp` into a split SPT 5.0 assembly**
+**Referenced EFT type moved out of its original assembly into another target SPT assembly**
 - **Category:** `ApiDiff` · **Severity:** `Warning` · **Certainty:** `ApiDiffHandoff` · **Engine:** `Engine A (diff-api / scan)`
-- **Trigger:** A compiled mod assembly references a type inside `Assembly-CSharp` that still exists in SPT 5.0 under a split interop assembly (such as `Comfort`, `CommonAssets`, `ItemComponent.Types`, `Bsg.*`, or split Unity 6 modules).
-- **Why it breaks in SPT 5.0 IL2CPP:** Old local `<Reference Include="Assembly-CSharp">` hint paths fail to bind relocated types at load time unless the project recompiles against `EscapeFromTushonka.GameLibs` on `net10.0`.
+- **Trigger:** A compiled mod assembly references a type in one assembly (such as `Assembly-CSharp`) that exists in the target SPT install under a different interop assembly (such as `Comfort`, `CommonAssets`, `ItemComponent.Types`, `Bsg.*`, or split Unity 6 modules).
+- **Why it breaks in SPT 5.0 IL2CPP:** Old local `<Reference Include="Assembly-CSharp">` hint paths or stale build references fail to bind relocated types at load time unless the project recompiles against `EscapeFromTushonka.GameLibs` on `net10.0`.
 
 **Before:**
 ```xml
@@ -1224,10 +1225,10 @@ spt-il2cpp-doctor scan ./MyMod.sln --spt-dir D:\SPT5.0
 ---
 
 ### MISSING_TYPE
-**Referenced EFT or Unity type no longer exists in SPT 5.0 assemblies**
+**Referenced EFT or Unity type no longer exists in target SPT assemblies**
 - **Category:** `ApiDiff` · **Severity:** `Error` · **Certainty:** `ApiDiffHandoff` · **Engine:** `Engine A (diff-api / scan)`
-- **Trigger:** A compiled mod assembly references an EFT (`0.16.9`) or Unity (`2022.3`) `TypeRef` that does not exist in any SPT 5.0 (`EFT 1.3.5.1` / `Unity 6000`) interop or framework assembly.
-- **Why it breaks in SPT 5.0 IL2CPP:** Calling code referencing removed types throws `TypeLoadException` at JIT/load time until migrated to the EFT 1.3.5.1 / Unity 6 counterpart.
+- **Trigger:** A compiled mod assembly references an EFT or Unity `TypeRef` that does not exist in any target SPT interop or framework assembly.
+- **Why it breaks in SPT 5.0 IL2CPP:** Calling code referencing removed types throws `TypeLoadException` at JIT/load time until migrated to the target EFT / Unity 6 counterpart.
 
 **Before:**
 ```csharp
@@ -1236,17 +1237,17 @@ using LegacyHelper = OldRemoved41Type;
 
 **After:**
 ```csharp
-// Migrate to the EFT 1.3.5.1 / Unity 6 type exposed by EscapeFromTushonka.GameLibs
+// Migrate to the target EFT / Unity 6 type exposed by EscapeFromTushonka.GameLibs
 using EFT.UI;
 ```
 
 ---
 
 ### MISSING_MEMBER
-**Referenced method, field, or property no longer exists on the SPT 5.0 target type**
+**Referenced method, field, or property signature no longer exists on the target SPT type**
 - **Category:** `ApiDiff` · **Severity:** `Error` · **Certainty:** `ApiDiffHandoff` · **Engine:** `Engine A (diff-api / scan)`
-- **Trigger:** A compiled mod assembly references a `MemberRef` whose declaring type exists in SPT 5.0, but no matching method or field/property signature exists on that type or its base hierarchy.
-- **Why it breaks in SPT 5.0 IL2CPP:** EFT `1.3.5.1`, Unity 6 (for example, `Rigidbody.velocity` -> `Rigidbody.linearVelocity`), and `Il2CppInterop` (`Il2CppSystem.*` collection signatures, property-backed fields) changed member names and parameter types; unported binaries throw `MissingMethodException` or `MissingFieldException`. For numbered 4.1 `method_N` / `smethod_N` / `vmethod_N` targets, pass `--spt4-dir` (or set `$env:SPT4_DIR` alongside `--spt-dir`) on `scan` or `diff-api` for inline `RecommendedFix` replacement candidates, or run `spt-il2cpp-doctor map-symbols`.
+- **Trigger:** A compiled mod assembly references a `MemberRef` whose declaring type exists in the target SPT install, but no matching method, field, or property signature exists on that type or its base hierarchy (including arity-preserving parameter, return, generic-arity, or CLR field type drift on IL2CPP assemblies; 4.1 Mono assemblies stay arity-only).
+- **Why it breaks in SPT 5.0 IL2CPP:** EFT updates, Unity 6 renames (for example, `Rigidbody.velocity` -> `Rigidbody.linearVelocity`), and `Il2CppInterop` signature changes cause stale binaries to throw `MissingMethodException` or `MissingFieldException` at runtime. `RecommendedFix` lists up to 3 surviving same-name overloads when available; for numbered 4.1 `method_N` / `smethod_N` / `vmethod_N` targets, pass `--spt4-dir` (or set `$env:SPT4_DIR` alongside `--spt-dir`) on `scan` or `diff-api` for inline replacement candidates, or run `spt-il2cpp-doctor map-symbols`.
 
 **Before:**
 ```csharp
@@ -1437,6 +1438,26 @@ var profilesDir = Path.Combine(Environment.CurrentDirectory, "SPT_Runtime", "SPT
 ```xml
 <!-- Use System.Text.Json or EFT's native Newtonsoft.Json interop wrapper from EscapeFromTushonka.GameLibs,
      or internalize the managed library with ILRepack / load a renamed payload in a custom AssemblyLoadContext. -->
+```
+
+---
+
+### DUPLICATE_PLUGIN_GUID
+**Two or more deployed BepInEx plugins declare the same `[BepInPlugin]` GUID**
+- **Category:** `Manifest` · **Severity:** `Error` · **Certainty:** `ConfirmedTrap` · **Engine:** `Engine A (scan)`
+- **Trigger:** Two or more non-abstract plugin classes across scanned compiled `.dll`s declare the same `[BepInEx.BepInPlugin]` GUID (case-insensitive), or a mod declares a GUID already owned by a core SPT module under `BepInEx/plugins/sptushonka/`.
+- **Why it breaks in SPT 5.0 IL2CPP:** `BepInXDX` `IL2CPPChainloader` indexes plugins by GUID and skips duplicate entries at startup, leaving one mod silently unloaded or breaking `[BepInDependency]` resolution across the load order.
+
+**Before:**
+```csharp
+[BepInPlugin("com.sptushonka.core", "MyMod", "1.0.0")]
+public sealed class MyPlugin : BasePlugin { public override void Load() { } }
+```
+
+**After:**
+```csharp
+[BepInPlugin("com.author.mymod", "MyMod", "1.0.0")]
+public sealed class MyPlugin : BasePlugin { public override void Load() { } }
 ```
 
 ---

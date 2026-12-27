@@ -484,9 +484,9 @@ public sealed class RuleSnippetProofTests
     ];
 
     [Fact]
-    public void All52Rules_HaveNonEmptyDistinctBeforeAndAfterSnippets()
+    public void All53Rules_HaveNonEmptyDistinctBeforeAndAfterSnippets()
     {
-        Assert.Equal(52, RuleCatalog.All.Count);
+        Assert.Equal(53, RuleCatalog.All.Count);
         foreach (var rule in RuleCatalog.All)
         {
             Assert.False(string.IsNullOrWhiteSpace(rule.BeforeSnippet), $"{rule.Id} missing BeforeSnippet");

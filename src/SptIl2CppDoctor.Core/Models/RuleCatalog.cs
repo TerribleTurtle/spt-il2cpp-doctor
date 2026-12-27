@@ -58,6 +58,7 @@ public static class RuleIds
     public const string LegacySptGuid = "LEGACY_SPT_GUID";
     public const string LegacySptDataPath = "LEGACY_SPT_DATA_PATH";
     public const string InteropAssemblyShadow = "INTEROP_ASSEMBLY_SHADOW";
+    public const string DuplicatePluginGuid = "DUPLICATE_PLUGIN_GUID";
     public const string UnbuiltProjectAssembly = "UNBUILT_PROJECT_ASSEMBLY";
 }
 
@@ -468,30 +469,30 @@ public static class RuleCatalog
         Create(
             RuleIds.MovedAssembly,
             "ApiDiff",
-            "Referenced EFT type moved out of Assembly-CSharp into a split SPT 5.0 assembly.",
+            "Referenced EFT type moved out of its original assembly into another target SPT assembly.",
             DiagnosticSeverity.Warning,
             DiagnosticCertainty.ApiDiffHandoff,
-            "Reference the split SPT 5.0 assembly via EscapeFromTushonka.GameLibs (1.3.5.1+) on net10.0 and recompile.",
+            "Reference the split target assembly via EscapeFromTushonka.GameLibs on net10.0 and recompile.",
             "<Reference Include=\"Assembly-CSharp\">\n  <HintPath>..\\EscapeFromTarkov_Data\\Managed\\Assembly-CSharp.dll</HintPath>\n</Reference>",
             "<PackageReference Include=\"EscapeFromTushonka.GameLibs\" Version=\"1.3.5.1-*\" PrivateAssets=\"all\" />"),
 
         Create(
             RuleIds.MissingType,
             "ApiDiff",
-            "Referenced EFT or Unity type no longer exists in SPT 5.0 assemblies.",
+            "Referenced EFT or Unity type no longer exists in target SPT assemblies.",
             DiagnosticSeverity.Error,
             DiagnosticCertainty.ApiDiffHandoff,
-            "Migrate references from removed EFT 0.16.9 / Unity 2022 types to their EFT 1.3.5.1 / Unity 6 counterparts.",
+            "Migrate references from removed types to their target EFT / Unity 6 counterparts.",
             "using LegacyHelper = OldRemoved41Type;",
-            "// Replace with the EFT 1.3.5.1 / Unity 6 equivalent from EscapeFromTushonka.GameLibs"),
+            "// Replace with the target EFT / Unity 6 equivalent from EscapeFromTushonka.GameLibs"),
 
         Create(
             RuleIds.MissingMember,
             "ApiDiff",
-            "Referenced method, field, or property no longer exists on the SPT 5.0 target type.",
+            "Referenced method, field, or property signature no longer exists on the target SPT type.",
             DiagnosticSeverity.Error,
             DiagnosticCertainty.ApiDiffHandoff,
-            "Update member calls and accesses to match the EFT 1.3.5.1 / Unity 6 signature (use map-symbols for numbered method_N targets).",
+            "Update member calls and accesses to match the target EFT / Unity 6 signature (use map-symbols for numbered method_N targets).",
             "rigidbody.velocity = Vector3.zero;",
             "rigidbody.linearVelocity = Vector3.zero;"),
 
@@ -574,6 +575,16 @@ public static class RuleCatalog
             "Remove colliding DLLs (use System.Text.Json or native interop wrappers), set <Private>false</Private> on interop refs, or internalize via ILRepack.",
             "<PackageReference Include=\"Newtonsoft.Json\" Version=\"13.0.3\" />\n<None Include=\"libs\\Newtonsoft.Json.dll\" CopyToOutputDirectory=\"PreserveNewest\" />",
             "<!-- Use System.Text.Json or EFT's native Newtonsoft.Json interop wrapper (from EscapeFromTushonka.GameLibs) instead of bundling Newtonsoft.Json.dll -->"),
+
+        Create(
+            RuleIds.DuplicatePluginGuid,
+            "Manifest",
+            "Two or more deployed BepInEx plugins declare the same [BepInPlugin] GUID (or collide with a core SPT GUID).",
+            DiagnosticSeverity.Error,
+            DiagnosticCertainty.ConfirmedTrap,
+            "Remove the duplicate mod copy or assign a unique reverse-DNS [BepInPlugin] GUID that does not collide with another plugin or com.sptushonka.* core module.",
+            "[BepInPlugin(\"com.sptushonka.core\", \"MyMod\", \"1.0.0\")]",
+            "[BepInPlugin(\"com.author.mymod\", \"MyMod\", \"1.0.0\")]"),
 
         Create(
             RuleIds.UnbuiltProjectAssembly,

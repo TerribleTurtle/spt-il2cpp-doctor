@@ -338,7 +338,22 @@ public static class ReportFormatter
             .Select(redactor.RedactText)
             .ToArray();
 
-        return report.WithRedactedContent(redactedScanned, redactedDiags, redactedNotices);
+        MultiAssemblySummary? redactedAssemblySummary = null;
+        if (report.AssemblySummary is { } summary)
+        {
+            var redactedEntries = summary.BrokenEntries
+                .Select(e => e with
+                {
+                    AssemblyName = redactor.RedactText(e.AssemblyName),
+                    AssemblyPath = e.AssemblyPath is not null
+                        ? redactor.RedactPath(e.AssemblyPath, preserveDllSuffix: true)
+                        : null,
+                })
+                .ToArray();
+            redactedAssemblySummary = summary with { BrokenEntries = redactedEntries };
+        }
+
+        return report.WithRedactedContent(redactedScanned, redactedDiags, redactedNotices, redactedAssemblySummary);
     }
 
     public static void Format(SymbolMappingReport report, ReportFormat format, TextWriter writer, PathRedactor? redactor = null)
@@ -597,6 +612,31 @@ public static class ReportFormatter
         return remaining > 0
             ? $"{string.Join(", ", shown)} (+{remaining.ToString(CultureInfo.InvariantCulture)} more)"
             : string.Join(", ", shown);
+    }
+
+    internal static string? BuildMultiAssemblySummaryLine(DoctorReport report, int maxShown = 5)
+    {
+        if (report.AssemblySummary is not { } summary)
+        {
+            return null;
+        }
+
+        var clean = summary.CleanAssemblies.ToString(CultureInfo.InvariantCulture);
+        var broken = summary.BrokenAssemblies.ToString(CultureInfo.InvariantCulture);
+        if (summary.BrokenAssemblies == 0)
+        {
+            return $"{clean} clean, 0 broken ({summary.TotalAssemblies.ToString(CultureInfo.InvariantCulture)} assemblies)";
+        }
+
+        var shown = summary.BrokenEntries
+            .Take(maxShown)
+            .Select(static e => $"{e.AssemblyName} ({e.IssueCount.ToString(CultureInfo.InvariantCulture)})");
+        var remaining = summary.BrokenEntries.Count - Math.Min(summary.BrokenEntries.Count, maxShown);
+        var moreSuffix = remaining > 0
+            ? $" (+{remaining.ToString(CultureInfo.InvariantCulture)} more)"
+            : string.Empty;
+
+        return $"{clean} clean, {broken} broken: {string.Join(", ", shown)}{moreSuffix}";
     }
 
     private static int GetRuleCertaintyDisplayOrder(string ruleId)

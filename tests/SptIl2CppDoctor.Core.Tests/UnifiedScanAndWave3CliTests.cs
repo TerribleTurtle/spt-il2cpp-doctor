@@ -5837,4 +5837,310 @@ public sealed class UnifiedScanAndWave3CliTests
             }
         }
     }
+
+    [Fact]
+    public void DeployedPluginsHygiene_CompiledSptil003_DuplicatePluginGuid_AndSptushonkaCoreSeparation()
+    {
+        var tempRoot = Path.Combine(Path.GetTempPath(), $"spt_plugins_hygiene_{Guid.NewGuid():N}");
+        try
+        {
+            var pluginsDir = Path.Combine(tempRoot, "BepInEx", "plugins");
+            var coreDir = Path.Combine(pluginsDir, "sptushonka");
+            var configMgrDir = Path.Combine(coreDir, "ConfigurationManager");
+            var modADir = Path.Combine(pluginsDir, "ModA");
+            var modBDir = Path.Combine(pluginsDir, "ModB");
+            var squatterDir = Path.Combine(pluginsDir, "CoreSquatter");
+            var monoDir = Path.Combine(pluginsDir, "LegacyMono");
+            Directory.CreateDirectory(configMgrDir);
+            Directory.CreateDirectory(modADir);
+            Directory.CreateDirectory(modBDir);
+            Directory.CreateDirectory(squatterDir);
+            Directory.CreateDirectory(monoDir);
+
+            var bepCoreBytes = SyntheticAssemblyCompiler.CompileToBytes(
+                "BepInEx.Core",
+                """
+                using System;
+                namespace BepInEx
+                {
+                    [AttributeUsage(AttributeTargets.Class, AllowMultiple = false)]
+                    public sealed class BepInPlugin : Attribute
+                    {
+                        public BepInPlugin(string guid, string name, string version) { }
+                    }
+
+                    [AttributeUsage(AttributeTargets.Class, AllowMultiple = true)]
+                    public sealed class BepInDependency : Attribute
+                    {
+                        [Flags]
+                        public enum DependencyFlags { HardDependency = 1, SoftDependency = 2 }
+                        public BepInDependency(string dependencyGUID, DependencyFlags flags = DependencyFlags.HardDependency) { }
+                        public BepInDependency(string dependencyGUID, string minVersion) { }
+                    }
+                }
+                """);
+
+            var bepIl2CppBytes = SyntheticAssemblyCompiler.CompileToBytes(
+                "BepInEx.Unity.IL2CPP",
+                "namespace BepInEx.Unity.IL2CPP { public abstract class BasePlugin { public abstract void Load(); } }");
+
+            // 1. Core sptushonka plugins (must be skipped when scanning BepInEx/plugins/, but scanned when explicitly targeted)
+            var sptCoreDll = SyntheticAssemblyCompiler.WriteAssembly(
+                coreDir,
+                "SPTushonka.Core",
+                """
+                using BepInEx;
+                using BepInEx.Unity.IL2CPP;
+                namespace SPTushonka.Core
+                {
+                    [BepInPlugin("com.sptushonka.core", "SPTushonka Core", "5.0.0")]
+                    [BepInDependency("com.spt.custom", "5.0.0")]
+                    public sealed class SPTCorePlugin : BasePlugin { public override void Load() { } }
+                }
+                """,
+                [bepCoreBytes, bepIl2CppBytes]);
+
+            var cfgMgrDll = SyntheticAssemblyCompiler.WriteAssembly(
+                configMgrDir,
+                "ConfigurationManager",
+                """
+                using BepInEx;
+                using BepInEx.Unity.IL2CPP;
+                namespace ConfigurationManager
+                {
+                    [BepInPlugin("com.bepis.bepinex.configurationmanager", "ConfigMgr", "18.0.0")]
+                    public sealed class ConfigPlugin : BasePlugin { public override void Load() { } }
+                }
+                """,
+                [bepCoreBytes, bepIl2CppBytes]);
+
+            // 2. ModA: duplicate GUID with ModB + compiled SPTIL003 (legacy GUID + bare exact version + valid range + SoftDependency enum)
+            var modADll = SyntheticAssemblyCompiler.WriteAssembly(
+                modADir,
+                "ModA",
+                """
+                using BepInEx;
+                using BepInEx.Unity.IL2CPP;
+                namespace ModA
+                {
+                    [BepInPlugin("com.author.dup", "ModA", "1.0.0")]
+                    [BepInDependency("com.spt.core", "5.0.0")]
+                    [BepInDependency("com.other.exact", "1.2.3")]
+                    [BepInDependency("com.other.valid", ">=1.2.3")]
+                    [BepInDependency("com.other.soft", BepInDependency.DependencyFlags.SoftDependency)]
+                    public sealed class PluginA : BasePlugin { public override void Load() { } }
+                }
+                """,
+                [bepCoreBytes, bepIl2CppBytes]);
+
+            // 3. ModB: duplicate GUID with ModA
+            var modBDll = SyntheticAssemblyCompiler.WriteAssembly(
+                modBDir,
+                "ModB",
+                """
+                using BepInEx;
+                using BepInEx.Unity.IL2CPP;
+                namespace ModB
+                {
+                    [BepInPlugin("COM.AUTHOR.DUP", "ModB", "2.0.0")]
+                    public sealed class PluginB : BasePlugin { public override void Load() { } }
+                }
+                """,
+                [bepCoreBytes, bepIl2CppBytes]);
+
+            // 4. CoreSquatter: collides with skipped sptushonka/SPTushonka.Core.dll GUID
+            var squatterDll = SyntheticAssemblyCompiler.WriteAssembly(
+                squatterDir,
+                "CoreSquatter",
+                """
+                using BepInEx;
+                using BepInEx.Unity.IL2CPP;
+                namespace CoreSquatter
+                {
+                    [BepInPlugin("com.sptushonka.core", "Squatter", "1.0.0")]
+                    public sealed class SquatterPlugin : BasePlugin { public override void Load() { } }
+                }
+                """,
+                [bepCoreBytes, bepIl2CppBytes]);
+
+            // 5. Non-IL2CPP Mono mod with bare version dependency -> must NOT emit compiled SPTIL003 (IL2CPP-gated!)
+            var monoDll = SyntheticAssemblyCompiler.WriteAssembly(
+                monoDir,
+                "LegacyMono",
+                """
+                using BepInEx;
+                namespace LegacyMono
+                {
+                    [BepInPlugin("com.author.mono", "MonoMod", "1.0.0")]
+                    [BepInDependency("com.other.exact", "1.2.3")]
+                    public sealed class MonoPlugin { }
+                }
+                """,
+                [bepCoreBytes]);
+
+            // A. Broad BepInEx/plugins/ scan
+            var pluginsReport = SptIl2CppDoctor.Core.Analysis.UnifiedEngineScanner.Scan(pluginsDir);
+
+            // sptushonka/ core DLLs excluded from ScannedAssemblies (and SPTCorePlugin's planted SPTIL003 not reported)
+            Assert.DoesNotContain(pluginsReport.ScannedAssemblies, p => string.Equals(Path.GetFullPath(p), Path.GetFullPath(sptCoreDll), StringComparison.OrdinalIgnoreCase));
+            Assert.DoesNotContain(pluginsReport.ScannedAssemblies, p => string.Equals(Path.GetFullPath(p), Path.GetFullPath(cfgMgrDll), StringComparison.OrdinalIgnoreCase));
+            Assert.Contains(pluginsReport.ScannedAssemblies, p => string.Equals(Path.GetFullPath(p), Path.GetFullPath(modADll), StringComparison.OrdinalIgnoreCase));
+            Assert.Contains(pluginsReport.ScannedAssemblies, p => string.Equals(Path.GetFullPath(p), Path.GetFullPath(modBDll), StringComparison.OrdinalIgnoreCase));
+            Assert.Contains(pluginsReport.ScannedAssemblies, p => string.Equals(Path.GetFullPath(p), Path.GetFullPath(squatterDll), StringComparison.OrdinalIgnoreCase));
+            Assert.Contains(pluginsReport.ScannedAssemblies, p => string.Equals(Path.GetFullPath(p), Path.GetFullPath(monoDll), StringComparison.OrdinalIgnoreCase));
+
+            // Compiled-DLL SPTIL003 fires ONLY on ModA's 2 bad [BepInDependency] attributes (0 on valid range, 0 on SoftDependency, 0 on LegacyMono, 0 on skipped SPTCorePlugin)
+            var sptil003 = pluginsReport.Diagnostics.Where(static d => d.RuleId == RuleIds.Sptil003BepInDependencyRangeOrLegacyGuid).ToList();
+            Assert.Equal(2, sptil003.Count);
+            Assert.All(sptil003, static d => Assert.Equal("ModA", d.AssemblyName));
+            Assert.Contains(sptil003, static d => d.Message.Contains("com.spt.core", StringComparison.Ordinal));
+            Assert.Contains(sptil003, static d => d.Message.Contains("1.2.3", StringComparison.Ordinal));
+
+            // DUPLICATE_PLUGIN_GUID fires on ModA, ModB, and CoreSquatter (against skipped sptushonka/SPTushonka.Core.dll), never on SPTushonka.Core.dll itself
+            var dupGuids = pluginsReport.Diagnostics.Where(static d => d.RuleId == RuleIds.DuplicatePluginGuid).ToList();
+            Assert.Equal(3, dupGuids.Count);
+            Assert.Contains(dupGuids, static d => d.AssemblyName == "ModA" && d.Message.Contains("ModB.dll", StringComparison.Ordinal));
+            Assert.Contains(dupGuids, static d => d.AssemblyName == "ModB" && d.Message.Contains("ModA.dll", StringComparison.Ordinal));
+            Assert.Contains(dupGuids, static d => d.AssemblyName == "CoreSquatter" && d.Message.Contains("SPTushonka.Core.dll", StringComparison.Ordinal));
+            Assert.DoesNotContain(dupGuids, static d => d.AssemblyName == "SPTushonka.Core");
+
+            // B. Explicitly targeting BepInEx/plugins/sptushonka MUST scan it normally
+            var coreDirectReport = SptIl2CppDoctor.Core.Analysis.UnifiedEngineScanner.Scan(coreDir);
+            Assert.Contains(coreDirectReport.ScannedAssemblies, p => string.Equals(Path.GetFullPath(p), Path.GetFullPath(sptCoreDll), StringComparison.OrdinalIgnoreCase));
+            Assert.Contains(coreDirectReport.ScannedAssemblies, p => string.Equals(Path.GetFullPath(p), Path.GetFullPath(cfgMgrDll), StringComparison.OrdinalIgnoreCase));
+            Assert.Contains(coreDirectReport.Diagnostics, static d => d.RuleId == RuleIds.Sptil003BepInDependencyRangeOrLegacyGuid && d.AssemblyName == "SPTushonka.Core");
+
+            // C. Built C# project where Roslyn Engine B runs IL2CPP analyzers must NOT double-emit SPTIL003 from compiled DLL
+            var builtProjDir = Path.Combine(tempRoot, "BuiltProjMod");
+            var builtBinDir = Path.Combine(builtProjDir, "bin", "Debug", "net10.0");
+            var refsDir = Path.Combine(tempRoot, "refs");
+            Directory.CreateDirectory(builtBinDir);
+            Directory.CreateDirectory(refsDir);
+            File.WriteAllBytes(Path.Combine(refsDir, "BepInEx.Core.dll"), bepCoreBytes);
+            File.WriteAllBytes(Path.Combine(refsDir, "BepInEx.Unity.IL2CPP.dll"), bepIl2CppBytes);
+
+            const string builtProjSource = """
+                using BepInEx;
+                using BepInEx.Unity.IL2CPP;
+                namespace BuiltProjMod
+                {
+                    [BepInPlugin("com.author.builtproj", "BuiltProjMod", "1.0.0")]
+                    [BepInDependency("com.other.exact", "1.2.3")]
+                    public sealed class BuiltPlugin : BasePlugin { public override void Load() { } }
+                }
+                """;
+            var builtCsPath = Path.Combine(builtProjDir, "Plugin.cs");
+            File.WriteAllText(builtCsPath, builtProjSource);
+            var builtCsprojPath = Path.Combine(builtProjDir, "BuiltProjMod.csproj");
+            File.WriteAllText(
+                builtCsprojPath,
+                $"""
+                <Project Sdk="Microsoft.NET.Sdk">
+                  <PropertyGroup>
+                    <TargetFramework>net10.0</TargetFramework>
+                  </PropertyGroup>
+                  <ItemGroup>
+                    <Reference Include="BepInEx.Core"><HintPath>{Path.Combine(refsDir, "BepInEx.Core.dll")}</HintPath></Reference>
+                    <Reference Include="BepInEx.Unity.IL2CPP"><HintPath>{Path.Combine(refsDir, "BepInEx.Unity.IL2CPP.dll")}</HintPath></Reference>
+                  </ItemGroup>
+                </Project>
+                """);
+            SyntheticAssemblyCompiler.WriteAssembly(
+                builtBinDir,
+                "BuiltProjMod",
+                builtProjSource,
+                [bepCoreBytes, bepIl2CppBytes]);
+
+            var builtProjReport = SptIl2CppDoctor.Core.Analysis.UnifiedEngineScanner.Scan(builtCsprojPath);
+            var builtSptil003 = Assert.Single(
+                builtProjReport.Diagnostics,
+                static d => d.RuleId == RuleIds.Sptil003BepInDependencyRangeOrLegacyGuid);
+            Assert.Equal(builtCsPath, builtSptil003.FilePath);
+            Assert.True(builtSptil003.Line > 0);
+
+            // D. Scanning a standalone SPTushonka.Core.dll built outside BepInEx/plugins with --spt-dir must NOT self-collide with spt5Dir/BepInEx/plugins/sptushonka/SPTushonka.Core.dll
+            var standaloneCoreOutDir = Path.Combine(tempRoot, "core_build_out");
+            Directory.CreateDirectory(standaloneCoreOutDir);
+            var standaloneCoreDll = SyntheticAssemblyCompiler.WriteAssembly(
+                standaloneCoreOutDir,
+                "SPTushonka.Core",
+                """
+                using BepInEx;
+                using BepInEx.Unity.IL2CPP;
+                namespace SPTushonka.Core
+                {
+                    [BepInPlugin("com.sptushonka.core", "SPTushonka Core", "5.0.0")]
+                    public sealed class SPTCorePlugin : BasePlugin { public override void Load() { } }
+                }
+                """,
+                [bepCoreBytes, bepIl2CppBytes]);
+            var standaloneCoreReport = SptIl2CppDoctor.Core.Analysis.UnifiedEngineScanner.Scan(standaloneCoreDll, spt5Dir: tempRoot);
+            Assert.DoesNotContain(standaloneCoreReport.Diagnostics, static d => d.RuleId == RuleIds.DuplicatePluginGuid);
+
+            // E. Standalone third-party mod DLL squatting on com.sptushonka.core with --spt-dir (including .../BepInEx/interop/ with trailing slash) MUST collide with sptushonka/SPTushonka.Core.dll
+            var interopDirWithTrailingSlash = Path.Combine(tempRoot, "BepInEx", "interop") + Path.DirectorySeparatorChar;
+            Directory.CreateDirectory(interopDirWithTrailingSlash);
+            var standaloneSquatterReport = SptIl2CppDoctor.Core.Analysis.UnifiedEngineScanner.Scan(squatterDll, spt5Dir: interopDirWithTrailingSlash);
+            Assert.Contains(
+                standaloneSquatterReport.Diagnostics,
+                static d => d.RuleId == RuleIds.DuplicatePluginGuid &&
+                            d.AssemblyName == "CoreSquatter" &&
+                            d.Message.Contains("SPTushonka.Core.dll", StringComparison.Ordinal));
+
+            // F. Intra-assembly duplicate [BepInPlugin] GUID (two plugin classes in 1 DLL) MUST fire DUPLICATE_PLUGIN_GUID
+            var intraDupDir = Path.Combine(tempRoot, "intra_dup");
+            Directory.CreateDirectory(intraDupDir);
+            var intraDupDll = SyntheticAssemblyCompiler.WriteAssembly(
+                intraDupDir,
+                "IntraDupMod",
+                """
+                using BepInEx;
+                using BepInEx.Unity.IL2CPP;
+                namespace IntraDupMod
+                {
+                    [BepInPlugin("com.author.same", "One", "1.0.0")]
+                    public sealed class PluginOne : BasePlugin { public override void Load() { } }
+
+                    [BepInPlugin("com.author.same", "Two", "1.0.0")]
+                    public sealed class PluginTwo : BasePlugin { public override void Load() { } }
+                }
+                """,
+                [bepCoreBytes, bepIl2CppBytes]);
+            var intraDupReport = SptIl2CppDoctor.Core.Analysis.UnifiedEngineScanner.Scan(intraDupDll);
+            Assert.Equal(2, intraDupReport.Diagnostics.Count(static d => d.RuleId == RuleIds.DuplicatePluginGuid));
+
+            // G. Directory containing ONLY sptushonka/ core DLLs returns clean 0-target scan with redacted-safe notice, and check-patches returns exit 2 with helpful hint
+            var coreOnlyPluginsDir = Path.Combine(tempRoot, "core_only_root", "BepInEx", "plugins");
+            var coreOnlySubdir = Path.Combine(coreOnlyPluginsDir, "sptushonka");
+            Directory.CreateDirectory(coreOnlySubdir);
+            File.Copy(sptCoreDll, Path.Combine(coreOnlySubdir, "SPTushonka.Core.dll"));
+
+            var coreOnlyReport = SptIl2CppDoctor.Core.Analysis.UnifiedEngineScanner.Scan(coreOnlyPluginsDir);
+            Assert.Empty(coreOnlyReport.ScannedAssemblies);
+            Assert.Empty(coreOnlyReport.Diagnostics);
+            var coreNotice = Assert.Single(coreOnlyReport.FreshnessNotices);
+            Assert.Contains("Skipped core directory", coreNotice, StringComparison.Ordinal);
+
+            var redactor = SptIl2CppDoctor.Core.Formatting.PathRedactor.Create(workspaceRoot: coreOnlyPluginsDir);
+            using var redactedSw = new StringWriter();
+            SptIl2CppDoctor.Core.Formatting.ReportFormatter.Format(coreOnlyReport, ReportFormat.Text, redactedSw, redactor: redactor);
+            var redactedText = redactedSw.ToString();
+            Assert.Contains("<WORKSPACE>", redactedText, StringComparison.Ordinal);
+            Assert.Contains("sptushonka", redactedText, StringComparison.Ordinal);
+            Assert.DoesNotContain(tempRoot, redactedText, StringComparison.OrdinalIgnoreCase);
+
+            using var cpOut = new StringWriter();
+            using var cpErr = new StringWriter();
+            var cpExit = SptIl2CppDoctor.Cli.CliRunner.Run(["check-patches", coreOnlyPluginsDir], cpOut, cpErr, getEnvironmentVariable: static _ => null);
+            Assert.Equal(2, cpExit);
+            Assert.Contains("skipped core directory", cpErr.ToString(), StringComparison.OrdinalIgnoreCase);
+        }
+        finally
+        {
+            if (Directory.Exists(tempRoot))
+            {
+                Directory.Delete(tempRoot, recursive: true);
+            }
+        }
+    }
 }

@@ -1438,6 +1438,161 @@ public sealed class ReportFormatterTests
         Assert.Equal("C:/dev/MyMod", commonRoot);
     }
 
+    [Fact]
+    public void MultiAssemblySummary_PreLimit_ExcludesManualCheckAndInfo_CapsTop5Broken_AndKeepsSchemaV1Unchanged()
+    {
+        var scannedDlls = new[]
+        {
+            @"C:\spt5\BepInEx\plugins\CleanA.dll",
+            @"C:\spt5\BepInEx\plugins\CleanB.dll",
+            @"C:\spt5\BepInEx\plugins\Broken1.dll",
+            @"C:\spt5\BepInEx\plugins\Broken2.dll",
+            @"C:\spt5\BepInEx\plugins\Broken3.dll",
+            @"C:\spt5\BepInEx\plugins\Broken4.dll",
+            @"C:\spt5\BepInEx\plugins\Broken5.dll",
+            @"C:\spt5\BepInEx\plugins\Broken6.dll",
+            @"C:\spt5\BepInEx\plugins\Broken7.dll",
+        };
+
+        var diagnostics = new List<DoctorDiagnostic>
+        {
+            // ManualCheck / Info notices on CleanA and CleanB must NOT mark them broken
+            new(RuleIds.CiDegradedMode, DiagnosticSeverity.Info, DiagnosticCertainty.ManualCheck,
+                "Degraded mode", "Pass --spt-dir", "CleanA", scannedDlls[0], null, null, null, null, null),
+            new(RuleIds.UnresolvedDynamicTarget, DiagnosticSeverity.Info, DiagnosticCertainty.ManualCheck,
+                "Dynamic patch", "Verify in log", "CleanB", scannedDlls[1], "CleanB.Patch", "GetTargetMethod", null, null, null),
+
+            // Broken1 has 3 issues (1 attributed via AssemblyName fallback with null AssemblyPath)
+            new(RuleIds.Sptil004RemovedPatchKind, DiagnosticSeverity.Error, DiagnosticCertainty.ConfirmedTrap,
+                "Trap 1", "Fix", "Broken1", scannedDlls[2], "Broken1.P1", "Transpile", null, null, null),
+            new(RuleIds.Sptil004RemovedPatchKind, DiagnosticSeverity.Error, DiagnosticCertainty.ConfirmedTrap,
+                "Trap 2", "Fix", "Broken1", scannedDlls[2], "Broken1.P2", "Transpile", null, null, null),
+            new(RuleIds.LegacySptGuid, DiagnosticSeverity.Warning, DiagnosticCertainty.ConfirmedTrap,
+                "Manifest issue", "Fix", "Broken1", null, null, null, null, null, null),
+
+            // Broken2 has 2 issues
+            new(RuleIds.MissingMember, DiagnosticSeverity.Error, DiagnosticCertainty.ApiDiffHandoff,
+                "Missing 1", "Fix", "Broken2", scannedDlls[3], null, null, "Assembly-CSharp", "EFT.Player", "M1"),
+            new(RuleIds.MissingMember, DiagnosticSeverity.Error, DiagnosticCertainty.ApiDiffHandoff,
+                "Missing 2", "Fix", "Broken2", scannedDlls[3], null, null, "Assembly-CSharp", "EFT.Player", "M2"),
+
+            // Broken3..Broken7 have 1 issue each
+            new(RuleIds.MissingType, DiagnosticSeverity.Error, DiagnosticCertainty.ApiDiffHandoff, "Missing", "Fix", "Broken3", scannedDlls[4], null, null, "Assembly-CSharp", "EFT.T3", null),
+            new(RuleIds.MissingType, DiagnosticSeverity.Error, DiagnosticCertainty.ApiDiffHandoff, "Missing", "Fix", "Broken4", scannedDlls[5], null, null, "Assembly-CSharp", "EFT.T4", null),
+            new(RuleIds.MissingType, DiagnosticSeverity.Error, DiagnosticCertainty.ApiDiffHandoff, "Missing", "Fix", "Broken5", scannedDlls[6], null, null, "Assembly-CSharp", "EFT.T5", null),
+            new(RuleIds.MissingType, DiagnosticSeverity.Error, DiagnosticCertainty.ApiDiffHandoff, "Missing", "Fix", "Broken6", scannedDlls[7], null, null, "Assembly-CSharp", "EFT.T6", null),
+            new(RuleIds.MissingType, DiagnosticSeverity.Error, DiagnosticCertainty.ApiDiffHandoff, "Missing", "Fix", "Broken7", scannedDlls[8], null, null, "Assembly-CSharp", "EFT.T7", null),
+        };
+
+        var report = new DoctorReport(
+            Command: "scan",
+            ScannedAssemblies: scannedDlls,
+            Capabilities: new ScanCapabilities(false, false, false, false),
+            PatchResolution: null,
+            Diagnostics: diagnostics);
+
+        // Slice to --limit 1: summary MUST still reflect pre-limit counts (2 clean, 7 broken, top 5 + "(+2 more)")
+        var sliced = report.Slice(limit: 1);
+
+        var text = Render(sliced, ReportFormat.Text);
+        Assert.Contains("Assemblies: 2 clean, 7 broken: Broken1 (3), Broken2 (2), Broken3 (1), Broken4 (1), Broken5 (1) (+2 more)", text, StringComparison.Ordinal);
+        Assert.DoesNotContain("CleanA (", text, StringComparison.Ordinal);
+        Assert.DoesNotContain("CleanB (", text, StringComparison.Ordinal);
+
+        var markdown = Render(sliced, ReportFormat.Markdown);
+        Assert.Contains("- **Assemblies:** 2 clean, 7 broken: Broken1 (3), Broken2 (2), Broken3 (1), Broken4 (1), Broken5 (1) (+2 more)", markdown, StringComparison.Ordinal);
+
+        // Single-DLL scan must NOT emit an Assemblies: summary line
+        var singleReport = new DoctorReport(
+            Command: "scan",
+            ScannedAssemblies: [scannedDlls[0]],
+            Capabilities: new ScanCapabilities(true, false, true, true),
+            PatchResolution: null,
+            Diagnostics: []);
+        Assert.DoesNotContain("Assemblies:", Render(singleReport, ReportFormat.Text), StringComparison.Ordinal);
+        Assert.DoesNotContain("**Assemblies:**", Render(singleReport, ReportFormat.Markdown), StringComparison.Ordinal);
+
+        // JSON v1 output remains strictly unchanged (no assemblySummary property leaked)
+        var json = Render(sliced, ReportFormat.Json);
+        using var doc = JsonDocument.Parse(json);
+        Assert.False(doc.RootElement.TryGetProperty("assemblySummary", out _));
+        Assert.False(doc.RootElement.GetProperty("summary").TryGetProperty("assemblySummary", out _));
+
+        // Canonical AssemblyPath disambiguates two DLLs with the same filename in different subfolders
+        var sameNameDlls = new[]
+        {
+            @"C:\spt5\BepInEx\plugins\ModA\Plugin.dll",
+            @"C:\spt5\BepInEx\plugins\ModB\Plugin.dll",
+        };
+        var sameNameReport = new DoctorReport(
+            Command: "scan",
+            ScannedAssemblies: sameNameDlls,
+            Capabilities: new ScanCapabilities(true, false, true, true),
+            PatchResolution: null,
+            Diagnostics:
+            [
+                new DoctorDiagnostic(
+                    RuleIds.Sptil004RemovedPatchKind,
+                    DiagnosticSeverity.Error,
+                    DiagnosticCertainty.ConfirmedTrap,
+                    "Trap in ModB",
+                    "Fix",
+                    "Plugin",
+                    sameNameDlls[1],
+                    "ModB.Patch",
+                    "Transpile",
+                    null,
+                    null,
+                    null),
+            ]);
+        var sameNameLimitZero = sameNameReport.Slice(limit: 0);
+        Assert.Contains("Assemblies: 1 clean, 1 broken: Plugin (1)", Render(sameNameLimitZero, ReportFormat.Text), StringComparison.Ordinal);
+
+        // Filtering out the only trap via --exclude-rule updates Assemblies: summary to all-clean even under --limit 0
+        var excludedAll = sameNameReport.Slice(excludeRuleIds: new HashSet<string>(StringComparer.OrdinalIgnoreCase) { RuleIds.Sptil004RemovedPatchKind }, limit: 0);
+        Assert.Contains("Assemblies: 2 clean, 0 broken (2 assemblies)", Render(excludedAll, ReportFormat.Text), StringComparison.Ordinal);
+
+        // Stemless '.dll' file + --redact-paths must never leak raw local paths in Assemblies: text/Markdown or AssemblySummary.BrokenEntries
+        var stemlessPaths = new[]
+        {
+            @"C:\Users\alice\SPT\BepInEx\plugins\Clean.dll",
+            @"C:\Users\alice\SPT\BepInEx\plugins\.dll",
+        };
+        var stemlessReport = new DoctorReport(
+            Command: "scan",
+            ScannedAssemblies: stemlessPaths,
+            Capabilities: new ScanCapabilities(true, false, true, true),
+            PatchResolution: null,
+            Diagnostics:
+            [
+                new DoctorDiagnostic(
+                    RuleIds.Sptil004RemovedPatchKind,
+                    DiagnosticSeverity.Error,
+                    DiagnosticCertainty.ConfirmedTrap,
+                    "Trap in stemless dll",
+                    "Fix",
+                    ".dll",
+                    stemlessPaths[1],
+                    "Bad.Patch",
+                    "Transpile",
+                    null,
+                    null,
+                    null),
+            ]);
+        var redactor = PathRedactor.Create(sptDir: @"C:\Users\alice\SPT", userProfile: @"C:\Users\alice");
+        var redactedStemless = ReportFormatter.Redact(stemlessReport, redactor);
+        Assert.NotNull(redactedStemless.AssemblySummary);
+        var brokenEntry = Assert.Single(redactedStemless.AssemblySummary.BrokenEntries);
+        Assert.Equal(".dll", brokenEntry.AssemblyName);
+        Assert.Equal("<SPT_DIR>/BepInEx/plugins/.dll", brokenEntry.AssemblyPath);
+
+        using var redactedTextSw = new StringWriter();
+        ReportFormatter.Format(stemlessReport, ReportFormat.Text, redactedTextSw, redactor: redactor);
+        var redactedText = redactedTextSw.ToString();
+        Assert.Contains("Assemblies: 1 clean, 1 broken: .dll (1)", redactedText, StringComparison.Ordinal);
+        Assert.DoesNotContain("alice", redactedText, StringComparison.OrdinalIgnoreCase);
+    }
+
     private static int CountOccurrences(string haystack, string needle)
     {
         var count = 0;
