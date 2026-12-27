@@ -599,6 +599,31 @@ public static class ReportFormatter
             : string.Join(", ", shown);
     }
 
+    internal static string? BuildMultiAssemblySummaryLine(DoctorReport report, int maxShown = 5)
+    {
+        if (report.AssemblySummary is not { } summary)
+        {
+            return null;
+        }
+
+        var clean = summary.CleanAssemblies.ToString(CultureInfo.InvariantCulture);
+        var broken = summary.BrokenAssemblies.ToString(CultureInfo.InvariantCulture);
+        if (summary.BrokenAssemblies == 0)
+        {
+            return $"{clean} clean, 0 broken ({summary.TotalAssemblies.ToString(CultureInfo.InvariantCulture)} assemblies)";
+        }
+
+        var shown = summary.BrokenEntries
+            .Take(maxShown)
+            .Select(static e => $"{e.AssemblyName} ({e.IssueCount.ToString(CultureInfo.InvariantCulture)})");
+        var remaining = summary.BrokenEntries.Count - Math.Min(summary.BrokenEntries.Count, maxShown);
+        var moreSuffix = remaining > 0
+            ? $" (+{remaining.ToString(CultureInfo.InvariantCulture)} more)"
+            : string.Empty;
+
+        return $"{clean} clean, {broken} broken: {string.Join(", ", shown)}{moreSuffix}";
+    }
+
     private static int GetRuleCertaintyDisplayOrder(string ruleId)
     {
         if (!RuleCatalog.TryGet(ruleId, out var desc))

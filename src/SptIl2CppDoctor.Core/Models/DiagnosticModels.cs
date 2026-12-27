@@ -182,6 +182,17 @@ public sealed record PatchResolutionSummary(
         TotalPatches == 0 ? 1.0 : (double)ResolvedPatches / TotalPatches;
 }
 
+public sealed record AssemblyHealthEntry(
+    string AssemblyName,
+    string? AssemblyPath,
+    int IssueCount);
+
+public sealed record MultiAssemblySummary(
+    int TotalAssemblies,
+    int CleanAssemblies,
+    int BrokenAssemblies,
+    IReadOnlyList<AssemblyHealthEntry> BrokenEntries);
+
 internal enum CheckScopeState
 {
     Full,
@@ -271,6 +282,8 @@ public sealed class DoctorReport
                     break;
             }
         }
+
+        AssemblySummary = ComputeMultiAssemblySummary(ScannedAssemblies, Diagnostics);
     }
 
     private DoctorReport(
@@ -297,7 +310,8 @@ public sealed class DoctorReport
         int baselinedDiagnosticsCount,
         bool spt4EnrichmentActive,
         bool hasNumberedMissingMember,
-        IReadOnlyList<string> freshnessNotices)
+        IReadOnlyList<string> freshnessNotices,
+        MultiAssemblySummary? assemblySummary)
     {
         Command = command;
         ScannedAssemblies = scannedAssemblies;
@@ -323,6 +337,7 @@ public sealed class DoctorReport
         Spt4EnrichmentActive = spt4EnrichmentActive;
         _hasNumberedMissingMember = hasNumberedMissingMember;
         FreshnessNotices = freshnessNotices;
+        AssemblySummary = assemblySummary;
     }
 
     public int SchemaVersion { get; }
@@ -346,6 +361,8 @@ public sealed class DoctorReport
     public bool Spt4EnrichmentActive { get; }
     [JsonIgnore]
     public IReadOnlyList<string> FreshnessNotices { get; }
+    [JsonIgnore]
+    public MultiAssemblySummary? AssemblySummary { get; }
     [JsonIgnore]
     public IReadOnlyDictionary<string, int> MatchedRuleCounts => _matchedRuleCounts;
     [JsonIgnore]
@@ -570,7 +587,8 @@ public sealed class DoctorReport
             baselinedDiagnosticsCount: BaselinedDiagnosticsCount,
             spt4EnrichmentActive: active,
             hasNumberedMissingMember: _hasNumberedMissingMember,
-            freshnessNotices: FreshnessNotices);
+            freshnessNotices: FreshnessNotices,
+            assemblySummary: AssemblySummary);
     }
 
     internal DoctorReport WithRedactedContent(
@@ -601,7 +619,8 @@ public sealed class DoctorReport
             baselinedDiagnosticsCount: BaselinedDiagnosticsCount,
             spt4EnrichmentActive: Spt4EnrichmentActive,
             hasNumberedMissingMember: _hasNumberedMissingMember,
-            freshnessNotices: redactedFreshnessNotices);
+            freshnessNotices: redactedFreshnessNotices,
+            assemblySummary: AssemblySummary);
 
     internal DoctorReport WithBaselineApplied(
         IReadOnlyList<DoctorDiagnostic> remainingDiagnostics,
@@ -681,7 +700,8 @@ public sealed class DoctorReport
             baselinedDiagnosticsCount: BaselinedDiagnosticsCount + baselinedDiagnosticsCount,
             spt4EnrichmentActive: Spt4EnrichmentActive,
             hasNumberedMissingMember: hasNumberedMissing,
-            freshnessNotices: FreshnessNotices);
+            freshnessNotices: FreshnessNotices,
+            assemblySummary: ComputeMultiAssemblySummary(ScannedAssemblies, remainingDiagnostics));
     }
 
     public DoctorReport Slice(
@@ -815,7 +835,129 @@ public sealed class DoctorReport
             baselinedDiagnosticsCount: BaselinedDiagnosticsCount,
             spt4EnrichmentActive: Spt4EnrichmentActive,
             hasNumberedMissingMember: hasNumberedMissing,
-            freshnessNotices: FreshnessNotices);
+            freshnessNotices: FreshnessNotices,
+            assemblySummary: ComputeMultiAssemblySummary(ScannedAssemblies, matched));
+    }
+
+    private static MultiAssemblySummary? ComputeMultiAssemblySummary(
+        IReadOnlyList<string> scannedAssemblies,
+        IReadOnlyList<DoctorDiagnostic> preLimitDiagnostics)
+    {
+        var dllPaths = new List<string>();
+        var byCanonicalPath = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+        var byAssemblyName = new Dictionary<string, List<int>>(StringComparer.OrdinalIgnoreCase);
+
+        foreach (var path in scannedAssemblies)
+        {
+            if (string.IsNullOrWhiteSpace(path) || !path.EndsWith(".dll", StringComparison.OrdinalIgnoreCase))
+            {
+                continue;
+            }
+
+            var canonical = NormalizeAttributionPath(path);
+            if (byCanonicalPath.ContainsKey(canonical))
+            {
+                continue;
+            }
+
+            var idx = dllPaths.Count;
+            dllPaths.Add(path);
+            byCanonicalPath[canonical] = idx;
+
+            var stem = Path.GetFileNameWithoutExtension(path);
+            if (!string.IsNullOrWhiteSpace(stem))
+            {
+                if (!byAssemblyName.TryGetValue(stem, out var indices))
+                {
+                    indices = [];
+                    byAssemblyName[stem] = indices;
+                }
+
+                indices.Add(idx);
+            }
+        }
+
+        if (dllPaths.Count < 2)
+        {
+            return null;
+        }
+
+        var counts = new int[dllPaths.Count];
+        foreach (var d in preLimitDiagnostics)
+        {
+            // Exclude ManualCheck and Info-only notices (e.g. CI_DEGRADED_MODE on assemblyPaths[0])
+            if (d.Certainty == DiagnosticCertainty.ManualCheck || d.Severity == DiagnosticSeverity.Info)
+            {
+                continue;
+            }
+
+            var matchedIdx = -1;
+            if (!string.IsNullOrWhiteSpace(d.AssemblyPath))
+            {
+                var canonical = NormalizeAttributionPath(d.AssemblyPath);
+                if (byCanonicalPath.TryGetValue(canonical, out var byPathIdx))
+                {
+                    matchedIdx = byPathIdx;
+                }
+            }
+
+            if (matchedIdx < 0 && !string.IsNullOrWhiteSpace(d.AssemblyName) &&
+                byAssemblyName.TryGetValue(d.AssemblyName, out var byNameIndices) &&
+                byNameIndices.Count > 0)
+            {
+                matchedIdx = byNameIndices[0];
+            }
+
+            if (matchedIdx >= 0)
+            {
+                counts[matchedIdx]++;
+            }
+        }
+
+        var broken = new List<AssemblyHealthEntry>();
+        for (var i = 0; i < dllPaths.Count; i++)
+        {
+            if (counts[i] > 0)
+            {
+                var name = Path.GetFileNameWithoutExtension(dllPaths[i]);
+                broken.Add(new AssemblyHealthEntry(
+                    string.IsNullOrWhiteSpace(name) ? dllPaths[i] : name,
+                    dllPaths[i],
+                    counts[i]));
+            }
+        }
+
+        broken.Sort(static (a, b) =>
+        {
+            var countCmp = b.IssueCount.CompareTo(a.IssueCount);
+            if (countCmp != 0)
+            {
+                return countCmp;
+            }
+
+            var nameCmp = StringComparer.OrdinalIgnoreCase.Compare(a.AssemblyName, b.AssemblyName);
+            return nameCmp != 0
+                ? nameCmp
+                : StringComparer.OrdinalIgnoreCase.Compare(a.AssemblyPath, b.AssemblyPath);
+        });
+
+        return new MultiAssemblySummary(
+            TotalAssemblies: dllPaths.Count,
+            CleanAssemblies: dllPaths.Count - broken.Count,
+            BrokenAssemblies: broken.Count,
+            BrokenEntries: broken);
+    }
+
+    private static string NormalizeAttributionPath(string path)
+    {
+        try
+        {
+            return Path.GetFullPath(path).Replace('\\', '/');
+        }
+        catch (Exception ex) when (ex is ArgumentException or PathTooLongException or NotSupportedException)
+        {
+            return path.Replace('\\', '/');
+        }
     }
 
     private static bool IsNumberedMissingDiagnostic(DoctorDiagnostic d) =>

@@ -58,6 +58,7 @@ public static class RuleIds
     public const string LegacySptGuid = "LEGACY_SPT_GUID";
     public const string LegacySptDataPath = "LEGACY_SPT_DATA_PATH";
     public const string InteropAssemblyShadow = "INTEROP_ASSEMBLY_SHADOW";
+    public const string DuplicatePluginGuid = "DUPLICATE_PLUGIN_GUID";
     public const string UnbuiltProjectAssembly = "UNBUILT_PROJECT_ASSEMBLY";
 }
 
@@ -574,6 +575,16 @@ public static class RuleCatalog
             "Remove colliding DLLs (use System.Text.Json or native interop wrappers), set <Private>false</Private> on interop refs, or internalize via ILRepack.",
             "<PackageReference Include=\"Newtonsoft.Json\" Version=\"13.0.3\" />\n<None Include=\"libs\\Newtonsoft.Json.dll\" CopyToOutputDirectory=\"PreserveNewest\" />",
             "<!-- Use System.Text.Json or EFT's native Newtonsoft.Json interop wrapper (from EscapeFromTushonka.GameLibs) instead of bundling Newtonsoft.Json.dll -->"),
+
+        Create(
+            RuleIds.DuplicatePluginGuid,
+            "Manifest",
+            "Two or more deployed BepInEx plugins declare the same [BepInPlugin] GUID (or collide with a core SPT GUID).",
+            DiagnosticSeverity.Error,
+            DiagnosticCertainty.ConfirmedTrap,
+            "Remove the duplicate mod copy or assign a unique reverse-DNS [BepInPlugin] GUID that does not collide with another plugin or com.sptushonka.* core module.",
+            "[BepInPlugin(\"com.sptushonka.core\", \"MyMod\", \"1.0.0\")]",
+            "[BepInPlugin(\"com.author.mymod\", \"MyMod\", \"1.0.0\")]"),
 
         Create(
             RuleIds.UnbuiltProjectAssembly,

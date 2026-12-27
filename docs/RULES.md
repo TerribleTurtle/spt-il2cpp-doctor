@@ -1,6 +1,6 @@
 # Diagnostic Rule Reference (`spt-il2cpp-doctor`)
 
-Reference for all **52 diagnostic rules** (`SPTIL001`–`SPTIL035`, `SPTIL037` plus 16 compiled-DLL, API-diff, and manifest rules), **10 IDE CodeFixes**, and **2 IDE suppressors** (`SPTSUP01`–`SPTSUP02`) used for porting SPT 4.1 client mods to SPT 5.0 (`BepInXDX`, Unity 6 IL2CPP) and auditing SPT 5.0 client mods.
+Reference for all **53 diagnostic rules** (`SPTIL001`–`SPTIL035`, `SPTIL037` plus 17 compiled-DLL, API-diff, and manifest rules), **10 IDE CodeFixes**, and **2 IDE suppressors** (`SPTSUP01`–`SPTSUP02`) used for porting SPT 4.1 client mods to SPT 5.0 (`BepInXDX`, Unity 6 IL2CPP) and auditing SPT 5.0 client mods.
 
 Every diagnostic carries a **Severity** (`Error`, `Warning`, `Info`) and a **Certainty Tier**:
 - **`ConfirmedTrap`**: Deterministic compile-time, load-time, or silent in-raid IL2CPP bug. Fix these first.
@@ -77,6 +77,7 @@ CLI exit gating defaults to `--fail-on error`; pass `--fail-on warn` in CI to al
 | [`LEGACY_SPT_GUID`](#legacy_spt_guid) | `Manifest` | `Warning` | `ConfirmedTrap` | Engine A | Legacy `com.spt.*` or `com.aki.*` plugin GUID literal must be migrated to `com.sptushonka.*`. |
 | [`LEGACY_SPT_DATA_PATH`](#legacy_spt_data_path) | `Manifest` | `Warning` | `ConfirmedTrap` | Engine A | Root-level `SPT_Data` or `Aki_Data` path literal moved under `SPT_Runtime` in SPT 5.0. |
 | [`INTEROP_ASSEMBLY_SHADOW`](#interop_assembly_shadow) | `Manifest` | `Error` | `ConfirmedTrap` | Engine A | Plugin package, build output, or assembly reference collides with an assembly name shipped in `BepInEx/interop/`. |
+| [`DUPLICATE_PLUGIN_GUID`](#duplicate_plugin_guid) | `Manifest` | `Error` | `ConfirmedTrap` | Engine A | Two or more deployed BepInEx plugins declare the same `[BepInPlugin]` GUID (or collide with a core `sptushonka/` plugin GUID). |
 | [`UNBUILT_PROJECT_ASSEMBLY`](#unbuilt_project_assembly) | `Environment` | `Info` | `ManualCheck` | Engine A | No compiled output `.dll` was found on disk for project; ran manifest, Roslyn semantic, and source-level `.db`/`.pdata` checks (compiled-IL checks skipped). |
 
 ### Roslyn IDE Diagnostic Suppressors
@@ -119,7 +120,7 @@ When `SptIl2CppDoctor.Analyzers` runs inside an IDE or `dotnet build` alongside 
 | `SPTIL030` | `Error` | Narrowed | `SPT0401` | `Error` | Always active for non-`[GameClass]` generic managed `Il2CppObjectBase` subclasses (abstract and concrete) plus concrete subclasses inheriting closed managed generic bases; defers `[GameClass]` generics to `SPT0401` |
 | `SPTIL031` | `Error` | Narrowed | `SPT0103` | `Hint` (`Info`) (CodeFix) | Defers `default` / `default(T)` assignments to `SPT0103`; stays active on `null` assignments (and its `new T()` CodeFix) where `SPT0103` does not fire |
 
-- **Always active:** `SPTIL002`, `SPTIL003` (+ CodeFix), `SPTIL012` (+ CodeFix), `SPTIL015`, `SPTIL022` (+ CodeFix), `SPTIL023` (+ CodeFix), `SPTIL024` (+ CodeFix), `SPTIL026`, `SPTIL027`, `SPTIL028`, `SPTIL029`, `SPTIL032`, `SPTIL033`, `SPTIL034`, `SPTIL035`, `SPTIL037`, `SPTSUP01`–`SPTSUP02`, and all 52 CLI `scan` rules. CodeFixes for deferred rules emit zero competing lightbulbs because no `SPTIL*` diagnostic is raised where upstream rules fire.
+- **Always active:** `SPTIL002`, `SPTIL003` (+ CodeFix), `SPTIL012` (+ CodeFix), `SPTIL015`, `SPTIL022` (+ CodeFix), `SPTIL023` (+ CodeFix), `SPTIL024` (+ CodeFix), `SPTIL026`, `SPTIL027`, `SPTIL028`, `SPTIL029`, `SPTIL032`, `SPTIL033`, `SPTIL034`, `SPTIL035`, `SPTIL037`, `SPTSUP01`–`SPTSUP02`, and all 53 CLI `scan` rules. CodeFixes for deferred rules emit zero competing lightbulbs because no `SPTIL*` diagnostic is raised where upstream rules fire.
 
 > **Severity & `.editorconfig` note:** Several upstream `SPT*` diagnostics default to lower severity than their `SPTIL*` counterparts (`SPT0304`/`SPT0005`/`SPT0007`/`SPT0008`/`SPT0010`/`SPT0101`/`SPT0102`/`SPT0301`/`SPT0305` are `Warning` vs `Error`; `SPT0004`/`SPT0306`/`SPT0105` are `Hint` / `Info` vs `Warning` / `Error`; `SPT0106` and `SPT0305` also lack `SPTIL014`/`SPTIL020`'s CodeFixes), and `auto` mode still defers if you disable upstream `SPT*` rules in `.editorconfig`. To keep strict build-breaking errors or override disabled upstream rules, set `<SptIl2CppDoctorCoexistenceMode>full</SptIl2CppDoctorCoexistenceMode>` (or elevate upstream IDs with `<WarningsAsErrors>`).
 
@@ -1437,6 +1438,26 @@ var profilesDir = Path.Combine(Environment.CurrentDirectory, "SPT_Runtime", "SPT
 ```xml
 <!-- Use System.Text.Json or EFT's native Newtonsoft.Json interop wrapper from EscapeFromTushonka.GameLibs,
      or internalize the managed library with ILRepack / load a renamed payload in a custom AssemblyLoadContext. -->
+```
+
+---
+
+### DUPLICATE_PLUGIN_GUID
+**Two or more deployed BepInEx plugins declare the same `[BepInPlugin]` GUID**
+- **Category:** `Manifest` · **Severity:** `Error` · **Certainty:** `ConfirmedTrap` · **Engine:** `Engine A (scan)`
+- **Trigger:** Two or more non-abstract plugin classes across scanned compiled `.dll`s declare the same `[BepInEx.BepInPlugin]` GUID (case-insensitive), or a mod declares a GUID already owned by a core SPT module under `BepInEx/plugins/sptushonka/`.
+- **Why it breaks in SPT 5.0 IL2CPP:** `BepInXDX` `IL2CPPChainloader` indexes plugins by GUID and skips duplicate entries at startup, leaving one mod silently unloaded or breaking `[BepInDependency]` resolution across the load order.
+
+**Before:**
+```csharp
+[BepInPlugin("com.sptushonka.core", "MyMod", "1.0.0")]
+public sealed class MyPlugin : BasePlugin { public override void Load() { } }
+```
+
+**After:**
+```csharp
+[BepInPlugin("com.author.mymod", "MyMod", "1.0.0")]
+public sealed class MyPlugin : BasePlugin { public override void Load() { } }
 ```
 
 ---

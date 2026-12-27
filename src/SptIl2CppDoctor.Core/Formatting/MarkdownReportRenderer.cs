@@ -40,6 +40,11 @@ public static class MarkdownReportRenderer
             $"- **Summary:** errors={report.ErrorCount}, warnings={report.WarningCount}, info={report.InfoCount} | " +
             $"ConfirmedTrap={report.ConfirmedTrapCount}, ApiDiffHandoff={report.ApiDiffHandoffCount}, ManualCheck={report.ManualCheckCount}");
 
+        if (ReportFormatter.BuildMultiAssemblySummaryLine(report) is { } assemblySummary)
+        {
+            writer.WriteLine($"- **Assemblies:** {assemblySummary}");
+        }
+
         if (ReportFormatter.BuildTopRulesSummary(report) is { } rulesSummary)
         {
             writer.WriteLine($"- **Rules:** {rulesSummary}");
