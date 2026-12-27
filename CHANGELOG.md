@@ -19,14 +19,18 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
   - `SPTIL018` (`ManagedJsonOnIl2CppAnalyzer`): add bounded managed DTO member traversal (depth 4, honoring `[JsonIgnore]`/`[JsonConverter]`/`[JsonInclude]`/`[JsonProperty]`) plus unconfigured generated Unity math struct and `System.Text.Json` `IntPtr`/`UIntPtr` detection.
 - **Unbuilt-source `.db`/`.pdata` wiring & Roslyn patch discovery (`BL-114`):**
   - Open `InteropUniverse` on unbuilt `net10.0` projects when `--spt-dir` is supplied and run `RoslynPatchDiscovery` for `SHARED_NATIVE_BODY`, `.pdata` `SPTIL008` leaf inlining, and `UNRESOLVED_DYNAMIC_TARGET` with exact `FilePath:Line:Column` provenance.
-  - Expand `PatchTargetResolver` & `HarmonyPatchSafetyAnalyzer` to resolve inherited `GetTargetMethod()` (including `GetType().GetCustomAttribute<T>()`, generic base `typeof(T)`, and concrete property overrides), 1-hop helper-indirected `Type.GetInterfaceMap`, and imperative `Harmony.Patch(...)` calls.
+  - Expand `PatchTargetResolver` & `HarmonyPatchSafetyAnalyzer` to resolve inherited `GetTargetMethod()` (including `GetType().GetCustomAttribute<T>()`, generic base `typeof(T)`, and concrete property overrides), 1-hop helper-indirected `Type.GetInterfaceMap`, LINQ `AccessTools.GetDeclaredMethods(typeof(T)).First(...)` / `GetMethods().Where(...)` predicates, static external `AccessTools.TypeByName(...)` soft-dependency targets, and imperative `Harmony.Patch(...)` calls.
 - **Permanent corpus & upstream guardrails:**
   - `tools/run-corpus-scorecard.ps1`: add full-catalog per-rule hit breakdown (`perRuleBreakdown`, `zeroHitCatalogRules`, top entries) and `-BaselineJson` per-rule delta reporting.
   - `tools/refresh-upstream.ps1`: map drifted upstream files and rule surfaces directly to affected Doctor rule IDs (`affectedRuleIds` in JSON and `[Rules: ...]` in drift actions).
 
 ### Fixed
 - `SPTIL005`: flag all-digit `___0` field-by-index lookups on non-blittable IL2CPP wrapper classes while still exempting valid CLR field indices on blittable structs (`0Harmony 2.16.1` `HarmonyManipulator.cs:1091` parity).
-- `docs/RULES.md`, `ReportFormatter`, `DiagnosticModels`, & `RuleCatalog`: update `SPTIL010` prose to reflect `Il2CppInterop 1.6.30` mechanisms and align `UNBUILT_PROJECT_ASSEMBLY` / `PartialUnbuiltProject` wording now that `.db`/`.pdata` run on unbuilt source.
+- `UnifiedEngineScanner`: include `SPTIL035` and `SPTIL037` in shared-patch Engine A/B deduplication and `#pragma` / `[SuppressMessage]` source-suppression propagation on built projects.
+- `docs/RULES.md`, `CONTRIBUTING.md`, `ReportFormatter`, `DiagnosticModels`, & `RuleCatalog`: update `SPTIL010` prose to reflect `Il2CppInterop 1.6.30` mechanisms and align `UNBUILT_PROJECT_ASSEMBLY` / `PartialUnbuiltProject` wording now that `.db`/`.pdata` run on unbuilt source.
+
+### Verification
+- `560/560` unit tests passing (`dotnet build -warnaserror`, `dotnet test --no-build`), `0` breaking edits to `schemas/*.v1.schema.json`, `Microsoft.CodeAnalysis.CSharp.Workspaces` isolated to `SptIl2CppDoctor.CodeFixes`, and 34-repo corpus scorecard (`0` crashes, `0` new Tier-1 FPs, `28/52` catalog rules hit with live `SPTIL035` and unbuilt `BL-114` `SHARED_NATIVE_BODY` catches).
 
 ## [1.3.1] - 2026-12-26
 

@@ -311,7 +311,7 @@ public static partial class UnifiedEngineScanner
 
                 patchSummary = unbuiltPatchAccumulator.MergeWith(patchSummary);
 
-                // Engine A compiled-IL trap parity (SPTIL023, SPTIL024, SPTIL026-SPTIL030): run only on built DLLs where Roslyn Engine B did not cover that rule
+                // Engine A compiled-IL trap parity (SPTIL023, SPTIL024, SPTIL026-SPTIL034): run only on built DLLs where Roslyn Engine B did not cover that rule
                 var dllsNeedingCompiledTraps = builtDlls
                     .Where(dll => !roslynAnalyzedIl2CppDlls.Contains(dll) || !roslynAnalyzedTaskDlls.Contains(dll))
                     .ToArray();

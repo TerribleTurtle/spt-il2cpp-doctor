@@ -255,7 +255,7 @@ private static bool PatchPrefix(Player __instance)
 ### SPTIL005
 **Harmony triple-underscore (`___field`) injection fails on IL2CPP wrapper properties**
 - **Category:** `Patching` · **Severity:** `Error` · **Certainty:** `ConfirmedTrap` · **Engine:** `Engine A + B`
-- **Trigger:** A `[PatchPrefix]`, `[PatchPostfix]`, `[PatchFinalizer]`, or Harmony patch handler targeting an IL2CPP declaring type declares a `___fieldName` parameter (in Engine A, fires on resolved IL2CPP declaring types even when the target method itself is `MISSING_TARGET` or `UNRESOLVED_DYNAMIC_TARGET`).
+- **Trigger:** A `[PatchPrefix]`, `[PatchPostfix]`, `[PatchFinalizer]`, or Harmony patch handler targeting an IL2CPP declaring type declares a `___fieldName` parameter — including all-digit `___0` field-by-index lookups on non-blittable IL2CPP classes (`0Harmony 2.16.1` `HarmonyManipulator.cs:1091`), while exempting valid CLR fields and field indices on blittable structs (in Engine A, fires on resolved IL2CPP declaring types even when the target method itself is `MISSING_TARGET` or `UNRESOLVED_DYNAMIC_TARGET`).
 - **Why it breaks in SPT 5.0 IL2CPP:** `Il2CppInterop` exposes native C++ instance and static fields as generated C# **properties** (reading/writing raw memory at `IL2CPP.Il2CppObjectBaseToPtrNotNull(this) + offset`) rather than CLR `FieldInfo` metadata. Harmony's `___fieldName` binding searches for CLR fields and throws a patch initialization exception at startup.
 
 **Before:**
@@ -619,7 +619,7 @@ public sealed class CustomHealthController : BotHealthController
 ### SPTIL018
 **Managed JSON serializer cannot serialize or deserialize `Il2CppObjectBase` wrappers directly**
 - **Category:** `Serialization` · **Severity:** `Error` · **Certainty:** `ConfirmedTrap` · **Engine:** `Engine B (Roslyn)`
-- **Trigger:** An invocation of `System.Text.Json.JsonSerializer` (`Serialize*`, `Deserialize*`) or **managed** NuGet `Newtonsoft.Json` (`JsonConvert.SerializeObject`, `DeserializeObject`, `PopulateObject`, `JObject.FromObject`, `JToken.FromObject`, `JToken.ToObject`) targets an `Il2CppObjectBase` reference wrapper, an `IIl2CppObjectBase` interface, a managed DTO whose serialized fields/properties recursively (bounded depth 4, respecting `[JsonIgnore]` / `[JsonConverter]`) contain one, an unconfigured generated IL2CPP Unity math struct (`UnityEngine.Vector2/3/4`, `Quaternion`, `Color`, `Color32`, `Rect`, `Bounds`, `Matrix4x4`), or `System.IntPtr` / `System.UIntPtr` (in `System.Text.Json`) without explicit custom `JsonSerializerOptions`, `JsonTypeInfo`, `JsonSerializerContext`, `JsonSerializerSettings`, `JsonConverter`, `JsonSerializer`, or a type-level `[JsonConverter]` attribute.
+- **Trigger:** An invocation of `System.Text.Json.JsonSerializer` (`Serialize*`, `Deserialize*`) or **managed** NuGet `Newtonsoft.Json` (`JsonConvert.SerializeObject`, `DeserializeObject`, `PopulateObject`, `JObject.FromObject`, `JToken.FromObject`, `JToken.ToObject`) targets an `Il2CppObjectBase` reference wrapper, an `IIl2CppObjectBase` interface, a managed DTO whose serialized fields/properties recursively (bounded depth 4, respecting unconditional `[JsonIgnore]` / `[JsonIgnore(Condition = JsonIgnoreCondition.Always)]` and `[JsonConverter]`; conditional `WhenWritingNull` / `WhenWritingDefault` still serialize non-null values) contain one, an unconfigured generated IL2CPP Unity math struct (`UnityEngine.Vector2/3/4`, `Quaternion`, `Color`, `Color32`, `Rect`, `Bounds`, `Matrix4x4`), or `System.IntPtr` / `System.UIntPtr` (in `System.Text.Json`) without explicit custom `JsonSerializerOptions`, `JsonTypeInfo`, `JsonSerializerContext`, `JsonSerializerSettings`, `JsonConverter`, `JsonSerializer`, or a type-level `[JsonConverter]` attribute.
   - **Excluded safe patterns:** EFT's native IL2CPP `Newtonsoft.Json` interop (`BepInEx/interop/Newtonsoft.Json.dll`, where `JsonConvert` inherits `Il2CppSystem.Object`), `Il2CppNewtonsoft.Json.*`, EFT's `JsonExtensions`, custom mod wrappers in other namespaces, plain managed DTOs with no IL2CPP fields/properties, non-IL2CPP blittable CLR structs, and calls passing explicit non-null serializer options/settings/converters (such as `FikaJson.Options`).
 - **Why it breaks in SPT 5.0 IL2CPP:** `Il2CppObjectBase` exposes `IntPtr Pointer` and `IntPtr ObjectClass` properties. On .NET 10, `System.Text.Json.JsonSerializer` throws `NotSupportedException` when encountering `IntPtr`, while managed `Newtonsoft.Json` reflects over CLR wrapper properties, serializes raw pointer fields, or fails during deserialization with `NullReferenceException` / `MissingMethodException`. Generated IL2CPP Unity math structs serialize self-referential properties (`normalized` / `magnitude`) or omit native fields without a converter.
 - **Coexistence (`auto` / `defer`):** Skips top-level `System.Text.Json.JsonSerializer` calls on direct `Il2CppObjectBase` wrappers (covered by upstream `SPT0105`) while keeping managed `Newtonsoft.Json`, nested managed DTO walks, generated Unity math structs, and STJ `IntPtr` checks active; `full` mode and CLI `scan` check all cases.
@@ -980,7 +980,7 @@ public sealed class IntPooledBehaviour : MonoBehaviour
 ### SPTIL031
 **Assigning `null` or `default` to an IL2CPP value-type setter throws `NullReferenceException`**
 - **Category:** `RuntimeFootgun` · **Severity:** `Error` · **Certainty:** `ConfirmedTrap` · **Engine:** `Engine A (Compiled IL) + Engine B (Roslyn)`
-- **Trigger:** Assigning `null`, `default`, or `default(T)` to an IL2CPP field-backed property setter or method parameter typed as a non-blittable `Il2CppSystem.ValueType` wrapper (such as `Il2CppSystem.Nullable<T>`, `Il2CppSystem.Guid`, or EFT non-blittable struct wrappers).
+- **Trigger:** Assigning `null`, `default`, or `default(T)` to an instance IL2CPP `[FieldAccessor]` property setter or `Il2CppReferenceArray<T>` / `Il2CppArrayBase<T>` indexer typed as a non-blittable `Il2CppSystem.ValueType` wrapper (such as `Il2CppSystem.Nullable<T>`, `Il2CppSystem.Guid`, or EFT non-blittable struct wrappers). Method parameters and closed static `[FieldAccessor]` setters (which call `Il2CppValueTypeToPtr` and safely zero-box) are exempt.
 - **Why it breaks in SPT 5.0 IL2CPP:** `Il2CppInterop` represents non-blittable IL2CPP structs as managed reference wrapper classes inheriting `Il2CppSystem.ValueType`, and generated setters call `IL2CPP.Il2CppObjectBaseToPtrNotNull(value)` before copying the native value bytes. Passing `null` or `default` throws `NullReferenceException` at runtime instead of writing a zeroed or empty struct.
 - **Coexistence (`auto` / `defer`):** Defers `default` / `default(T)` assignments to upstream `SPT0103`, while keeping `null` assignments active (with zero duplicate lightbulbs); `full` mode and CLI `scan` check both.
 - **IDE CodeFix (`Alt+Enter` / Fix All):** Replaces `null` or `default` with `new T()` (`BatchFixer`-enabled).
@@ -1039,6 +1039,8 @@ lock (gameWorld)
 
 **After:**
 ```csharp
+// For mod-only synchronization, lock a dedicated managed object (or use Il2CppSystem.Threading.Monitor
+// when coordinating with native IL2CPP locks on the game object).
 private static readonly object _cacheLock = new();
 
 lock (_cacheLock)
@@ -1072,7 +1074,7 @@ protected override MethodBase GetTargetMethod() =>
 ### SPTIL035
 **Harmony patch targets an inherited method through a derived type (`ReflectedType != DeclaringType`)**
 - **Category:** `Patching` · **Severity:** `Error` · **Certainty:** `ConfirmedTrap` · **Engine:** `Engine A (Compiled IL) + Engine B (Roslyn)`
-- **Trigger:** `GetTargetMethod()`, `[HarmonyPatch]`, or imperative `Harmony.Patch(...)` resolves an inherited method or property accessor through a derived type (e.g., `AccessTools.Method(typeof(Derived), nameof(Base.Foo))` or `typeof(Derived).GetMethod("Foo")` where `Derived` does not override `Foo`), producing a `MethodInfo` with `ReflectedType != DeclaringType`.
+- **Trigger:** `GetTargetMethod()`, `[HarmonyPatch]`, or imperative `Harmony.Patch(...)` resolves an inherited method or property accessor through a derived type (e.g., `AccessTools.Method(typeof(Derived), nameof(Base.Foo))` or `typeof(Derived).GetMethod("Foo")` where `Derived` does not override `Foo`), producing a `MethodInfo` with `ReflectedType != DeclaringType`. Exempts `.GetDeclaredMember()`, `AccessTools.DeclaredMethod`, `BindingFlags.DeclaredOnly`, overrides, and `private`/non-`FlattenHierarchy` static base members.
 - **Why it breaks in SPT 5.0 IL2CPP:** `0Harmony 2.16.1` rejects `MethodInfo` handles whose `ReflectedType != DeclaringType` inside `PatchProcessor.Patch()` with `ArgumentException: You can only patch implemented methods/constructors. Patch the declared method ... instead.`, and `SPTushonka.Modules.ModulePatch` passes `GetTargetMethod()` directly to Harmony.
 
 **Before:**
@@ -1092,7 +1094,7 @@ protected override MethodBase GetTargetMethod() =>
 ### SPTIL037
 **Coroutine prefix returns `false` without assigning `__result`**
 - **Category:** `Patching` · **Severity:** `Warning` · **Certainty:** `ConfirmedTrap` · **Engine:** `Engine A (Compiled IL) + Engine B (Roslyn)`
-- **Trigger:** A `[PatchPrefix]` or Harmony prefix method returning `bool` (with at least one `return false` path) targets a method returning `Il2CppSystem.Collections.IEnumerator` or `System.Collections.IEnumerator` without declaring and assigning `ref ... __result` before returning `false`.
+- **Trigger:** A `[PatchPrefix]` or Harmony prefix method returning `bool` (that can return `false`; always-`true` prefixes, including those containing nested lambdas/local functions, are never flagged) targets a method returning `Il2CppSystem.Collections.IEnumerator` or `System.Collections.IEnumerator` without declaring and assigning `ref`/`out` `__result`.
 - **Why it breaks in SPT 5.0 IL2CPP:** When a prefix skips a coroutine method by returning `false` without setting `__result`, the return value stays `null`. Passing `null` into `MonoBehaviour.StartCoroutine(...)` logs an error or throws `NullReferenceException` in Unity 6 IL2CPP callers that expect a valid enumerator.
 
 **Before:**
@@ -1120,8 +1122,8 @@ private static bool Prefix(ref Il2CppSystem.Collections.IEnumerator __result)
 
 ### SHARED_NATIVE_BODY
 **Target method shares its native COMDAT/folded RVA with other IL2CPP methods**
-- **Category:** `Patching` · **Severity:** `Warning` · **Certainty:** `ConfirmedTrap` · **Engine:** `Engine A (Compiled DLL + MethodAddressToToken.db)`
-- **Trigger:** `PatchSafetyAnalyzer` resolves a static patch target whose native RVA in `MethodAddressToToken.db` (`60,528` folded entries in SPT 5.0) maps to multiple distinct IL2CPP `MethodDef` tokens.
+- **Category:** `Patching` · **Severity:** `Warning` · **Certainty:** `ConfirmedTrap` · **Engine:** `Engine A (Compiled DLL or Unbuilt Source + MethodAddressToToken.db)`
+- **Trigger:** `PatchSafetyAnalyzer` (compiled `.dll`) or `RoslynPatchDiscovery` (unbuilt `net10.0` source with `--spt-dir`) resolves a static patch target whose native RVA in `MethodAddressToToken.db` (`60,528` folded entries in SPT 5.0) maps to multiple distinct IL2CPP `MethodDef` tokens.
 - **Why it breaks in SPT 5.0 IL2CPP:** MSVC identical-COMDAT folding (`/OPT:ICF`) merges byte-identical native C++ functions (such as `return true;`, `return 0;`, or identical field getters across unrelated classes) onto a single x64 address in `GameAssembly.dll`. Detouring that RVA intercepts calls to other folded methods sharing that address across EFT. On Windows x64, `SP-Tushonka/Il2CppInterop 1.6.16+` (`BepInXDX`) logs a runtime warning (`SharedBodyCheck`) and attaches a `SharedBodyGuard` slot-check trampoline when at least one shared register slot holds a distinct checkable non-generic, non-interface class (`!= Il2CppSystem.Object`), while leaving primitives, `ref`/`out`/`in` byref arguments, value-type `this` or struct parameters, `Il2CppSystem.Object`, generic/inflated classes, interfaces, assignable class hierarchies, `null` arguments, and methods using `>8B` (non-1/2/4/8-byte) struct return buffers unguarded. `SHARED_NATIVE_BODY` catches all folded RVAs offline before launch (and `spt-il2cpp-doctor inspect <Type.Method> --spt-dir <dir>` reports exact RVA sharers and `SharedBodyGuard` slot-check status) so you can patch an unshared caller or callee.
 
 **Before:**
@@ -1163,8 +1165,8 @@ protected override MethodBase GetTargetMethod() =>
 
 ### UNRESOLVED_DYNAMIC_TARGET
 **Dynamic `GetTargetMethod()` body cannot be resolved statically**
-- **Category:** `Patching` · **Severity:** `Info` · **Certainty:** `ManualCheck` · **Engine:** `Engine A (Compiled DLL)`
-- **Trigger:** `GetTargetMethod()`, `[HarmonyTargetMethod]`, or multi-target `[HarmonyTargetMethods]` / `TargetMethods()` computes target methods via runtime-only state (config values, arbitrary delegates, or unsupported dynamic reflection) beyond Engine A's static IL / LINQ predicate evaluator.
+- **Category:** `Patching` · **Severity:** `Info` · **Certainty:** `ManualCheck` · **Engine:** `Engine A (Compiled DLL or Unbuilt Source)`
+- **Trigger:** `GetTargetMethod()`, `[HarmonyTargetMethod]`, `[HarmonyTargetMethods]` / `TargetMethods()`, or imperative `Harmony.Patch(...)` computes target methods via runtime-only state (config values, arbitrary delegates, or unsupported dynamic reflection) beyond Engine A's static IL / LINQ predicate evaluator or Engine B's `PatchTargetResolver`. Static soft-dependency plugin strings (e.g., `AccessTools.TypeByName("ConfigurationManager.ConfigurationManager")`) and reusable helper methods accepting a `MethodBase` parameter are exempt.
 - **Why it matters in SPT 5.0 IL2CPP:** Static analysis refuses to guess dynamic targets to preserve zero false positives. Confirm at SPT 5.0 startup that `BepInEx/LogOutput.log` shows clean patch registration with zero `[Warning:Il2CppInterop]` inlining or shared-RVA warnings.
 
 **Before (dynamic runtime lookup):**
