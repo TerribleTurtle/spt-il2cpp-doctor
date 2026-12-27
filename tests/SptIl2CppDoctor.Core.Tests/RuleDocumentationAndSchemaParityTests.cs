@@ -872,6 +872,58 @@ public sealed class RuleDocumentationAndSchemaParityTests
             Fields:
             [
                 new InspectedFieldInfo("MaxPlayers", "System.Int32", true, true, false, true),
+            ],
+            NestedTypes:
+            [
+                new InspectedNestedTypeInfo("EFT.AbstractGame+GameState", "GameState", "Enum", true, null, 0),
+                new InspectedNestedTypeInfo("EFT.AbstractGame+<>c", "<>c", "Class", false, "Class12", 2),
+            ]);
+
+        var filteredMembersReport = unfilteredTypeReport.Slice(includeFieldAccessors: false, filter: "InRaid", patchableOnly: false);
+
+        var recursiveCallerReport = new InspectReport(
+            Query: "EFT.AbstractGame.get_InRaid",
+            Found: true,
+            TargetKind: InspectTargetKind.Member,
+            Capabilities: new ScanCapabilities(true, false, true, true),
+            Type: inspectedType,
+            Methods:
+            [
+                memberReport.Methods[0] with
+                {
+                    OneHopCallers =
+                    [
+                        new InspectedCallerResolution(
+                            RawDescription: "EFT.LocalGame.Mid()",
+                            Relation: CallerRelationKind.InlinedCaller,
+                            Status: CallerResolutionStatus.Resolved,
+                            AmbiguousOverload: false,
+                            IsGlobalEngineOrBcl: false,
+                            NativeRva: "0x1A2B20",
+                            Candidates:
+                            [
+                                callerCand1 with
+                                {
+                                    MethodName = "Mid",
+                                    IsInlined = true,
+                                    Verdict = PatchabilityVerdict.InlinedByCallers,
+                                    Callers =
+                                    [
+                                        new InspectedCallerResolution(
+                                            RawDescription: "EFT.LocalGame.Stop(String, ExitStatus, Single)",
+                                            Relation: CallerRelationKind.InlinedCaller,
+                                            Status: CallerResolutionStatus.Resolved,
+                                            AmbiguousOverload: false,
+                                            IsGlobalEngineOrBcl: false,
+                                            NativeRva: "0x1A2B30",
+                                            Candidates: [callerCand1],
+                                            Notes: string.Empty),
+                                    ],
+                                },
+                            ],
+                            Notes: string.Empty),
+                    ],
+                },
             ]);
 
         string[] validPayloads =
@@ -881,6 +933,8 @@ public sealed class RuleDocumentationAndSchemaParityTests
             RenderInspectJson(filteredAndLimitedTypeReport),
             RenderInspectJson(limitZeroTypeReport),
             RenderInspectJson(membersTypeReport),
+            RenderInspectJson(filteredMembersReport),
+            RenderInspectJson(recursiveCallerReport),
             RenderInspectJson(notFoundReport),
             legacyV1Node.ToJsonString(),
         ];
@@ -926,6 +980,15 @@ public sealed class RuleDocumentationAndSchemaParityTests
         var missingFieldIsPublic = membersNode.DeepClone().AsObject();
         missingFieldIsPublic["fields"]![0]!.AsObject().Remove("isPublic");
 
+        var extraNestedTypeProp = membersNode.DeepClone().AsObject();
+        extraNestedTypeProp["nestedTypes"]![0]!.AsObject()["unexpectedNestedProp"] = 1;
+
+        var negativeOmittedFilter = baseNode.DeepClone().AsObject();
+        negativeOmittedFilter["summary"]!.AsObject()["omittedByFilter"] = -1;
+
+        var badRecursiveCaller = JsonNode.Parse(RenderInspectJson(recursiveCallerReport))!.AsObject();
+        badRecursiveCaller["methods"]![0]!["oneHopCallers"]![0]!["candidates"]![0]!["callers"]![0]!.AsObject()["extraProp"] = true;
+
         foreach (var badJson in new[]
                  {
                      wrongVersion.ToJsonString(),
@@ -939,6 +1002,9 @@ public sealed class RuleDocumentationAndSchemaParityTests
                      extraSummaryProp.ToJsonString(),
                      extraMemberPropField.ToJsonString(),
                      missingFieldIsPublic.ToJsonString(),
+                     extraNestedTypeProp.ToJsonString(),
+                     negativeOmittedFilter.ToJsonString(),
+                     badRecursiveCaller.ToJsonString(),
                  })
         {
             AssertInvalidAgainstDraft202012Schema(schemaDoc.RootElement, schemaPath, badJson);

@@ -99,7 +99,8 @@ public sealed record InspectedCallerCandidate(
     bool IsPdataInlinedLeaf,
     bool IsSharedNativeBody,
     bool IsGenericSharedBody,
-    PatchabilityVerdict Verdict);
+    PatchabilityVerdict Verdict,
+    IReadOnlyList<InspectedCallerResolution>? Callers = null);
 
 public sealed record InspectedCallerResolution(
     string RawDescription,
@@ -126,6 +127,14 @@ public sealed record InspectedFieldInfo(
     bool IsLiteral,
     bool IsInitOnly,
     bool IsPublic);
+
+public sealed record InspectedNestedTypeInfo(
+    string FullName,
+    string Name,
+    string TypeKind,
+    bool IsPublic,
+    string? ObfuscatedName,
+    int MethodCount);
 
 public sealed record InspectedMethodInfo(
     string Name,
@@ -163,7 +172,8 @@ public sealed class InspectReport
         string? ToolVersion = null,
         UpstreamBaselineDrift? UpstreamBaseline = null,
         IReadOnlyList<InspectedPropertyInfo>? Properties = null,
-        IReadOnlyList<InspectedFieldInfo>? Fields = null)
+        IReadOnlyList<InspectedFieldInfo>? Fields = null,
+        IReadOnlyList<InspectedNestedTypeInfo>? NestedTypes = null)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(Query);
         ArgumentNullException.ThrowIfNull(Capabilities);
@@ -178,12 +188,14 @@ public sealed class InspectReport
         this.Methods = Methods;
         this.Properties = Properties;
         this.Fields = Fields;
+        this.NestedTypes = NestedTypes;
         this.Notes = Notes;
         this.SchemaVersion = SchemaVersion;
         this.ToolVersion = string.IsNullOrWhiteSpace(ToolVersion) ? DoctorReport.CurrentToolVersion : ToolVersion;
         this.UpstreamBaseline = UpstreamBaseline;
         TotalMethods = Methods.Count;
         OmittedFieldAccessors = 0;
+        OmittedByFilter = 0;
         OmittedByLimit = 0;
 
         foreach (var method in Methods)
@@ -250,6 +262,7 @@ public sealed class InspectReport
         string toolVersion,
         int totalMethods,
         int omittedFieldAccessors,
+        int omittedByFilter,
         int omittedByLimit,
         int patchableCount,
         int inlinedCount,
@@ -264,7 +277,8 @@ public sealed class InspectReport
         int ambiguousCallerCount,
         UpstreamBaselineDrift? upstreamBaseline,
         IReadOnlyList<InspectedPropertyInfo>? properties,
-        IReadOnlyList<InspectedFieldInfo>? fields)
+        IReadOnlyList<InspectedFieldInfo>? fields,
+        IReadOnlyList<InspectedNestedTypeInfo>? nestedTypes)
     {
         Query = query;
         Found = found;
@@ -274,11 +288,13 @@ public sealed class InspectReport
         Methods = methods;
         Properties = properties;
         Fields = fields;
+        NestedTypes = nestedTypes;
         Notes = notes;
         SchemaVersion = schemaVersion;
         ToolVersion = toolVersion;
         TotalMethods = totalMethods;
         OmittedFieldAccessors = omittedFieldAccessors;
+        OmittedByFilter = omittedByFilter;
         OmittedByLimit = omittedByLimit;
         PatchableCount = patchableCount;
         InlinedCount = inlinedCount;
@@ -305,6 +321,7 @@ public sealed class InspectReport
     public IReadOnlyList<InspectedMethodInfo> Methods { get; }
     public IReadOnlyList<InspectedPropertyInfo>? Properties { get; }
     public IReadOnlyList<InspectedFieldInfo>? Fields { get; }
+    public IReadOnlyList<InspectedNestedTypeInfo>? NestedTypes { get; }
     public string Notes { get; }
     [JsonIgnore]
     public UpstreamBaselineDrift? UpstreamBaseline { get; }
@@ -312,6 +329,7 @@ public sealed class InspectReport
     public int TotalMethods { get; }
     public int ReturnedMethods => Methods.Count;
     public int OmittedFieldAccessors { get; }
+    public int OmittedByFilter { get; }
     public int OmittedByLimit { get; }
     public int PatchableCount { get; }
     public int InlinedCount { get; }
@@ -329,7 +347,11 @@ public sealed class InspectReport
     public int OneHopCallerCount { get; }
     public int AmbiguousCallerCount { get; }
 
-    public InspectReport Slice(bool includeFieldAccessors = true, int? limit = null)
+    public InspectReport Slice(
+        bool includeFieldAccessors = true,
+        int? limit = null,
+        string? filter = null,
+        bool patchableOnly = false)
     {
         if (limit is < 0)
         {
@@ -341,12 +363,32 @@ public sealed class InspectReport
             : Methods;
         var newlyOmittedFields = Methods.Count - afterFieldFilter.Count;
 
-        IReadOnlyList<InspectedMethodInfo> finalMethods = limit.HasValue && afterFieldFilter.Count > limit.Value
-            ? afterFieldFilter.Take(limit.Value).ToArray()
-            : afterFieldFilter;
-        var newlyOmittedLimit = afterFieldFilter.Count - finalMethods.Count;
+        var trimmedFilter = string.IsNullOrWhiteSpace(filter) ? null : filter.Trim();
+        IEnumerable<InspectedMethodInfo> filteredSeq = afterFieldFilter;
+        if (trimmedFilter is not null)
+        {
+            filteredSeq = filteredSeq.Where(m =>
+                m.Name.Contains(trimmedFilter, StringComparison.OrdinalIgnoreCase) ||
+                m.Signature.Contains(trimmedFilter, StringComparison.OrdinalIgnoreCase) ||
+                (m.ObfuscatedName is not null && m.ObfuscatedName.Contains(trimmedFilter, StringComparison.OrdinalIgnoreCase)));
+        }
 
-        if (newlyOmittedFields == 0 && newlyOmittedLimit == 0)
+        if (patchableOnly)
+        {
+            filteredSeq = filteredSeq.Where(static m => m.Verdict == PatchabilityVerdict.Patchable);
+        }
+
+        IReadOnlyList<InspectedMethodInfo> afterFilter = trimmedFilter is not null || patchableOnly
+            ? filteredSeq.ToArray()
+            : afterFieldFilter;
+        var newlyOmittedFilter = afterFieldFilter.Count - afterFilter.Count;
+
+        IReadOnlyList<InspectedMethodInfo> finalMethods = limit.HasValue && afterFilter.Count > limit.Value
+            ? afterFilter.Take(limit.Value).ToArray()
+            : afterFilter;
+        var newlyOmittedLimit = afterFilter.Count - finalMethods.Count;
+
+        if (newlyOmittedFields == 0 && newlyOmittedFilter == 0 && newlyOmittedLimit == 0)
         {
             return this;
         }
@@ -363,6 +405,7 @@ public sealed class InspectReport
             toolVersion: ToolVersion,
             totalMethods: TotalMethods,
             omittedFieldAccessors: OmittedFieldAccessors + newlyOmittedFields,
+            omittedByFilter: OmittedByFilter + newlyOmittedFilter,
             omittedByLimit: OmittedByLimit + newlyOmittedLimit,
             patchableCount: PatchableCount,
             inlinedCount: InlinedCount,
@@ -377,6 +420,48 @@ public sealed class InspectReport
             ambiguousCallerCount: AmbiguousCallerCount,
             upstreamBaseline: UpstreamBaseline,
             properties: Properties,
-            fields: Fields);
+            fields: Fields,
+            nestedTypes: NestedTypes);
+    }
+
+    internal InspectReport WithExpandedCallers(
+        IReadOnlyList<InspectedMethodInfo> expandedMethods,
+        string? additionalNote = null)
+    {
+        var combinedNotes = string.IsNullOrWhiteSpace(additionalNote)
+            ? Notes
+            : string.IsNullOrWhiteSpace(Notes)
+                ? additionalNote
+                : $"{Notes} {additionalNote}";
+
+        return new InspectReport(
+            query: Query,
+            found: Found,
+            targetKind: TargetKind,
+            capabilities: Capabilities,
+            type: Type,
+            methods: expandedMethods,
+            notes: combinedNotes,
+            schemaVersion: SchemaVersion,
+            toolVersion: ToolVersion,
+            totalMethods: TotalMethods,
+            omittedFieldAccessors: OmittedFieldAccessors,
+            omittedByFilter: OmittedByFilter,
+            omittedByLimit: OmittedByLimit,
+            patchableCount: PatchableCount,
+            inlinedCount: InlinedCount,
+            sharedNativeBodyCount: SharedNativeBodyCount,
+            genericSharedBodyCount: GenericSharedBodyCount,
+            unpatchableCount: UnpatchableCount,
+            exclusiveSharedRvaCount: ExclusiveSharedRvaCount,
+            exclusiveGenericSharedCount: ExclusiveGenericSharedCount,
+            managedWrapperCount: ManagedWrapperCount,
+            referenceStubUnknownCount: ReferenceStubUnknownCount,
+            oneHopCallerCount: OneHopCallerCount,
+            ambiguousCallerCount: AmbiguousCallerCount,
+            upstreamBaseline: UpstreamBaseline,
+            properties: Properties,
+            fields: Fields,
+            nestedTypes: NestedTypes);
     }
 }

@@ -1659,4 +1659,411 @@ public sealed class InteropInspectorTests
             Assert.Contains("* \u001b[33m[SharedNativeBody]\u001b[0m", ansi, StringComparison.Ordinal);
         }
     }
+
+    [Fact]
+    public void Inspect_InheritedMemberMiss_ParamMismatchOverloads_AndCopyPasteNormalization_WorkDeterministically()
+    {
+        var tempRoot = Path.Combine(Path.GetTempPath(), $"spt_inspect_w1_norm_{Guid.NewGuid():N}");
+        try
+        {
+            var interopDir = Path.Combine(tempRoot, "BepInEx", "interop");
+            Directory.CreateDirectory(interopDir);
+
+            var coreBytes = SyntheticAssemblyCompiler.CompileToBytes(
+                "UnityEngine.CoreModule",
+                CommonInteropAttributesAndBaseTypesSource);
+            File.WriteAllBytes(Path.Combine(interopDir, "UnityEngine.CoreModule.dll"), coreBytes);
+
+            const string acsSource = """
+                using System;
+                using Il2CppInterop.Runtime.InteropTypes;
+
+                namespace EFT
+                {
+                    public class BaseFighter : Il2CppObjectBase
+                    {
+                        private static readonly IntPtr NativeMethodInfoPtr_TakeDamage = new IntPtr(1);
+                        private static readonly IntPtr NativeMethodInfoPtr_Heal = new IntPtr(2);
+                        public BaseFighter(IntPtr ptr) : base(ptr) { }
+                        public void TakeDamage(float amount) { _ = NativeMethodInfoPtr_TakeDamage; }
+                        public void Heal(int hp) { _ = NativeMethodInfoPtr_Heal; }
+                    }
+
+                    public class DerivedFighter : BaseFighter
+                    {
+                        private static readonly IntPtr NativeMethodInfoPtr_Ctor = new IntPtr(1);
+                        private static readonly IntPtr NativeMethodInfoPtr_Fire = new IntPtr(2);
+                        private static readonly IntPtr NativeMethodInfoPtr_Fire2 = new IntPtr(3);
+                        private static readonly IntPtr NativeMethodInfoPtr_Fire3 = new IntPtr(4);
+                        private static readonly IntPtr NativeMethodInfoPtr_Fire4 = new IntPtr(5);
+                        private static readonly IntPtr NativeMethodInfoPtr_Fire5 = new IntPtr(6);
+                        private static readonly IntPtr NativeMethodInfoPtr_Fire6 = new IntPtr(7);
+
+                        public DerivedFighter(IntPtr ptr) : base(ptr) { }
+                        public DerivedFighter(int id) : base(IntPtr.Zero) { _ = NativeMethodInfoPtr_Ctor; }
+
+                        public void Fire(int a) { _ = NativeMethodInfoPtr_Fire; }
+                        public void Fire(int a, int b) { _ = NativeMethodInfoPtr_Fire2; }
+                        public void Fire(string tag) { _ = NativeMethodInfoPtr_Fire3; }
+                        public void Fire(float speed) { _ = NativeMethodInfoPtr_Fire4; }
+                        public void Fire(bool burst) { _ = NativeMethodInfoPtr_Fire5; }
+                        public void Fire(double precise) { _ = NativeMethodInfoPtr_Fire6; }
+
+                        [System.Runtime.CompilerServices.OverloadResolutionPriority(-1)]
+                        public void Fire(System.Action cb) { }
+
+                        public class NestedTurret : Il2CppObjectBase
+                        {
+                            private static readonly IntPtr NativeMethodInfoPtr_Aim = new IntPtr(1);
+                            public NestedTurret(IntPtr ptr) : base(ptr) { }
+                            public void Aim(float yaw) { _ = NativeMethodInfoPtr_Aim; }
+                        }
+                    }
+                }
+                """;
+            SyntheticAssemblyCompiler.WriteAssembly(interopDir, "Assembly-CSharp", acsSource, [coreBytes]);
+
+            using var universe = InteropUniverse.Open(tempRoot, loadNativeMaps: false);
+
+            // 1. Inherited member miss (both branch 3 without params and branch 1 with params) reports base type + SPTIL035
+            var inheritedNoParams = InteropInspector.Inspect("EFT.DerivedFighter.TakeDamage", universe);
+            Assert.False(inheritedNoParams.Found);
+            Assert.Equal(InspectTargetKind.Member, inheritedNoParams.TargetKind);
+            Assert.Contains("EFT.BaseFighter", inheritedNoParams.Notes, StringComparison.Ordinal);
+            Assert.Contains("SPTIL035", inheritedNoParams.Notes, StringComparison.Ordinal);
+
+            var inheritedWithParams = InteropInspector.Inspect("EFT.DerivedFighter.TakeDamage(Single)", universe);
+            Assert.False(inheritedWithParams.Found);
+            Assert.Equal(InspectTargetKind.Member, inheritedWithParams.TargetKind);
+            Assert.Contains("EFT.BaseFighter", inheritedWithParams.Notes, StringComparison.Ordinal);
+            Assert.Contains("SPTIL035", inheritedWithParams.Notes, StringComparison.Ordinal);
+
+            // 2. Parameter-list mismatch lists up to 5 actual overloads (native before synthetic) + (and N more)
+            var mismatch = InteropInspector.Inspect("EFT.DerivedFighter.Fire(Guid)", universe);
+            Assert.False(mismatch.Found);
+            Assert.Contains("Available overload", mismatch.Notes, StringComparison.Ordinal);
+            Assert.Contains("(and 2 more)", mismatch.Notes, StringComparison.Ordinal);
+            Assert.DoesNotContain("System.Action", mismatch.Notes, StringComparison.Ordinal);
+
+            // 3. Copy-paste query normalization: Rider M:/T:/P:/F:, .#ctor, stack trace 'at ... in <file>:line N', C# modifiers/return types, Harmony ':', dnSpy '/'
+            Assert.True(InteropInspector.Inspect("M:EFT.DerivedFighter.#ctor(System.Int32)", universe).Found);
+            Assert.True(InteropInspector.Inspect("T:EFT.DerivedFighter", universe).Found);
+            Assert.True(InteropInspector.Inspect("at EFT.DerivedFighter.Fire(Int32 a) in C:\\repo\\Patch.cs:line 42", universe).Found);
+            Assert.True(InteropInspector.Inspect("public virtual void EFT.DerivedFighter.Fire(int a)", universe).Found);
+            Assert.True(InteropInspector.Inspect("EFT.DerivedFighter:Fire(Int32)", universe).Found);
+            Assert.True(InteropInspector.Inspect("EFT.DerivedFighter/NestedTurret.Aim", universe).Found);
+            Assert.True(InteropInspector.Inspect("EFT.DerivedFighter/NestedTurret:Aim(Single)", universe).Found);
+
+            // 4. File-path bail-out preserves file-path hint
+            var filePathQuery = InteropInspector.Inspect(@"C:\mods\MyMod.dll", universe);
+            Assert.False(filePathQuery.Found);
+            Assert.Contains("use 'scan' or 'check-patches'", filePathQuery.Notes, StringComparison.Ordinal);
+
+            var relPathQuery = InteropInspector.Inspect("./MyMod.csproj", universe);
+            Assert.False(relPathQuery.Found);
+            Assert.Contains("use 'scan' or 'check-patches'", relPathQuery.Notes, StringComparison.Ordinal);
+        }
+        finally
+        {
+            if (Directory.Exists(tempRoot))
+            {
+                Directory.Delete(tempRoot, recursive: true);
+            }
+        }
+    }
+
+    [Fact]
+    public void Inspect_Filter_PatchableOnly_NestedTypes_AndPartitionInvariant_AreDeterministic()
+    {
+        var tempRoot = Path.Combine(Path.GetTempPath(), $"spt_inspect_w1_filter_{Guid.NewGuid():N}");
+        try
+        {
+            var interopDir = Path.Combine(tempRoot, "BepInEx", "interop");
+            Directory.CreateDirectory(interopDir);
+
+            var coreBytes = SyntheticAssemblyCompiler.CompileToBytes(
+                "UnityEngine.CoreModule",
+                CommonInteropAttributesAndBaseTypesSource);
+            File.WriteAllBytes(Path.Combine(interopDir, "UnityEngine.CoreModule.dll"), coreBytes);
+
+            const string acsSource = """
+                using System;
+                using Il2CppInterop.Common.Attributes;
+                using Il2CppInterop.Runtime.InteropTypes;
+
+                namespace EFT
+                {
+                    public class FilterHost : Il2CppObjectBase
+                    {
+                        private static readonly IntPtr NativeFieldInfoPtr_Hp = new IntPtr(1);
+                        private static readonly IntPtr NativeMethodInfoPtr_ApplyDamage = new IntPtr(2);
+                        private static readonly IntPtr NativeMethodInfoPtr_ResetState = new IntPtr(3);
+                        private static readonly IntPtr NativeMethodInfoPtr_InlinedTick = new IntPtr(4);
+
+                        public FilterHost(IntPtr ptr) : base(ptr) { }
+
+                        public float Hp
+                        {
+                            get { _ = NativeFieldInfoPtr_Hp; return 100f; }
+                            set { _ = NativeFieldInfoPtr_Hp; }
+                        }
+
+                        [ObfuscatedName("method_77")]
+                        public void ApplyDamage(float dmg) { _ = NativeMethodInfoPtr_ApplyDamage; }
+
+                        public void ResetState(string reason) { _ = NativeMethodInfoPtr_ResetState; }
+
+                        [InlinedInto(new[] { "EFT.FilterHost.ApplyDamage(Single)" }, 1, 0, null)]
+                        public void InlinedTick() { _ = NativeMethodInfoPtr_InlinedTick; }
+
+                        // Managed helper (no NativeMethodInfoPtr_* reference -> ManagedWrapperOrUnstripped)
+                        public void ManagedHelper() { }
+
+                        public class PublicNested : Il2CppObjectBase
+                        {
+                            private static readonly IntPtr NativeMethodInfoPtr_Run = new IntPtr(1);
+                            public PublicNested(IntPtr ptr) : base(ptr) { }
+                            public void Run() { _ = NativeMethodInfoPtr_Run; }
+                        }
+
+                        [ObfuscatedName("Class42")]
+                        private sealed class ClosureNested
+                        {
+                            public void Invoke() { }
+                        }
+                    }
+                }
+                """;
+            SyntheticAssemblyCompiler.WriteAssembly(interopDir, "Assembly-CSharp", acsSource, [coreBytes]);
+
+            using var universe = InteropUniverse.Open(tempRoot, loadNativeMaps: false);
+
+            // 1. Default inspect omits omittedByFilter and nestedTypes from JSON
+            var defaultReport = InteropInspector.Inspect("EFT.FilterHost", universe);
+            Assert.Equal(0, defaultReport.OmittedByFilter);
+            Assert.Null(defaultReport.NestedTypes);
+            Assert.Equal(
+                defaultReport.TotalMethods,
+                defaultReport.ReturnedMethods + defaultReport.OmittedFieldAccessors + defaultReport.OmittedByFilter + defaultReport.OmittedByLimit);
+
+            using (var sw = new StringWriter())
+            {
+                ReportFormatter.Format(defaultReport, ReportFormat.Json, sw);
+                using var doc = System.Text.Json.JsonDocument.Parse(sw.ToString());
+                Assert.False(doc.RootElement.GetProperty("summary").TryGetProperty("omittedByFilter", out _));
+                Assert.False(doc.RootElement.TryGetProperty("nestedTypes", out _));
+            }
+
+            // 2. --filter matches Name, Signature, and [ObfuscatedName] (case-insensitive)
+            var byObf = InteropInspector.Inspect("EFT.FilterHost", universe, filter: "METHOD_77");
+            Assert.Equal("ApplyDamage", Assert.Single(byObf.Methods).Name);
+            Assert.True(byObf.OmittedByFilter > 0);
+            Assert.Equal(
+                byObf.TotalMethods,
+                byObf.ReturnedMethods + byObf.OmittedFieldAccessors + byObf.OmittedByFilter + byObf.OmittedByLimit);
+
+            var bySig = InteropInspector.Inspect("EFT.FilterHost", universe, filter: "system.string");
+            Assert.Equal("ResetState", Assert.Single(bySig.Methods).Name);
+
+            // 3. --patchable-only strictly matches PatchabilityVerdict.Patchable (excludes ManagedWrapperOrUnstripped)
+            var patchable = InteropInspector.Inspect("EFT.FilterHost", universe, patchableOnly: true);
+            Assert.Equal(patchable.PatchableCount, patchable.ReturnedMethods);
+            Assert.All(patchable.Methods, static m => Assert.Equal(PatchabilityVerdict.Patchable, m.Verdict));
+            Assert.DoesNotContain(patchable.Methods, static m => m.Name == "ManagedHelper");
+            Assert.Equal(
+                patchable.TotalMethods,
+                patchable.ReturnedMethods + patchable.OmittedFieldAccessors + patchable.OmittedByFilter + patchable.OmittedByLimit);
+
+            // 4. --filter + --patchable-only + --limit + --members keeps nestedTypes unfiltered and sorted
+            var combined = InteropInspector.Inspect(
+                "EFT.FilterHost",
+                universe,
+                limit: 1,
+                includeMembers: true,
+                filter: "a",
+                patchableOnly: true);
+            Assert.Equal(1, combined.ReturnedMethods);
+            Assert.Equal(
+                combined.TotalMethods,
+                combined.ReturnedMethods + combined.OmittedFieldAccessors + combined.OmittedByFilter + combined.OmittedByLimit);
+            Assert.NotNull(combined.NestedTypes);
+            Assert.Equal(2, combined.NestedTypes.Count);
+            Assert.Equal("EFT.FilterHost+ClosureNested", combined.NestedTypes[0].FullName);
+            Assert.False(combined.NestedTypes[0].IsPublic);
+            Assert.Equal("Class42", combined.NestedTypes[0].ObfuscatedName);
+            Assert.Equal("EFT.FilterHost+PublicNested", combined.NestedTypes[1].FullName);
+            Assert.True(combined.NestedTypes[1].IsPublic);
+
+            using (var sw = new StringWriter())
+            {
+                ReportFormatter.Format(combined, ReportFormat.Text, sw);
+                var text = sw.ToString();
+                Assert.Contains("Nested Types (2):", text, StringComparison.Ordinal);
+                Assert.Contains("EFT.FilterHost+ClosureNested", text, StringComparison.Ordinal);
+                Assert.Contains("omitted by --filter/--patchable-only", text, StringComparison.Ordinal);
+                Assert.Contains("omitted by --limit", text, StringComparison.Ordinal);
+            }
+
+            using (var sw = new StringWriter())
+            {
+                ReportFormatter.Format(combined, ReportFormat.Json, sw);
+                using var doc = System.Text.Json.JsonDocument.Parse(sw.ToString());
+                Assert.Equal(combined.OmittedByFilter, doc.RootElement.GetProperty("summary").GetProperty("omittedByFilter").GetInt32());
+                Assert.Equal(2, doc.RootElement.GetProperty("nestedTypes").GetArrayLength());
+            }
+
+            // 5. TargetKind == Member partition invariant with --patchable-only (OmittedFieldAccessors == 0)
+            var memberPatchableOnly = InteropInspector.Inspect("EFT.FilterHost.InlinedTick", universe, patchableOnly: true);
+            Assert.Equal(InspectTargetKind.Member, memberPatchableOnly.TargetKind);
+            Assert.Equal(0, memberPatchableOnly.OmittedFieldAccessors);
+            Assert.Equal(1, memberPatchableOnly.OmittedByFilter);
+            Assert.Equal(0, memberPatchableOnly.ReturnedMethods);
+            Assert.Equal(
+                memberPatchableOnly.TotalMethods,
+                memberPatchableOnly.ReturnedMethods + memberPatchableOnly.OmittedFieldAccessors + memberPatchableOnly.OmittedByFilter + memberPatchableOnly.OmittedByLimit);
+        }
+        finally
+        {
+            if (Directory.Exists(tempRoot))
+            {
+                Directory.Delete(tempRoot, recursive: true);
+            }
+        }
+    }
+
+    [Fact]
+    public void Inspect_CallerDepth_ExpandsUpToThreeHops_HandlesDiamondsAndCycles_AndEnforcesBudgets()
+    {
+        var tempRoot = Path.Combine(Path.GetTempPath(), $"spt_inspect_w1_depth_{Guid.NewGuid():N}");
+        try
+        {
+            var interopDir = Path.Combine(tempRoot, "BepInEx", "interop");
+            Directory.CreateDirectory(interopDir);
+
+            var coreBytes = SyntheticAssemblyCompiler.CompileToBytes(
+                "UnityEngine.CoreModule",
+                CommonInteropAttributesAndBaseTypesSource);
+            File.WriteAllBytes(Path.Combine(interopDir, "UnityEngine.CoreModule.dll"), coreBytes);
+
+            var fanoutCallers = string.Join(", ", Enumerable.Range(0, 70).Select(i => $"\"EFT.BudgetHost.C{i}()\""));
+            var fanoutMethods = string.Join(
+                "\n",
+                Enumerable.Range(0, 70).Select(i =>
+                    $"public void C{i}() {{ _ = NativeMethodInfoPtr_Stub; }}"));
+
+            var acsSource = $$"""
+                using System;
+                using Il2CppInterop.Common.Attributes;
+                using Il2CppInterop.Runtime.InteropTypes;
+
+                namespace EFT
+                {
+                    public class ChainHost : Il2CppObjectBase
+                    {
+                        private static readonly IntPtr NativeMethodInfoPtr_Stub = new IntPtr(1);
+                        public ChainHost(IntPtr ptr) : base(ptr) { }
+
+                        public void TopSafe() { _ = NativeMethodInfoPtr_Stub; }
+
+                        [InlinedInto(new[] { "EFT.ChainHost.TopSafe()" }, 1, 0, null)]
+                        public void Hop2() { _ = NativeMethodInfoPtr_Stub; }
+
+                        [InlinedInto(new[] { "EFT.ChainHost.Hop2()" }, 1, 0, null)]
+                        public void Hop1A() { _ = NativeMethodInfoPtr_Stub; }
+
+                        [InlinedInto(new[] { "EFT.ChainHost.Hop2()" }, 1, 0, null)]
+                        public void Hop1B() { _ = NativeMethodInfoPtr_Stub; }
+
+                        [InlinedInto(new[] { "EFT.ChainHost.Hop1A()", "EFT.ChainHost.Hop1B()", "sub_DEADBEEF" }, 3, 0, null)]
+                        public void DiamondLeaf() { _ = NativeMethodInfoPtr_Stub; }
+
+                        [InlinedInto(new[] { "EFT.ChainHost.CycleB()" }, 1, 0, null)]
+                        public void CycleA() { _ = NativeMethodInfoPtr_Stub; }
+
+                        [InlinedInto(new[] { "EFT.ChainHost.CycleA()" }, 1, 0, null)]
+                        public void CycleB() { _ = NativeMethodInfoPtr_Stub; }
+                    }
+
+                    public class BudgetHost : Il2CppObjectBase
+                    {
+                        private static readonly IntPtr NativeMethodInfoPtr_Stub = new IntPtr(1);
+                        public BudgetHost(IntPtr ptr) : base(ptr) { }
+
+                        {{fanoutMethods}}
+
+                        [InlinedInto(new[] { {{fanoutCallers}} }, 70, 0, null)]
+                        public void HugeMid() { _ = NativeMethodInfoPtr_Stub; }
+
+                        [InlinedInto(new[] { "EFT.BudgetHost.HugeMid()" }, 1, 0, null)]
+                        public void HugeLeaf() { _ = NativeMethodInfoPtr_Stub; }
+                    }
+                }
+                """;
+            SyntheticAssemblyCompiler.WriteAssembly(interopDir, "Assembly-CSharp", acsSource, [coreBytes]);
+
+            using var universe = InteropUniverse.Open(tempRoot, loadNativeMaps: false);
+
+            // 1. Default depth 1 omits recursive 'callers' in JSON
+            var depth1 = InteropInspector.Inspect("EFT.ChainHost.DiamondLeaf", universe, callerDepth: 1);
+            Assert.Equal(3, depth1.OneHopCallerCount);
+            Assert.All(depth1.Methods[0].OneHopCallers.SelectMany(static h => h.Candidates), static c => Assert.Null(c.Callers));
+
+            using (var sw = new StringWriter())
+            {
+                ReportFormatter.Format(depth1, ReportFormat.Json, sw);
+                using var doc = System.Text.Json.JsonDocument.Parse(sw.ToString());
+                foreach (var hop in doc.RootElement.GetProperty("methods")[0].GetProperty("oneHopCallers").EnumerateArray())
+                {
+                    foreach (var cand in hop.GetProperty("candidates").EnumerateArray())
+                    {
+                        Assert.False(cand.TryGetProperty("callers", out _));
+                    }
+                }
+            }
+
+            // 2. Depth 3 resolves DiamondLeaf -> Hop1A -> Hop2 -> TopSafe (Patchable) and marks Hop1B -> Hop2 as "Already expanded above."
+            var depth3 = InteropInspector.Inspect("EFT.ChainHost.DiamondLeaf", universe, callerDepth: 3);
+            Assert.Equal(3, depth3.OneHopCallerCount); // untouched!
+            var hop1A = Assert.Single(depth3.Methods[0].OneHopCallers, static h => h.RawDescription.Contains("Hop1A"));
+            var hop2FromA = Assert.Single(hop1A.Candidates[0].Callers!);
+            Assert.Equal("Hop2", hop2FromA.Candidates[0].MethodName);
+            var topSafe = Assert.Single(hop2FromA.Candidates[0].Callers!);
+            Assert.Equal("TopSafe", topSafe.Candidates[0].MethodName);
+            Assert.Equal(PatchabilityVerdict.Patchable, topSafe.Candidates[0].Verdict);
+            Assert.Null(topSafe.Candidates[0].Callers);
+
+            var hop1B = Assert.Single(depth3.Methods[0].OneHopCallers, static h => h.RawDescription.Contains("Hop1B"));
+            var hop2FromB = Assert.Single(hop1B.Candidates[0].Callers!);
+            Assert.Contains("Already expanded above", hop2FromB.Notes, StringComparison.Ordinal);
+            Assert.Null(hop2FromB.Candidates[0].Callers);
+
+            using (var sw = new StringWriter())
+            {
+                ReportFormatter.Format(depth3, ReportFormat.Text, sw);
+                var text = sw.ToString();
+                Assert.Contains("TopSafe", text, StringComparison.Ordinal);
+                Assert.Contains("Already expanded above", text, StringComparison.Ordinal);
+            }
+
+            // 3. Cycle A <-> B stops cleanly with "Already expanded above." on CycleA re-visit
+            var cycle = InteropInspector.Inspect("EFT.ChainHost.CycleA", universe, callerDepth: 3);
+            var cycleB = Assert.Single(cycle.Methods[0].OneHopCallers);
+            var backToA = Assert.Single(cycleB.Candidates[0].Callers!);
+            Assert.Contains("Already expanded above", backToA.Notes, StringComparison.Ordinal);
+            Assert.Null(backToA.Candidates[0].Callers);
+
+            // 4. 64-node per-method budget truncates cleanly with note
+            var budget = InteropInspector.Inspect("EFT.BudgetHost.HugeLeaf", universe, callerDepth: 3);
+            var hugeMid = Assert.Single(budget.Methods[0].OneHopCallers);
+            Assert.Equal(64, hugeMid.Candidates[0].Callers!.Count);
+            Assert.Contains(budget.Methods[0].PatchNotes, static n => n.Contains("budget", StringComparison.OrdinalIgnoreCase));
+        }
+        finally
+        {
+            if (Directory.Exists(tempRoot))
+            {
+                Directory.Delete(tempRoot, recursive: true);
+            }
+        }
+    }
 }

@@ -40,7 +40,10 @@ public sealed record InspectCliCommand(
     string? OutputPath,
     int? Limit = null,
     bool IncludeFieldAccessors = false,
-    bool IncludeMembers = false) : ParsedCliCommand;
+    bool IncludeMembers = false,
+    string? Filter = null,
+    bool PatchableOnly = false,
+    int CallerDepth = 1) : ParsedCliCommand;
 
 public sealed record ExplainCliCommand(
     string? RuleId,
@@ -142,6 +145,9 @@ public static class CliOptionsParser
         int? limit = null;
         var includeFieldAccessors = false;
         var includeMembers = false;
+        string? inspectFilter = null;
+        var patchableOnly = false;
+        var callerDepth = 1;
         var afterDoubleDash = false;
 
         var i = 1;
@@ -345,6 +351,53 @@ public static class CliOptionsParser
                         break;
                     }
 
+                    case "--filter":
+                    {
+                        if (command != "inspect")
+                        {
+                            throw new CliUsageException($"Option '--filter' is not supported for '{command}'.");
+                        }
+
+                        inspectFilter = ConsumeRequiredOptionValue(args, ref i, optName, inlineValue, "substring");
+                        break;
+                    }
+
+                    case "--patchable-only":
+                    {
+                        if (command != "inspect")
+                        {
+                            throw new CliUsageException($"Option '--patchable-only' is not supported for '{command}'.");
+                        }
+
+                        if (inlineValue is not null)
+                        {
+                            throw new CliUsageException("Option '--patchable-only' does not take a value.");
+                        }
+
+                        patchableOnly = true;
+                        i++;
+                        break;
+                    }
+
+                    case "--caller-depth":
+                    {
+                        if (command != "inspect")
+                        {
+                            throw new CliUsageException($"Option '--caller-depth' is not supported for '{command}'.");
+                        }
+
+                        var rawDepth = ConsumeRequiredOptionValue(args, ref i, optName, inlineValue, "integer (1..3)");
+                        if (!int.TryParse(rawDepth, NumberStyles.Integer, CultureInfo.InvariantCulture, out var parsedDepth) ||
+                            parsedDepth is < 1 or > 3)
+                        {
+                            throw new CliUsageException(
+                                $"Invalid --caller-depth '{rawDepth}'. Expected an integer between 1 and 3.");
+                        }
+
+                        callerDepth = parsedDepth;
+                        break;
+                    }
+
                     default:
                         throw new CliUsageException($"Unknown option '{optName}' for '{command}'.");
                 }
@@ -426,6 +479,12 @@ public static class CliOptionsParser
 
         if (command == "inspect")
         {
+            if (patchableOnly && includeFieldAccessors)
+            {
+                throw new CliUsageException(
+                    "Options '--patchable-only' and '--include-field-accessors' cannot be used together (field accessors are always unpatchable).");
+            }
+
             spt5Dir ??= readEnv("SPT_DIR") ?? readEnv("SPT5_DIR");
             if (string.IsNullOrWhiteSpace(spt5Dir))
             {
@@ -440,7 +499,10 @@ public static class CliOptionsParser
                 outputPath,
                 limit,
                 includeFieldAccessors,
-                includeMembers);
+                includeMembers,
+                inspectFilter,
+                patchableOnly,
+                callerDepth);
         }
 
         // Analyze commands (scan, check-project, check-patches, diff-api):
@@ -561,6 +623,9 @@ public static class CliOptionsParser
             or "--limit"
             or "--include-field-accessors"
             or "--members"
+            or "--filter"
+            or "--patchable-only"
+            or "--caller-depth"
             or "-h"
             or "--help"
             or "-v"

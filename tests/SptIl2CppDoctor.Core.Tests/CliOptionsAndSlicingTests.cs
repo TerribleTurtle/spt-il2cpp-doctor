@@ -2121,6 +2121,41 @@ public sealed class CliOptionsAndSlicingTests
             var parsedDefault = Assert.IsType<InspectCliCommand>(
                 CliOptionsParser.Parse(["inspect", "EFT.LocalGame", "--spt-dir", spt5Dir], static _ => null));
             Assert.False(parsedDefault.IncludeMembers);
+            Assert.Null(parsedDefault.Filter);
+            Assert.False(parsedDefault.PatchableOnly);
+            Assert.Equal(1, parsedDefault.CallerDepth);
+
+            var parsedPowerFlags = Assert.IsType<InspectCliCommand>(
+                CliOptionsParser.Parse(
+                    ["inspect", "EFT.LocalGame", "--spt-dir", spt5Dir, "--filter", "Tick", "--patchable-only", "--caller-depth", "3"],
+                    static _ => null));
+            Assert.Equal("Tick", parsedPowerFlags.Filter);
+            Assert.True(parsedPowerFlags.PatchableOnly);
+            Assert.Equal(3, parsedPowerFlags.CallerDepth);
+
+            // --filter + --include-field-accessors is allowed; --patchable-only + --include-field-accessors is rejected
+            var parsedFilterWithFields = Assert.IsType<InspectCliCommand>(
+                CliOptionsParser.Parse(
+                    ["inspect", "EFT.LocalGame", "--spt-dir", spt5Dir, "--filter", "Tick", "--include-field-accessors"],
+                    static _ => null));
+            Assert.Equal("Tick", parsedFilterWithFields.Filter);
+            Assert.True(parsedFilterWithFields.IncludeFieldAccessors);
+
+            foreach (var badInspectArgs in new string[][]
+                     {
+                         ["inspect", "EFT.LocalGame", "--spt-dir", spt5Dir, "--patchable-only", "--include-field-accessors"],
+                         ["inspect", "EFT.LocalGame", "--spt-dir", spt5Dir, "--caller-depth", "0"],
+                         ["inspect", "EFT.LocalGame", "--spt-dir", spt5Dir, "--caller-depth", "4"],
+                         ["inspect", "EFT.LocalGame", "--spt-dir", spt5Dir, "--caller-depth", "abc"],
+                         ["inspect", "EFT.LocalGame", "--spt-dir", spt5Dir, "--filter", "--patchable-only"],
+                         ["inspect", "EFT.LocalGame", "--spt-dir", spt5Dir, "--patchable-only=true"],
+                         ["scan", ".", "--filter", "Foo"],
+                         ["scan", ".", "--patchable-only"],
+                         ["scan", ".", "--caller-depth", "2"],
+                     })
+            {
+                Assert.Throws<CliUsageException>(() => CliOptionsParser.Parse(badInspectArgs, static _ => null));
+            }
 
             Assert.Throws<CliUsageException>(() =>
                 CliOptionsParser.Parse(["scan", ".", "--members"], static _ => null));

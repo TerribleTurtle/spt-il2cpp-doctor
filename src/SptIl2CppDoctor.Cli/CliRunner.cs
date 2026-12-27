@@ -249,7 +249,10 @@ public static class CliRunner
             spt5Full,
             limit: cmd.Limit,
             includeFieldAccessors: cmd.IncludeFieldAccessors,
-            includeMembers: cmd.IncludeMembers);
+            includeMembers: cmd.IncludeMembers,
+            filter: cmd.Filter,
+            patchableOnly: cmd.PatchableOnly,
+            callerDepth: cmd.CallerDepth);
 
         if (cmd.OutputPath is not null)
         {
@@ -1341,13 +1344,16 @@ public static class CliRunner
                 writer.WriteLine("  Whole-type queries hide unpatchable generated field accessors by default (pass --include-field-accessors to show all; explicit Type.Member queries always include them).");
                 writer.WriteLine();
                 writer.WriteLine("Usage:");
-                writer.WriteLine("  spt-il2cpp-doctor inspect <TypeOrMember> --spt-dir <dir> [--limit <N>] [--include-field-accessors] [--members] [--format text|json] [-o <file>]");
+                writer.WriteLine("  spt-il2cpp-doctor inspect <TypeOrMember> --spt-dir <dir> [--filter <text>] [--patchable-only] [--caller-depth <1..3>] [--limit <N>] [--include-field-accessors] [--members] [--format text|json] [-o <file>]");
                 writer.WriteLine();
                 writer.WriteLine("Options:");
                 writer.WriteLine("  --spt-dir <dir>              Target SPT IL2CPP root or BepInEx/interop directory (alias: --spt5-dir, mutually exclusive; defaults to $env:SPT_DIR / $env:SPT5_DIR)");
+                writer.WriteLine("  --filter <substring>         Case-insensitive substring filter over method name, signature, and [ObfuscatedName]");
+                writer.WriteLine("  --patchable-only             Show only methods with verdict Patchable (mutually exclusive with --include-field-accessors)");
+                writer.WriteLine("  --caller-depth <1..3>        Expand [InlinedInto] caller hops up to depth 1-3 (default: 1; stops at Patchable/global/unmapped)");
                 writer.WriteLine("  --limit <N>                  Cap returned methods (>= 0; 0 = summary-only, preserving full type summary counts)");
                 writer.WriteLine("  --include-field-accessors    Include unpatchable generated field accessors on whole-type queries");
-                writer.WriteLine("  --members                    Include grouped properties and non-plumbing CLR fields in text and JSON output");
+                writer.WriteLine("  --members                    Include grouped properties, non-plumbing CLR fields, and direct nested types in text and JSON output");
                 writer.WriteLine("  -f, --format <fmt>           Output format: text or json (inferred from -o .json)");
                 writer.WriteLine("  -o, --out <file>             Write report to file (guarded against input/SPT-dir overlap)");
                 writer.WriteLine("  -h, --help                   Show command help");
@@ -1396,7 +1402,10 @@ public static class CliRunner
                 writer.WriteLine("  --rule <ids>                 Filter by rule ID(s) (repeatable/comma-separated, case-insensitive)");
                 writer.WriteLine("  --limit <N>                  Cap returned diagnostics/methods (0 = summary-only; preserves full summary & --fail-on)");
                 writer.WriteLine("  --include-field-accessors    Include unpatchable generated field accessors on whole-type inspect queries");
-                writer.WriteLine("  --members                    Include grouped properties and non-plumbing CLR fields on inspect queries");
+                writer.WriteLine("  --members                    Include grouped properties, non-plumbing CLR fields, and nested types on inspect queries");
+                writer.WriteLine("  --filter <substring>         Filter inspect methods by name, signature, or [ObfuscatedName]");
+                writer.WriteLine("  --patchable-only             Show only Patchable methods on inspect queries");
+                writer.WriteLine("  --caller-depth <1..3>        Expand recursive [InlinedInto] callers on inspect queries (default: 1)");
                 writer.WriteLine("  --full                       Show all ApiDiffHandoff rows in text/markdown output");
                 writer.WriteLine("  --fail-on <level>            Exit 1 threshold: error (default) | warn (warning) | none");
                 writer.WriteLine("  -h, --help                   Show overview, 'help [command]', or 'spt-il2cpp-doctor <command> --help'");
