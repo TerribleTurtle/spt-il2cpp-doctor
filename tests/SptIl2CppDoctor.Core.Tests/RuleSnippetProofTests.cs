@@ -261,6 +261,7 @@ public sealed class RuleSnippetProofTests
             "0Harmony",
             """
             using System;
+            using System.Collections.Generic;
             using System.Reflection;
             namespace HarmonyLib
             {
@@ -271,6 +272,8 @@ public sealed class RuleSnippetProofTests
                     public static MethodInfo? PropertyGetter(Type t, string name) => null;
                     public static PropertyInfo? Property(Type t, string name) => null;
                     public static FieldInfo? Field(Type t, string name) => null;
+                    public static ConstructorInfo? Constructor(Type t, Type[]? parameters = null) => null;
+                    public static List<ConstructorInfo> GetDeclaredConstructors(Type t, bool? searchForStatic = null) => new();
                 }
             }
             """);
@@ -329,12 +332,39 @@ public sealed class RuleSnippetProofTests
                     public StateBox(IntPtr p) : base(p) { }
                     public bool IsActive { get; set; }
                 }
+                public class BotControllerSettings : Il2CppSystem.ValueType
+                {
+                    private static readonly IntPtr NativeClassPtr = new IntPtr(10);
+                    public BotControllerSettings(IntPtr p) : base(p) { }
+                    public BotControllerSettings() : base(IntPtr.Zero) { }
+                }
+                public interface IBasePriceSource : IIl2CppObjectBase { }
+                public class WorldInteractiveObject : Il2CppSystem.Object
+                {
+                    private static readonly IntPtr NativeMethodInfoPtr_PlaySound = new IntPtr(11);
+                    public WorldInteractiveObject(IntPtr p) : base(p) => _ = NativeMethodInfoPtr_PlaySound;
+                    public virtual void PlaySound() { }
+                }
+                public class LootableContainer : WorldInteractiveObject
+                {
+                    private static readonly IntPtr NativeClassPtr = new IntPtr(12);
+                    public LootableContainer(IntPtr p) : base(p) { }
+                }
+                public class Minefield : Il2CppSystem.Object
+                {
+                    private static readonly IntPtr NativeMethodInfoPtr_Fire = new IntPtr(13);
+                    public Minefield(IntPtr p) : base(p) => _ = NativeMethodInfoPtr_Fire;
+                    public Il2CppSystem.Collections.IEnumerator FireCoroutine() => null!;
+                }
                 public class Player : UnityEngine.MonoBehaviour
                 {
                     private static readonly IntPtr NativeMethodInfoPtr_Act = new IntPtr(1);
                     private static readonly IntPtr NativeFieldInfoPtr_health = new IntPtr(2);
+                    private static readonly IntPtr NativeFieldInfoPtr_BotSettings = new IntPtr(3);
                     public Player(IntPtr p) : base(p) => _ = NativeMethodInfoPtr_Act;
+                    public Player(int id) : base(IntPtr.Zero) => _ = id;
                     public float health { get; set; }
+                    public BotControllerSettings BotSettings { get => new(); set { _ = NativeFieldInfoPtr_BotSettings; _ = value; } }
                     public void Act(Il2CppSystem.Collections.Generic.List<Item> items) => _ = (items, NativeMethodInfoPtr_Act);
                 }
                 public class AbstractGame : Il2CppSystem.Object
@@ -447,12 +477,16 @@ public sealed class RuleSnippetProofTests
         new Il2CppConditionalWeakTableAnalyzer(),
         new Il2CppReflectionTypeArrayAnalyzer(),
         new Il2CppInterfaceEqualityAnalyzer(),
+        new Il2CppNullValueTypeSetterAnalyzer(),
+        new PlainClassImplementsIl2CppInterfaceAnalyzer(),
+        new Il2CppManagedLockAnalyzer(),
+        new Il2CppConstructorLookupAnalyzer(),
     ];
 
     [Fact]
-    public void All46Rules_HaveNonEmptyDistinctBeforeAndAfterSnippets()
+    public void All52Rules_HaveNonEmptyDistinctBeforeAndAfterSnippets()
     {
-        Assert.Equal(46, RuleCatalog.All.Count);
+        Assert.Equal(52, RuleCatalog.All.Count);
         foreach (var rule in RuleCatalog.All)
         {
             Assert.False(string.IsNullOrWhiteSpace(rule.BeforeSnippet), $"{rule.Id} missing BeforeSnippet");
@@ -492,6 +526,12 @@ public sealed class RuleSnippetProofTests
     [InlineData(RuleIds.Sptil028ClrTypeInIl2CppReflectionSignature)]
     [InlineData(RuleIds.Sptil029InterfaceReferenceEquality)]
     [InlineData(RuleIds.Sptil030GenericManagedIl2CppSubclass)]
+    [InlineData(RuleIds.Sptil031NullValueTypeSetter)]
+    [InlineData(RuleIds.Sptil032PlainClassImplementsIl2CppInterface)]
+    [InlineData(RuleIds.Sptil033ManagedLockOnIl2CppWrapper)]
+    [InlineData(RuleIds.Sptil034UnfilteredIl2CppConstructorLookup)]
+    [InlineData(RuleIds.Sptil035InheritedPatchReflectedType)]
+    [InlineData(RuleIds.Sptil037CoroutinePrefixSkipWithoutResult)]
     public async Task RoslynRuleCatalogSnippets_BeforeTriggersRule_AndAfterClearsRule(string ruleId)
     {
         Assert.True(RuleCatalog.TryGet(ruleId, out var descriptor));
@@ -560,6 +600,7 @@ public sealed class RuleSnippetProofTests
         const string sharedUsings = """
             using System;
             using System.Collections.Generic;
+            using System.Linq;
             using System.Reflection;
             using System.Runtime.CompilerServices;
             using System.Threading.Tasks;
@@ -614,7 +655,7 @@ public sealed class RuleSnippetProofTests
                 }
                 """,
 
-            RuleIds.Sptil007SyntheticOrFieldAccessorTarget or RuleIds.Sptil008InlinedTarget or RuleIds.Sptil009GenericSharedBody => $$"""
+            RuleIds.Sptil007SyntheticOrFieldAccessorTarget or RuleIds.Sptil008InlinedTarget or RuleIds.Sptil009GenericSharedBody or RuleIds.Sptil034UnfilteredIl2CppConstructorLookup or RuleIds.Sptil035InheritedPatchReflectedType => $$"""
                 {{sharedUsings}}
                 namespace Proof;
                 public sealed class SamplePatch : ModulePatch
@@ -624,11 +665,52 @@ public sealed class RuleSnippetProofTests
                 }
                 """,
 
-            RuleIds.Sptil010MissingIntPtrConstructor or RuleIds.Sptil012UnsupportedIl2CppExportSignature or RuleIds.Sptil016NativeJsonPlainField or RuleIds.Sptil025CustomEnumInIl2CppGeneric or RuleIds.Sptil030GenericManagedIl2CppSubclass => $$"""
+            RuleIds.Sptil037CoroutinePrefixSkipWithoutResult => $$"""
+                {{sharedUsings}}
+                namespace Proof;
+                public sealed class SamplePatch : ModulePatch
+                {
+                    protected override MethodBase GetTargetMethod() => AccessTools.Method(typeof(Minefield), nameof(Minefield.FireCoroutine))!;
+                    private static Il2CppSystem.Collections.IEnumerator EmptyCoroutine() => null!;
+                    {{snippet}}
+                }
+                """,
+
+            RuleIds.Sptil010MissingIntPtrConstructor or RuleIds.Sptil012UnsupportedIl2CppExportSignature or RuleIds.Sptil016NativeJsonPlainField or RuleIds.Sptil025CustomEnumInIl2CppGeneric or RuleIds.Sptil030GenericManagedIl2CppSubclass or RuleIds.Sptil032PlainClassImplementsIl2CppInterface => $$"""
                 {{sharedUsings}}
                 namespace Proof;
                 {{snippet}}
                 """,
+
+            RuleIds.Sptil031NullValueTypeSetter => $$"""
+                {{sharedUsings}}
+                namespace Proof;
+                public static class Probe { public static void Run(Player player) { {{snippet}} } }
+                """,
+
+            RuleIds.Sptil033ManagedLockOnIl2CppWrapper => isAfter
+                ? $$"""
+                    {{sharedUsings}}
+                    namespace Proof;
+                    public static class Probe
+                    {
+                        private static void UpdateState() { }
+                        {{snippet.Split('\n')[0]}}
+                        public static void Run(Player player)
+                        {
+                            {{string.Join('\n', snippet.Split('\n').Skip(1))}}
+                        }
+                    }
+                    """
+                : $$"""
+                    {{sharedUsings}}
+                    namespace Proof;
+                    public static class Probe
+                    {
+                        private static void UpdateState() { }
+                        public static void Run(Player player) { {{snippet}} }
+                    }
+                    """,
 
             RuleIds.Sptil011MissingInvokeBaseConstructor => $$"""
                 {{sharedUsings}}

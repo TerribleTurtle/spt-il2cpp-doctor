@@ -421,12 +421,25 @@ internal static class RoslynPatchDiscovery
 
                 var enclosing = semanticModel.GetEnclosingSymbol(invSyntax.SpanStart);
                 var enclosingType = enclosing?.ContainingType;
+
+                // Skip SPT's own ModulePatch framework internals (e.g. ModulePatch.Enable calling _harmony.Patch(TargetMethod, ...))
+                if (Il2CppSymbols.IsExactType(enclosingType, "SPTushonka.Reflection.Patching", "ModulePatch"))
+                {
+                    continue;
+                }
+
                 var target = PatchTargetResolver.ResolveExpressionInEnclosingBlock(
                     compilation,
                     lazyPrivateProbe,
                     originalArg.Value,
                     invSyntax.GetLocation(),
                     enclosingType);
+
+                // Skip reusable helper wrappers taking MethodBase as a parameter (target is supplied by callers, not dynamically lost here)
+                if (target.TargetType is null && IsParameterBackedExpression(originalArg.Value))
+                {
+                    continue;
+                }
 
                 var sourceTypeName = enclosingType?.ToDisplayString() ?? project.AssemblyName;
                 var sourceMemberName = enclosing?.Name ?? "Patch";
@@ -443,6 +456,17 @@ internal static class RoslynPatchDiscovery
                     accumulator);
             }
         }
+    }
+
+    private static bool IsParameterBackedExpression(IOperation operation)
+    {
+        var current = operation;
+        while (current is IConversionOperation conv)
+        {
+            current = conv.Operand;
+        }
+
+        return current is IParameterReferenceOperation;
     }
 
     private static void EvaluateResolvedOrDynamicTarget(

@@ -109,13 +109,22 @@ public sealed class RealUpstreamCoexistenceTests
 
                 namespace EFT
                 {
+                    public sealed class CustomBoxedStruct : Il2CppSystem.ValueType
+                    {
+                        private static readonly IntPtr NativeClassPtr = new IntPtr(10);
+                        public CustomBoxedStruct(IntPtr ptr) : base(ptr) => _ = NativeClassPtr;
+                        public CustomBoxedStruct() : base(IntPtr.Zero) => _ = NativeClassPtr;
+                    }
+
                     public class Player : UnityEngine.MonoBehaviour
                     {
                         private static readonly IntPtr NativeMethodInfoPtr_Init = new IntPtr(1);
                         private static readonly IntPtr NativeFieldInfoPtr__healthController = new IntPtr(2);
+                        private static readonly IntPtr NativeFieldInfoPtr_NullableDuration = new IntPtr(3);
 
                         public Player(IntPtr ptr) : base(ptr) => _ = NativeMethodInfoPtr_Init;
                         public object? _healthController { get; set; }
+                        public CustomBoxedStruct NullableDuration { get; set; } = null!;
 
                         public void Init() => _ = NativeMethodInfoPtr_Init;
 
@@ -204,6 +213,16 @@ public sealed class RealUpstreamCoexistenceTests
                     [PatchPrefix]
                     private static bool Prefix() => true;
                 }
+
+                // Edge 6: SPTIL031 vs SPT0103 — default defers to SPT0103 (0 dups), null stays caught by SPTIL031
+                public static class NullValueTypeSetterProbe
+                {
+                    public static void Reset(Player p)
+                    {
+                        p.NullableDuration = default!;
+                        p.NullableDuration = null!;
+                    }
+                }
                 """;
 
             var interopRef = AnalyzerTestHarness.CompileInteropStubReference("Assembly-CSharp", interopSource);
@@ -274,7 +293,13 @@ public sealed class RealUpstreamCoexistenceTests
             var auto020 = Assert.Single(autoDoctor, static d => d.Id == "SPTIL020");
             Assert.Contains("SingleCtorEarlyReturn", auto020.GetMessage(CultureInfo.InvariantCulture), StringComparison.Ordinal);
 
-            // 2. Run in full mode: Doctor emits SPTIL021, SPTIL030 on GenericGameClass<T>, SPTIL008, SPTIL009
+            // Edge 6: Doctor SPTIL031 defers default! to upstream SPT0103 (note: CompileInteropStubReference emits
+            // RuntimeCompatibilityAttribute which GameTypes.IsGeneratedAssembly filters, same as SPT0001/SPT0004)
+            // and stays active uniquely on null! with 0 duplicates.
+            var auto031 = Assert.Single(autoDoctor, static d => d.Id == "SPTIL031");
+            Assert.Contains("NullableDuration", auto031.GetMessage(CultureInfo.InvariantCulture), StringComparison.Ordinal);
+
+            // 2. Run in full mode: Doctor emits SPTIL021, SPTIL030 on GenericGameClass<T>, SPTIL031 on both default+null, SPTIL008, SPTIL009
             var fullDiags = await AnalyzerTestHarness.RunAnalyzersAsync(
                 csharpGenerated,
                 doctorAnalyzers,
@@ -282,6 +307,7 @@ public sealed class RealUpstreamCoexistenceTests
 
             Assert.Equal(2, fullDiags.Count(static d => d.Id == "SPTIL021"));
             Assert.Equal(2, fullDiags.Count(static d => d.Id == "SPTIL030"));
+            Assert.Equal(2, fullDiags.Count(static d => d.Id == "SPTIL031"));
             Assert.Contains(fullDiags, static d => d.Id == "SPTIL008");
             Assert.Contains(fullDiags, static d => d.Id == "SPTIL009");
         }

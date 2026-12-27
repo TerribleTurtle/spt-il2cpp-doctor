@@ -473,6 +473,11 @@ public sealed class ManagedJsonOnIl2CppAnalyzer : DiagnosticAnalyzer
         Compilation compilation,
         Lazy<CSharpCompilation> lazyPrivateProbe)
     {
+        if (!Il2CppSymbols.IsIl2CppGeneratedWrapper(structType, compilation, lazyPrivateProbe.Value))
+        {
+            return false;
+        }
+
         var isUnityNs = Il2CppSymbols.HasFullNamespace(structType.ContainingNamespace, "UnityEngine");
         if (isUnityNs)
         {
@@ -486,11 +491,6 @@ public sealed class ManagedJsonOnIl2CppAnalyzer : DiagnosticAnalyzer
             {
                 return true;
             }
-        }
-
-        if (!Il2CppSymbols.IsIl2CppGeneratedWrapper(structType, compilation, lazyPrivateProbe.Value))
-        {
-            return false;
         }
 
         // Check for self-referential public instance properties (e.g. Vector3.normalized, Matrix4x4.inverse)

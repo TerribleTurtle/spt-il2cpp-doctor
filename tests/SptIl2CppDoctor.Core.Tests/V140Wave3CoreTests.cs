@@ -81,7 +81,9 @@ public sealed class V140Wave3CoreTests
                     }
                     public static class AccessTools
                     {
-                        public static MethodInfo? Method(Type type, string name, Type[]? parameters = null, Type[]? generics = null) => null;
+                        public static MethodInfo? Method(Type? type, string name, Type[]? parameters = null, Type[]? generics = null) => null;
+                        public static System.Collections.Generic.List<MethodInfo> GetDeclaredMethods(Type type) => new();
+                        public static Type? TypeByName(string name) => null;
                     }
                 }
                 """);
@@ -190,6 +192,7 @@ public sealed class V140Wave3CoreTests
             File.WriteAllText(
                 Path.Combine(modDir, "Patches.cs"),
                 """
+                using System.Linq;
                 using System.Reflection;
                 using EFT;
                 using HarmonyLib;
@@ -201,6 +204,25 @@ public sealed class V140Wave3CoreTests
                 {
                     protected override MethodBase? GetTargetMethod() =>
                         AccessTools.Method(typeof(Player), nameof(Player.SharedMethodA));
+
+                    [PatchPrefix]
+                    private static void Prefix() { }
+                }
+
+                public sealed class LinqDeclaredMethodsPatch : ModulePatch
+                {
+                    protected override MethodBase? GetTargetMethod() =>
+                        AccessTools.GetDeclaredMethods(typeof(Player))
+                            .First(m => m.Name == nameof(Player.SharedMethodB) && m.GetParameters().Length == 0);
+
+                    [PatchPrefix]
+                    private static void Prefix() { }
+                }
+
+                public sealed class ExternalPluginSoftDepPatch : ModulePatch
+                {
+                    protected override MethodBase? GetTargetMethod() =>
+                        AccessTools.Method(AccessTools.TypeByName("ConfigurationManager.ConfigurationManager"), "DrawTooltip");
 
                     [PatchPrefix]
                     private static void Prefix() { }
@@ -223,6 +245,11 @@ public sealed class V140Wave3CoreTests
                         h.Patch(leaf, prefix: new HarmonyMethod(typeof(ImperativeLeafInstaller).GetMethod(nameof(Prefix))));
                     }
 
+                    public static void HelperWrapper(Harmony h, MethodBase target)
+                    {
+                        h.Patch(target, prefix: new HarmonyMethod(typeof(ImperativeLeafInstaller).GetMethod(nameof(Prefix))));
+                    }
+
                     public static void Prefix() { }
                 }
                 """);
@@ -233,14 +260,15 @@ public sealed class V140Wave3CoreTests
             Assert.True(report.Capabilities.MethodAddressDbLoaded);
             Assert.True(report.Capabilities.PdataLoaded);
             Assert.NotNull(report.PatchResolution);
-            Assert.Equal(3, report.PatchResolution!.TotalPatches);
-            Assert.Equal(2, report.PatchResolution.ResolvedPatches);
+            Assert.Equal(4, report.PatchResolution!.TotalPatches);
+            Assert.Equal(3, report.PatchResolution.ResolvedPatches);
             Assert.Equal(1, report.PatchResolution.UnresolvedDynamicPatches);
-            Assert.Equal(2, report.PatchResolution.MatchedMethodAddressDbPatches);
+            Assert.Equal(3, report.PatchResolution.MatchedMethodAddressDbPatches);
 
-            var sharedDiag = Assert.Single(report.Diagnostics, static d => d.RuleId == RuleIds.SharedNativeBody);
-            Assert.Equal("UnbuiltMod.SharedBodyPatch", sharedDiag.SourceType);
-            Assert.NotNull(sharedDiag.Line);
+            var sharedDiags = report.Diagnostics.Where(static d => d.RuleId == RuleIds.SharedNativeBody).ToArray();
+            Assert.Equal(2, sharedDiags.Length);
+            Assert.Contains(sharedDiags, static d => d.SourceType == "UnbuiltMod.SharedBodyPatch" && d.Line is not null);
+            Assert.Contains(sharedDiags, static d => d.SourceType == "UnbuiltMod.LinqDeclaredMethodsPatch" && d.Line is not null);
 
             var pdataLeafDiag = Assert.Single(report.Diagnostics, static d => d.RuleId == RuleIds.Sptil008InlinedTarget);
             Assert.Equal("UnmarkedLeaf", pdataLeafDiag.TargetMember);

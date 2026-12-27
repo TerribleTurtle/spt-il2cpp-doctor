@@ -176,7 +176,7 @@ try {
     $explainRun = Invoke-DoctorJson -CliDllPath $cliDll -CliArgs @("explain", "--format", "json")
     if (-not $explainRun.Crashed -and $null -ne $explainRun.Report -and $null -ne $explainRun.Report.rules) {
         foreach ($cr in @($explainRun.Report.rules)) {
-            $crId = [string]$cr.ruleId
+            $crId = [string]$cr.id
             if (-not [string]::IsNullOrWhiteSpace($crId)) {
                 $catalogRules[$crId] = [pscustomobject]@{
                     ruleId    = $crId
@@ -803,7 +803,7 @@ try {
     }
     if ($zeroHitCatalogRules.Count -gt 0) {
         [void]$md.AppendLine()
-        [void]$md.AppendLine("- **Zero-hit catalog rules ($($zeroHitCatalogRules.Count)):** ``$($zeroHitCatalogRules -join '``, ``')``")
+        [void]$md.AppendLine("- **Zero-hit catalog rules ($($zeroHitCatalogRules.Count)):** ``$($zeroHitCatalogRules -join '`, `')``")
     }
     if ($null -ne $baselineDelta) {
         [void]$md.AppendLine()

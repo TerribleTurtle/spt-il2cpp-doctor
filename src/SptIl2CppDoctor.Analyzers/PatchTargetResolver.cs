@@ -248,14 +248,72 @@ internal static class PatchTargetResolver
 
     private sealed class ResolvedSymbolVal : EvalVal
     {
-        public ResolvedSymbolVal(INamedTypeSymbol targetType, IMethodSymbol targetMethod)
+        public ResolvedSymbolVal(INamedTypeSymbol targetType, IMethodSymbol targetMethod, INamedTypeSymbol? queriedType = null, bool normalizedToDeclaredMember = true)
         {
             TargetType = targetType;
             TargetMethod = targetMethod;
+            QueriedType = queriedType ?? targetType;
+            NormalizedToDeclaredMember = normalizedToDeclaredMember;
         }
 
         public INamedTypeSymbol TargetType { get; }
         public IMethodSymbol TargetMethod { get; }
+        public INamedTypeSymbol QueriedType { get; }
+        public bool NormalizedToDeclaredMember { get; }
+    }
+
+    private sealed class ExternalTypeVal : EvalVal
+    {
+        public ExternalTypeVal(string fullName) => FullName = fullName;
+        public string FullName { get; }
+    }
+
+    private sealed class ExternalMethodVal : EvalVal
+    {
+        public static readonly ExternalMethodVal Instance = new();
+    }
+
+    private sealed class MethodCollectionVal : EvalVal
+    {
+        public MethodCollectionVal(
+            INamedTypeSymbol targetType,
+            bool isDeclaredOnly,
+            int? constantBindingFlags = null,
+            LinqMethodPredicate? predicate = null)
+        {
+            TargetType = targetType;
+            IsDeclaredOnly = isDeclaredOnly;
+            ConstantBindingFlags = constantBindingFlags;
+            Predicate = predicate;
+        }
+
+        public INamedTypeSymbol TargetType { get; }
+        public bool IsDeclaredOnly { get; }
+        public int? ConstantBindingFlags { get; }
+        public LinqMethodPredicate? Predicate { get; }
+    }
+
+    private sealed class LinqMethodPredicate
+    {
+        public string? Name { get; set; }
+        public int? ParamCount { get; set; }
+        public bool? IsStatic { get; set; }
+        public bool? IsGenericMethod { get; set; }
+        public Dictionary<int, ITypeSymbol>? ParamTypesByIndex { get; set; }
+
+        public LinqMethodPredicate Clone()
+        {
+            return new LinqMethodPredicate
+            {
+                Name = Name,
+                ParamCount = ParamCount,
+                IsStatic = IsStatic,
+                IsGenericMethod = IsGenericMethod,
+                ParamTypesByIndex = ParamTypesByIndex is not null
+                    ? new Dictionary<int, ITypeSymbol>(ParamTypesByIndex)
+                    : null,
+            };
+        }
     }
 
     private sealed class EvalContext
@@ -312,8 +370,17 @@ internal static class PatchTargetResolver
                 rsv.TargetType,
                 rsv.TargetMethod,
                 location,
-                queriedType: rsv.TargetType,
-                normalizedToDeclaredMember: true);
+                queriedType: rsv.QueriedType,
+                normalizedToDeclaredMember: rsv.NormalizedToDeclaredMember);
+        }
+
+        if (eval is ExternalMethodVal)
+        {
+            return new ResolvedPatchTarget(
+                targetType: null,
+                targetMethod: null,
+                location,
+                isUnresolvedDynamic: false);
         }
 
         PatchTargetQuery? query = eval switch
@@ -361,8 +428,17 @@ internal static class PatchTargetResolver
                 rsv.TargetType,
                 rsv.TargetMethod,
                 providerLocation,
-                queriedType: rsv.TargetType,
-                normalizedToDeclaredMember: true);
+                queriedType: rsv.QueriedType,
+                normalizedToDeclaredMember: rsv.NormalizedToDeclaredMember);
+        }
+
+        if (eval is ExternalMethodVal)
+        {
+            return new ResolvedPatchTarget(
+                targetType: null,
+                targetMethod: null,
+                providerLocation,
+                isUnresolvedDynamic: false);
         }
 
         PatchTargetQuery? query = eval switch
@@ -1431,6 +1507,16 @@ internal static class PatchTargetResolver
             return DynamicVal.Instance;
         }
 
+        // 1d. System.Linq.Enumerable.Where / First / FirstOrDefault / Single / SingleOrDefault on GetDeclaredMethods / GetMethods
+        if (Il2CppSymbols.IsExactType(target.ContainingType, "System.Linq", "Enumerable"))
+        {
+            var linqResult = TryEvaluateLinqMethodSelection(target, orderedArgs, ctx);
+            if (linqResult is not null)
+            {
+                return linqResult;
+            }
+        }
+
         // 2. System.Type / System.Reflection.TypeInfo static or instance methods
         if (IsSystemTypeOrTypeInfo(target.ContainingType))
         {
@@ -1439,17 +1525,39 @@ internal static class PatchTargetResolver
                 if (string.Equals(target.Name, "GetType", StringComparison.Ordinal) &&
                     orderedArgs.Length >= 1 &&
                     orderedArgs[0] is not null &&
-                    EvaluateExpression(orderedArgs[0]!, ctx) is StringVal typeNameVal &&
-                    ResolveTypeByMetadataString(ctx.Compilation, typeNameVal.Value) is { } resolvedStaticType)
+                    EvaluateExpression(orderedArgs[0]!, ctx) is StringVal typeNameVal)
                 {
-                    return new TypeVal(resolvedStaticType);
+                    if (ResolveTypeByMetadataString(ctx.Compilation, typeNameVal.Value) is { } resolvedStaticType)
+                    {
+                        return new TypeVal(resolvedStaticType);
+                    }
+
+                    if (!string.IsNullOrWhiteSpace(typeNameVal.Value))
+                    {
+                        return new ExternalTypeVal(typeNameVal.Value);
+                    }
                 }
 
                 return DynamicVal.Instance;
             }
 
-            if (invocation.Instance is null ||
-                EvaluateExpression(invocation.Instance, ctx) is not TypeVal recvTv)
+            if (invocation.Instance is null)
+            {
+                return DynamicVal.Instance;
+            }
+
+            var recvEval = EvaluateExpression(invocation.Instance, ctx);
+            if (recvEval is ExternalTypeVal)
+            {
+                if (target.Name is "GetMethod" or "GetDeclaredMethod" or "GetProperty" or "GetDeclaredProperty" or "GetConstructor")
+                {
+                    return ExternalMethodVal.Instance;
+                }
+
+                return DynamicVal.Instance;
+            }
+
+            if (recvEval is not TypeVal recvTv)
             {
                 return DynamicVal.Instance;
             }
@@ -1773,6 +1881,23 @@ internal static class PatchTargetResolver
                 return new InterfaceMapVal(implNamed, ifaceNamed);
             }
 
+            case "GetMethods":
+            {
+                if (recvTv.IsByRef || recvTv.Type is not INamedTypeSymbol namedRecv)
+                {
+                    return DynamicVal.Instance;
+                }
+
+                int? flags = null;
+                if (orderedArgs.Length >= 1 && orderedArgs[0] is not null && EvaluateExpression(orderedArgs[0]!, ctx) is IntVal iv)
+                {
+                    flags = iv.Value;
+                }
+
+                var isDeclaredOnly = flags.HasValue && (flags.Value & BindingFlagsDeclaredOnly) != 0;
+                return new MethodCollectionVal(namedRecv, isDeclaredOnly, flags);
+            }
+
             case "GetConstructor":
             {
                 if (recvTv.IsByRef || recvTv.Type is not INamedTypeSymbol namedRecv)
@@ -1813,10 +1938,17 @@ internal static class PatchTargetResolver
         {
             if (orderedArgs.Length >= 1 &&
                 orderedArgs[0] is not null &&
-                EvaluateExpression(orderedArgs[0]!, ctx) is StringVal sv &&
-                ResolveTypeByMetadataString(ctx.Compilation, sv.Value) is { } resolved)
+                EvaluateExpression(orderedArgs[0]!, ctx) is StringVal sv)
             {
-                return new TypeVal(resolved);
+                if (ResolveTypeByMetadataString(ctx.Compilation, sv.Value) is { } resolved)
+                {
+                    return new TypeVal(resolved);
+                }
+
+                if (!string.IsNullOrWhiteSpace(sv.Value))
+                {
+                    return new ExternalTypeVal(sv.Value);
+                }
             }
 
             return DynamicVal.Instance;
@@ -1843,7 +1975,9 @@ internal static class PatchTargetResolver
             var memberPart = colonVal.Value.Substring(colonIdx + 1);
             if (ResolveTypeByMetadataString(ctx.Compilation, typePart) is not INamedTypeSymbol colonTargetType)
             {
-                return DynamicVal.Instance;
+                return !string.IsNullOrWhiteSpace(typePart) && !string.IsNullOrWhiteSpace(memberPart)
+                    ? ExternalMethodVal.Instance
+                    : DynamicVal.Instance;
             }
 
             switch (target.Name)
@@ -1897,11 +2031,32 @@ internal static class PatchTargetResolver
             }
         }
 
-        if (orderedArgs.Length == 0 ||
-            orderedArgs[0] is null ||
-            EvaluateExpression(orderedArgs[0]!, ctx) is not TypeVal { IsByRef: false, Type: INamedTypeSymbol targetType })
+        if (orderedArgs.Length == 0 || orderedArgs[0] is null)
         {
             return DynamicVal.Instance;
+        }
+
+        var firstArgEval = EvaluateExpression(orderedArgs[0]!, ctx);
+        if (firstArgEval is ExternalTypeVal)
+        {
+            if (target.Name is "Method" or "DeclaredMethod" or "PropertyGetter" or "DeclaredPropertyGetter"
+                or "PropertySetter" or "DeclaredPropertySetter" or "Property" or "DeclaredProperty"
+                or "Constructor" or "DeclaredConstructor")
+            {
+                return ExternalMethodVal.Instance;
+            }
+
+            return DynamicVal.Instance;
+        }
+
+        if (firstArgEval is not TypeVal { IsByRef: false, Type: INamedTypeSymbol targetType })
+        {
+            return DynamicVal.Instance;
+        }
+
+        if (string.Equals(target.Name, "GetDeclaredMethods", StringComparison.Ordinal))
+        {
+            return new MethodCollectionVal(targetType, isDeclaredOnly: true);
         }
 
         switch (target.Name)
@@ -1998,6 +2153,405 @@ internal static class PatchTargetResolver
             default:
                 return DynamicVal.Instance;
         }
+    }
+
+    private static EvalVal? TryEvaluateLinqMethodSelection(
+        IMethodSymbol target,
+        IOperation?[] orderedArgs,
+        EvalContext ctx)
+    {
+        if (orderedArgs.Length == 0 ||
+            orderedArgs[0] is null ||
+            EvaluateExpression(orderedArgs[0]!, ctx) is not MethodCollectionVal collection)
+        {
+            return null;
+        }
+
+        var isWhere = string.Equals(target.Name, "Where", StringComparison.Ordinal);
+        var isSelector = target.Name is "First" or "FirstOrDefault" or "Single" or "SingleOrDefault";
+        if (!isWhere && !isSelector)
+        {
+            return null;
+        }
+
+        var mergedPredicate = collection.Predicate?.Clone() ?? new LinqMethodPredicate();
+        if (orderedArgs.Length >= 2 && orderedArgs[1] is not null)
+        {
+            if (!TryExtractLinqMethodPredicate(orderedArgs[1]!, mergedPredicate, ctx))
+            {
+                return DynamicVal.Instance;
+            }
+        }
+        else if (isWhere)
+        {
+            return DynamicVal.Instance;
+        }
+
+        if (isWhere)
+        {
+            return new MethodCollectionVal(
+                collection.TargetType,
+                collection.IsDeclaredOnly,
+                collection.ConstantBindingFlags,
+                mergedPredicate);
+        }
+
+        // Require at least a concrete method name or parameter-type constraint before matching
+        if (string.IsNullOrEmpty(mergedPredicate.Name) &&
+            (mergedPredicate.ParamTypesByIndex is null || mergedPredicate.ParamTypesByIndex.Count == 0))
+        {
+            return DynamicVal.Instance;
+        }
+
+        var matches = new List<IMethodSymbol>();
+        var current = collection.TargetType;
+        var seenSignatures = new HashSet<string>(StringComparer.Ordinal);
+        while (current is not null)
+        {
+            foreach (var member in current.GetMembers())
+            {
+                if (member is not IMethodSymbol method ||
+                    method.MethodKind != MethodKind.Ordinary ||
+                    method.IsImplicitlyDeclared)
+                {
+                    continue;
+                }
+
+                if (collection.ConstantBindingFlags.HasValue)
+                {
+                    var flags = collection.ConstantBindingFlags.Value;
+                    var wantsStatic = (flags & BindingFlagsStatic) != 0;
+                    var wantsInstance = (flags & BindingFlagsInstance) != 0;
+                    if (wantsStatic && !wantsInstance && !method.IsStatic)
+                    {
+                        continue;
+                    }
+
+                    if (wantsInstance && !wantsStatic && method.IsStatic)
+                    {
+                        continue;
+                    }
+                }
+
+                if (mergedPredicate.Name is not null &&
+                    !string.Equals(method.Name, mergedPredicate.Name, StringComparison.Ordinal))
+                {
+                    continue;
+                }
+
+                if (mergedPredicate.ParamCount.HasValue &&
+                    method.Parameters.Length != mergedPredicate.ParamCount.Value)
+                {
+                    continue;
+                }
+
+                if (mergedPredicate.IsStatic.HasValue &&
+                    method.IsStatic != mergedPredicate.IsStatic.Value)
+                {
+                    continue;
+                }
+
+                if (mergedPredicate.IsGenericMethod.HasValue &&
+                    method.IsGenericMethod != mergedPredicate.IsGenericMethod.Value)
+                {
+                    continue;
+                }
+
+                if (mergedPredicate.ParamTypesByIndex is not null)
+                {
+                    var paramsMatch = true;
+                    foreach (var kv in mergedPredicate.ParamTypesByIndex)
+                    {
+                        if (kv.Key < 0 ||
+                            kv.Key >= method.Parameters.Length ||
+                            !SymbolEqualityComparer.Default.Equals(method.Parameters[kv.Key].Type, kv.Value))
+                        {
+                            paramsMatch = false;
+                            break;
+                        }
+                    }
+
+                    if (!paramsMatch)
+                    {
+                        continue;
+                    }
+                }
+
+                var sigKey = method.Name + "(" + string.Join(",", method.Parameters.Select(static p => p.Type.ToDisplayString())) + ")";
+                if (seenSignatures.Add(sigKey))
+                {
+                    matches.Add(method);
+                }
+            }
+
+            if (collection.IsDeclaredOnly)
+            {
+                break;
+            }
+
+            current = current.BaseType;
+        }
+
+        if (matches.Count == 1)
+        {
+            var matched = matches[0];
+            return new ResolvedSymbolVal(
+                matched.ContainingType,
+                matched,
+                queriedType: collection.TargetType,
+                normalizedToDeclaredMember: collection.IsDeclaredOnly);
+        }
+
+        return DynamicVal.Instance;
+    }
+
+    private static bool TryExtractLinqMethodPredicate(
+        IOperation lambdaArg,
+        LinqMethodPredicate predicate,
+        EvalContext ctx)
+    {
+        var current = lambdaArg;
+        while (current is IConversionOperation conv)
+        {
+            current = conv.Operand;
+        }
+
+        if (current is IDelegateCreationOperation delCreate)
+        {
+            current = delCreate.Target;
+        }
+
+        if (current is not IAnonymousFunctionOperation lambda ||
+            lambda.Symbol.Parameters.Length != 1 ||
+            lambda.Body is null)
+        {
+            return false;
+        }
+
+        var paramSymbol = lambda.Symbol.Parameters[0];
+        IOperation? returnExpr = null;
+        foreach (var op in lambda.Body.Operations)
+        {
+            if (op is IReturnOperation ret && ret.ReturnedValue is not null)
+            {
+                if (returnExpr is not null)
+                {
+                    return false;
+                }
+
+                returnExpr = ret.ReturnedValue;
+            }
+            else
+            {
+                return false;
+            }
+        }
+
+        return returnExpr is not null && TryParsePredicateCondition(returnExpr, paramSymbol, predicate, ctx);
+    }
+
+    private static bool TryParsePredicateCondition(
+        IOperation expr,
+        IParameterSymbol paramSymbol,
+        LinqMethodPredicate predicate,
+        EvalContext ctx)
+    {
+        while (expr is IParenthesizedOperation paren)
+        {
+            expr = paren.Operand;
+        }
+
+        if (expr is IBinaryOperation { OperatorKind: BinaryOperatorKind.ConditionalAnd } andOp)
+        {
+            return TryParsePredicateCondition(andOp.LeftOperand, paramSymbol, predicate, ctx) &&
+                   TryParsePredicateCondition(andOp.RightOperand, paramSymbol, predicate, ctx);
+        }
+
+        if (expr is IUnaryOperation { OperatorKind: UnaryOperatorKind.Not } notOp)
+        {
+            if (TryMatchMethodBoolProperty(notOp.Operand, paramSymbol, out var boolPropName))
+            {
+                return ApplyBoolPredicate(predicate, boolPropName, expectedValue: false);
+            }
+
+            return false;
+        }
+
+        if (TryMatchMethodBoolProperty(expr, paramSymbol, out var directBoolProp))
+        {
+            return ApplyBoolPredicate(predicate, directBoolProp, expectedValue: true);
+        }
+
+        if (expr is IBinaryOperation { OperatorKind: BinaryOperatorKind.Equals } eqOp)
+        {
+            if (TryMatchEqualityClause(eqOp.LeftOperand, eqOp.RightOperand, paramSymbol, predicate, ctx) ||
+                TryMatchEqualityClause(eqOp.RightOperand, eqOp.LeftOperand, paramSymbol, predicate, ctx))
+            {
+                return true;
+            }
+
+            return false;
+        }
+
+        if (expr is IInvocationOperation inv &&
+            string.Equals(inv.TargetMethod.Name, "Equals", StringComparison.Ordinal))
+        {
+            if (inv.Instance is not null && inv.Arguments.Length >= 1 &&
+                IsMethodNameAccess(inv.Instance, paramSymbol) &&
+                EvaluateExpression(inv.Arguments[0].Value, ctx) is StringVal sv1)
+            {
+                predicate.Name = sv1.Value;
+                return true;
+            }
+
+            if (inv.TargetMethod.IsStatic && inv.Arguments.Length >= 2)
+            {
+                if (IsMethodNameAccess(inv.Arguments[0].Value, paramSymbol) &&
+                    EvaluateExpression(inv.Arguments[1].Value, ctx) is StringVal sv2)
+                {
+                    predicate.Name = sv2.Value;
+                    return true;
+                }
+
+                if (IsMethodNameAccess(inv.Arguments[1].Value, paramSymbol) &&
+                    EvaluateExpression(inv.Arguments[0].Value, ctx) is StringVal sv3)
+                {
+                    predicate.Name = sv3.Value;
+                    return true;
+                }
+            }
+        }
+
+        return false;
+    }
+
+    private static bool TryMatchEqualityClause(
+        IOperation lhs,
+        IOperation rhs,
+        IParameterSymbol paramSymbol,
+        LinqMethodPredicate predicate,
+        EvalContext ctx)
+    {
+        while (lhs is IConversionOperation { IsImplicit: true } lc) lhs = lc.Operand;
+        while (rhs is IConversionOperation { IsImplicit: true } rc) rhs = rc.Operand;
+
+        if (IsMethodNameAccess(lhs, paramSymbol) && EvaluateExpression(rhs, ctx) is StringVal nameVal)
+        {
+            predicate.Name = nameVal.Value;
+            return true;
+        }
+
+        if (IsMethodParametersLengthAccess(lhs, paramSymbol) && EvaluateExpression(rhs, ctx) is IntVal lenVal)
+        {
+            predicate.ParamCount = lenVal.Value;
+            return true;
+        }
+
+        if (TryMatchMethodBoolProperty(lhs, paramSymbol, out var boolProp) && EvaluateExpression(rhs, ctx) is BoolVal bv)
+        {
+            return ApplyBoolPredicate(predicate, boolProp, bv.Value);
+        }
+
+        if (TryMatchIndexedParameterTypeAccess(lhs, paramSymbol, ctx, out var paramIdx) &&
+            EvaluateExpression(rhs, ctx) is TypeVal { IsByRef: false } paramTypeVal)
+        {
+            predicate.ParamTypesByIndex ??= new Dictionary<int, ITypeSymbol>();
+            predicate.ParamTypesByIndex[paramIdx] = paramTypeVal.Type;
+            return true;
+        }
+
+        return false;
+    }
+
+    private static bool IsMethodNameAccess(IOperation op, IParameterSymbol paramSymbol) =>
+        op is IPropertyReferenceOperation
+        {
+            Property.Name: "Name",
+            Instance: IParameterReferenceOperation pRef
+        } && SymbolEqualityComparer.Default.Equals(pRef.Parameter, paramSymbol);
+
+    private static bool TryMatchMethodBoolProperty(IOperation op, IParameterSymbol paramSymbol, out string propertyName)
+    {
+        if (op is IPropertyReferenceOperation
+            {
+                Property.Name: "IsStatic" or "IsGenericMethod",
+                Instance: IParameterReferenceOperation pRef
+            } prop &&
+            SymbolEqualityComparer.Default.Equals(pRef.Parameter, paramSymbol))
+        {
+            propertyName = prop.Property.Name;
+            return true;
+        }
+
+        propertyName = string.Empty;
+        return false;
+    }
+
+    private static bool ApplyBoolPredicate(LinqMethodPredicate predicate, string propName, bool expectedValue)
+    {
+        switch (propName)
+        {
+            case "IsStatic":
+                predicate.IsStatic = expectedValue;
+                return true;
+            case "IsGenericMethod":
+                predicate.IsGenericMethod = expectedValue;
+                return true;
+            default:
+                return false;
+        }
+    }
+
+    private static bool IsGetParametersCall(IOperation op, IParameterSymbol paramSymbol) =>
+        op is IInvocationOperation
+        {
+            TargetMethod.Name: "GetParameters",
+            Arguments.Length: 0,
+            Instance: IParameterReferenceOperation pRef
+        } && SymbolEqualityComparer.Default.Equals(pRef.Parameter, paramSymbol);
+
+    private static bool IsMethodParametersLengthAccess(IOperation op, IParameterSymbol paramSymbol)
+    {
+        if (op is IPropertyReferenceOperation { Property.Name: "Length", Instance: { } arrInst } &&
+            IsGetParametersCall(arrInst, paramSymbol))
+        {
+            return true;
+        }
+
+        if (op is IInvocationOperation
+            {
+                TargetMethod.Name: "Count",
+                Arguments.Length: 1
+            } countInv &&
+            Il2CppSymbols.IsExactType(countInv.TargetMethod.ContainingType, "System.Linq", "Enumerable") &&
+            IsGetParametersCall(countInv.Arguments[0].Value, paramSymbol))
+        {
+            return true;
+        }
+
+        return false;
+    }
+
+    private static bool TryMatchIndexedParameterTypeAccess(
+        IOperation op,
+        IParameterSymbol paramSymbol,
+        EvalContext ctx,
+        out int index)
+    {
+        index = -1;
+        if (op is IPropertyReferenceOperation
+            {
+                Property.Name: "ParameterType",
+                Instance: IArrayElementReferenceOperation { Indices.Length: 1 } elemRef
+            } &&
+            IsGetParametersCall(elemRef.ArrayReference, paramSymbol) &&
+            EvaluateExpression(elemRef.Indices[0], ctx) is IntVal idxVal)
+        {
+            index = idxVal.Value;
+            return true;
+        }
+
+        return false;
     }
 
     private static bool TryEvaluateOptionalTypeArrayArg(

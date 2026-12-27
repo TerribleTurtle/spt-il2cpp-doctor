@@ -23,12 +23,14 @@ public sealed class V140Wave2AnalyzerTests
         {
             public struct Vector3
             {
+                private static readonly IntPtr NativeClassPtr = new IntPtr(10);
                 public float x, y, z;
                 public Vector3 normalized => this;
             }
 
             public struct Color32
             {
+                private static readonly IntPtr NativeClassPtr = new IntPtr(11);
                 public byte r, g, b, a;
             }
         }

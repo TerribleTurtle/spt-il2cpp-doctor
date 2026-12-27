@@ -124,7 +124,7 @@ public sealed class HarmonyPatchSafetyAnalyzerTests
                 public GameWorld(int seed) : base(IntPtr.Zero) { }
 
                 public void CleanMethod(int count) { _ = NativeMethodInfoPtr_CleanMethod; }
-                public void HandleError(Il2CppSystem.Exception error) { _ = NativeMethodInfoPtr_HandleError; }
+                public virtual void HandleError(Il2CppSystem.Exception error) { _ = NativeMethodInfoPtr_HandleError; }
                 public void HandleList(Il2CppSystem.Collections.Generic.List<PlayerOwner> owners) { _ = NativeMethodInfoPtr_HandleList; }
                 public void HandleDict(Il2CppSystem.Collections.Generic.Dictionary<string, PlayerOwner> lookup) { _ = NativeMethodInfoPtr_HandleDict; }
                 public void HandleBytes(Il2CppStructArray<byte> payload) { _ = NativeMethodInfoPtr_HandleBytes; }
@@ -208,6 +208,7 @@ public sealed class HarmonyPatchSafetyAnalyzerTests
             public class ClientGameWorld : GameWorld
             {
                 public ClientGameWorld(IntPtr ptr) : base(ptr) { }
+                public override void HandleError(Il2CppSystem.Exception error) { base.HandleError(error); }
             }
         }
         """;
