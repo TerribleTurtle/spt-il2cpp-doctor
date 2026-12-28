@@ -1465,7 +1465,7 @@ public static class CliRunner
                 writer.WriteLine("  Map SPT 4.1 numbered methods (method_N / smethod_N / vmethod_N) to SPT 5.0 symbols via neighbor anchoring and signature scoring.");
                 writer.WriteLine();
                 writer.WriteLine("Usage:");
-                writer.WriteLine("  spt-il2cpp-doctor map-symbols <symbol-or-dll> --spt4-dir <dir> --spt-dir <dir> [--format text|json] [-o <file>]");
+                writer.WriteLine("  spt-il2cpp-doctor map-symbols <symbol-or-dll> --spt4-dir <dir> --spt-dir <dir> [--format text|json] [-o <file>] [--redact-paths]");
                 writer.WriteLine();
                 writer.WriteLine("Options:");
                 writer.WriteLine("  --spt4-dir <dir>         SPT 4.1 root or Managed directory (defaults to $env:SPT4_DIR)");
@@ -1482,11 +1482,11 @@ public static class CliRunner
 
             case "inspect":
                 writer.WriteLine("Command: inspect");
-                writer.WriteLine("  Inspect an SPT 5.0 type or member offline (hierarchy, [ObfuscatedName], non-blittable ValueType box status, RVA sharers, SharedBodyGuard, .pdata, & 1-hop [InlinedInto] callers).");
+                writer.WriteLine("  Inspect an SPT 5.0 type or member offline (hierarchy, [ObfuscatedName], non-blittable ValueType box status, RVA sharers, SharedBodyGuard, .pdata, & 1-3 hop [InlinedInto] callers).");
                 writer.WriteLine("  Whole-type queries hide unpatchable generated field accessors by default (pass --include-field-accessors to show all; explicit Type.Member queries always include them).");
                 writer.WriteLine();
                 writer.WriteLine("Usage:");
-                writer.WriteLine("  spt-il2cpp-doctor inspect <TypeOrMember> --spt-dir <dir> [--filter <text>] [--patchable-only] [--caller-depth <1..3>] [--limit <N>] [--include-field-accessors] [--members] [--format text|json] [-o <file>]");
+                writer.WriteLine("  spt-il2cpp-doctor inspect <TypeOrMember> --spt-dir <dir> [--filter <text>] [--patchable-only] [--caller-depth <1..3>] [--limit <N>] [--include-field-accessors] [--members] [--format text|json] [-o <file>] [--redact-paths]");
                 writer.WriteLine();
                 writer.WriteLine("Options:");
                 writer.WriteLine("  --spt-dir <dir>              Target SPT IL2CPP root or BepInEx/interop directory (alias: --spt5-dir, mutually exclusive; defaults to $env:SPT_DIR / $env:SPT5_DIR)");
@@ -1512,8 +1512,8 @@ public static class CliRunner
                 writer.WriteLine("  Search SPT 5.0 interop types and [ObfuscatedName] attributes offline, or symbolicate crash-offset RVAs via MethodAddressToToken.db and GameAssembly.dll .pdata.");
                 writer.WriteLine();
                 writer.WriteLine("Usage:");
-                writer.WriteLine("  spt-il2cpp-doctor find <query> --spt-dir <dir> [--limit <N>] [--format text|json] [-o <file>]");
-                writer.WriteLine("  spt-il2cpp-doctor find --rva <addr> --spt-dir <dir> [--limit <N>] [--format text|json] [-o <file>]");
+                writer.WriteLine("  spt-il2cpp-doctor find <query> --spt-dir <dir> [--limit <N>] [--format text|json] [-o <file>] [--redact-paths]");
+                writer.WriteLine("  spt-il2cpp-doctor find --rva <addr> --spt-dir <dir> [--limit <N>] [--format text|json] [-o <file>] [--redact-paths]");
                 writer.WriteLine();
                 writer.WriteLine("Options:");
                 writer.WriteLine("  --rva <addr>             Symbolicate a native RVA (0xHEX, plain hex, sub_<HEX>, GameAssembly.dll+0xHEX; mutually exclusive with <query>)");
@@ -1552,12 +1552,12 @@ public static class CliRunner
                 writer.WriteLine("Quick Start:");
                 writer.WriteLine("  $env:SPT_DIR = \"D:\\SPT5.0\"                           # Set once per shell (optional; or pass --spt-dir)");
                 writer.WriteLine("  spt-il2cpp-doctor scan .                            # Audit project, .dll patches, API diffs, & C# IL2CPP rules");
-                writer.WriteLine("  spt-il2cpp-doctor inspect EFT.Player --limit 10     # Inspect type methods, RVAs, & 1-hop inlined callers");
+                writer.WriteLine("  spt-il2cpp-doctor inspect EFT.Player --limit 10     # Inspect type methods, RVAs, & 1-3 hop inlined callers");
                 writer.WriteLine("  spt-il2cpp-doctor find HealthController             # Search types/[ObfuscatedName] or --rva crash offsets");
                 writer.WriteLine();
                 writer.WriteLine("Commands:");
                 writer.WriteLine("  scan [path]              Unified SPT 5.0 manifest, binary detour/API, and Roslyn IL2CPP scan (defaults to '.')");
-                writer.WriteLine("  inspect <type|member>    Inspect SPT 5.0 type/method metadata, RVAs, SharedBodyGuard, & 1-hop callers");
+                writer.WriteLine("  inspect <type|member>    Inspect SPT 5.0 type/method metadata, RVAs, SharedBodyGuard, & 1-3 hop callers");
                 writer.WriteLine("  find <query|--rva>       Search SPT 5.0 types/[ObfuscatedName] or symbolicate crash-offset RVAs");
                 writer.WriteLine("  check-project [path]     Check .sln/.slnx/.csproj TFM, nuget.config mappings, and manifest traps (defaults to '.')");
                 writer.WriteLine("  check-patches <dll|dir>  Check Harmony & ModulePatch targets for inlining, shared RVAs, and signatures");
