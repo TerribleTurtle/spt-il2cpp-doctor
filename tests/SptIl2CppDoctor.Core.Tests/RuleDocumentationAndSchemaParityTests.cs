@@ -1676,6 +1676,12 @@ public sealed class RuleDocumentationAndSchemaParityTests
         Assert.Contains("Il2CppInterop.Runtime", baselineLine, StringComparison.Ordinal);
         Assert.Contains("BepInEx.Unity.IL2CPP", baselineLine, StringComparison.Ordinal);
         Assert.DoesNotContain("(scan and inspect warn offline if your local SPT 5.0 DLLs drift)", baselineLine, StringComparison.Ordinal);
+
+        // 5. Package metadata and GitHub issue template config stay synced with RuleCatalog.All.Count
+        var cliCsprojText = File.ReadAllText(Path.Combine(repoRoot, "src", "SptIl2CppDoctor.Cli", "SptIl2CppDoctor.Cli.csproj"));
+        Assert.Contains($"{RuleCatalog.All.Count}-rule", cliCsprojText, StringComparison.Ordinal);
+        var issueConfigText = File.ReadAllText(Path.Combine(repoRoot, ".github", "ISSUE_TEMPLATE", "config.yml"));
+        Assert.Contains($"all {RuleCatalog.All.Count} rule", issueConfigText, StringComparison.Ordinal);
     }
 
     [Fact]

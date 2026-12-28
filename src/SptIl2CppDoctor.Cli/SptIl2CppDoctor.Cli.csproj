@@ -10,7 +10,7 @@
     <PackageReadmeFile>README.md</PackageReadmeFile>
     <PackageIcon>icon.png</PackageIcon>
     <PackageTags>spt;sptushonka;escapefromtushonka;il2cpp;bepinex;bepinxdx;harmony;modulepatch;classinjector;unity6;cli;dotnet-tool;inspect;static-analysis;sarif</PackageTags>
-    <Description>Offline, read-only .NET 10 CLI for SPT 5.0 (BepInXDX, Unity 6 IL2CPP) client mods and 4.1-to-5.0 porting. Complements SPTushonka.Analyzers.IL2CPP: inspect patchability/RVAs/callers, find types and crash RVAs, map 4.1 method_N renames, and run 52-rule binary/manifest/C# scans (text, Markdown, JSON, SARIF 2.1.0).</Description>
+    <Description>Offline, read-only .NET 10 CLI for SPT 5.0 (BepInXDX, Unity 6 IL2CPP) client mods and 4.1-to-5.0 porting. Complements SPTushonka.Analyzers.IL2CPP: inspect patchability/RVAs/callers, find types and crash RVAs, map 4.1 method_N renames, and run 53-rule binary/manifest/C# scans (text, Markdown, JSON, SARIF 2.1.0).</Description>
   </PropertyGroup>
 
   <ItemGroup>
