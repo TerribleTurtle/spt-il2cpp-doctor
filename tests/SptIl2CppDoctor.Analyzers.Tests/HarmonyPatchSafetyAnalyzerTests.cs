@@ -1989,6 +1989,104 @@ public sealed class HarmonyPatchSafetyAnalyzerTests
         Assert.DoesNotContain("Unity message dispatch", nonVirtualMsg, StringComparison.Ordinal);
     }
 
+    [Fact]
+    public async Task Sptil007_PositiveOverloadPriority_FlagsGeneratedWrappers_AndSkipsModSubclasses()
+    {
+        const string stubSource = """
+            using System;
+            using System.Runtime.CompilerServices;
+            using Il2CppInterop.Runtime.InteropTypes;
+
+            namespace System.Runtime.CompilerServices
+            {
+                [AttributeUsage(AttributeTargets.Method | AttributeTargets.Constructor | AttributeTargets.Property, Inherited = false)]
+                internal sealed class OverloadResolutionPriorityAttribute : Attribute
+                {
+                    public OverloadResolutionPriorityAttribute(int priority) => Priority = priority;
+                    public int Priority { get; }
+                }
+            }
+
+            namespace EFT
+            {
+                public class CompositeDisposable : Il2CppSystem.Object
+                {
+                    private static readonly IntPtr NativeMethodInfoPtr_AddDisposable = new IntPtr(1);
+                    public CompositeDisposable(IntPtr ptr) : base(ptr) => _ = NativeMethodInfoPtr_AddDisposable;
+
+                    public void AddDisposable(Il2CppSystem.Action destroy) { }
+
+                    [OverloadResolutionPriority(1)]
+                    public void AddDisposable(Action destroy) { }
+                }
+            }
+            """;
+
+        var stubRef = AnalyzerTestHarness.CompileInteropStubReference("PositivePriorityStub", stubSource);
+
+        const string source = """
+            using System;
+            using System.Reflection;
+            using System.Runtime.CompilerServices;
+            using EFT;
+            using HarmonyLib;
+            using Il2CppInterop.Runtime.InteropTypes;
+            using SPTushonka.Reflection.Patching;
+
+            namespace SampleMod;
+
+            public sealed class ModManagedSubclass : CompositeDisposable
+            {
+                public ModManagedSubclass(IntPtr ptr) : base(ptr) { }
+
+                [OverloadResolutionPriority(1)]
+                public void ModManagedHelper(Action cb) => cb();
+            }
+
+            public sealed class BadPositivePriorityPatch : ModulePatch
+            {
+                protected override MethodBase? GetTargetMethod() =>
+                    AccessTools.Method(typeof(CompositeDisposable), nameof(CompositeDisposable.AddDisposable), [typeof(Action)]);
+
+                [PatchPostfix]
+                private static void Postfix() { }
+            }
+
+            public sealed class CleanUnqualifiedPatch : ModulePatch
+            {
+                protected override MethodBase? GetTargetMethod() =>
+                    AccessTools.Method(typeof(CompositeDisposable), nameof(CompositeDisposable.AddDisposable));
+
+                [PatchPostfix]
+                private static void Postfix() { }
+            }
+
+            public sealed class CleanModSubclassPositivePriorityPatch : ModulePatch
+            {
+                protected override MethodBase? GetTargetMethod() =>
+                    AccessTools.Method(typeof(ModManagedSubclass), nameof(ModManagedSubclass.ModManagedHelper), [typeof(Action)]);
+
+                [PatchPostfix]
+                private static void Postfix() { }
+            }
+            """;
+
+        var compilation = AnalyzerTestHarness.CreateModCompilation(
+            source,
+            includeBepInExIl2Cpp: true,
+            extraReferences: [stubRef]);
+
+        var diags = (await AnalyzerTestHarness.RunAnalyzersAsync(
+            compilation,
+            [new HarmonyPatchSafetyAnalyzer()]))
+            .Where(static d => d.Id == "SPTIL007")
+            .ToArray();
+
+        var hit = Assert.Single(diags);
+        Assert.Contains("[OverloadResolutionPriority(1)]", hit.GetMessage(CultureInfo.InvariantCulture), StringComparison.Ordinal);
+        Assert.Contains("CompositeDisposable.AddDisposable", hit.GetMessage(CultureInfo.InvariantCulture), StringComparison.Ordinal);
+    }
+
     private static int ReplaceAsciiTokenInPlace(byte[] buffer, string search, string replacement)
     {
         var needle = Encoding.ASCII.GetBytes(search);

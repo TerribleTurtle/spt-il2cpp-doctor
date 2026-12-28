@@ -737,10 +737,15 @@ public sealed class HarmonyPatchSafetyAnalyzer : DiagnosticAnalyzer
         var targetMethod = target.TargetMethod;
         var declaringType = target.TargetType;
 
-        if (PatchTargetResolver.HasNegativeOverloadResolutionPriority(targetMethod))
+        if (PatchTargetResolver.TryGetSyntheticOverloadResolutionPriority(
+                declaringType,
+                targetMethod,
+                compilation,
+                lazyPrivateProbe.Value,
+                out var overloadPriority))
         {
             var msg =
-                $"Target '{targetDisplay}' is a synthetic [OverloadResolutionPriority(-1)] managed-argument adapter; native C++ game calls bypass detours on this wrapper — specify native Il2CppSystem.* parameter types in GetTargetMethod() / [HarmonyPatch]";
+                $"Target '{targetDisplay}' is a synthetic [OverloadResolutionPriority({overloadPriority.ToString(CultureInfo.InvariantCulture)})] managed-argument adapter; native C++ game calls bypass detours on this wrapper — specify native Il2CppSystem.* parameter types in GetTargetMethod() / [HarmonyPatch]";
             reportDiagnostic(
                 Diagnostic.Create(
                     DiagnosticDescriptors.Sptil007SyntheticOrFieldAccessorTarget,

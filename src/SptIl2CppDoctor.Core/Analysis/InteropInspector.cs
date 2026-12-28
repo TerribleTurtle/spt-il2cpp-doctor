@@ -680,7 +680,7 @@ public static class InteropInspector
         InteropUniverse universe)
     {
         var ordered = candidates
-            .OrderBy(m => m.HasNegativeOverloadPriority || IsSyntheticPointerConstructor(universe, declaringType, m) ? 1 : 0)
+            .OrderBy(m => IsSyntheticOverloadPriority(universe, declaringType, m) || IsSyntheticPointerConstructor(universe, declaringType, m) ? 1 : 0)
             .ToArray();
 
         var shown = ordered
@@ -1067,7 +1067,8 @@ public static class InteropInspector
             IsGenericSharedBody: core.IsGenericSharedBody,
             Verdict: core.Verdict,
             PatchNotes: notes,
-            OneHopCallers: oneHopCallers);
+            OneHopCallers: oneHopCallers,
+            OverloadResolutionPriority: method.OverloadResolutionPriority);
     }
 
     private sealed record MethodEvaluationCore(
@@ -1131,10 +1132,11 @@ public static class InteropInspector
                                    (declaringType.GenericArity > 0 &&
                                     declaringType.GenericParamIsValueTypeConstrained.Any(static isStruct => !isStruct)));
 
+        var isSyntheticOverload = IsSyntheticOverloadPriority(universe, declaringType, method);
         var isSyntheticPointerCtor = IsSyntheticPointerConstructor(universe, declaringType, method);
 
         PatchabilityVerdict verdict;
-        if (method.HasNegativeOverloadPriority || isSyntheticPointerCtor)
+        if (isSyntheticOverload || isSyntheticPointerCtor)
         {
             verdict = PatchabilityVerdict.UnpatchableSyntheticOverload;
         }
@@ -1195,6 +1197,17 @@ public static class InteropInspector
             Verdict: verdict);
     }
 
+    internal static bool IsGeneratedWrapperType(InteropUniverse universe, IndexedType type) =>
+        universe.GetAssemblyTier(type.Assembly.ShortAssemblyName) == AssemblyOriginTier.Interop ||
+        type.HasField("NativeClassPtr") ||
+        type.ObfuscatedName is not null;
+
+    internal static bool IsSyntheticOverloadPriority(
+        InteropUniverse universe,
+        IndexedType declaringType,
+        IndexedMethod method) =>
+        method.HasNonZeroOverloadPriority && IsGeneratedWrapperType(universe, declaringType);
+
     internal static bool IsSyntheticPointerConstructor(
         InteropUniverse universe,
         IndexedType declaringType,
@@ -1213,12 +1226,7 @@ public static class InteropInspector
             return false;
         }
 
-        var isGeneratedWrapper =
-            universe.GetAssemblyTier(declaringType.Assembly.ShortAssemblyName) == AssemblyOriginTier.Interop ||
-            declaringType.HasField("NativeClassPtr") ||
-            declaringType.ObfuscatedName is not null;
-
-        return isGeneratedWrapper && universe.IsIl2CppObjectType(declaringType);
+        return IsGeneratedWrapperType(universe, declaringType) && universe.IsIl2CppObjectType(declaringType);
     }
 
     private static List<string> BuildPatchNotes(
@@ -1230,9 +1238,12 @@ public static class InteropInspector
     {
         var notes = new List<string>();
 
-        if (method.HasNegativeOverloadPriority)
+        if (IsSyntheticOverloadPriority(universe, declaringType, method))
         {
-            notes.Add("Synthetic [OverloadResolutionPriority(-1)] managed-argument adapter (SPTIL007); native C++ calls bypass detours on this overload. Target the native IL2CPP overload instead.");
+            var prio = method.OverloadResolutionPriority!.Value;
+            notes.Add(string.Create(
+                CultureInfo.InvariantCulture,
+                $"Synthetic [OverloadResolutionPriority({prio})] managed-argument adapter (SPTIL007); native C++ calls bypass detours on this overload. Target the native IL2CPP overload instead."));
         }
 
         if (IsSyntheticPointerConstructor(universe, declaringType, method))
@@ -1314,6 +1325,20 @@ public static class InteropInspector
             notes.Add($"Shares native RVA {core.NativeBody.Rva} with {core.NativeBody.SharedRvaCount - 1} other method(s) (SHARED_NATIVE_BODY). {guardDetail}");
         }
 
+        if (core.BackingKind == Il2CppBackingKind.NativeInterfaceMethod)
+        {
+            notes.Add(core.IsSharedNativeBody && core.NativeBody.SharedBodyGuard == SharedBodyGuardStatus.Unguarded
+                ? "Calls through NativeInterfaceMethodInfoPtr_* (Il2CppInterop VTableDetour); Il2CppInterop 1.6.30+ refuses to detour unguarded shared-body interface methods to prevent cross-type corruption — patch a concrete implementing method or unshared caller instead."
+                : "Calls through NativeInterfaceMethodInfoPtr_*; Il2CppInterop 1.6.30+ hooks interface methods via per-class VTableDetour (and refuses unguarded shared native bodies).");
+        }
+
+        if (core.Verdict == PatchabilityVerdict.ManagedWrapperOrUnstripped &&
+            IsGeneratedWrapperType(universe, declaringType) &&
+            !method.IsConstructor)
+        {
+            notes.Add("Managed/unstripped wrapper with no native IL2CPP body; Harmony detours only run for managed plugin calls and are bypassed by native C++ game callers.");
+        }
+
         if (definingAsm.IsReferenceAssembly)
         {
             notes.Add("Loaded from reference-only stub assembly (no IL bodies, MethodAddressToToken.db, or GameAssembly.dll .pdata); pass a full SPT 5.0 install directory for complete native verification.");
@@ -1384,10 +1409,10 @@ public static class InteropInspector
             .ToList();
 
         // PassSptInlineMarks disassembles native GameAssembly.dll bodies only; never let a synthetic
-        // [OverloadResolutionPriority(-1)] managed adapter create false ambiguity against its native twin.
-        if (matched.Count > 1 && matched.Any(static m => !m.HasNegativeOverloadPriority))
+        // [OverloadResolutionPriority(N)] managed adapter create false ambiguity against its native twin.
+        if (matched.Count > 1 && matched.Any(m => !IsSyntheticOverloadPriority(universe, declType, m)))
         {
-            matched = matched.Where(static m => !m.HasNegativeOverloadPriority).ToList();
+            matched = matched.Where(m => !IsSyntheticOverloadPriority(universe, declType, m)).ToList();
         }
 
         if (matched.Count == 0)
@@ -2502,13 +2527,17 @@ public static class InteropInspector
         IndexedType? CheckableClass,
         TypeSig? ObjectSig);
 
-    internal static string FormatSharedBodyGuardSuffix(SharedBodyGuardStatus status) =>
+    internal static string FormatSharedBodyGuardSuffix(
+        SharedBodyGuardStatus status,
+        Il2CppBackingKind backingKind = Il2CppBackingKind.Unknown) =>
         status switch
         {
             SharedBodyGuardStatus.Win64SlotGuarded =>
                 " [SharedBodyGuard: Win64SlotGuarded — disjoint Win64 reference-class slot(s) checked at runtime]",
             SharedBodyGuardStatus.PartiallyCheckable =>
                 " [SharedBodyGuard: PartiallyCheckable — slot guard cannot distinguish all sharers; detour may still fire on sibling calls]",
+            SharedBodyGuardStatus.Unguarded when backingKind == Il2CppBackingKind.NativeInterfaceMethod =>
+                " [SharedBodyGuard: Unguarded — no distinct checkable reference-class slot survives across sharers; Il2CppInterop 1.6.30+ refuses unguarded shared-body interface (VTableDetour) patches]",
             SharedBodyGuardStatus.Unguarded =>
                 " [SharedBodyGuard: Unguarded — no distinct checkable reference-class slot survives across sharers]",
             _ => string.Empty,

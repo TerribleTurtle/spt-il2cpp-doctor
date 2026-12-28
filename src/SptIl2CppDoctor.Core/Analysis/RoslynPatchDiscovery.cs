@@ -1032,7 +1032,7 @@ internal static class RoslynPatchDiscovery
                         indexedMethod,
                         targetRva,
                         sharedCount);
-                    var guardSuffix = InteropInspector.FormatSharedBodyGuardSuffix(guardStatus);
+                    var guardSuffix = InteropInspector.FormatSharedBodyGuardSuffix(guardStatus, backingKind);
                     results.Add(new DoctorDiagnostic(
                         RuleId: RuleIds.SharedNativeBody,
                         Severity: DoctorSeverity.Warning,

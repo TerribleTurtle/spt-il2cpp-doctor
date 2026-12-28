@@ -1138,10 +1138,13 @@ function Get-AffectedRuleIdsForSurface {
             "FieldAccessorAttribute.cs" { & $addRules @("SPTIL007", "SPTIL031") }
             "InlinedIntoAttribute.cs" { & $addRules @("SPTIL008") }
             "SharedBodyAttribute.cs" { & $addRules @("SHARED_NATIVE_BODY") }
-            "Il2CppDetourMethodPatcher.cs" { & $addRules @("SPTIL004", "SPTIL006", "SPTIL007", "SPTIL008", "SPTIL009", "SPTIL037") }
+            "Il2CppDetourMethodPatcher.cs" { & $addRules @("SPTIL004", "SPTIL006", "SPTIL007", "SPTIL008", "SPTIL009", "SPTIL037", "SHARED_NATIVE_BODY") }
+            "Il2CppInteropUtils.cs" { & $addRules @("SPTIL007", "SHARED_NATIVE_BODY") }
             "PatchSignatureCheck.cs" { & $addRules @("SPTIL006") }
+            "PluginOnlyMethodCheck.cs" { & $addRules @("SPTIL007") }
             "SharedBodyCheck.cs" { & $addRules @("SHARED_NATIVE_BODY") }
             "SharedBodyGuard.cs" { & $addRules @("SHARED_NATIVE_BODY") }
+            "VTableDetour.cs" { & $addRules @("SHARED_NATIVE_BODY") }
             "ClassInjector.Constructors.cs" { & $addRules @("SPTIL011", "SPTIL017", "SPTIL020") }
             "ClassInjector.cs" { & $addRules @("SPTIL010", "SPTIL011", "SPTIL012", "SPTIL016", "SPTIL017", "SPTIL020", "SPTIL024", "SPTIL030") }
             "EnumInjector.cs" { & $addRules @("SPTIL025") }
@@ -2305,6 +2308,7 @@ try {
                 $null
             }
             $expectedCommitSha = $linkedHead
+            $nuspecCommit = $null
             if ($compareMode -in @("nugetAndGitCommit", "gitCommit")) {
                 $nuspecCommit = Get-NuGetPackageCommitSha -PackageBaseUrl $packageBaseUrl -PackageId $pkgId -Version $liveVer -RequestTimeoutSec $TimeoutSec
                 if (-not [string]::IsNullOrWhiteSpace($nuspecCommit)) {
@@ -2333,14 +2337,22 @@ try {
             switch ($compareMode) {
                 "nugetAndGitCommit" {
                     $verOk = ($binInfo.Version -eq $liveVer)
-                    $shaOk = if ($null -ne $expectedCommitSha -and -not [string]::IsNullOrWhiteSpace($binInfo.CommitSha)) {
-                        Test-ShaPrefixMatch -ShaA $binInfo.CommitSha -ShaB $expectedCommitSha
+                    $matchesNuspecSha = (-not [string]::IsNullOrWhiteSpace($nuspecCommit)) -and (Test-ShaPrefixMatch -ShaA $binInfo.CommitSha -ShaB $nuspecCommit)
+                    $matchesLinkedHeadSha = (-not [string]::IsNullOrWhiteSpace($linkedHead)) -and (Test-ShaPrefixMatch -ShaA $binInfo.CommitSha -ShaB $linkedHead)
+                    $hasExpectedSha = (-not [string]::IsNullOrWhiteSpace($nuspecCommit)) -or (-not [string]::IsNullOrWhiteSpace($linkedHead))
+                    $shaOk = if ($hasExpectedSha -and -not [string]::IsNullOrWhiteSpace($binInfo.CommitSha)) {
+                        $matchesNuspecSha -or $matchesLinkedHeadSha
                     }
                     else {
                         $true
                     }
                     $localMatch = ($verOk -and $shaOk)
-                    if ($null -ne $expectedCommitSha) {
+                    if (-not [string]::IsNullOrWhiteSpace($nuspecCommit) -and
+                        -not [string]::IsNullOrWhiteSpace($linkedHead) -and
+                        -not (Test-ShaPrefixMatch -ShaA $nuspecCommit -ShaB $linkedHead)) {
+                        $expectedLabel = "$liveVer+$(Format-ShortSha $nuspecCommit) (or $(Format-ShortSha $linkedHead))"
+                    }
+                    elseif ($null -ne $expectedCommitSha) {
                         $expectedLabel = "$liveVer+$(Format-ShortSha $expectedCommitSha)"
                     }
                     if (-not [string]::IsNullOrWhiteSpace($binInfo.CommitSha)) {

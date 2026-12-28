@@ -129,7 +129,7 @@ public static class RuleCatalog
         Create(
             RuleIds.Sptil007SyntheticOrFieldAccessorTarget,
             "Patching",
-            "Patch targets an unpatchable IL2CPP field accessor, (-1 priority) overload, or T(IntPtr) ctor.",
+            "Patch targets an unpatchable IL2CPP field accessor, non-zero priority overload, or T(IntPtr) ctor.",
             DiagnosticSeverity.Error,
             DiagnosticCertainty.ConfirmedTrap,
             "Target the native IL2CPP overload using Il2CppSystem.* parameter types (excluding synthetic T(IntPtr) ctors), or patch a field caller.",
@@ -432,7 +432,7 @@ public static class RuleCatalog
             "Target method shares its native COMDAT/folded RVA with other IL2CPP methods.",
             DiagnosticSeverity.Warning,
             DiagnosticCertainty.ConfirmedTrap,
-            "Patch a caller/callee with an unshared native RVA (1.6.16+ SharedBodyGuard checks distinct class slots, not primitives/byref/generics/interfaces/non-{1,2,4,8}B).",
+            "Patch an unshared caller/callee (1.6.16+ SharedBodyGuard checks distinct class slots, not primitives/byref/generics/interfaces/>8B; 1.6.30+ refuses unguarded interface detours).",
             "protected override MethodBase GetTargetMethod() =>\n    AccessTools.Method(typeof(FoldedHelper), nameof(FoldedHelper.IsActive));",
             "protected override MethodBase GetTargetMethod() =>\n    AccessTools.Method(typeof(RaidController), nameof(RaidController.TickActiveState));"),
 

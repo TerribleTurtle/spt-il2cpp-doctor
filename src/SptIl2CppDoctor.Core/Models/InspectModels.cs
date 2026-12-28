@@ -156,7 +156,8 @@ public sealed record InspectedMethodInfo(
     bool IsGenericSharedBody,
     PatchabilityVerdict Verdict,
     IReadOnlyList<string> PatchNotes,
-    IReadOnlyList<InspectedCallerResolution> OneHopCallers);
+    IReadOnlyList<InspectedCallerResolution> OneHopCallers,
+    [property: JsonIgnore] int? OverloadResolutionPriority = null);
 
 public sealed class InspectReport
 {
