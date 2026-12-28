@@ -69,12 +69,12 @@ internal static class DiagnosticDescriptors
 
     public static readonly DiagnosticDescriptor Sptil007SyntheticOrFieldAccessorTarget = new(
         id: "SPTIL007",
-        title: "Patch targets an unpatchable IL2CPP field accessor, synthetic (-1 priority) overload, or synthetic T(IntPtr) constructor",
+        title: "Patch targets an unpatchable IL2CPP field accessor, synthetic (non-zero priority) overload, or synthetic T(IntPtr) constructor",
         messageFormat: "{0}",
         category: "Patching",
         defaultSeverity: DiagnosticSeverity.Error,
         isEnabledByDefault: true,
-        description: "Generated [FieldAccessor] / NativeFieldInfoPtr_* / NativeFieldOffset_* field accessors and synthetic T(IntPtr) pointer constructors have no native method body to detour, and synthetic [OverloadResolutionPriority(-1)] managed-argument overloads are bypassed by native C++ game calls.",
+        description: "Generated [FieldAccessor] / NativeFieldInfoPtr_* / NativeFieldOffset_* field accessors and synthetic T(IntPtr) pointer constructors have no native method body to detour, and synthetic non-zero [OverloadResolutionPriority] managed-argument overloads are bypassed by native C++ game calls.",
         helpLinkUri: RulesDocBaseUri + "#sptil007");
 
     public static readonly DiagnosticDescriptor Sptil008InlinedTarget = new(

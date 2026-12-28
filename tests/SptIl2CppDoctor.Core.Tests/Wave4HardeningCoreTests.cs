@@ -705,4 +705,126 @@ public sealed class Wave4HardeningCoreTests
             }
         }
     }
+
+    [Fact]
+    public void CompiledIlTrapAnalyzer_Sptil028_PositiveOverloadPriority_GatesPerResolvedBaseType()
+    {
+        var tempRoot = Path.Combine(Path.GetTempPath(), $"spt_wave4_028_pos_{Guid.NewGuid():N}");
+        try
+        {
+            var interopDir = Path.Combine(tempRoot, "spt5", "BepInEx", "interop");
+            var pluginsDir = Path.Combine(tempRoot, "spt5", "BepInEx", "plugins");
+            var modDir = Path.Combine(tempRoot, "mod");
+            Directory.CreateDirectory(interopDir);
+            Directory.CreateDirectory(pluginsDir);
+            Directory.CreateDirectory(modDir);
+
+            var rtBytes = SyntheticAssemblyCompiler.CompileToBytes(
+                "Il2CppInterop.Runtime",
+                """
+                using System;
+                namespace Il2CppInterop.Runtime.InteropTypes
+                {
+                    public class Il2CppObjectBase { public Il2CppObjectBase(IntPtr ptr) { } }
+                }
+                """);
+            File.WriteAllBytes(Path.Combine(interopDir, "Il2CppInterop.Runtime.dll"), rtBytes);
+
+            var mscorlibBytes = SyntheticAssemblyCompiler.CompileToBytes(
+                "Il2Cppmscorlib",
+                """
+                using System;
+                using Il2CppInterop.Runtime.InteropTypes;
+                namespace Il2CppSystem
+                {
+                    public class Object : Il2CppObjectBase { public Object(IntPtr ptr) : base(ptr) { } }
+                    public class Action : Object { public Action(IntPtr ptr) : base(ptr) { } }
+                }
+                """,
+                [rtBytes]);
+            File.WriteAllBytes(Path.Combine(interopDir, "Il2Cppmscorlib.dll"), mscorlibBytes);
+
+            var acsBytes = SyntheticAssemblyCompiler.CompileToBytes(
+                "Assembly-CSharp",
+                """
+                using System;
+                using System.Runtime.CompilerServices;
+                namespace EFT
+                {
+                    public class CompositeDisposable : Il2CppSystem.Object
+                    {
+                        public CompositeDisposable(IntPtr ptr) : base(ptr) { }
+                        public void AddDisposable(Il2CppSystem.Action destroy) { }
+                        [OverloadResolutionPriority(1)]
+                        public void AddDisposable(Action destroy) { }
+                    }
+                }
+                """,
+                [rtBytes, mscorlibBytes]);
+            File.WriteAllBytes(Path.Combine(interopDir, "Assembly-CSharp.dll"), acsBytes);
+
+            var pluginBytes = SyntheticAssemblyCompiler.CompileToBytes(
+                "ModDerivedLib",
+                """
+                using System;
+                using System.Runtime.CompilerServices;
+                using EFT;
+                namespace ModDerivedLib
+                {
+                    public sealed class ModDerivedDisposable : CompositeDisposable
+                    {
+                        public ModDerivedDisposable(IntPtr ptr) : base(ptr) { }
+                        [OverloadResolutionPriority(1)]
+                        public void ModManagedAction(Action callback) => callback();
+                    }
+                }
+                """,
+                [rtBytes, mscorlibBytes, acsBytes]);
+            File.WriteAllBytes(Path.Combine(pluginsDir, "ModDerivedLib.dll"), pluginBytes);
+
+            var modPath = SyntheticAssemblyCompiler.WriteAssembly(
+                modDir,
+                "EngineA028PosMod",
+                """
+                using System;
+                using EFT;
+                using ModDerivedLib;
+
+                namespace EngineA028PosMod
+                {
+                    public static class Traps
+                    {
+                        public static readonly Type RtMarker = typeof(Il2CppInterop.Runtime.InteropTypes.Il2CppObjectBase);
+
+                        public static void Run()
+                        {
+                            // 1. Direct generated wrapper +1 synthetic overload -> MUST flag SPTIL028
+                            _ = typeof(CompositeDisposable).GetMethod("AddDisposable", new[] { typeof(Action) });
+
+                            // 2. Inherited generated wrapper +1 overload via mod subclass -> MUST flag SPTIL028
+                            _ = typeof(ModDerivedDisposable).GetMethod("AddDisposable", new[] { typeof(Action) });
+
+                            // 3. Mod-authored +1 managed method on subclass -> MUST NOT flag SPTIL028
+                            _ = typeof(ModDerivedDisposable).GetMethod("ModManagedAction", new[] { typeof(Action) });
+                        }
+                    }
+                }
+                """,
+                [rtBytes, mscorlibBytes, acsBytes, pluginBytes]);
+
+            using var universe = InteropUniverse.Open(Path.Combine(tempRoot, "spt5"), loadNativeMaps: false);
+            var diags = CompiledIlTrapAnalyzer.Analyze([modPath], universe);
+            var sptil028 = diags.Where(static d => d.RuleId == RuleIds.Sptil028ClrTypeInIl2CppReflectionSignature).ToArray();
+
+            Assert.Equal(2, sptil028.Length);
+            Assert.All(sptil028, static d => Assert.Equal("AddDisposable", d.TargetMember));
+        }
+        finally
+        {
+            if (Directory.Exists(tempRoot))
+            {
+                Directory.Delete(tempRoot, recursive: true);
+            }
+        }
+    }
 }

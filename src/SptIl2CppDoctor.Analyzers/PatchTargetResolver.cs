@@ -1330,7 +1330,8 @@ internal static class PatchTargetResolver
             SymbolEqualityComparer.Default.Equals(mapMethods.ImplType, idxVal.ImplType) &&
             SymbolEqualityComparer.Default.Equals(mapMethods.InterfaceType, idxVal.InterfaceType))
         {
-            var ifaceMethod = MatchMemberOnSingleType(mapMethods.InterfaceType, idxVal.InterfaceMethodQuery);
+            var isIfaceGeneratedWrapper = Il2CppSymbols.IsIl2CppGeneratedWrapper(mapMethods.InterfaceType, ctx.Compilation);
+            var ifaceMethod = MatchMemberOnSingleType(mapMethods.InterfaceType, idxVal.InterfaceMethodQuery, isIfaceGeneratedWrapper);
             if (ifaceMethod is not null &&
                 mapMethods.ImplType.FindImplementationForInterfaceMember(ifaceMethod) is IMethodSymbol implMethod)
             {
@@ -3040,7 +3041,8 @@ internal static class PatchTargetResolver
         var depth = 0;
         while (curType is not null && curType.TypeKind != TypeKind.Error && depth++ < 24)
         {
-            var matched = MatchMemberOnSingleType(curType, query);
+            var isGeneratedWrapper = Il2CppSymbols.IsIl2CppGeneratedWrapper(curType, compilation, lazyPrivateProbe.Value);
+            var matched = MatchMemberOnSingleType(curType, query, isGeneratedWrapper);
             if (matched is not null)
             {
                 if (!query.GenericMethodArguments.IsDefault &&
@@ -3059,7 +3061,7 @@ internal static class PatchTargetResolver
                 if (!SymbolEqualityComparer.Default.Equals(privateTypeDef, curType.OriginalDefinition))
                 {
                     // Match against unconstructed privateTypeDef to avoid cross-compilation TypeSymbol.Construct exceptions
-                    var privateMatched = MatchMemberOnSingleType(privateTypeDef, query);
+                    var privateMatched = MatchMemberOnSingleType(privateTypeDef, query, isGeneratedWrapper);
                     if (privateMatched is not null)
                     {
                         return new MethodResolution(
@@ -3086,7 +3088,10 @@ internal static class PatchTargetResolver
         return default;
     }
 
-    private static IMethodSymbol? MatchMemberOnSingleType(INamedTypeSymbol type, PatchTargetQuery query)
+    private static IMethodSymbol? MatchMemberOnSingleType(
+        INamedTypeSymbol type,
+        PatchTargetQuery query,
+        bool isGeneratedWrapper)
     {
         switch (query.Kind)
         {
@@ -3115,7 +3120,7 @@ internal static class PatchTargetResolver
             }
 
             case PatchMemberKind.Constructor:
-                return SelectOverload(type.InstanceConstructors, query.ExplicitParameterTypes, expectedGenericArity: 0, constantBindingFlags: null);
+                return SelectOverload(type.InstanceConstructors, query.ExplicitParameterTypes, expectedGenericArity: 0, constantBindingFlags: null, isGeneratedWrapper);
 
             case PatchMemberKind.StaticConstructor:
                 return type.StaticConstructors.Length > 0 ? type.StaticConstructors[0] : null;
@@ -3129,7 +3134,7 @@ internal static class PatchTargetResolver
                 int? expectedGenArity = !query.GenericMethodArguments.IsDefault
                     ? query.GenericMethodArguments.Length
                     : query.ExplicitGenericArity;
-                return SelectOverload(candidates, query.ExplicitParameterTypes, expectedGenArity, query.ConstantBindingFlags);
+                return SelectOverload(candidates, query.ExplicitParameterTypes, expectedGenArity, query.ConstantBindingFlags, isGeneratedWrapper);
             }
         }
     }
@@ -3305,7 +3310,8 @@ internal static class PatchTargetResolver
         IReadOnlyList<IMethodSymbol> candidates,
         ImmutableArray<PatchParamSpec> explicitParameters,
         int? expectedGenericArity,
-        int? constantBindingFlags)
+        int? constantBindingFlags,
+        bool isGeneratedWrapper)
     {
         if (candidates.Count == 0)
         {
@@ -3364,7 +3370,7 @@ internal static class PatchTargetResolver
         var nonSynthetic = new List<IMethodSymbol>(filtered.Count);
         foreach (var candidate in filtered)
         {
-            if (!HasNegativeOverloadResolutionPriority(candidate))
+            if (!(isGeneratedWrapper && TryGetNonZeroOverloadResolutionPriority(candidate, out _)))
             {
                 nonSynthetic.Add(candidate);
             }
@@ -3483,22 +3489,41 @@ internal static class PatchTargetResolver
         return false;
     }
 
-    internal static bool HasNegativeOverloadResolutionPriority(IMethodSymbol method)
+    internal static bool TryGetNonZeroOverloadResolutionPriority(ISymbol symbol, out int priority)
     {
-        foreach (var attr in method.OriginalDefinition.GetAttributes())
+        foreach (var attr in symbol.OriginalDefinition.GetAttributes())
         {
             if (Il2CppSymbols.IsExactType(
                     attr.AttributeClass,
                     "System.Runtime.CompilerServices",
                     "OverloadResolutionPriorityAttribute") &&
                 attr.ConstructorArguments.Length >= 1 &&
-                attr.ConstructorArguments[0].Value is int priority &&
-                priority < 0)
+                attr.ConstructorArguments[0].Value is int value &&
+                value != 0)
             {
+                priority = value;
                 return true;
             }
         }
 
+        priority = 0;
+        return false;
+    }
+
+    internal static bool TryGetSyntheticOverloadResolutionPriority(
+        INamedTypeSymbol? declaringType,
+        ISymbol member,
+        Compilation compilation,
+        CSharpCompilation? privateMetadataProbe,
+        out int priority)
+    {
+        if (TryGetNonZeroOverloadResolutionPriority(member, out priority) &&
+            Il2CppSymbols.IsIl2CppGeneratedWrapper(declaringType, compilation, privateMetadataProbe))
+        {
+            return true;
+        }
+
+        priority = 0;
         return false;
     }
 }

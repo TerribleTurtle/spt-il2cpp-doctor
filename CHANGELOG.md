@@ -4,6 +4,23 @@ All notable changes to `spt-il2cpp-doctor` are documented in this file.
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.6.1] - 2026-12-27
+
+### Fixed
+- **SPT 5.0.1 non-zero `[OverloadResolutionPriority]` parity across Engine A, Engine B, and `inspect`:**
+  - Decoded exact `int? OverloadResolutionPriority` on `IndexedMethod` (keeping `HasNegativeOverloadPriority` strictly `< 0`, adding `HasNonZeroOverloadPriority` and `InteropAssemblyIndex.SyntheticOverloadPriorityCount`) so SPT 5.0.1's `[OverloadResolutionPriority(1)]` synthetic `CompositeDisposable.AddDisposable(System.Action)` adapter is classified as `UnpatchableSyntheticOverload`, flagged by `SPTIL007` and `SPTIL028`, and rendered with its exact `[OverloadResolutionPriority(1)]` tag in `inspect` text output while keeping all 5 locked `schemas/*.v1.schema.json` unchanged (`hasNegativeOverloadPriority` stays `< 0` in JSON).
+  - Strictly gated non-zero `[OverloadResolutionPriority]` detection on generated IL2CPP wrappers across Engine A (`InteropInspector`, `PatchSafetyAnalyzer`, and per-base-walk `CompiledIlTrapAnalyzer.Wave3`) and Engine B (`HarmonyPatchSafetyAnalyzer`, `PatchTargetResolver`, and per-base-walk `Il2CppReflectionTypeArrayAnalyzer`) so mod-authored `Il2CppObjectBase` subclasses and BCL methods with `[OverloadResolutionPriority(1)]` produce zero false positives.
+- **SPT 5.0.1 `inspect` & `SHARED_NATIVE_BODY` notes (`ManagedWrapperOrUnstripped` + `NativeInterfaceMethod`):**
+  - Added a concise plugin-only detour caveat on `ManagedWrapperOrUnstripped` generated wrapper methods (excluding constructors/`.cctor`) and surfaced `Il2CppInterop 1.6.30+` per-class `VTableDetour` / unguarded shared-body interface refusal nuances in `inspect` notes and `SHARED_NATIVE_BODY` diagnostics across both `PatchSafetyAnalyzer` and `RoslynPatchDiscovery`.
+- **Upstream watch commit-lag handling & SPT 5.0.1 baseline refresh:**
+  - Refreshed `tools/upstream-baseline.json` and `README.md` to `SPTushonka.Modules` `5.0.1` and `BepInEx.Unity.IL2CPP` `6.0.0-be.106`.
+  - Updated `tools/refresh-upstream.ps1` to track `Il2CppInteropUtils.cs`, `PluginOnlyMethodCheck.cs`, `VTableDetour.cs`, and `SHARED_NATIVE_BODY` on `Il2CppDetourMethodPatcher.cs`, and to accept either the published `.nuspec` commit or linked repo `HEAD` in `nugetAndGitCommit` mode when SPT bundles a newer matching-version build ahead of NuGet.
+- **P0 release metadata & documentation parity fixes:**
+  - Corrected stale `52`-rule counts to `53` in `SptIl2CppDoctor.Cli.csproj` and `.github/ISSUE_TEMPLATE/config.yml`, bumped package/doc versions to `1.6.1`, fixed 6 factual contradictions in [docs/RULES.md](https://github.com/TerribleTurtle/spt-il2cpp-doctor/blob/main/docs/RULES.md) (`SPTIL030`, `SPT0103`, `SPTIL020`, `SPTIL021`, `MISSING_TARGET`, `UNBUILT_PROJECT_ASSEMBLY`) alongside SPT 5.0.1 notes (`SPTIL007`, `SPTIL014`, `SHARED_NATIVE_BODY`), and added dynamic rule-count parity tests in `RuleDocumentationAndSchemaParityTests`.
+
+### Verification
+- `597/597` unit tests passing (`dotnet build -c Release -warnaserror`, `dotnet test -c Release --no-build`, `dotnet pack -c Release --no-build` emitting `1.6.1` packages), live `D:\SPT5.0.1` `LocalCorpusOracleTests` (`5/5` passed, including `CompositeDisposable.AddDisposable(System.Action)` -> `[UnpatchableSyntheticOverload]` `[OverloadResolutionPriority(1)]`), `tools/refresh-upstream.ps1 -CheckOnly -Spt5Dir D:\SPT5.0.1` (`26/26` `UP_TO_DATE`), `0` edits across all 5 `schemas/*.v1.schema.json`, and `Microsoft.CodeAnalysis.CSharp.Workspaces` kept isolated to `SptIl2CppDoctor.CodeFixes`.
+
 ## [1.6.0] - 2026-12-27
 
 ### Added

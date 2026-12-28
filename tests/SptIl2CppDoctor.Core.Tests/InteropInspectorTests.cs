@@ -2112,4 +2112,160 @@ public sealed class InteropInspectorTests
             }
         }
     }
+
+    [Fact]
+    public void Inspect_PositiveOverloadPriority_AndSpt501Notes_GateOnGeneratedWrappersAndKeepV1Schema()
+    {
+        var tempRoot = Path.Combine(Path.GetTempPath(), $"spt_inspect_501_{Guid.NewGuid():N}");
+        try
+        {
+            var interopDir = Path.Combine(tempRoot, "BepInEx", "interop");
+            var pluginsDir = Path.Combine(tempRoot, "BepInEx", "plugins");
+            Directory.CreateDirectory(interopDir);
+            Directory.CreateDirectory(pluginsDir);
+
+            var coreBytes = SyntheticAssemblyCompiler.CompileToBytes(
+                "UnityEngine.CoreModule",
+                CommonInteropAttributesAndBaseTypesSource);
+            File.WriteAllBytes(Path.Combine(interopDir, "UnityEngine.CoreModule.dll"), coreBytes);
+
+            const string acsSource = """
+                using System;
+                using System.Runtime.CompilerServices;
+                using Il2CppInterop.Runtime.InteropTypes;
+
+                namespace EFT
+                {
+                    public class CompositeDisposable : Il2CppObjectBase
+                    {
+                        private static readonly IntPtr NativeMethodInfoPtr_AddDisposable = new IntPtr(1);
+                        private static readonly IntPtr NativeInterfaceMethodInfoPtr_SharedIface = new IntPtr(2);
+                        private static readonly IntPtr NativeInterfaceMethodInfoPtr_SoloIface = new IntPtr(3);
+
+                        static CompositeDisposable()
+                        {
+                            _ = NativeMethodInfoPtr_AddDisposable;
+                        }
+
+                        public CompositeDisposable(IntPtr ptr) : base(ptr) { }
+
+                        public void AddDisposable(Il2CppSystem.Action destroy) { _ = NativeMethodInfoPtr_AddDisposable; }
+
+                        [OverloadResolutionPriority(1)]
+                        public void AddDisposable(Action destroy) { }
+
+                        public void ManagedUnstrippedHelper() { }
+
+                        public static void SharedInterfaceCall(int x) { _ = NativeInterfaceMethodInfoPtr_SharedIface; }
+                        public static void SharedSibling(int x) { _ = NativeMethodInfoPtr_AddDisposable; }
+                        public void SoloInterfaceCall() { _ = NativeInterfaceMethodInfoPtr_SoloIface; }
+                    }
+                }
+                """;
+            var acsPath = SyntheticAssemblyCompiler.WriteAssembly(interopDir, "Assembly-CSharp", acsSource, [coreBytes]);
+
+            const string pluginSource = """
+                using System;
+                using System.Runtime.CompilerServices;
+                using Il2CppInterop.Runtime.InteropTypes;
+
+                namespace SamplePlugin
+                {
+                    public sealed class ModWrapperSubclass : Il2CppObjectBase
+                    {
+                        public ModWrapperSubclass(IntPtr ptr) : base(ptr) { }
+
+                        [OverloadResolutionPriority(1)]
+                        public void CustomPluginHelper(Action cb) => cb();
+                    }
+                }
+                """;
+            SyntheticAssemblyCompiler.WriteAssembly(pluginsDir, "SamplePlugin", pluginSource, [coreBytes]);
+
+            // Write a MethodAddressToToken.db making SharedInterfaceCall and SharedSibling share an unguarded RVA (static int -> Unguarded)
+            using (var acsIdx = InteropAssemblyIndex.Load(acsPath))
+            {
+                var compType = acsIdx.FindType("EFT.CompositeDisposable")!;
+                var sharedIfaceToken = compType.FindMethods("SharedInterfaceCall").Single().MetadataToken;
+                var sharedSiblingToken = compType.FindMethods("SharedSibling").Single().MetadataToken;
+                var soloIfaceToken = compType.FindMethods("SoloInterfaceCall").Single().MetadataToken;
+                var dbBytes = MetadataBinaryIndexesTests.BuildSyntheticMethodAddressDb(
+                    assemblies: ["Assembly-CSharp"],
+                    entries:
+                    [
+                        (0x123400L, sharedIfaceToken, 0),
+                        (0x123400L, sharedSiblingToken, 0),
+                        (0x123500L, soloIfaceToken, 0),
+                    ]);
+                File.WriteAllBytes(Path.Combine(interopDir, "MethodAddressToToken.db"), dbBytes);
+            }
+
+            using var universe = InteropUniverse.Open(tempRoot, loadNativeMaps: true);
+
+            // 1. Generated wrapper +1 overload is UnpatchableSyntheticOverload, renders [OverloadResolutionPriority(1)],
+            //    and keeps JSON hasNegativeOverloadPriority=false with zero schema drift.
+            var addDispReport = InteropInspector.Inspect("EFT.CompositeDisposable.AddDisposable", universe);
+            var posMethod = Assert.Single(addDispReport.Methods, static m => m.Signature.Contains("(System.Action", StringComparison.Ordinal));
+            Assert.Equal(PatchabilityVerdict.UnpatchableSyntheticOverload, posMethod.Verdict);
+            Assert.False(posMethod.HasNegativeOverloadPriority);
+            Assert.Equal(1, posMethod.OverloadResolutionPriority);
+            Assert.Contains(posMethod.PatchNotes, static n => n.Contains("[OverloadResolutionPriority(1)]", StringComparison.Ordinal));
+
+            using (var textWriter = new StringWriter())
+            {
+                ReportFormatter.Format(addDispReport, ReportFormat.Text, textWriter);
+                var text = textWriter.ToString();
+                Assert.Contains("[UnpatchableSyntheticOverload]", text, StringComparison.Ordinal);
+                Assert.Contains("[OverloadResolutionPriority(1)]", text, StringComparison.Ordinal);
+            }
+
+            using (var jsonWriter = new StringWriter())
+            {
+                ReportFormatter.Format(addDispReport, ReportFormat.Json, jsonWriter);
+                using var doc = System.Text.Json.JsonDocument.Parse(jsonWriter.ToString());
+                var jsonPos = doc.RootElement.GetProperty("methods").EnumerateArray()
+                    .Single(static m => m.GetProperty("signature").GetString()!.Contains("(System.Action", StringComparison.Ordinal));
+                Assert.False(jsonPos.GetProperty("hasNegativeOverloadPriority").GetBoolean());
+                Assert.Equal("UnpatchableSyntheticOverload", jsonPos.GetProperty("verdict").GetString());
+                Assert.False(jsonPos.TryGetProperty("overloadResolutionPriority", out _));
+            }
+
+            // 2. Non-generated plugin Il2CppObjectBase subclass with +1 priority is NOT marked UnpatchableSyntheticOverload
+            var pluginReport = InteropInspector.Inspect("SamplePlugin.ModWrapperSubclass.CustomPluginHelper", universe);
+            var pluginMethod = Assert.Single(pluginReport.Methods);
+            Assert.Equal(PatchabilityVerdict.ManagedWrapperOrUnstripped, pluginMethod.Verdict);
+            Assert.DoesNotContain(pluginMethod.PatchNotes, static n => n.Contains("SPTIL007", StringComparison.Ordinal));
+            Assert.DoesNotContain(pluginMethod.PatchNotes, static n => n.Contains("bypassed by native C++ game callers", StringComparison.Ordinal));
+
+            // 3. ManagedWrapperOrUnstripped generated wrapper method (non-ctor) emits plugin-only caveat; .cctor does not
+            var managedHelperReport = InteropInspector.Inspect("EFT.CompositeDisposable.ManagedUnstrippedHelper", universe);
+            var managedHelper = Assert.Single(managedHelperReport.Methods);
+            Assert.Equal(PatchabilityVerdict.ManagedWrapperOrUnstripped, managedHelper.Verdict);
+            Assert.Contains(managedHelper.PatchNotes, static n => n.Contains("only run for managed plugin calls", StringComparison.Ordinal));
+
+            var cctorReport = InteropInspector.Inspect("EFT.CompositeDisposable..cctor", universe);
+            var cctor = Assert.Single(cctorReport.Methods);
+            Assert.Equal(PatchabilityVerdict.ManagedWrapperOrUnstripped, cctor.Verdict);
+            Assert.DoesNotContain(cctor.PatchNotes, static n => n.Contains("only run for managed plugin calls", StringComparison.Ordinal));
+
+            // 4. NativeInterfaceMethod emits VTableDetour note (and unguarded shared-body refusal note when unguarded + shared)
+            var soloIface = Assert.Single(InteropInspector.Inspect("EFT.CompositeDisposable.SoloInterfaceCall", universe).Methods);
+            Assert.Equal(Il2CppBackingKind.NativeInterfaceMethod, soloIface.BackingKind);
+            Assert.Contains(soloIface.PatchNotes, static n => n.Contains("VTableDetour", StringComparison.Ordinal));
+
+            var sharedIface = Assert.Single(InteropInspector.Inspect("EFT.CompositeDisposable.SharedInterfaceCall", universe).Methods);
+            Assert.Equal(Il2CppBackingKind.NativeInterfaceMethod, sharedIface.BackingKind);
+            Assert.Equal(SharedBodyGuardStatus.Unguarded, sharedIface.NativeBody.SharedBodyGuard);
+            Assert.Contains(sharedIface.PatchNotes, static n =>
+                n.Contains("VTableDetour", StringComparison.Ordinal) &&
+                n.Contains("refuses to detour unguarded shared-body interface methods", StringComparison.Ordinal));
+        }
+        finally
+        {
+            if (Directory.Exists(tempRoot))
+            {
+                Directory.Delete(tempRoot, recursive: true);
+            }
+        }
+    }
 }

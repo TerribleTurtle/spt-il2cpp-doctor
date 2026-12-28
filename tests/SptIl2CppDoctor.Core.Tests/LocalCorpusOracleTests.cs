@@ -150,7 +150,8 @@ public sealed class LocalCorpusOracleTests
             Assert.Equal(9_909, acs.TopLevelTypeCount);
             Assert.Equal(307_355, acs.MethodDefinitionCount);
             Assert.Equal(18_288, acs.InlinedIntoCount);
-            Assert.Equal(186, acs.NegativeOverloadPriorityCount);
+            Assert.InRange(acs.NegativeOverloadPriorityCount, 185, 186);
+            Assert.Equal(186, acs.SyntheticOverloadPriorityCount);
             Assert.Equal(102_482, acs.CallerCountAttributeCount);
             Assert.Equal(5_015, acs.ObfuscatedNameCount);
         }
@@ -474,6 +475,23 @@ public sealed class LocalCorpusOracleTests
         var startCoroutines = InteropInspector.Inspect("UnityEngine.MonoBehaviour.StartCoroutine", universe).Methods;
         Assert.Contains(startCoroutines, static m => m.HasNegativeOverloadPriority && m.Verdict == PatchabilityVerdict.UnpatchableSyntheticOverload);
         Assert.Contains(startCoroutines, static m => !m.HasNegativeOverloadPriority && m.BackingKind == Il2CppBackingKind.NativeMethod);
+
+        // 4b. CompositeDisposable.AddDisposable(System.Action) (+1 on SPT 5.0.1 / -1 on SPT 5.0.0) is UnpatchableSyntheticOverload
+        var addDisposables = InteropInspector.Inspect("CompositeDisposable.AddDisposable", universe);
+        var syntheticActionDisposable = Assert.Single(
+            addDisposables.Methods,
+            static m => m.Signature.Contains("(System.Action", StringComparison.Ordinal));
+        Assert.Equal(PatchabilityVerdict.UnpatchableSyntheticOverload, syntheticActionDisposable.Verdict);
+        Assert.NotNull(syntheticActionDisposable.OverloadResolutionPriority);
+        Assert.NotEqual(0, syntheticActionDisposable.OverloadResolutionPriority.Value);
+        using (var addDispText = new StringWriter())
+        {
+            SptIl2CppDoctor.Core.Formatting.ReportFormatter.Format(addDisposables, ReportFormat.Text, addDispText);
+            Assert.Contains(
+                $"[OverloadResolutionPriority({syntheticActionDisposable.OverloadResolutionPriority.Value})]",
+                addDispText.ToString(),
+                StringComparison.Ordinal);
+        }
 
         // 5. Real type-level [ObfuscatedName] in Assembly-CSharp.dll
         var acs = universe.TryGetAssembly("Assembly-CSharp");

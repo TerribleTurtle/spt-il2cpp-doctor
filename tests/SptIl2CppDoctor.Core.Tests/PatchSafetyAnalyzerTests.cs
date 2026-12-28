@@ -1966,6 +1966,184 @@ public sealed class PatchSafetyAnalyzerTests
         }
     }
 
+    [Fact]
+    public void Analyze_PositiveOverloadPriorityAndSharedInterfaceRefusal_GateOnGeneratedWrappers()
+    {
+        var tempRoot = Path.Combine(Path.GetTempPath(), $"spt_patch_501_{Guid.NewGuid():N}");
+        try
+        {
+            var interopDir = Path.Combine(tempRoot, "BepInEx", "interop");
+            var coreDir = Path.Combine(tempRoot, "BepInEx", "core");
+            var pluginsDir = Path.Combine(tempRoot, "BepInEx", "plugins");
+            var modDir = Path.Combine(tempRoot, "mod");
+            Directory.CreateDirectory(interopDir);
+            Directory.CreateDirectory(coreDir);
+            Directory.CreateDirectory(pluginsDir);
+            Directory.CreateDirectory(modDir);
+
+            var interopBytes = SyntheticAssemblyCompiler.CompileToBytes(
+                "Assembly-CSharp",
+                """
+                using System;
+                using System.Runtime.CompilerServices;
+
+                namespace Il2CppInterop.Runtime.InteropTypes
+                {
+                    public class Il2CppObjectBase { public Il2CppObjectBase(IntPtr p) { } }
+                }
+                namespace Il2CppSystem
+                {
+                    public class Action : Il2CppInterop.Runtime.InteropTypes.Il2CppObjectBase { public Action(IntPtr p) : base(p) { } }
+                }
+                namespace EFT
+                {
+                    public class CompositeDisposable : Il2CppInterop.Runtime.InteropTypes.Il2CppObjectBase
+                    {
+                        private static readonly IntPtr NativeMethodInfoPtr_Add = new IntPtr(1);
+                        private static readonly IntPtr NativeInterfaceMethodInfoPtr_SharedIface = new IntPtr(2);
+                        public CompositeDisposable(IntPtr p) : base(p) { }
+
+                        public void AddDisposable(Il2CppSystem.Action destroy) { _ = NativeMethodInfoPtr_Add; }
+
+                        [OverloadResolutionPriority(1)]
+                        public void AddDisposable(Action destroy) { }
+
+                        public static void SharedIfaceMethod(int x) { _ = NativeInterfaceMethodInfoPtr_SharedIface; }
+                        public static void SharedSibling(int x) { _ = NativeMethodInfoPtr_Add; }
+                    }
+                }
+                """);
+            var acsPath = Path.Combine(interopDir, "Assembly-CSharp.dll");
+            File.WriteAllBytes(acsPath, interopBytes);
+
+            var pluginBytes = SyntheticAssemblyCompiler.CompileToBytes(
+                "ModHelperLib",
+                """
+                using System;
+                using System.Runtime.CompilerServices;
+                using Il2CppInterop.Runtime.InteropTypes;
+
+                namespace ModHelperLib
+                {
+                    public sealed class ManagedIl2CppHelper : Il2CppObjectBase
+                    {
+                        public ManagedIl2CppHelper(IntPtr p) : base(p) { }
+
+                        [OverloadResolutionPriority(1)]
+                        public void RegisterCallback(Action cb) => cb();
+                    }
+                }
+                """,
+                [interopBytes]);
+            File.WriteAllBytes(Path.Combine(pluginsDir, "ModHelperLib.dll"), pluginBytes);
+
+            var frameworkBytes = SyntheticAssemblyCompiler.CompileToBytes(
+                "SPTushonka.Reflection",
+                """
+                using System;
+                using System.Reflection;
+                namespace HarmonyLib
+                {
+                    public static class AccessTools
+                    {
+                        public static MethodInfo? Method(Type t, string name, Type[]? parameters = null) =>
+                            parameters is null ? t.GetMethod(name) : t.GetMethod(name, parameters);
+                    }
+                }
+                namespace SPTushonka.Reflection.Patching
+                {
+                    public abstract class ModulePatch { protected abstract MethodBase? GetTargetMethod(); }
+                    [AttributeUsage(AttributeTargets.Method)]
+                    public sealed class PatchPostfixAttribute : Attribute { }
+                }
+                """);
+            File.WriteAllBytes(Path.Combine(coreDir, "SPTushonka.Reflection.dll"), frameworkBytes);
+
+            using (var acsIdx = SptIl2CppDoctor.Core.Metadata.InteropAssemblyIndex.Load(acsPath))
+            {
+                var compType = acsIdx.FindType("EFT.CompositeDisposable")!;
+                var t1 = compType.FindMethods("SharedIfaceMethod").Single().MetadataToken;
+                var t2 = compType.FindMethods("SharedSibling").Single().MetadataToken;
+                var dbBytes = MetadataBinaryIndexesTests.BuildSyntheticMethodAddressDb(
+                    assemblies: ["Assembly-CSharp"],
+                    entries:
+                    [
+                        (0x220000L, t1, 0),
+                        (0x220000L, t2, 0),
+                    ]);
+                File.WriteAllBytes(Path.Combine(interopDir, "MethodAddressToToken.db"), dbBytes);
+            }
+
+            var modPath = SyntheticAssemblyCompiler.WriteAssembly(
+                modDir,
+                "PositivePriorityMod",
+                """
+                using System;
+                using System.Reflection;
+                using EFT;
+                using HarmonyLib;
+                using ModHelperLib;
+                using SPTushonka.Reflection.Patching;
+
+                namespace PositivePriorityMod;
+
+                public sealed class BadPositivePriorityPatch : ModulePatch
+                {
+                    protected override MethodBase? GetTargetMethod() =>
+                        AccessTools.Method(typeof(CompositeDisposable), nameof(CompositeDisposable.AddDisposable), [typeof(Action)]);
+                    [PatchPostfix]
+                    public static void Postfix() { }
+                }
+
+                public sealed class CleanUnqualifiedNativePickPatch : ModulePatch
+                {
+                    protected override MethodBase? GetTargetMethod() =>
+                        AccessTools.Method(typeof(CompositeDisposable), nameof(CompositeDisposable.AddDisposable));
+                    [PatchPostfix]
+                    public static void Postfix() { }
+                }
+
+                public sealed class CleanModSubclassPositivePriorityPatch : ModulePatch
+                {
+                    protected override MethodBase? GetTargetMethod() =>
+                        AccessTools.Method(typeof(ManagedIl2CppHelper), nameof(ManagedIl2CppHelper.RegisterCallback), [typeof(Action)]);
+                    [PatchPostfix]
+                    public static void Postfix() { }
+                }
+
+                public sealed class SharedUnguardedInterfacePatch : ModulePatch
+                {
+                    protected override MethodBase? GetTargetMethod() =>
+                        AccessTools.Method(typeof(CompositeDisposable), nameof(CompositeDisposable.SharedIfaceMethod));
+                    [PatchPostfix]
+                    public static void Postfix() { }
+                }
+                """,
+                [interopBytes, pluginBytes, frameworkBytes]);
+
+            var report = PatchSafetyAnalyzer.Analyze([modPath], tempRoot);
+
+            var sptil007 = Assert.Single(report.Diagnostics, static d => d.RuleId == RuleIds.Sptil007SyntheticOrFieldAccessorTarget);
+            Assert.Equal("PositivePriorityMod.BadPositivePriorityPatch", sptil007.SourceType);
+            Assert.Contains("[OverloadResolutionPriority(1)]", sptil007.Message, StringComparison.Ordinal);
+
+            Assert.DoesNotContain(report.Diagnostics, static d => d.SourceType == "PositivePriorityMod.CleanUnqualifiedNativePickPatch");
+            Assert.DoesNotContain(report.Diagnostics, static d => d.SourceType == "PositivePriorityMod.CleanModSubclassPositivePriorityPatch");
+
+            var sharedIface = Assert.Single(report.Diagnostics, static d => d.RuleId == RuleIds.SharedNativeBody);
+            Assert.Equal("PositivePriorityMod.SharedUnguardedInterfacePatch", sharedIface.SourceType);
+            Assert.Contains("VTableDetour", sharedIface.Message, StringComparison.Ordinal);
+            Assert.Contains("refuses unguarded shared-body interface", sharedIface.Message, StringComparison.Ordinal);
+        }
+        finally
+        {
+            if (Directory.Exists(tempRoot))
+            {
+                Directory.Delete(tempRoot, recursive: true);
+            }
+        }
+    }
+
     private static void AssertRuleForPatch(
         DoctorReport report,
         string sourceType,

@@ -1160,9 +1160,10 @@ public static partial class CompiledIlTrapAnalyzer
                 ? resolved.AllProperties.Where(static p => p.Getter is not null).Select(static p => p.Getter!)
                 : resolved.FindMethods(lookupName);
 
+            var isResolvedGeneratedWrapper = InteropInspector.IsGeneratedWrapperType(universe, resolved);
             foreach (var m in candidates)
             {
-                if (m.HasNegativeOverloadPriority || m.Parameters.Count != entries.Length)
+                if ((isResolvedGeneratedWrapper && m.HasNonZeroOverloadPriority) || m.Parameters.Count != entries.Length)
                 {
                     continue;
                 }

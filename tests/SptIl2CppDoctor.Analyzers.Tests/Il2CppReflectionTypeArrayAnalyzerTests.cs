@@ -273,4 +273,94 @@ public sealed class Il2CppReflectionTypeArrayAnalyzerTests
 
         Assert.Single(diags, static d => d.Id == "SPTIL028");
     }
+
+    [Fact]
+    public async Task PositiveOverloadPriority_FlagsGeneratedWrappers_AndPreservesModSubclassPerBaseWalk()
+    {
+        const string stubSource = """
+            using System;
+            using System.Runtime.CompilerServices;
+            using Il2CppInterop.Runtime.InteropTypes;
+
+            namespace System.Runtime.CompilerServices
+            {
+                [AttributeUsage(AttributeTargets.Method | AttributeTargets.Constructor | AttributeTargets.Property, Inherited = false)]
+                internal sealed class OverloadResolutionPriorityAttribute : Attribute
+                {
+                    public OverloadResolutionPriorityAttribute(int priority) => Priority = priority;
+                    public int Priority { get; }
+                }
+            }
+
+            namespace EFT
+            {
+                public class NonGeneratedRuntimeBase : Il2CppSystem.Object
+                {
+                    public NonGeneratedRuntimeBase(IntPtr ptr) : base(ptr) { }
+
+                    [OverloadResolutionPriority(1)]
+                    public void RealManagedBaseMethod(Action callback) => callback();
+                }
+
+                public class CompositeDisposable : NonGeneratedRuntimeBase
+                {
+                    private static readonly IntPtr NativeMethodInfoPtr_AddDisposable = new IntPtr(1);
+                    public CompositeDisposable(IntPtr ptr) : base(ptr) => _ = NativeMethodInfoPtr_AddDisposable;
+
+                    public void AddDisposable(Il2CppSystem.Action destroy) { }
+
+                    [OverloadResolutionPriority(1)]
+                    public void AddDisposable(Action destroy) { }
+                }
+            }
+            """;
+
+        var stubRef = AnalyzerTestHarness.CompileInteropStubReference("PositiveReflectionStub", stubSource);
+
+        const string source = """
+            using System;
+            using System.Runtime.CompilerServices;
+            using EFT;
+            using HarmonyLib;
+
+            namespace SampleMod;
+
+            public sealed class ModDerivedDisposable : CompositeDisposable
+            {
+                public ModDerivedDisposable(IntPtr ptr) : base(ptr) { }
+
+                [OverloadResolutionPriority(1)]
+                public void ModManagedAction(Action callback) => callback();
+            }
+
+            public static class Probe
+            {
+                public static void Run()
+                {
+                    // 1. Generated wrapper +1 synthetic overload -> MUST flag SPTIL028
+                    _ = typeof(CompositeDisposable).GetMethod("AddDisposable", [typeof(Action)]);
+
+                    // 2. Inherited non-generated base +1 real managed method walked from generated wrapper -> MUST NOT flag SPTIL028
+                    _ = typeof(CompositeDisposable).GetMethod("RealManagedBaseMethod", [typeof(Action)]);
+
+                    // 3. Mod-authored +1 managed method on Il2CppObjectBase subclass -> MUST NOT flag SPTIL028
+                    _ = AccessTools.Method(typeof(ModDerivedDisposable), "ModManagedAction", [typeof(Action)]);
+                }
+            }
+            """;
+
+        var compilation = AnalyzerTestHarness.CreateModCompilation(
+            source,
+            includeBepInExIl2Cpp: true,
+            extraReferences: [stubRef]);
+
+        var diags = (await AnalyzerTestHarness.RunAnalyzersAsync(
+            compilation,
+            [new Il2CppReflectionTypeArrayAnalyzer()]))
+            .Where(static d => d.Id == "SPTIL028")
+            .ToArray();
+
+        var hit = Assert.Single(diags);
+        Assert.Contains("AddDisposable", hit.GetMessage(CultureInfo.InvariantCulture), StringComparison.Ordinal);
+    }
 }

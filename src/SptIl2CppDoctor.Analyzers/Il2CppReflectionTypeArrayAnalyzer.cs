@@ -588,7 +588,8 @@ public sealed class Il2CppReflectionTypeArrayAnalyzer : DiagnosticAnalyzer
 
         while (cur is not null && cur.TypeKind != TypeKind.Error && depth++ < MaxBaseWalkDepth)
         {
-            if (TypeHasMatchingNonSyntheticMember(cur, query, entries, isCrossCompilation: false))
+            var isGeneratedWrapper = Il2CppSymbols.IsIl2CppGeneratedWrapper(cur, compilation, lazyPrivateProbe.Value);
+            if (TypeHasMatchingNonSyntheticMember(cur, query, entries, isCrossCompilation: false, isGeneratedWrapper))
             {
                 return true;
             }
@@ -597,7 +598,7 @@ public sealed class Il2CppReflectionTypeArrayAnalyzer : DiagnosticAnalyzer
             {
                 var privateType = Il2CppSymbols.ResolveTypeWithPrivateMembers(compilation, lazyPrivateProbe.Value, cur);
                 if (!SymbolEqualityComparer.Default.Equals(privateType, cur.OriginalDefinition) &&
-                    TypeHasMatchingNonSyntheticMember(privateType, query, entries, isCrossCompilation: true))
+                    TypeHasMatchingNonSyntheticMember(privateType, query, entries, isCrossCompilation: true, isGeneratedWrapper))
                 {
                     return true;
                 }
@@ -648,7 +649,8 @@ public sealed class Il2CppReflectionTypeArrayAnalyzer : DiagnosticAnalyzer
         INamedTypeSymbol type,
         ReflectionSignatureQuery query,
         List<ResolvedTypeEntry> entries,
-        bool isCrossCompilation)
+        bool isCrossCompilation,
+        bool isGeneratedWrapper)
     {
         if (query.IsProperty)
         {
@@ -666,7 +668,7 @@ public sealed class Il2CppReflectionTypeArrayAnalyzer : DiagnosticAnalyzer
                     continue;
                 }
 
-                if (!HasNegativeOverloadResolutionPriority(prop) &&
+                if (!(isGeneratedWrapper && PatchTargetResolver.TryGetNonZeroOverloadResolutionPriority(prop, out _)) &&
                     ParametersMatchEntries(prop.Parameters, entries, isCrossCompilation))
                 {
                     return true;
@@ -687,7 +689,7 @@ public sealed class Il2CppReflectionTypeArrayAnalyzer : DiagnosticAnalyzer
                 continue;
             }
 
-            if (HasNegativeOverloadResolutionPriority(method))
+            if (isGeneratedWrapper && PatchTargetResolver.TryGetNonZeroOverloadResolutionPriority(method, out _))
             {
                 continue;
             }
@@ -822,22 +824,6 @@ public sealed class Il2CppReflectionTypeArrayAnalyzer : DiagnosticAnalyzer
         }
 
         return true;
-    }
-
-    private static bool HasNegativeOverloadResolutionPriority(ISymbol symbol)
-    {
-        foreach (var attr in symbol.GetAttributes())
-        {
-            if (Il2CppSymbols.IsExactType(attr.AttributeClass, "System.Runtime.CompilerServices", "OverloadResolutionPriorityAttribute") &&
-                attr.ConstructorArguments.Length == 1 &&
-                attr.ConstructorArguments[0].Value is int priority &&
-                priority < 0)
-            {
-                return true;
-            }
-        }
-
-        return false;
     }
 
     private static bool IsSystemTypeArray(ITypeSymbol? type) =>

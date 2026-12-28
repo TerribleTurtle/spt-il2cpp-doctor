@@ -76,6 +76,16 @@ public sealed class InteropMetadataIndexTests
                     {
                     }
 
+                    [OverloadResolutionPriority(1)]
+                    public void AddDisposable(Action managedCallback)
+                    {
+                    }
+
+                    [OverloadResolutionPriority(0)]
+                    public void NeutralPriority(int value)
+                    {
+                    }
+
                     [ObfuscatedName("<Awake>b__22_2")]
                     [CallerCount(0)]
                     public void _Awake_b__22_2()
@@ -119,6 +129,7 @@ public sealed class InteropMetadataIndexTests
         Assert.Equal("Assembly-CSharp", index.ShortAssemblyName);
         Assert.Equal(1, index.InlinedIntoCount);
         Assert.Equal(1, index.NegativeOverloadPriorityCount);
+        Assert.Equal(2, index.SyntheticOverloadPriorityCount);
         Assert.Equal(2, index.CallerCountAttributeCount);
         Assert.Equal(1, index.ObfuscatedNameCount);
 
@@ -135,6 +146,18 @@ public sealed class InteropMetadataIndexTests
 
         var syntheticOverload = playerType.FindMethods("StartTask").Single();
         Assert.True(syntheticOverload.HasNegativeOverloadPriority);
+        Assert.True(syntheticOverload.HasNonZeroOverloadPriority);
+        Assert.Equal(-1, syntheticOverload.OverloadResolutionPriority);
+
+        var positiveSynthetic = playerType.FindMethods("AddDisposable").Single();
+        Assert.False(positiveSynthetic.HasNegativeOverloadPriority);
+        Assert.True(positiveSynthetic.HasNonZeroOverloadPriority);
+        Assert.Equal(1, positiveSynthetic.OverloadResolutionPriority);
+
+        var neutralPriority = playerType.FindMethods("NeutralPriority").Single();
+        Assert.False(neutralPriority.HasNegativeOverloadPriority);
+        Assert.False(neutralPriority.HasNonZeroOverloadPriority);
+        Assert.Equal(0, neutralPriority.OverloadResolutionPriority);
 
         var lambda = playerType.FindMethodByObfuscatedOrSanitizedName("<Awake>b__22_2");
         Assert.NotNull(lambda);

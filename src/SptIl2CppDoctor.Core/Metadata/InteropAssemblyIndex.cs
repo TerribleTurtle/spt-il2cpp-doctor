@@ -44,7 +44,7 @@ public sealed class IndexedMethod
         InlinedIntoInfo? inlinedInto,
         SharedBodyInfo? sharedBody,
         bool hasFieldAccessorAttribute,
-        bool hasNegativeOverloadPriority,
+        int? overloadResolutionPriority,
         int? callerCount,
         int rva)
     {
@@ -60,7 +60,7 @@ public sealed class IndexedMethod
         InlinedInto = inlinedInto;
         SharedBody = sharedBody;
         HasFieldAccessorAttribute = hasFieldAccessorAttribute;
-        HasNegativeOverloadPriority = hasNegativeOverloadPriority;
+        OverloadResolutionPriority = overloadResolutionPriority;
         CallerCount = callerCount;
         RelativeVirtualAddress = rva;
     }
@@ -77,7 +77,9 @@ public sealed class IndexedMethod
     public InlinedIntoInfo? InlinedInto { get; }
     public SharedBodyInfo? SharedBody { get; }
     public bool HasFieldAccessorAttribute { get; private set; }
-    public bool HasNegativeOverloadPriority { get; }
+    public int? OverloadResolutionPriority { get; }
+    public bool HasNegativeOverloadPriority => OverloadResolutionPriority is < 0;
+    public bool HasNonZeroOverloadPriority => OverloadResolutionPriority is not null and not 0;
     public int? CallerCount { get; }
     public int RelativeVirtualAddress { get; }
 
@@ -283,7 +285,7 @@ public sealed class InteropAssemblyIndex : IDisposable
     private readonly Dictionary<int, SharedBodyInfo> _sharedBodyByMethodRow;
     private readonly HashSet<int> _fieldAccessorMethodRows;
     private readonly HashSet<PropertyDefinitionHandle> _fieldAccessorPropertyHandles;
-    private readonly HashSet<int> _negativePriorityMethodRows;
+    private readonly Dictionary<int, int> _overloadPriorityByMethodRow;
     private readonly int[] _callerCountByMethodRow;
     private readonly Dictionary<EntityHandle, string> _obfuscatedNames;
     private readonly ConcurrentDictionary<TypeDefinitionHandle, IndexedType> _loadedTypes = new();
@@ -304,7 +306,7 @@ public sealed class InteropAssemblyIndex : IDisposable
         Dictionary<int, SharedBodyInfo> sharedBodyByMethodRow,
         HashSet<int> fieldAccessorMethodRows,
         HashSet<PropertyDefinitionHandle> fieldAccessorPropertyHandles,
-        HashSet<int> negativePriorityMethodRows,
+        Dictionary<int, int> overloadPriorityByMethodRow,
         int[] callerCountByMethodRow,
         int callerCountAttrTotal,
         Dictionary<EntityHandle, string> obfuscatedNames)
@@ -323,7 +325,22 @@ public sealed class InteropAssemblyIndex : IDisposable
         _sharedBodyByMethodRow = sharedBodyByMethodRow;
         _fieldAccessorMethodRows = fieldAccessorMethodRows;
         _fieldAccessorPropertyHandles = fieldAccessorPropertyHandles;
-        _negativePriorityMethodRows = negativePriorityMethodRows;
+        _overloadPriorityByMethodRow = overloadPriorityByMethodRow;
+        var negativeCount = 0;
+        var nonZeroCount = 0;
+        foreach (var prio in overloadPriorityByMethodRow.Values)
+        {
+            if (prio != 0)
+            {
+                nonZeroCount++;
+                if (prio < 0)
+                {
+                    negativeCount++;
+                }
+            }
+        }
+        NegativeOverloadPriorityCount = negativeCount;
+        SyntheticOverloadPriorityCount = nonZeroCount;
         _callerCountByMethodRow = callerCountByMethodRow;
         CallerCountAttributeCount = callerCountAttrTotal;
         _obfuscatedNames = obfuscatedNames;
@@ -336,7 +353,8 @@ public sealed class InteropAssemblyIndex : IDisposable
     public int TopLevelTypeCount { get; }
     public int MethodDefinitionCount => _mr.MethodDefinitions.Count;
     public int InlinedIntoCount => _inlinedByMethodRow.Count;
-    public int NegativeOverloadPriorityCount => _negativePriorityMethodRows.Count;
+    public int NegativeOverloadPriorityCount { get; }
+    public int SyntheticOverloadPriorityCount { get; }
     public int CallerCountAttributeCount { get; }
     public int ObfuscatedNameCount => _obfuscatedNames.Count;
 
@@ -474,7 +492,7 @@ public sealed class InteropAssemblyIndex : IDisposable
             var sharedBodyByMethodRow = new Dictionary<int, SharedBodyInfo>();
             var fieldAccessorMethodRows = new HashSet<int>();
             var fieldAccessorPropertyHandles = new HashSet<PropertyDefinitionHandle>();
-            var negativePriorityRows = new HashSet<int>();
+            var overloadPriorityByRow = new Dictionary<int, int>();
             var callerCountByRow = new int[mr.MethodDefinitions.Count + 1];
             Array.Fill(callerCountByRow, -1);
             var callerCountTotal = 0;
@@ -512,10 +530,9 @@ public sealed class InteropAssemblyIndex : IDisposable
 
                         case KnownAttributeKind.OverloadResolutionPriority:
                             if (ca.Parent.Kind == HandleKind.MethodDefinition &&
-                                TryDecodeSingleInt32Attribute(mr, ca.Value, out var priority) &&
-                                priority < 0)
+                                TryDecodeSingleInt32Attribute(mr, ca.Value, out var priority))
                             {
-                                negativePriorityRows.Add(MetadataTokens.GetRowNumber(ca.Parent));
+                                overloadPriorityByRow[MetadataTokens.GetRowNumber(ca.Parent)] = priority;
                             }
                             break;
 
@@ -570,7 +587,7 @@ public sealed class InteropAssemblyIndex : IDisposable
                 sharedBodyByMethodRow,
                 fieldAccessorMethodRows,
                 fieldAccessorPropertyHandles,
-                negativePriorityRows,
+                overloadPriorityByRow,
                 callerCountByRow,
                 callerCountTotal,
                 obfuscatedNames);
@@ -869,7 +886,7 @@ public sealed class InteropAssemblyIndex : IDisposable
             _inlinedByMethodRow.TryGetValue(row, out var inlinedInfo);
             _sharedBodyByMethodRow.TryGetValue(row, out var sharedBodyInfo);
             var hasFieldAccessorAttr = _fieldAccessorMethodRows.Contains(row);
-            var negPriority = _negativePriorityMethodRows.Contains(row);
+            int? overloadPriority = _overloadPriorityByMethodRow.TryGetValue(row, out var prioVal) ? prioVal : null;
             int? callerCount = row < _callerCountByMethodRow.Length && _callerCountByMethodRow[row] >= 0
                 ? _callerCountByMethodRow[row]
                 : null;
@@ -888,7 +905,7 @@ public sealed class InteropAssemblyIndex : IDisposable
                 inlinedInfo,
                 sharedBodyInfo,
                 hasFieldAccessorAttr,
-                negPriority,
+                overloadPriority,
                 callerCount,
                 md.RelativeVirtualAddress);
 

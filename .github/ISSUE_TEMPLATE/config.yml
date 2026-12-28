@@ -2,7 +2,7 @@ blank_issues_enabled: true
 contact_links:
   - name: Rule Reference & Suppression Guide (docs/RULES.md)
     url: https://github.com/TerribleTurtle/spt-il2cpp-doctor/blob/main/docs/RULES.md
-    about: Look up all 52 rule triggers, Before/After C# fixes, coexistence behavior, and inline waiver options before filing.
+    about: Look up all 53 rule triggers, Before/After C# fixes, coexistence behavior, and inline waiver options before filing.
   - name: CLI Usage, Install & Workflows (README.md)
     url: https://github.com/TerribleTurtle/spt-il2cpp-doctor/blob/main/README.md
     about: Check Quick Start commands, --spt-dir setup, offline discovery (inspect / find / map-symbols), and IDE coexistence modes.

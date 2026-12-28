@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "capturedAtUtc": "2026-12-26T19:50:24Z",
+  "capturedAtUtc": "2026-12-28T03:50:45Z",
   "description": "Pinned SPT 5.0 upstream versions, repository HEADs, and Il2CppInterop rule-surface hashes for tools/refresh-upstream.ps1.",
   "nuget": {
     "serviceIndexUrl": "https://nuget.sp-tushonka.com/v3/index.json",
@@ -8,7 +8,7 @@
       {
         "id": "SPTushonka.Modules",
         "versionFilterRegex": "^5\\.",
-        "latestVersion": "5.0.0",
+        "latestVersion": "5.0.1",
         "localRelativePath": "BepInEx/plugins/sptushonka/SPTushonka.Common.dll",
         "localCompareMode": "gitCommit",
         "linkedGitHubRepo": "SP-Tushonka/modules",
@@ -35,7 +35,7 @@
       {
         "id": "BepInEx.Unity.IL2CPP",
         "versionFilterRegex": "^6\\.",
-        "latestVersion": "6.0.0-be.104",
+        "latestVersion": "6.0.0-be.106",
         "localRelativePath": "BepInEx/core/BepInEx.Unity.IL2CPP.dll",
         "localCompareMode": "nugetAndGitCommit",
         "linkedGitHubRepo": "SP-Tushonka/BepInXDX",
@@ -66,26 +66,26 @@
       {
         "repo": "SP-Tushonka/Il2CppInterop",
         "branch": "master",
-        "headSha": "aeb88543451edbb0f5fb7ed2104a0c486e80d9c4",
-        "commitDateUtc": "2026-12-26T13:19:29Z",
-        "commitSubject": "Patch explicit interface implementations natively",
+        "headSha": "1d69a199bfdfe92fa083d006f536d625735ed49e",
+        "commitDateUtc": "2026-12-27T21:18:15Z",
+        "commitSubject": "Fix skipped patches with ref arguments throwing",
         "impact": "Doctor rules & local SPT 5.0 install"
       },
       {
         "repo": "SP-Tushonka/modules",
         "branch": "5.0x-dev",
-        "headSha": "7d342774999e468f7b4f7d5e9c23b74023c74f30",
-        "commitDateUtc": "2026-12-23T01:31:23Z",
-        "commitSubject": "Let mods turn off the debug commands",
+        "headSha": "2c2ace6a058f7d462fd98c85e6add3750809cd94",
+        "commitDateUtc": "2026-12-27T23:36:48Z",
+        "commitSubject": "Free the flea slots of removed offers",
         "corpusEntryId": "spt-modules-50",
         "impact": "Tier-1 zero-FP corpus & local SPT 5.0 install"
       },
       {
         "repo": "SP-Tushonka/BepInXDX",
         "branch": "master",
-        "headSha": "6496f23dd183f02a7375220e9748a20587e3503e",
-        "commitDateUtc": "2026-12-26T12:50:21Z",
-        "commitSubject": "Add each log source to Logger.Sources once",
+        "headSha": "22c688d0655e785db9e1751c946ef9005dfa0b0e",
+        "commitDateUtc": "2026-12-27T12:50:43Z",
+        "commitSubject": "Stop the near memory search at the first gap",
         "impact": "Local SPT 5.0 install & plugin host checks"
       }
     ]
@@ -97,7 +97,7 @@
     "sptAdditionsBlobSha": "29ffcd5fa8d922f2e144df734e1c0815e811f865",
     "passesDirectoryPrefix": "Il2CppInterop.Generator/Passes/",
     "passesCount": 43,
-    "passesAggregateSha256": "d9d9d85de40debb067c42e4e0b6ec125f151ed4990dd5d912b75634c109d045a",
+    "passesAggregateSha256": "0324d8aa76f17526d6891232d389710345b9271685871be7285e60573f05cad6",
     "passes": {
       "Pass05CreateRenameGroups.cs": "e48edbc3dd39da736ea85b631d2a9befdaa562e3",
       "Pass10CreateTypedefs.cs": "84e8ecfa02c9aa2f65d680c4a9d114c41b6fe85c",
@@ -128,7 +128,7 @@
       "Pass89GenerateMethodXrefCache.cs": "4ee5a9ab96c673209ccf57862adb7397ace7341b",
       "Pass90WriteToDisk.cs": "8bb6ea15780df3633aef95e44eda30ce461dc744",
       "Pass91GenerateMethodPointerMap.cs": "7d50159178c14ccff65505802bce978372f163aa",
-      "SPT/PassSptArgumentExtensions.cs": "9a445ec6ba1c868030d984731c547dec7410c6f1",
+      "SPT/PassSptArgumentExtensions.cs": "b830544944bc97f73744b2d6916cf3f57156422f",
       "SPT/PassSptBoxingConversions.cs": "8c811c9a3560f00a6652fd4abead1b78a83b69f4",
       "SPT/PassSptBridgeSystemInterfaces.cs": "e6b1be4fcc16d22f0bcb349d9d78c2f5103f05a0",
       "SPT/PassSptEvents.cs": "0d399619fe2c978696e4705c0969920c2f8492ef",
@@ -145,7 +145,7 @@
     },
     "commonDirectoryPrefix": "Il2CppInterop.Common/",
     "commonCount": 28,
-    "commonAggregateSha256": "cd629e8c51c0d6d38b8b7a3bf7638eb0b18302d3001183449c82669bc389f295",
+    "commonAggregateSha256": "6b4959cbd7839eb8fa394401c4ee8cf07820dacb7e399870b9d47a30555f0283",
     "common": {
       "AssemblyInfo.cs": "9fbd1411abf5307a00dada84792904b48042020e",
       "Attributes/CachedScanResultsAttribute.cs": "4f2396d80d4bb717d56732ec2a7cd8eed531de62",
@@ -159,7 +159,7 @@
       "Extensions/AssemblyExtensions.cs": "a783e6da7784ca37d054204a53253ded5deca77c",
       "Host/BaseHost.cs": "eee92bc2d4101db37a1d46d447382cb0d1552c2a",
       "Host/IHostComponent.cs": "236f2bb983cec346b439497c4e5d46983aec5db5",
-      "Il2CppInteropUtils.cs": "790fb9a22ce3617af6cf95ca3bac7a0dd6b402fa",
+      "Il2CppInteropUtils.cs": "fb0eab79dca16c92158685b7427b2542f3af6b79",
       "Logger.cs": "cc5cafe6cbace4ce910c32810c94d7c465ce63f8",
       "Maps/MethodAddressToTokenMap.cs": "b993e5517f7110cc50b4ffd72818a2f2748febe1",
       "Maps/MethodAddressToTokenMapBase.cs": "b57b66f89fb33df6836d8b322fe5733457e095a0",
@@ -177,18 +177,20 @@
       "XrefScans/XrefType.cs": "1a1501f7f02e7e3a013ab410b51895437bf9e427"
     },
     "harmonySupportDirectoryPrefix": "Il2CppInterop.HarmonySupport/",
-    "harmonySupportCount": 5,
-    "harmonySupportAggregateSha256": "96a0b4d05c182be224756f78b1bdfeeb0a5d89648d2c920f07032b938886e76c",
+    "harmonySupportCount": 7,
+    "harmonySupportAggregateSha256": "f3d1c047d0513bfdf35d07d0dd30fb52d39e72bdb248978fce3670738b11733c",
     "harmonySupport": {
       "HarmonyBackendComponent.cs": "8966141374dd437d7fbceb3dc4cf6e384fea6293",
-      "Il2CppDetourMethodPatcher.cs": "f3449f3167143acdb180d7fe0b22b0afafffd95b",
+      "Il2CppDetourMethodPatcher.cs": "26366281a0d42eab70b6086afd37a29d0b85c73b",
       "PatchSignatureCheck.cs": "1b966eca1b45f961f108ce0ca0c1130f59a12de7",
-      "SharedBodyCheck.cs": "22f4b45e7dbd7624c0b43cc483ed2136df88dd26",
-      "SharedBodyGuard.cs": "d648a3bbc031e5629d70f246bdbaa9b2ab98b5ac"
+      "PluginOnlyMethodCheck.cs": "0fec8a0c4b05e92347f303ccbef1cc1fff3a3321",
+      "SharedBodyCheck.cs": "d4f453b66dc6194edef4866d32eda5b86e3ddf69",
+      "SharedBodyGuard.cs": "d648a3bbc031e5629d70f246bdbaa9b2ab98b5ac",
+      "VTableDetour.cs": "405e801ae0bd5e4240e9fdf53af621111c611144"
     },
     "runtimeInjectionDirectoryPrefix": "Il2CppInterop.Runtime/Injection/",
     "runtimeInjectionCount": 22,
-    "runtimeInjectionAggregateSha256": "6c5e27fe38658228ff6a54dc788b84873e8fdbb746d34fd77b00d73ea48efb75",
+    "runtimeInjectionAggregateSha256": "e5b5b2ade22a95e11752ff4db7f18bd69311f575a4c2b0fffd4aa2010b39a9a2",
     "runtimeInjection": {
       "ClassInjector.Constructors.cs": "882c93fbde868e79355f98d554936da176179d93",
       "ClassInjector.cs": "1803ba5f32fe172f0ea779ba00a751ca85671f58",
@@ -196,7 +198,7 @@
       "CustomAttributeSupport.cs": "b9b21253aa5c5090beb4688725869c24f0221c6f",
       "DetourProvider.cs": "24ce64baaab34f85e697afd474e0c55f05f31751",
       "EngineImports.cs": "d8b203a475ec47c99ad36e4fee8749ec8b15ddb9",
-      "EnumInjector.cs": "fa0fd4bac9a5352b6803785146286b591c6dc494",
+      "EnumInjector.cs": "87d41d0d4513023cbf93b6d09d8fa8a173850199",
       "ExactTypeChecks.cs": "ac664225e4bd977bbb45207ab1bab5ebff2b1eca",
       "Hook.cs": "6689be72c095ba042ba24d10da58b62330e5b49c",
       "Hooks/Class_FromIl2CppType_Hook.cs": "b0649e24baaa0de82b4b5ff83d106768719d63ea",
@@ -383,7 +385,7 @@
       "Runtimes/Unity/BepInEx.Unity.IL2CPP/"
     ],
     "filesCount": 37,
-    "filesAggregateSha256": "ddf67c87f1a5d82088030ee023a3b1d323e11af12cc631daaa8a665282749477",
+    "filesAggregateSha256": "401986d3b714a3950f4a01ea051707685c392d8c2d6167404ab6aaafe7bd4cba",
     "files": {
       "BasePlugin.cs": "3b51e33ab1701335480ec617501b64bc18e9ffc3",
       "Configuration/KeyboardShortcut.cs": "024b8df5bc9b4a6d0372f9047799a5d7cb39fa11",
@@ -391,7 +393,7 @@
       "Hook/BaseNativeDetour.cs": "037b33150ad63ec2ab02345f5ac61cadfa113702",
       "Hook/Dobby/DobbyDetour.cs": "1eacff358f879981d9ae82bf33ab3668028534b9",
       "Hook/Dobby/DobbyLib.cs": "7da546149d7490b5d82e6547f51f53b35658a0b8",
-      "Hook/Dobby/DobbyNearSearch.cs": "140f1cf4a888ded7e8adcaf2ba505d44524d2715",
+      "Hook/Dobby/DobbyNearSearch.cs": "22d8267bfcd19fe4829ca573ab7cfa928344640e",
       "Hook/Dobby/DobbyTrampoline.cs": "966b51820d92f29d3c818144e47c83e554c7cc94",
       "Hook/Funchook/FunchookDetour.cs": "68f1932d434dd4d99d02fe88c70fe32f2a512c57",
       "Hook/Funchook/FunchookLib.cs": "a500bd6e7d03cff4f238081cb3ef139624e6611e",

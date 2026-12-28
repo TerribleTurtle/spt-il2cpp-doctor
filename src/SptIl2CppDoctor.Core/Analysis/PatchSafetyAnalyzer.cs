@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Reflection;
 using System.Reflection.Emit;
 using System.Reflection.Metadata;
@@ -263,7 +264,7 @@ public static class PatchSafetyAnalyzer
                             targetMethod,
                             targetRva,
                             sharedCount);
-                        var guardSuffix = InteropInspector.FormatSharedBodyGuardSuffix(guardStatus);
+                        var guardSuffix = InteropInspector.FormatSharedBodyGuardSuffix(guardStatus, backingKind);
                         diagnostics.Add(new DoctorDiagnostic(
                             RuleId: RuleIds.SharedNativeBody,
                             Severity: DiagnosticSeverity.Warning,
@@ -409,15 +410,18 @@ public static class PatchSafetyAnalyzer
                     }
                 }
 
-                // SPTIL007: strictly [OverloadResolutionPriority(-1)] synthetic overloads, synthetic T(IntPtr) pointer constructors,
-                // and [FieldAccessor] / NativeFieldInfoPtr_*/NativeFieldOffset_* field accessors
-                if (targetMethod.HasNegativeOverloadPriority)
+                // SPTIL007: strictly generated-wrapper [OverloadResolutionPriority(N != 0)] synthetic overloads,
+                // synthetic T(IntPtr) pointer constructors, and [FieldAccessor] / NativeFieldInfoPtr_*/NativeFieldOffset_* field accessors
+                if (InteropInspector.IsSyntheticOverloadPriority(universe, targetType, targetMethod))
                 {
+                    var prio = targetMethod.OverloadResolutionPriority!.Value;
                     diagnostics.Add(new DoctorDiagnostic(
                         RuleId: RuleIds.Sptil007SyntheticOrFieldAccessorTarget,
                         Severity: DiagnosticSeverity.Error,
                         Certainty: DiagnosticCertainty.ConfirmedTrap,
-                        Message: $"Target '{targetType.FullName}.{targetMethod.Name}' is a synthetic [OverloadResolutionPriority(-1)] managed-argument adapter; native C++ calls bypass detours on this wrapper.",
+                        Message: string.Create(
+                            CultureInfo.InvariantCulture,
+                            $"Target '{targetType.FullName}.{targetMethod.Name}' is a synthetic [OverloadResolutionPriority({prio})] managed-argument adapter; native C++ calls bypass detours on this wrapper."),
                         RecommendedFix: "Specify the native IL2CPP parameter types (e.g., Il2CppSystem.*) in GetTargetMethod() to resolve the native-backed overload.",
                         AssemblyName: modAsm.ShortAssemblyName,
                         AssemblyPath: modAsm.FilePath,
@@ -1635,7 +1639,7 @@ public static class PatchSafetyAnalyzer
 
         while (curType is not null && curAsm is not null && depth < 24)
         {
-            var matched = MatchMemberOnSingleType(curType, query, curTypeArgs, isInheritedBase: depth > 0);
+            var matched = MatchMemberOnSingleType(universe, curType, query, curTypeArgs, isInheritedBase: depth > 0);
             if (matched is not null)
             {
                 return new QueryResolution(
@@ -1687,6 +1691,7 @@ public static class PatchSafetyAnalyzer
     }
 
     private static IndexedMethod? MatchMemberOnSingleType(
+        InteropUniverse universe,
         IndexedType type,
         PatchTargetQuery query,
         IReadOnlyList<TypeSig>? effectiveTypeArgs,
@@ -1730,7 +1735,7 @@ public static class PatchSafetyAnalyzer
                 {
                     ctors = ctors.Where(m => MatchesMethodBindingFlags(m, cFlags, isInheritedBase)).ToList();
                 }
-                return SelectOverload(type, ctors, query.ParameterTypes, genericArity: null);
+                return SelectOverload(universe, type, ctors, query.ParameterTypes, genericArity: null);
             }
 
             default:
@@ -1749,7 +1754,7 @@ public static class PatchSafetyAnalyzer
                 }
 
                 int? expectedGenArity = query.GenericMethodArguments?.Count;
-                return SelectOverload(type, candidates, query.ParameterTypes, expectedGenArity, effectiveTypeArgs);
+                return SelectOverload(universe, type, candidates, query.ParameterTypes, expectedGenArity, effectiveTypeArgs);
             }
         }
     }
@@ -1788,6 +1793,7 @@ public static class PatchSafetyAnalyzer
     }
 
     private static IndexedMethod? SelectOverload(
+        InteropUniverse universe,
         IndexedType declaringType,
         IReadOnlyList<IndexedMethod> candidates,
         IReadOnlyList<TypeSig>? parameterTypes,
@@ -1829,9 +1835,9 @@ public static class PatchSafetyAnalyzer
             return list[0];
         }
 
-        // When no parameter types are specified, prefer non-[OverloadResolutionPriority(-1)] native methods,
+        // When no parameter types are specified, prefer non-synthetic native methods on generated wrappers,
         // and for constructors on IL2CPP wrappers prefer non-(IntPtr) constructor if unambiguous
-        var nonSynthetic = list.Where(static m => !m.HasNegativeOverloadPriority).ToList();
+        var nonSynthetic = list.Where(m => !InteropInspector.IsSyntheticOverloadPriority(universe, declaringType, m)).ToList();
         if (nonSynthetic.Count == 1)
         {
             return nonSynthetic[0];

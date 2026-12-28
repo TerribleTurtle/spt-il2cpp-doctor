@@ -209,7 +209,11 @@ public static class InspectReportRenderer
 
             var m = report.Methods[methodIndex];
             var obfTag = !string.IsNullOrWhiteSpace(m.ObfuscatedName) ? $" [ObfuscatedName(\"{m.ObfuscatedName}\")]" : string.Empty;
-            var prioTag = m.HasNegativeOverloadPriority ? " [OverloadResolutionPriority(-1)]" : string.Empty;
+            var prioTag = m.OverloadResolutionPriority is { } prio and not 0
+                ? string.Create(CultureInfo.InvariantCulture, $" [OverloadResolutionPriority({prio})]")
+                : m.HasNegativeOverloadPriority
+                    ? " [OverloadResolutionPriority(-1)]"
+                    : string.Empty;
             var verdictTag = Style($"[{m.Verdict}]", GetVerdictAnsiColor(m.Verdict), ansi);
             writer.WriteLine($"{verdictTag} {m.Signature} (token={m.MetadataToken}, backing={m.BackingKind}){obfTag}{prioTag}");
 
