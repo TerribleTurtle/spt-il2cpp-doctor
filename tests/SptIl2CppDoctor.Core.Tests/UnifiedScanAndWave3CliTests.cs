@@ -6541,9 +6541,12 @@ public sealed class UnifiedScanAndWave3CliTests
                 <Project Sdk="Microsoft.NET.Sdk">
                   <PropertyGroup>
                     <TargetFramework>net6.0</TargetFramework>
+                    <GamePath>D:\NonExistent\EFT</GamePath>
                   </PropertyGroup>
                   <ItemGroup>
-                    <Reference Include="BepInEx.Unity.IL2CPP" />
+                    <Reference Include="$(GamePath)\BepInEx\core\*.dll" />
+                    <Reference Include="$(GamePath)\BepInEx\interop\*.dll" />
+                    <Reference Include="$(GamePath)\BepInEx\plugins\sptushonka\*.dll" />
                   </ItemGroup>
                 </Project>
                 """);

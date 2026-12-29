@@ -600,6 +600,13 @@ public static partial class ProjectHealthAnalyzer
                             hasSptOrBepInExOrHarmonyRef = true;
                         }
 
+                        if (ContainsIl2CppClientPathHint(expandedInc) || ContainsIl2CppClientPathHint(expandedHint))
+                        {
+                            hasClientRef = true;
+                            hasModEcosystemRef = true;
+                            hasSptOrBepInExOrHarmonyRef = true;
+                        }
+
                         if (ContainsModEcosystemPathHint(expandedInc) || ContainsModEcosystemPathHint(expandedHint))
                         {
                             hasModEcosystemRef = true;
@@ -1095,6 +1102,18 @@ public static partial class ProjectHealthAnalyzer
         id.StartsWith("Il2Cpp", StringComparison.OrdinalIgnoreCase) ||
         id.StartsWith("Comfort", StringComparison.OrdinalIgnoreCase) ||
         id.Equals("DissonanceVoip", StringComparison.OrdinalIgnoreCase);
+
+    private static bool ContainsIl2CppClientPathHint(string? rawValue)
+    {
+        if (string.IsNullOrWhiteSpace(rawValue))
+        {
+            return false;
+        }
+
+        var normalized = rawValue.Replace('\\', '/');
+        return normalized.Contains("BepInEx/interop", StringComparison.OrdinalIgnoreCase) ||
+               normalized.Contains("BepInEx/plugins/sptushonka", StringComparison.OrdinalIgnoreCase);
+    }
 
     private static bool ContainsModEcosystemPathHint(string? rawValue) =>
         !string.IsNullOrWhiteSpace(rawValue) &&
