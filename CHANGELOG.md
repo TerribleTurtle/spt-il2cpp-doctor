@@ -4,6 +4,14 @@ All notable changes to `spt-il2cpp-doctor` are documented in this file.
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Fixed
+- **`SPTIL009` shared-generic pool-poisoning guidance & upstream watch mapping:**
+  - Removed misleading `SPTIL009` advice recommending `__instance` guards or `Il2CppObjectBase` + `.TryCast<T>()` as safe workarounds across Engine B (`HarmonyPatchSafetyAnalyzer`), Engine A (`PatchSafetyAnalyzer`), `RuleCatalog`, [docs/RULES.md](https://github.com/TerribleTurtle/spt-il2cpp-doctor/blob/main/docs/RULES.md), and [skills/spt-il2cpp-porting/SKILL.md](https://github.com/TerribleTurtle/spt-il2cpp-doctor/blob/main/skills/spt-il2cpp-porting/SKILL.md).
+  - Documented that `Il2CppDetourMethodPatcher` calls `Il2CppObjectPool.Get<T>` on `Original.DeclaringType` before handlers run, poisoning the object pool cache for sibling instantiations, recommended patching a non-generic subclass/caller or attaching a helper `MonoBehaviour`, and noted waivers are safe only when no sibling instantiation reaches the shared body.
+  - Mapped `Il2CppObjectPool.cs` (and its `Il2CppInterop:Runtime/Runtime` / `NuGet:Il2CppInterop.Runtime` fallbacks) to `SPTIL009` in `tools/refresh-upstream.ps1`.
+
 ## [1.6.1] - 2026-12-27
 
 ### Fixed
