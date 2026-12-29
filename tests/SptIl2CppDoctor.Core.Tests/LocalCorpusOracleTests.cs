@@ -216,13 +216,18 @@ public sealed class LocalCorpusOracleTests
             _output.WriteLine($"Fika resolution: {fikaPatchReport.PatchResolution.ResolvedPatches}/{fikaPatchReport.PatchResolution.TotalPatches} ({fikaPatchReport.PatchResolution.ResolutionRate:P2})");
             Assert.True(fikaPatchReport.PatchResolution.ResolutionRate >= 0.99);
             Assert.Equal(0, fikaPatchReport.ErrorCount);
-            Assert.Equal(13, fikaPatchReport.WarningCount);
+            // 8 SPTIL008 + 3 SPTIL009 = 11 (2 covered 1-caller SPTIL008s — MineDirectional.OnTriggerEnter and
+            // CutscenesServerController.PlayerViewCutsceneComplete — are suppressed because Fika.Core patches 100% of their callers).
+            Assert.Equal(11, fikaPatchReport.WarningCount);
+            Assert.DoesNotContain(fikaPatchReport.Diagnostics, static d => d.RuleId == RuleIds.Sptil008InlinedTarget && d.TargetMember == "OnTriggerEnter");
+            Assert.DoesNotContain(fikaPatchReport.Diagnostics, static d => d.RuleId == RuleIds.Sptil008InlinedTarget && d.TargetMember == "PlayerViewCutsceneComplete");
 
             var removePassengerDiag = Assert.Single(
                 fikaPatchReport.Diagnostics,
                 static d => d.RuleId == RuleIds.Sptil008InlinedTarget &&
                             d.TargetType == "EFT.Vehicle.BTRSide" &&
                             d.TargetMember == "RemovePassenger");
+            Assert.Contains("(RVA 0x", removePassengerDiag.Message, StringComparison.Ordinal);
             Assert.NotNull(removePassengerDiag.RecommendedFix);
             Assert.Contains("Do not patch global engine/BCL method 'UnityEngine.Transform.set_parent(Transform)'", removePassengerDiag.RecommendedFix, StringComparison.Ordinal);
 
@@ -231,6 +236,7 @@ public sealed class LocalCorpusOracleTests
                 static d => d.RuleId == RuleIds.Sptil008InlinedTarget &&
                             d.TargetType == "EFT.GameWorld" &&
                             d.TargetMember == "GrenadeDestroyEvent");
+            Assert.Contains("(RVA 0x", grenadeDestroyDiag.Message, StringComparison.Ordinal);
             Assert.Equal("Patch 'EFT.GameWorld.UnregisterGrenade(Throwable)' instead unless reached via delegate/reflection.", grenadeDestroyDiag.RecommendedFix);
 
             var tier1Dir = Path.Combine(spt5Dir, "BepInEx", "plugins", "sptushonka");
@@ -311,7 +317,7 @@ public sealed class LocalCorpusOracleTests
                 Assert.Empty(projReport.Diagnostics);
             }
 
-            // Unified scan on Fika-Plugin.slnx chains check-project + check-patches (13 SPTIL008/009 warnings, 0 errors) + diff-api (0 FPs) + Engine B Roslyn (1 SPTIL010 + 1 SPTIL012 on virtual FikaPlayer.Proceed<T>, plus real SPTIL023/SPTIL029 warnings, 0 false errors, 0 duplicate SPTIL008/009 warnings)
+            // Unified scan on Fika-Plugin.slnx chains check-project + check-patches (11 SPTIL008/009 warnings after covered-caller subtraction, 0 errors) + diff-api (0 FPs) + Engine B Roslyn (1 SPTIL010 + 1 SPTIL012 on virtual FikaPlayer.Proceed<T>, plus real SPTIL023/SPTIL029 warnings, 0 false errors, 0 duplicate SPTIL008/009 warnings)
             var fikaScan = UnifiedEngineScanner.Scan(fikaSlnxPath, spt5Dir);
             foreach (var d in fikaScan.Diagnostics.Where(static x => x.Severity != DiagnosticSeverity.Info))
             {
@@ -327,8 +333,8 @@ public sealed class LocalCorpusOracleTests
                             d.RuleId is not (RuleIds.Sptil010MissingIntPtrConstructor or RuleIds.Sptil012UnsupportedIl2CppExportSignature));
             var patchWarnings = fikaScan.Diagnostics.Count(static d =>
                 d.RuleId is RuleIds.Sptil008InlinedTarget or RuleIds.Sptil009GenericSharedBody);
-            Assert.Equal(13, patchWarnings);
-            Assert.True(fikaScan.WarningCount >= (fikaExpectsAnalyzersMappingWarning ? 14 : 13));
+            Assert.Equal(11, patchWarnings);
+            Assert.True(fikaScan.WarningCount >= (fikaExpectsAnalyzersMappingWarning ? 12 : 11));
         }
 
         // 2. Unified scan across all 6 shipped SPT 5.0 Tier-1 modules -> 0 errors and 0 warnings
