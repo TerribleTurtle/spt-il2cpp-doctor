@@ -613,6 +613,29 @@ public sealed class PatchSafetyAnalyzerTests
             AssertRuleForPatch(report, "SampleMod.UnmarkedLeafPatch", RuleIds.Sptil008InlinedTarget, DiagnosticCertainty.ConfirmedTrap);
             AssertRuleForPatch(report, "SampleMod.GenericMethodPatch", RuleIds.Sptil009GenericSharedBody, DiagnosticCertainty.ConfirmedTrap);
             AssertRuleForPatch(report, "SampleMod.GenericClassPatch", RuleIds.Sptil009GenericSharedBody, DiagnosticCertainty.ConfirmedTrap);
+            var genericClassDiag = Assert.Single(
+                report.Diagnostics,
+                static d => d.SourceType == "SampleMod.GenericClassPatch" && d.RuleId == RuleIds.Sptil009GenericSharedBody);
+            Assert.Contains("Il2CppDetourMethodPatcher", genericClassDiag.Message, StringComparison.Ordinal);
+            Assert.Contains("Il2CppObjectPool.Get<T>", genericClassDiag.Message, StringComparison.Ordinal);
+            Assert.Contains("Original.DeclaringType", genericClassDiag.Message, StringComparison.Ordinal);
+            Assert.Contains("before handlers run", genericClassDiag.Message, StringComparison.Ordinal);
+            Assert.NotNull(genericClassDiag.RecommendedFix);
+            Assert.Contains("non-generic subclass/caller", genericClassDiag.RecommendedFix, StringComparison.Ordinal);
+            Assert.Contains("MonoBehaviour", genericClassDiag.RecommendedFix, StringComparison.Ordinal);
+            Assert.Contains("no sibling instantiation reaches", genericClassDiag.RecommendedFix, StringComparison.Ordinal);
+            Assert.DoesNotContain("__instance", genericClassDiag.Message, StringComparison.Ordinal);
+            Assert.DoesNotContain("__instance", genericClassDiag.RecommendedFix, StringComparison.Ordinal);
+            Assert.DoesNotContain("TryCast", genericClassDiag.RecommendedFix, StringComparison.Ordinal);
+
+            Assert.True(RuleCatalog.TryGet(RuleIds.Sptil009GenericSharedBody, out var sptil009CatalogRule));
+            Assert.Contains("non-generic subclass/caller", sptil009CatalogRule.DefaultRecommendedFix, StringComparison.Ordinal);
+            Assert.Contains("MonoBehaviour", sptil009CatalogRule.DefaultRecommendedFix, StringComparison.Ordinal);
+            Assert.Contains("Il2CppObjectPool.Get<T>", sptil009CatalogRule.DefaultRecommendedFix, StringComparison.Ordinal);
+            Assert.Contains("before handlers run", sptil009CatalogRule.DefaultRecommendedFix, StringComparison.Ordinal);
+            Assert.Contains("no sibling reaches", sptil009CatalogRule.DefaultRecommendedFix, StringComparison.Ordinal);
+            Assert.DoesNotContain("__instance", sptil009CatalogRule.DefaultRecommendedFix, StringComparison.Ordinal);
+            Assert.DoesNotContain("TryCast", sptil009CatalogRule.DefaultRecommendedFix, StringComparison.Ordinal);
             AssertRuleForPatch(report, "SampleMod.SharedBodyPatch", RuleIds.SharedNativeBody, DiagnosticCertainty.ConfirmedTrap);
             var sharedBodyDiag = Assert.Single(
                 report.Diagnostics,

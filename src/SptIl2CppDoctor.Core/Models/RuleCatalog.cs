@@ -152,7 +152,7 @@ public static class RuleCatalog
             "Patch targets a generic method or reference-type generic class sharing one native body.",
             DiagnosticSeverity.Warning,
             DiagnosticCertainty.ConfirmedTrap,
-            "Patch a non-generic caller or inner helper instead of a shared reference-type generic body (or guard __instance with .TryCast<T>()).",
+            "Patch a non-generic subclass/caller or helper MonoBehaviour; Il2CppObjectPool.Get<T> poisons sibling cache before handlers run (waive only if no sibling reaches shared body).",
             "protected override MethodBase GetTargetMethod() =>\n    typeof(PoolManager).GetMethod(nameof(PoolManager.CreateFromPool))!.MakeGenericMethod(typeof(Player));",
             "protected override MethodBase GetTargetMethod() =>\n    AccessTools.Method(typeof(LocalGame), nameof(LocalGame.SpawnPlayer));"),
 

@@ -2204,7 +2204,7 @@ public sealed class HarmonyPatchSafetyAnalyzer : DiagnosticAnalyzer
         if (HasReferenceTypeGenericParameterInHierarchy(declaringType))
         {
             var msg =
-                $"Target '{targetDisplay}' is declared on a generic IL2CPP class with reference-type generic parameter(s), sharing one native body across all reference-type instantiations — patch a non-generic subclass/caller or guard __instance carefully";
+                $"Target '{targetDisplay}' is declared on a generic IL2CPP class with reference-type generic parameter(s), sharing one native body across all reference-type instantiations; Il2CppDetourMethodPatcher calls Il2CppObjectPool.Get<T> on Original.DeclaringType before handlers run, poisoning the pool cache for sibling instantiations — patch a non-generic subclass/caller or attach a helper MonoBehaviour instead (waivers are safe only when no sibling instantiation reaches the shared body)";
             reportDiagnostic(
                 Diagnostic.Create(
                     DiagnosticDescriptors.Sptil009GenericSharedBody,
