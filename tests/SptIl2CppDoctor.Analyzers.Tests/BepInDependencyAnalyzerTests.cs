@@ -73,6 +73,7 @@ public sealed class BepInDependencyAnalyzerTests
         var diag = Assert.Single(diagnostics);
         Assert.Equal("SPTIL003", diag.Id);
         Assert.Equal(Microsoft.CodeAnalysis.DiagnosticSeverity.Warning, diag.Severity);
+        Assert.Contains("com.other.mod", diag.GetMessage(CultureInfo.InvariantCulture), StringComparison.Ordinal);
         Assert.Contains(">=", diag.GetMessage(CultureInfo.InvariantCulture), StringComparison.Ordinal);
     }
 
@@ -111,6 +112,10 @@ public sealed class BepInDependencyAnalyzerTests
             static d => d.GetMessage(CultureInfo.InvariantCulture).Contains("com.spt.debugging", StringComparison.Ordinal) &&
                         d.GetMessage(CultureInfo.InvariantCulture).Contains("com.sptushonka.debugging", StringComparison.Ordinal) &&
                         d.GetMessage(CultureInfo.InvariantCulture).Contains(">=4.0.0", StringComparison.Ordinal));
+        Assert.Contains(
+            diagnostics,
+            static d => d.GetMessage(CultureInfo.InvariantCulture).Contains("com.other.dep", StringComparison.Ordinal) &&
+                        d.GetMessage(CultureInfo.InvariantCulture).Contains("'2.1.0'", StringComparison.Ordinal));
     }
 
     [Theory]

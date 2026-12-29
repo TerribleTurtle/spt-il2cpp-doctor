@@ -202,12 +202,13 @@ public sealed class BepInDependencyAnalyzer : DiagnosticAnalyzer
         }
 
         var trimmed = rawVersion?.Trim() ?? string.Empty;
+        var guidClause = string.IsNullOrWhiteSpace(rawGuid) ? string.Empty : $" for '{rawGuid}'";
         if (TryBuildSuggestedThreePartRange(trimmed, out var normalizedSuggestion))
         {
-            return $"[BepInDependency] version '{rawVersion}' is an exact-version match or 4-part System.Version in BepInEx 6 (unlike BepInEx 5 minimum >= matching); use an explicit 3-part SemVer range such as '{normalizedSuggestion}', '^{normalizedSuggestion.Substring(2)}', or '~{normalizedSuggestion.Substring(2)}'";
+            return $"[BepInDependency]{guidClause} version '{rawVersion}' is an exact-version match or 4-part System.Version in BepInEx 6 (unlike BepInEx 5 minimum >= matching); use an explicit 3-part SemVer range such as '{normalizedSuggestion}', '^{normalizedSuggestion.Substring(2)}', or '~{normalizedSuggestion.Substring(2)}'";
         }
 
-        return $"[BepInDependency] version '{rawVersion}' is not a valid 3-part BepInEx 6 SemVer range; use an explicit SemVer range such as '{suggestedRange}'";
+        return $"[BepInDependency]{guidClause} version '{rawVersion}' is not a valid 3-part BepInEx 6 SemVer range; use an explicit SemVer range such as '{suggestedRange}'";
     }
 
     private static string BuildSuggestedRange(string? rawVersion)

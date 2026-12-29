@@ -1037,6 +1037,9 @@ public static class PatchSafetyAnalyzer
     {
         if (targetMethod.InlinedInto is { } inlined)
         {
+            var rvaSuffix = targetRva > 0
+                ? string.Create(CultureInfo.InvariantCulture, $" (RVA 0x{targetRva:X})")
+                : string.Empty;
             var callers = inlined.Callers
                 .Where(static c => !string.IsNullOrWhiteSpace(c))
                 .Select(static c => c.Trim())
@@ -1095,7 +1098,7 @@ public static class PatchSafetyAnalyzer
                     RuleId: RuleIds.Sptil008InlinedTarget,
                     Severity: DiagnosticSeverity.Warning,
                     Certainty: DiagnosticCertainty.ConfirmedTrap,
-                    Message: $"Target '{targetType.FullName}.{targetMethod.Name}' is AOT-inlined into {callersList}{more} {directNote}; calls from those functions skip this patch.",
+                    Message: $"Target '{targetType.FullName}.{targetMethod.Name}'{rvaSuffix} is AOT-inlined into {callersList}{more} {directNote}; calls from those functions skip this patch.",
                     RecommendedFix: recommendedFix,
                     AssemblyName: modAsm.ShortAssemblyName,
                     AssemblyPath: modAsm.FilePath,
@@ -1127,7 +1130,7 @@ public static class PatchSafetyAnalyzer
                 {
                     var fallbackGameCallers = callers.Where(static c => !IsGlobalEngineOrBclMethodTarget(c)).ToList();
                     stubMsg =
-                        $"Target '{targetType.FullName}.{targetMethod.Name}' is a small stub never called directly by the game; its callers inlined it and forward only to global engine/BCL method '{trimmedForwardsTo}'.";
+                        $"Target '{targetType.FullName}.{targetMethod.Name}'{rvaSuffix} is a small stub never called directly by the game; its callers inlined it and forward only to global engine/BCL method '{trimmedForwardsTo}'.";
                     stubFix = fallbackGameCallers.Count > 0
                         ? $"Do not patch global engine/BCL method '{trimmedForwardsTo}'; patch EFT/game caller(s) instead: {string.Join(", ", fallbackGameCallers)}."
                         : $"Do not patch global engine/BCL method '{trimmedForwardsTo}'; patch the EFT/game calling methods instead unless reached via delegate/reflection.";
@@ -1135,7 +1138,7 @@ public static class PatchSafetyAnalyzer
                 else
                 {
                     stubMsg =
-                        $"Target '{targetType.FullName}.{targetMethod.Name}' is a small stub never called directly by the game; its callers inlined it and call '{trimmedForwardsTo}' instead.";
+                        $"Target '{targetType.FullName}.{targetMethod.Name}'{rvaSuffix} is a small stub never called directly by the game; its callers inlined it and call '{trimmedForwardsTo}' instead.";
                     stubFix =
                         $"Patch '{trimmedForwardsTo}' instead unless reached via delegate/reflection.";
                 }
@@ -1143,7 +1146,7 @@ public static class PatchSafetyAnalyzer
             else
             {
                 stubMsg =
-                    $"Target '{targetType.FullName}.{targetMethod.Name}' is a small method never called directly by the game; its callers most likely inlined it.";
+                    $"Target '{targetType.FullName}.{targetMethod.Name}'{rvaSuffix} is a small method never called directly by the game; its callers most likely inlined it.";
                 stubFix =
                     "Patch the calling methods instead unless reached via delegate/reflection.";
             }

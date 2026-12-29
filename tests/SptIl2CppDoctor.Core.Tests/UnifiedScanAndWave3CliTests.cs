@@ -6310,10 +6310,18 @@ public sealed class UnifiedScanAndWave3CliTests
             var dllReport = SptIl2CppDoctor.Core.Analysis.UnifiedEngineScanner.Scan(depModDll);
             var sptil003 = dllReport.Diagnostics.Where(static d => d.RuleId == RuleIds.Sptil003BepInDependencyRangeOrLegacyGuid).ToArray();
             Assert.Equal(4, sptil003.Length);
-            Assert.Equal(DiagnosticSeverity.Error, Assert.Single(sptil003, static d => d.Message.Contains("'5.0.0'", StringComparison.Ordinal)).Severity);
+            var corePin = Assert.Single(sptil003, static d => d.Message.Contains("'5.0.0'", StringComparison.Ordinal));
+            Assert.Equal(DiagnosticSeverity.Error, corePin.Severity);
+            Assert.Contains("com.sptushonka.core", corePin.Message, StringComparison.Ordinal);
+            Assert.Null(corePin.TargetType);
+            Assert.Null(corePin.TargetMember);
             Assert.Equal(DiagnosticSeverity.Error, Assert.Single(sptil003, static d => d.Message.Contains("com.spt.core", StringComparison.Ordinal)).Severity);
             Assert.Equal(DiagnosticSeverity.Warning, Assert.Single(sptil003, static d => d.Message.Contains("com.aki.singleplayer", StringComparison.Ordinal)).Severity);
-            Assert.Equal(DiagnosticSeverity.Warning, Assert.Single(sptil003, static d => d.Message.Contains("'1.0.0'", StringComparison.Ordinal)).Severity);
+            var thirdPartyPin = Assert.Single(sptil003, static d => d.Message.Contains("'1.0.0'", StringComparison.Ordinal));
+            Assert.Equal(DiagnosticSeverity.Warning, thirdPartyPin.Severity);
+            Assert.Contains("com.other.mod", thirdPartyPin.Message, StringComparison.Ordinal);
+            Assert.Null(thirdPartyPin.TargetType);
+            Assert.Null(thirdPartyPin.TargetMember);
 
             // 2. Unbuilt .csproj + --spt5-dir suppresses SPTIL008 when all named inlining callers are patched
             var csprojPath = Path.Combine(unbuiltDir, "UnbuiltInlinedMod.csproj");
@@ -6607,6 +6615,210 @@ public sealed class UnifiedScanAndWave3CliTests
             Assert.Contains("Unguarded", unguarded.Message, StringComparison.Ordinal);
             Assert.Equal(DiagnosticSeverity.Warning, unguarded.Severity);
             Assert.Equal(DiagnosticCertainty.ConfirmedTrap, unguarded.Certainty);
+        }
+        finally
+        {
+            if (Directory.Exists(tempRoot))
+            {
+                Directory.Delete(tempRoot, recursive: true);
+            }
+        }
+    }
+
+    [Fact]
+    public void Sptil008_InlinedIntoDiagnostics_IncludeNativeRvaWhenDbLoaded_AndPreserveBaselineKeys()
+    {
+        var tempRoot = Path.Combine(Path.GetTempPath(), $"spt_008_rva_{Guid.NewGuid():N}");
+        try
+        {
+            var spt5WithDb = Path.Combine(tempRoot, "spt5_with_db");
+            var spt5NoDb = Path.Combine(tempRoot, "spt5_no_db");
+            var modDir = Path.Combine(tempRoot, "mod");
+
+            foreach (var root in new[] { spt5WithDb, spt5NoDb })
+            {
+                Directory.CreateDirectory(Path.Combine(root, "BepInEx", "core"));
+                Directory.CreateDirectory(Path.Combine(root, "BepInEx", "interop"));
+            }
+
+            Directory.CreateDirectory(modDir);
+
+            var il2cppRtBytes = SyntheticAssemblyCompiler.CompileToBytes(
+                "Il2CppInterop.Runtime",
+                """
+                using System;
+                namespace Il2CppInterop.Common.Attributes
+                {
+                    [AttributeUsage(AttributeTargets.All)]
+                    public sealed class InlinedIntoAttribute : Attribute
+                    {
+                        public InlinedIntoAttribute(string[] callers, int count, int directCalls, string? forwardsTo = null) { }
+                    }
+                    [AttributeUsage(AttributeTargets.Method)]
+                    public sealed class CallerCountAttribute : Attribute
+                    {
+                        public CallerCountAttribute(int count) { }
+                    }
+                }
+                namespace Il2CppInterop.Runtime.InteropTypes
+                {
+                    public class Il2CppObjectBase
+                    {
+                        public IntPtr Pointer { get; }
+                        public Il2CppObjectBase(IntPtr pointer) => Pointer = pointer;
+                    }
+                }
+                """);
+
+            var harmonyBytes = SyntheticAssemblyCompiler.CompileToBytes(
+                "0Harmony",
+                """
+                using System;
+                using System.Reflection;
+                namespace HarmonyLib
+                {
+                    public static class AccessTools
+                    {
+                        public static MethodInfo Method(Type type, string name, Type[]? parameters = null, Type[]? generics = null) => type.GetMethod(name, parameters ?? Type.EmptyTypes)!;
+                    }
+                }
+                namespace SPTushonka.Reflection.Patching
+                {
+                    [AttributeUsage(AttributeTargets.Method)] public sealed class PatchPrefixAttribute : Attribute { }
+                    public abstract class ModulePatch { protected abstract MethodBase? GetTargetMethod(); }
+                }
+                """);
+
+            var acsBytes = SyntheticAssemblyCompiler.CompileToBytes(
+                "Assembly-CSharp",
+                """
+                using System;
+                using Il2CppInterop.Common.Attributes;
+                using Il2CppInterop.Runtime.InteropTypes;
+                namespace EFT
+                {
+                    public sealed class TargetHost : Il2CppObjectBase
+                    {
+                        public TargetHost(IntPtr ptr) : base(ptr) { }
+
+                        private static readonly IntPtr NativeMethodInfoPtr_NamedInlined_Public_Void_0 = IntPtr.Zero;
+                        private static readonly IntPtr NativeMethodInfoPtr_GameForward_Public_Void_0 = IntPtr.Zero;
+                        private static readonly IntPtr NativeMethodInfoPtr_GlobalForward_Public_Void_0 = IntPtr.Zero;
+                        private static readonly IntPtr NativeMethodInfoPtr_Overloaded_Public_Void_Int32_0 = IntPtr.Zero;
+                        private static readonly IntPtr NativeMethodInfoPtr_Overloaded_Public_Void_String_0 = IntPtr.Zero;
+
+                        [CallerCount(0)]
+                        [InlinedInto(new[] { "EFT.TargetHost.Outer()" }, 1, 0)]
+                        public void NamedInlined() { }
+
+                        [CallerCount(0)]
+                        [InlinedInto(new string[0], 0, 0, "EFT.TargetHost.RealCallee()")]
+                        public void GameForward() { }
+
+                        [CallerCount(0)]
+                        [InlinedInto(new string[0], 0, 0, "UnityEngine.Object.op_Equality(Object, Object)")]
+                        public void GlobalForward() { }
+
+                        [CallerCount(0)]
+                        [InlinedInto(new string[0], 0, 0)]
+                        public void Overloaded(int a) { }
+
+                        [CallerCount(0)]
+                        [InlinedInto(new string[0], 0, 0)]
+                        public void Overloaded(string s) { }
+                    }
+                }
+                """,
+                [il2cppRtBytes]);
+
+            foreach (var root in new[] { spt5WithDb, spt5NoDb })
+            {
+                File.WriteAllBytes(Path.Combine(root, "BepInEx", "core", "Il2CppInterop.Runtime.dll"), il2cppRtBytes);
+                File.WriteAllBytes(Path.Combine(root, "BepInEx", "core", "0Harmony.dll"), harmonyBytes);
+                File.WriteAllBytes(Path.Combine(root, "BepInEx", "interop", "Assembly-CSharp.dll"), acsBytes);
+            }
+
+            var acsPathWithDb = Path.Combine(spt5WithDb, "BepInEx", "interop", "Assembly-CSharp.dll");
+            using (var acsIdx = SptIl2CppDoctor.Core.Metadata.InteropAssemblyIndex.Load(acsPathWithDb))
+            {
+                var host = acsIdx.FindType("EFT.TargetHost")!;
+                var namedToken = host.FindMethods("NamedInlined").Single().MetadataToken;
+                var gameFwdToken = host.FindMethods("GameForward").Single().MetadataToken;
+                var globalFwdToken = host.FindMethods("GlobalForward").Single().MetadataToken;
+                var overloadedMethods = host.FindMethods("Overloaded").ToArray();
+                var intOverloadToken = overloadedMethods.Single(static m => m.Parameters.Count == 1 && m.Parameters[0].Type.FullName == "System.Int32").MetadataToken;
+                var strOverloadToken = overloadedMethods.Single(static m => m.Parameters.Count == 1 && m.Parameters[0].Type.FullName == "System.String").MetadataToken;
+
+                File.WriteAllBytes(
+                    Path.Combine(spt5WithDb, "BepInEx", "interop", "MethodAddressToToken.db"),
+                    MetadataBinaryIndexesTests.BuildSyntheticMethodAddressDb(
+                        ["Assembly-CSharp"],
+                        [
+                            (0x11110L, namedToken, 0),
+                            (0x22220L, gameFwdToken, 0),
+                            (0x33330L, globalFwdToken, 0),
+                            (0x44440L, intOverloadToken, 0),
+                            (0x55550L, strOverloadToken, 0),
+                        ]));
+            }
+
+            var modDll = SyntheticAssemblyCompiler.WriteAssembly(
+                modDir,
+                "InlinedRvaMod",
+                """
+                using System.Reflection;
+                using EFT;
+                using HarmonyLib;
+                using SPTushonka.Reflection.Patching;
+                namespace InlinedRvaMod;
+                public sealed class NamedPatch : ModulePatch
+                {
+                    protected override MethodBase? GetTargetMethod() => AccessTools.Method(typeof(TargetHost), nameof(TargetHost.NamedInlined));
+                    [PatchPrefix] public static void Prefix() { }
+                }
+                public sealed class GameFwdPatch : ModulePatch
+                {
+                    protected override MethodBase? GetTargetMethod() => AccessTools.Method(typeof(TargetHost), nameof(TargetHost.GameForward));
+                    [PatchPrefix] public static void Prefix() { }
+                }
+                public sealed class GlobalFwdPatch : ModulePatch
+                {
+                    protected override MethodBase? GetTargetMethod() => AccessTools.Method(typeof(TargetHost), nameof(TargetHost.GlobalForward));
+                    [PatchPrefix] public static void Prefix() { }
+                }
+                public sealed class OverloadedIntPatch : ModulePatch
+                {
+                    protected override MethodBase? GetTargetMethod() => AccessTools.Method(typeof(TargetHost), nameof(TargetHost.Overloaded), [typeof(int)]);
+                    [PatchPrefix] public static void Prefix() { }
+                }
+                public sealed class OverloadedStrPatch : ModulePatch
+                {
+                    protected override MethodBase? GetTargetMethod() => AccessTools.Method(typeof(TargetHost), nameof(TargetHost.Overloaded), [typeof(string)]);
+                    [PatchPrefix] public static void Prefix() { }
+                }
+                """,
+                [il2cppRtBytes, harmonyBytes, acsBytes]);
+
+            var withDbReport = SptIl2CppDoctor.Core.Analysis.UnifiedEngineScanner.Scan(modDll, spt5Dir: spt5WithDb);
+            var withDb008 = withDbReport.Diagnostics.Where(static d => d.RuleId == RuleIds.Sptil008InlinedTarget).ToArray();
+            Assert.Equal(5, withDb008.Length);
+            Assert.Contains("(RVA 0x11110)", Assert.Single(withDb008, static d => d.SourceType == "InlinedRvaMod.NamedPatch").Message, StringComparison.Ordinal);
+            Assert.Contains("(RVA 0x22220)", Assert.Single(withDb008, static d => d.SourceType == "InlinedRvaMod.GameFwdPatch").Message, StringComparison.Ordinal);
+            Assert.Contains("(RVA 0x33330)", Assert.Single(withDb008, static d => d.SourceType == "InlinedRvaMod.GlobalFwdPatch").Message, StringComparison.Ordinal);
+            Assert.Contains("(RVA 0x44440)", Assert.Single(withDb008, static d => d.SourceType == "InlinedRvaMod.OverloadedIntPatch").Message, StringComparison.Ordinal);
+            Assert.Contains("(RVA 0x55550)", Assert.Single(withDb008, static d => d.SourceType == "InlinedRvaMod.OverloadedStrPatch").Message, StringComparison.Ordinal);
+
+            var noDbReport = SptIl2CppDoctor.Core.Analysis.UnifiedEngineScanner.Scan(modDll, spt5Dir: spt5NoDb);
+            var noDb008 = noDbReport.Diagnostics.Where(static d => d.RuleId == RuleIds.Sptil008InlinedTarget).ToArray();
+            Assert.Equal(5, noDb008.Length);
+            Assert.All(noDb008, static d => Assert.DoesNotContain("RVA 0x", d.Message, StringComparison.Ordinal));
+
+            // Portable --baseline snapshot from pre-RVA report must still match all 5 RVA-enriched findings
+            using var baselineWriter = new StringWriter();
+            SptIl2CppDoctor.Core.Formatting.JsonReportRenderer.Render(noDbReport, baselineWriter);
+            var snapshot = SptIl2CppDoctor.Core.Analysis.BaselineFilter.Parse(baselineWriter.ToString(), "pre-rva.json");
+            var filtered = SptIl2CppDoctor.Core.Analysis.BaselineFilter.Apply(withDbReport, snapshot);
+            Assert.Empty(filtered.Diagnostics);
         }
         finally
         {
