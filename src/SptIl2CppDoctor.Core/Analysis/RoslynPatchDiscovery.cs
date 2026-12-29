@@ -158,11 +158,21 @@ internal static class RoslynPatchDiscovery
 
         foreach (var candidate in coverage.InlinedCandidates)
         {
-            if (candidate.Method.InlinedInto is not { Count: > 0 } inlined ||
-                !PatchSafetyAnalyzer.AreAllInliningCallersPatched(inlined, universe, coverage.NonReversePatchedMethods))
+            if (candidate.Method.InlinedInto is not { Count: > 0 } inlined)
             {
                 continue;
             }
+
+            var (callers, uncoveredCallers, patchedNamedCount, allCallersPatched) =
+                PatchSafetyAnalyzer.PartitionInliningCallers(inlined, universe, coverage.NonReversePatchedMethods);
+            if (!allCallersPatched && patchedNamedCount <= 0)
+            {
+                continue;
+            }
+
+            var updatedRecommendedFix = allCallersPatched
+                ? null
+                : PatchSafetyAnalyzer.BuildInlinedCallersRecommendedFix(inlined, callers, uncoveredCallers, patchedNamedCount);
 
             var hasCandidateLocation =
                 !string.IsNullOrWhiteSpace(candidate.FilePath) &&
@@ -212,7 +222,14 @@ internal static class RoslynPatchDiscovery
 
                 if (isMatch)
                 {
-                    results.RemoveAt(i);
+                    if (allCallersPatched)
+                    {
+                        results.RemoveAt(i);
+                    }
+                    else if (updatedRecommendedFix is not null)
+                    {
+                        results[i] = d with { RecommendedFix = updatedRecommendedFix };
+                    }
                 }
             }
         }

@@ -991,37 +991,100 @@ public static class PatchSafetyAnalyzer
         return false;
     }
 
-    internal static bool AreAllInliningCallersPatched(
-        InlinedIntoInfo inlined,
-        InteropUniverse universe,
-        HashSet<(string AssemblyName, int MetadataToken)>? nonReversePatchedMethods)
+    internal static (List<string> Callers, List<string> UncoveredCallers, int PatchedNamedCount, bool AllCallersPatched)
+        PartitionInliningCallers(
+            InlinedIntoInfo inlined,
+            InteropUniverse universe,
+            HashSet<(string AssemblyName, int MetadataToken)>? nonReversePatchedMethods)
     {
-        if (nonReversePatchedMethods is null || nonReversePatchedMethods.Count == 0 || inlined.Count <= 0)
-        {
-            return false;
-        }
-
         var callers = inlined.Callers
             .Where(static c => !string.IsNullOrWhiteSpace(c))
             .Select(static c => c.Trim())
             .ToList();
 
-        // Never suppress when PassSptInlineMarks truncated the caller list (Count > Callers.Length).
-        if (callers.Count != inlined.Count)
+        if (nonReversePatchedMethods is null || nonReversePatchedMethods.Count == 0 || inlined.Count <= 0 || callers.Count == 0)
         {
-            return false;
+            return (callers, callers, 0, false);
         }
+
+        var uncoveredCallers = new List<string>(callers.Count);
+        var patchedNamedCount = 0;
 
         foreach (var caller in callers)
         {
-            if (!InteropInspector.TryResolveExactSingleCaller(universe, caller, out var callerAsm, out var callerToken) ||
-                !nonReversePatchedMethods.Contains((callerAsm, callerToken)))
+            if (InteropInspector.TryResolveExactSingleCaller(universe, caller, out var callerAsm, out var callerToken) &&
+                nonReversePatchedMethods.Contains((callerAsm, callerToken)))
             {
-                return false;
+                patchedNamedCount++;
+            }
+            else
+            {
+                uncoveredCallers.Add(caller);
             }
         }
 
-        return true;
+        // Never suppress when PassSptInlineMarks truncated the caller list (Count > Callers.Length).
+        var allCallersPatched = callers.Count == inlined.Count && uncoveredCallers.Count == 0 && patchedNamedCount == inlined.Count;
+        return (callers, uncoveredCallers, patchedNamedCount, allCallersPatched);
+    }
+
+    internal static string BuildInlinedCallersRecommendedFix(
+        InlinedIntoInfo inlined,
+        IReadOnlyList<string> callers,
+        IReadOnlyList<string> uncoveredCallers,
+        int patchedNamedCount)
+    {
+        if (callers.Count == 0)
+        {
+            return "Patch the inlining caller(s) instead.";
+        }
+
+        if (patchedNamedCount <= 0)
+        {
+            var gameCallers = callers.Where(static c => !IsGlobalEngineOrBclMethodTarget(c)).ToList();
+            if (gameCallers.Count == callers.Count)
+            {
+                return $"Patch the inlining caller(s): {string.Join(", ", callers)}.";
+            }
+
+            if (gameCallers.Count > 0)
+            {
+                return $"Patch the EFT/game inlining caller(s): {string.Join(", ", gameCallers)} (do not hook global engine/BCL callers).";
+            }
+
+            return "Do not patch global engine/BCL callers directly; patch an EFT/game caller higher in the call chain instead.";
+        }
+
+        var hiddenMoreCount = Math.Max(0, inlined.Count - callers.Count);
+        var alreadyPatchedNote = string.Create(
+            CultureInfo.InvariantCulture,
+            $" ({patchedNamedCount} of {inlined.Count} already patched)");
+
+        if (uncoveredCallers.Count == 0)
+        {
+            return string.Create(
+                CultureInfo.InvariantCulture,
+                $"Patch the remaining {hiddenMoreCount} unlisted inlining caller(s){alreadyPatchedNote}.");
+        }
+
+        var moreFixNote = hiddenMoreCount > 0
+            ? string.Create(CultureInfo.InvariantCulture, $" and {hiddenMoreCount} more unlisted caller(s)")
+            : string.Empty;
+        var remainingGameCallers = uncoveredCallers.Where(static c => !IsGlobalEngineOrBclMethodTarget(c)).ToList();
+
+        if (remainingGameCallers.Count == uncoveredCallers.Count)
+        {
+            return $"Patch the remaining inlining caller(s): {string.Join(", ", uncoveredCallers)}{moreFixNote}{alreadyPatchedNote}.";
+        }
+
+        if (remainingGameCallers.Count > 0)
+        {
+            return string.Create(
+                CultureInfo.InvariantCulture,
+                $"Patch the remaining EFT/game inlining caller(s): {string.Join(", ", remainingGameCallers)}{moreFixNote} (do not hook global engine/BCL callers; {patchedNamedCount} of {inlined.Count} already patched).");
+        }
+
+        return $"Do not patch global engine/BCL callers directly; patch an EFT/game caller higher in the call chain instead{moreFixNote}{alreadyPatchedNote}.";
     }
 
     private static void CheckInlinedTarget(
@@ -1040,14 +1103,12 @@ public static class PatchSafetyAnalyzer
             var rvaSuffix = targetRva > 0
                 ? string.Create(CultureInfo.InvariantCulture, $" (RVA 0x{targetRva:X})")
                 : string.Empty;
-            var callers = inlined.Callers
-                .Where(static c => !string.IsNullOrWhiteSpace(c))
-                .Select(static c => c.Trim())
-                .ToList();
 
             if (inlined.Count > 0)
             {
-                if (AreAllInliningCallersPatched(inlined, universe, nonReversePatchedMethods))
+                var (callers, uncoveredCallers, patchedNamedCount, allCallersPatched) =
+                    PartitionInliningCallers(inlined, universe, nonReversePatchedMethods);
+                if (allCallersPatched)
                 {
                     return;
                 }
@@ -1075,24 +1136,7 @@ public static class PatchSafetyAnalyzer
                     directNote = "(0 direct native calls)";
                 }
 
-                var gameCallers = callers.Where(static c => !IsGlobalEngineOrBclMethodTarget(c)).ToList();
-                string recommendedFix;
-                if (callers.Count == 0)
-                {
-                    recommendedFix = "Patch the inlining caller(s) instead.";
-                }
-                else if (gameCallers.Count == callers.Count)
-                {
-                    recommendedFix = $"Patch the inlining caller(s): {callersList}.";
-                }
-                else if (gameCallers.Count > 0)
-                {
-                    recommendedFix = $"Patch the EFT/game inlining caller(s): {string.Join(", ", gameCallers)} (do not hook global engine/BCL callers).";
-                }
-                else
-                {
-                    recommendedFix = "Do not patch global engine/BCL callers directly; patch an EFT/game caller higher in the call chain instead.";
-                }
+                var recommendedFix = BuildInlinedCallersRecommendedFix(inlined, callers, uncoveredCallers, patchedNamedCount);
 
                 diagnostics.Add(new DoctorDiagnostic(
                     RuleId: RuleIds.Sptil008InlinedTarget,
@@ -1109,6 +1153,11 @@ public static class PatchSafetyAnalyzer
                     TargetMember: targetMethod.Name));
                 return;
             }
+
+            var stubCallers = inlined.Callers
+                .Where(static c => !string.IsNullOrWhiteSpace(c))
+                .Select(static c => c.Trim())
+                .ToList();
 
             if (inlined.DirectCalls != 0)
             {
@@ -1128,7 +1177,7 @@ public static class PatchSafetyAnalyzer
             {
                 if (IsGlobalEngineOrBclMethodTarget(trimmedForwardsTo))
                 {
-                    var fallbackGameCallers = callers.Where(static c => !IsGlobalEngineOrBclMethodTarget(c)).ToList();
+                    var fallbackGameCallers = stubCallers.Where(static c => !IsGlobalEngineOrBclMethodTarget(c)).ToList();
                     stubMsg =
                         $"Target '{targetType.FullName}.{targetMethod.Name}'{rvaSuffix} is a small stub never called directly by the game; its callers inlined it and forward only to global engine/BCL method '{trimmedForwardsTo}'.";
                     stubFix = fallbackGameCallers.Count > 0
