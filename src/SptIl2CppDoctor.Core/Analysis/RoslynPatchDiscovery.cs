@@ -296,8 +296,15 @@ internal static class RoslynPatchDiscovery
         }
 
         // 1b. If Engine B emitted SPTIL008 on a built project (e.g. because Engine A already suppressed it as 100%-covered),
-        //     collect declared ModulePatch/[HarmonyPatch] coverage without touching accumulator/diagnostics and apply the same subtraction.
-        if (results.Any(static d => string.Equals(d.RuleId, RuleIds.Sptil008InlinedTarget, StringComparison.Ordinal)))
+        //     or if Engine A emitted SPTIL008 whose callers may be covered by imperative harmony.Patch(...) calls,
+        //     collect declared ModulePatch/[HarmonyPatch] coverage without touching accumulator/diagnostics and apply subtraction.
+        var hasResultsSptil008 = results.Any(static d => string.Equals(d.RuleId, RuleIds.Sptil008InlinedTarget, StringComparison.Ordinal));
+        var hasExistingSptil008WithImperativeCoverage =
+            builtCoverage.NonReversePatchedMethods.Count > 0 &&
+            existingDiagnostics.Any(d =>
+                string.Equals(d.RuleId, RuleIds.Sptil008InlinedTarget, StringComparison.Ordinal) &&
+                string.Equals(d.AssemblyName, project.AssemblyName, StringComparison.OrdinalIgnoreCase));
+        if (hasResultsSptil008 || hasExistingSptil008WithImperativeCoverage)
         {
             var visitedTypes = new HashSet<INamedTypeSymbol>(SymbolEqualityComparer.Default);
             CollectAllSourceClasses(compilation.Assembly.GlobalNamespace, visitedTypes);
@@ -341,7 +348,15 @@ internal static class RoslynPatchDiscovery
                     ref scratchSuppressed);
             }
 
-            SuppressCoveredInlinedSptil008(project, universe, results, builtCoverage);
+            if (hasResultsSptil008)
+            {
+                SuppressCoveredInlinedSptil008(project, universe, results, builtCoverage);
+            }
+
+            if (hasExistingSptil008WithImperativeCoverage)
+            {
+                SuppressCoveredInlinedSptil008(project, universe, existingDiagnostics, builtCoverage);
+            }
         }
 
         // 2. Share (SourceType, SourceMember) symbol lookup to:

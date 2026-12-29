@@ -23,21 +23,21 @@ CLI exit gating defaults to `--fail-on error`; pass `--fail-on warn` in CI to al
 | :--- | :--- | :--- | :--- | :--- | :--- |
 | [`SPTIL001`](#sptil001) | `Lifecycle` | `Error` | `ConfirmedTrap` | Engine B | Mono `BaseUnityPlugin` cannot load under BepInEx 6 IL2CPP; inherit `BasePlugin` and override `Load()`. |
 | [`SPTIL002`](#sptil002) | `Lifecycle` | `Error` | `ConfirmedTrap` | Engine B | Unity `MonoBehaviour` lifecycle methods declared on `BasePlugin` are never invoked at runtime. |
-| [`SPTIL003`](#sptil003) | `Manifest` | `Warning` | `ConfirmedTrap` | Engine A + B | `[BepInDependency]` uses a bare exact-match version string or legacy `com.spt.*` / `com.aki.*` GUID. |
+| [`SPTIL003`](#sptil003) | `Manifest` | `Warning` | `ConfirmedTrap` | Engine A + B | `[BepInDependency]` uses a bare exact-match version string or legacy `com.spt.*` / `com.aki.*` GUID (`Error` on hard official SPT deps; `Warning` on third-party/`SoftDependency`). |
 | [`SPTIL004`](#sptil004) | `Patching` | `Error` | `ConfirmedTrap` | Engine A + B | Removed IL transpiler or `ILManipulator` patch attribute targets an IL2CPP method. |
 | [`SPTIL005`](#sptil005) | `Patching` | `Error` | `ConfirmedTrap` | Engine A + B | Harmony triple-underscore (`___field`) injection fails on IL2CPP property-backed fields. |
 | [`SPTIL006`](#sptil006) | `Patching` | `Error` | `ConfirmedTrap` | Engine A + B | Patch parameter or return type conflicts with the IL2CPP target signature (`PatchSignatureCheck` parity). |
 | [`SPTIL007`](#sptil007) | `Patching` | `Error` | `ConfirmedTrap` | Engine A + B | Patch targets an unpatchable IL2CPP field accessor, synthetic `T(IntPtr)` wrapper constructor, or synthetic non-zero `[OverloadResolutionPriority]` overload. |
-| [`SPTIL008`](#sptil008) | `Patching` | `Warning` | `ConfirmedTrap` | Engine A + B | Patch targets an AOT-inlined IL2CPP method whose native callers bypass detours. |
+| [`SPTIL008`](#sptil008) | `Patching` | `Warning` | `ConfirmedTrap` | Engine A + B | Patch targets an AOT-inlined IL2CPP method whose native callers bypass detours (CLI scans auto-suppress when the same mod patches 100% of untruncated named callers). |
 | [`SPTIL009`](#sptil009) | `Patching` | `Warning` | `ConfirmedTrap` | Engine A + B | Patch targets a generic method or reference-type generic class sharing one native IL2CPP body. |
-| [`SPTIL010`](#sptil010) | `ClassInjection` | `Error` | `ConfirmedTrap` | Engine B | Non-abstract managed `Il2CppObjectBase` subclass lacks `public T(IntPtr ptr) : base(ptr)`. |
+| [`SPTIL010`](#sptil010) | `ClassInjection` | `Error` | `ConfirmedTrap` | Engine B | Non-abstract managed `Il2CppObjectBase` subclass lacks `public T(IntPtr ptr) : base(ptr)` (`Warning` on parameterless direct `MonoBehaviour`/`ScriptableObject`; `Error` otherwise). |
 | [`SPTIL011`](#sptil011) | `ClassInjection` | `Warning` | `ConfirmedTrap` | Engine B | Managed `Il2CppObjectBase` constructor uses `DerivedConstructorPointer<T>()` without `InvokeBaseConstructor`. |
 | [`SPTIL012`](#sptil012) | `ClassInjection` | `Error` | `ConfirmedTrap` | Engine B | Injected `Il2CppObjectBase` instance member uses an unsupported IL2CPP-export signature without `[HideFromIl2Cpp]`. |
 | [`SPTIL013`](#sptil013) | `TypeBoundary` | `Error` | `ConfirmedTrap` | Engine B | C# casts, `is`, `as`, or pattern match fail across IL2CPP array, boxed-value, unimplemented-interface, or unresolved-generic boundaries (`1.6.30+` resolves generated generic classes with resolvable type arguments). |
 | [`SPTIL014`](#sptil014) | `RuntimeFootgun` | `Warning` | `ConfirmedTrap` | Engine B | Generic `AddDisposable<T>(T)` binds a managed delegate instead of `AddDisposable(Il2CppSystem.Action)`. |
 | [`SPTIL015`](#sptil015) | `RuntimeFootgun` | `Warning` | `ConfirmedTrap` | Engine B | Non-blittable IL2CPP struct wrapper is mutated without calling `.Clone()` or directly on a temporary fresh-box receiver. |
 | [`SPTIL016`](#sptil016) | `Serialization` | `Warning` | `ConfirmedTrap` | Engine B | Managed subclass of EFT native-Newtonsoft model declares plain C# field or auto-property instead of `Il2Cpp*Field`. |
-| [`SPTIL017`](#sptil017) | `ClassInjection` | `Error` | `ConfirmedTrap` | Engine B | Non-abstract managed `Il2CppObjectBase` constructor chains directly to a non-`IntPtr` base constructor instead of `DerivedConstructorPointer<T>()`. |
+| [`SPTIL017`](#sptil017) | `ClassInjection` | `Error` | `ConfirmedTrap` | Engine B | Non-abstract managed `Il2CppObjectBase` constructor (or `new Derived()` implicit constructor) chains directly to a non-`IntPtr` base constructor instead of `DerivedConstructorPointer<T>()`. |
 | [`SPTIL018`](#sptil018) | `Serialization` | `Error` | `ConfirmedTrap` | Engine B | Managed JSON serializer (`System.Text.Json` / managed `Newtonsoft.Json`) targets `Il2CppObjectBase` wrappers, nested IL2CPP DTOs, or unconfigured Unity math structs / STJ `IntPtr`. |
 | [`SPTIL019`](#sptil019) | `Threading` | `Warning` | `ConfirmedTrap` | Engine B | `MainThread.AttachToIl2Cpp()` scope is discarded or stored in a non-`using` local that is never disposed or returned. |
 | [`SPTIL020`](#sptil020) | `ClassInjection` | `Error` | `ConfirmedTrap` | Engine B | Managed `Il2CppObjectBase` constructor allocates via `DerivedConstructorPointer<T>()` without calling `ClassInjector.DerivedConstructorBody(this)`. |
@@ -62,7 +62,7 @@ CLI exit gating defaults to `--fail-on error`; pass `--fail-on warn` in CI to al
 
 | Rule ID | Category | Severity | Certainty | Engine | Summary |
 | :--- | :--- | :--- | :--- | :--- | :--- |
-| [`SHARED_NATIVE_BODY`](#shared_native_body) | `Patching` | `Warning` | `ConfirmedTrap` | Engine A | Target method shares its native COMDAT/folded RVA with other IL2CPP methods in `MethodAddressToToken.db`. |
+| [`SHARED_NATIVE_BODY`](#shared_native_body) | `Patching` | `Warning` | `ConfirmedTrap` | Engine A | Target method shares its native COMDAT/folded RVA with other IL2CPP methods in `MethodAddressToToken.db` (`Info`/`ManualCheck` when `Win64SlotGuarded`; `Warning`/`ConfirmedTrap` otherwise). |
 | [`MISSING_TARGET`](#missing_target) | `Patching` | `Error` | `ConfirmedTrap` | Engine A | Static patch target type or method could not be found in SPT 5.0 assemblies. |
 | [`UNRESOLVED_DYNAMIC_TARGET`](#unresolved_dynamic_target) | `Patching` | `Info` | `ManualCheck` | Engine A | Dynamic `GetTargetMethod()` body cannot be resolved statically; verify startup registration in `LogOutput.log`. |
 | [`CI_DEGRADED_MODE`](#ci_degraded_mode) | `Environment` | `Info` | `ManualCheck` | Engine A | Optional SPT 5.0 binary artifacts (`--spt-dir`, `.db`, `.pdata`) were omitted; binary-only checks were skipped. |
@@ -70,7 +70,7 @@ CLI exit gating defaults to `--fail-on error`; pass `--fail-on warn` in CI to al
 | [`MISSING_TYPE`](#missing_type) | `ApiDiff` | `Error` | `ApiDiffHandoff` | Engine A | Referenced EFT or Unity type no longer exists in target SPT assemblies. |
 | [`MISSING_MEMBER`](#missing_member) | `ApiDiff` | `Error` | `ApiDiffHandoff` | Engine A | Referenced method, field, or property signature no longer exists on the target SPT type. |
 | [`LEGACY_FRAMEWORK`](#legacy_framework) | `ApiDiff` | `Error` | `ApiDiffHandoff` | Engine A | Assembly references legacy SPT 4.1 / BepInEx 5 Mono packages or server-only `SPTarkov.*` assemblies. |
-| [`TARGET_FRAMEWORK_MISMATCH`](#target_framework_mismatch) | `Manifest` | `Error` | `ConfirmedTrap` | Engine A | Client project `<TargetFramework>` must be `net10.0` for SPT 5.0 CoreCLR 10. |
+| [`TARGET_FRAMEWORK_MISMATCH`](#target_framework_mismatch) | `Manifest` | `Error` | `ConfirmedTrap` | Engine A | Client project `<TargetFramework>` must be `net10.0` for SPT 5.0 CoreCLR 10 (`Warning` + Roslyn enabled on `net6.0`–`net9.0`; `Error` on legacy/missing TFMs). |
 | [`NUGET_SOURCE_MAPPING`](#nuget_source_mapping) | `Manifest` | `Warning` | `ConfirmedTrap` | Engine A | `nuget.config` must map SPT 5.0 packages exclusively to `nuget.sp-tushonka.com` via `<packageSourceMapping>`. |
 | [`SERVER_PACKAGE_TRAP`](#server_package_trap) | `Manifest` | `Error` | `ConfirmedTrap` | Engine A | Client mod references server-only `SPTushonka.*` (`Reflection`/`Common`/`DI`/`Server.*`) or `SPTarkov.*` NuGet packages instead of `SPTushonka.Modules`. |
 | [`PREPATCH_VERSION_GATE`](#prepatch_version_gate) | `Manifest` | `Error` | `ConfirmedTrap` | Engine A | `SPTushonka.*` package dependency version breaches the `SPTushonka.PrePatch` `Major.Minor` startup gate. |

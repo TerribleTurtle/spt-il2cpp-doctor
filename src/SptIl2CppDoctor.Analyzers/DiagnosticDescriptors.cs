@@ -34,7 +34,7 @@ internal static class DiagnosticDescriptors
         category: "Manifest",
         defaultSeverity: DiagnosticSeverity.Warning,
         isEnabledByDefault: true,
-        description: "BepInEx 6 parses [BepInDependency(guid, version)] as a SemVer range where bare versions match only that exact release (unlike BepInEx 5 minimum >= matching), and SPT 5.0 modules use com.sptushonka.* GUIDs.",
+        description: "BepInEx 6 parses [BepInDependency(guid, version)] as a SemVer range where bare versions match only that exact release (unlike BepInEx 5 minimum >= matching), and SPT 5.0 modules use com.sptushonka.* GUIDs; hard dependencies on official com.sptushonka.* or legacy com.spt.*/com.aki.* GUIDs elevate per-instance to Error while third-party exact pins and SoftDependency remain Warning.",
         helpLinkUri: RulesDocBaseUri + "#sptil003");
 
     public static readonly DiagnosticDescriptor Sptil004RemovedOrUnsupportedPatchKind = new(
@@ -84,7 +84,7 @@ internal static class DiagnosticDescriptors
         category: "Patching",
         defaultSeverity: DiagnosticSeverity.Warning,
         isEnabledByDefault: true,
-        description: "Methods marked [InlinedInto] with inlined native copies (Count > 0) or zero direct native callers (DirectCalls == 0) skip native detours at inlined call sites; patch the EFT/game callers or non-global ForwardsTo target instead (avoid hooking global UnityEngine.*/System.* methods).",
+        description: "Methods marked [InlinedInto] with inlined native copies (Count > 0) or zero direct native callers (DirectCalls == 0) skip native detours at inlined call sites; patch the EFT/game callers or non-global ForwardsTo target instead (avoid hooking global UnityEngine.*/System.* methods; CLI scans auto-suppress when the same mod patches 100% of untruncated named callers).",
         helpLinkUri: RulesDocBaseUri + "#sptil008");
 
     public static readonly DiagnosticDescriptor Sptil009GenericSharedBody = new(
@@ -104,7 +104,7 @@ internal static class DiagnosticDescriptors
         category: "ClassInjection",
         defaultSeverity: DiagnosticSeverity.Error,
         isEnabledByDefault: true,
-        description: "Non-abstract managed subclasses of Il2CppObjectBase require a public single-parameter (IntPtr) constructor forwarding the pointer to base(ptr) so ClassInjector trampolines and Il2CppObjectPool can materialize managed wrappers.",
+        description: "Non-abstract managed subclasses of Il2CppObjectBase require a public single-parameter (IntPtr) constructor forwarding the pointer to base(ptr) so ClassInjector trampolines and Il2CppObjectPool can materialize managed wrappers; parameterless direct UnityEngine.MonoBehaviour/ScriptableObject subclasses downgrade per-instance to Warning while EFT subclasses, explicit-constructor classes, and unchained (IntPtr) constructors stay Error.",
         helpLinkUri: RulesDocBaseUri + "#sptil010");
 
     public static readonly DiagnosticDescriptor Sptil011MissingInvokeBaseConstructor = new(
@@ -174,7 +174,7 @@ internal static class DiagnosticDescriptors
         category: "ClassInjection",
         defaultSeverity: DiagnosticSeverity.Error,
         isEnabledByDefault: true,
-        description: "Calling a generated non-IntPtr IL2CPP base constructor directly allocates BaseType.NativeClassPtr via il2cpp_object_new without InjectedClassData GCHandle storage or managed virtual overrides; non-abstract managed Il2CppObjectBase constructors must chain to ClassInjector.DerivedConstructorPointer<T>() (directly or via : this(...)) or wrap an incoming IntPtr.",
+        description: "Calling a generated non-IntPtr IL2CPP base constructor directly (including via new Derived() on a compiler-synthesized implicit parameterless constructor) allocates BaseType.NativeClassPtr via il2cpp_object_new without InjectedClassData GCHandle storage or managed virtual overrides; non-abstract managed Il2CppObjectBase constructors must chain to ClassInjector.DerivedConstructorPointer<T>() (directly or via : this(...)) or wrap an incoming IntPtr.",
         helpLinkUri: RulesDocBaseUri + "#sptil017");
 
     public static readonly DiagnosticDescriptor Sptil018ManagedJsonOnIl2Cpp = new(
@@ -296,7 +296,7 @@ internal static class DiagnosticDescriptors
         category: "RuntimeFootgun",
         defaultSeverity: DiagnosticSeverity.Warning,
         isEnabledByDefault: true,
-        description: "C# interfaces cannot inherit Il2CppObjectBase.operator ==/!=, so ==, != (with OperatorMethod == null), and object.ReferenceEquals on IIl2CppObjectBase interface operands compare managed proxy object identity rather than native IL2CPP pointers and silently return false for two wrappers of the same native object; compare native pointers (a?.Pointer == b?.Pointer) or cast to Il2CppObjectBase.",
+        description: "C# interfaces cannot inherit Il2CppObjectBase.operator ==/!=, so ==, != (with OperatorMethod == null), and object.ReferenceEquals on IIl2CppObjectBase interface operands (including explicit (object) upcasts) compare managed proxy object identity rather than native IL2CPP pointers and silently return false for two wrappers of the same native object; compare native pointers (a?.Pointer == b?.Pointer) or cast to Il2CppObjectBase.",
         helpLinkUri: RulesDocBaseUri + "#sptil029");
 
     public static readonly DiagnosticDescriptor Sptil030GenericManagedIl2CppSubclass = new(

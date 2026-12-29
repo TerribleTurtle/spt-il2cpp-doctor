@@ -6398,6 +6398,56 @@ public sealed class UnifiedScanAndWave3CliTests
             Assert.DoesNotContain(built008, static d => d.SourceType == "UnbuiltInlinedMod.CoveredBrowseAwakePatch");
             Assert.Contains(built008, static d => d.SourceType == "UnbuiltInlinedMod.UncoveredBrowsePatch");
             Assert.Contains(built008, static d => d.SourceType == "UnbuiltInlinedMod.ImperativeSiblingPatches");
+
+            // 4. Built .csproj where a ModulePatch targets the inlined method and ONLY an imperative harmony.Patch(...) covers its caller
+            //    must also suppress Engine A's SPTIL008 (matching unbuilt-project behavior).
+            var impCallerDir = Path.Combine(tempRoot, "built_imp_caller_proj");
+            var impCallerBinDir = Path.Combine(impCallerDir, "bin", "Debug", "net10.0");
+            Directory.CreateDirectory(impCallerBinDir);
+            var impCallerCsprojPath = Path.Combine(impCallerDir, "BuiltImpCallerMod.csproj");
+            File.WriteAllText(
+                impCallerCsprojPath,
+                """
+                <Project Sdk="Microsoft.NET.Sdk">
+                  <PropertyGroup>
+                    <TargetFramework>net10.0</TargetFramework>
+                  </PropertyGroup>
+                  <ItemGroup>
+                    <Reference Include="BepInEx.Unity.IL2CPP" />
+                  </ItemGroup>
+                </Project>
+                """);
+            const string impCallerSource = """
+                using System.Reflection;
+                using EFT.UI;
+                using HarmonyLib;
+                using SPTushonka.Reflection.Patching;
+                namespace BuiltImpCallerMod;
+                public sealed class CoveredBrowseAwakePatch : ModulePatch
+                {
+                    protected override MethodBase? GetTargetMethod() => AccessTools.Method(typeof(BrowseCategoriesPanel), nameof(BrowseCategoriesPanel.Awake));
+                    [PatchPrefix] public static void Prefix() { }
+                }
+                public sealed class ImperativeCallerCoverage
+                {
+                    public static void Prefix() { }
+                    public static void Load()
+                    {
+                        var h = new Harmony("com.test.impcaller");
+                        var prefix = new HarmonyMethod(typeof(ImperativeCallerCoverage).GetMethod(nameof(Prefix)));
+                        h.Patch(AccessTools.Method(typeof(RagfairCategoriesPanel), nameof(RagfairCategoriesPanel.Awake)), prefix: prefix);
+                    }
+                }
+                """;
+            File.WriteAllText(Path.Combine(impCallerDir, "Patches.cs"), impCallerSource);
+            var impCallerBytes = SyntheticAssemblyCompiler.CompileToBytes(
+                "BuiltImpCallerMod",
+                impCallerSource,
+                [bepCoreBytes, bepIl2CppBytes, il2cppRtBytes, harmonyBytes, acsBytes]);
+            File.WriteAllBytes(Path.Combine(impCallerBinDir, "BuiltImpCallerMod.dll"), impCallerBytes);
+
+            var builtImpCallerReport = SptIl2CppDoctor.Core.Analysis.UnifiedEngineScanner.Scan(impCallerCsprojPath, spt5Dir: spt5Root);
+            Assert.DoesNotContain(builtImpCallerReport.Diagnostics, static d => d.RuleId == RuleIds.Sptil008InlinedTarget);
         }
         finally
         {
