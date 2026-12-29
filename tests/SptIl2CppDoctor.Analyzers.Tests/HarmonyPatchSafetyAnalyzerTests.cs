@@ -2110,6 +2110,125 @@ public sealed class HarmonyPatchSafetyAnalyzerTests
         Assert.Contains("CompositeDisposable.AddDisposable", hit.GetMessage(CultureInfo.InvariantCulture), StringComparison.Ordinal);
     }
 
+    [Fact]
+    public async Task TargetResolver_GenericStaticHelpersAndGuardThrows_ResolveRealTrapsAndPreserveMissingOrDynamicSafety()
+    {
+        const string source = """
+            using System;
+            using System.Reflection;
+            using EFT;
+            using HarmonyLib;
+            using SPTushonka.Reflection.Patching;
+
+            namespace SampleMod;
+
+            internal static class HelperTargets
+            {
+                public static MethodBase Target<T>(string name)
+                {
+                    var method = AccessTools.Method(typeof(T), name);
+                    if (method is null)
+                    {
+                        throw new InvalidOperationException($"Missing {typeof(T).Name}.{name}");
+                    }
+                    return method;
+                }
+
+                public static MethodBase OuterGetter<T>(string propName) => InnerGetter<T>(propName);
+
+                private static MethodBase InnerGetter<T>(string propName)
+                {
+                    var method = AccessTools.PropertyGetter(typeof(T), propName);
+                    if (method != null)
+                    {
+                        return method;
+                    }
+                    throw new InvalidOperationException("Missing getter");
+                }
+
+                public static MethodBase RuntimeFlagThrow<T>(string name, bool enabled)
+                {
+                    var method = AccessTools.Method(typeof(T), name);
+                    if (!enabled)
+                    {
+                        throw new InvalidOperationException("Disabled");
+                    }
+                    return method!;
+                }
+            }
+
+            internal static class GenericClassHelper<T>
+            {
+                public static MethodBase FindGetter(string propName) => AccessTools.PropertyGetter(typeof(T), propName)!;
+            }
+
+            // 1. Generic static helper + if (method is null) throw -> catches SPTIL009 on BaseLocalGame<PlayerOwner>.AcceptToken
+            public sealed class GenericHelperGenericDetourPatch : ModulePatch
+            {
+                protected override MethodBase? GetTargetMethod() =>
+                    HelperTargets.Target<BaseLocalGame<PlayerOwner>>(nameof(BaseLocalGame<PlayerOwner>.AcceptToken));
+
+                [PatchPrefix]
+                private static void Prefix(BaseLocalGame<PlayerOwner>.NestedRaidToken token) { }
+            }
+
+            // 2. Nested generic helper + inverted if (method != null) return method; throw -> catches SPTIL008 on GameWorld.InRaid
+            public sealed class NestedGenericHelperInlinedGetterPatch : ModulePatch
+            {
+                protected override MethodBase? GetTargetMethod() =>
+                    HelperTargets.OuterGetter<GameWorld>(nameof(GameWorld.InRaid));
+
+                [PatchPostfix]
+                private static void Postfix(ref bool __result) { }
+            }
+
+            // 3. Generic declaring-type helper -> catches SPTIL008 on GameWorld.InRaid
+            public sealed class GenericClassHelperInlinedPatch : ModulePatch
+            {
+                protected override MethodBase? GetTargetMethod() =>
+                    GenericClassHelper<GameWorld>.FindGetter(nameof(GameWorld.InRaid));
+
+                [PatchPostfix]
+                private static void Postfix(ref bool __result) { }
+            }
+
+            // 4. Unrelated runtime-flag throw must still degrade safely (0 FPs)
+            public sealed class RuntimeFlagGuardPatch : ModulePatch
+            {
+                private static bool _flag;
+
+                protected override MethodBase? GetTargetMethod() =>
+                    HelperTargets.RuntimeFlagThrow<GameWorld>(nameof(GameWorld.CleanMethod), _flag);
+
+                [PatchPrefix]
+                private static void Prefix(System.Exception anything) { }
+            }
+
+            // 5. Missing target through Target<T> must NOT match a bogus method (0 FPs)
+            public sealed class MissingTargetGenericHelperPatch : ModulePatch
+            {
+                protected override MethodBase? GetTargetMethod() =>
+                    HelperTargets.Target<GameWorld>("DoesNotExist");
+
+                [PatchPrefix]
+                private static void Prefix(System.Exception anything) { }
+            }
+            """;
+
+        var compilation = AnalyzerTestHarness.CreateModCompilation(
+            source,
+            includeBepInExIl2Cpp: true,
+            extraReferences: [FullInteropRef.Value]);
+
+        var diagnostics = await AnalyzerTestHarness.RunAnalyzersAsync(
+            compilation,
+            [new HarmonyPatchSafetyAnalyzer()]);
+
+        Assert.Single(diagnostics, static d => d.Id == "SPTIL009");
+        Assert.Equal(2, diagnostics.Count(static d => d.Id == "SPTIL008"));
+        Assert.DoesNotContain(diagnostics, static d => d.Id == "SPTIL006");
+    }
+
     private static int ReplaceAsciiTokenInPlace(byte[] buffer, string search, string replacement)
     {
         var needle = Encoding.ASCII.GetBytes(search);

@@ -2179,4 +2179,201 @@ public sealed class PatchSafetyAnalyzerTests
                  d.RuleId == expectedRuleId &&
                  d.Certainty == expectedCertainty);
     }
+
+    [Fact]
+    public void Analyze_GenericStaticHelpersAndGuardThrows_ResolveTargetsWithoutHidingMissingTargets()
+    {
+        var tempRoot = Path.Combine(Path.GetTempPath(), $"spt_generic_helper_{Guid.NewGuid():N}");
+        try
+        {
+            var interopDir = Path.Combine(tempRoot, "BepInEx", "interop");
+            var modDir = Path.Combine(tempRoot, "mod");
+            Directory.CreateDirectory(interopDir);
+            Directory.CreateDirectory(modDir);
+
+            const string interopSource = """
+                using System;
+
+                namespace Il2CppInterop.Common.Attributes
+                {
+                    [AttributeUsage(AttributeTargets.All)]
+                    public sealed class InlinedIntoAttribute : Attribute
+                    {
+                        public InlinedIntoAttribute(string[] callers, int count, int directCalls, string? forwardsTo = null) { }
+                    }
+                }
+
+                namespace Il2CppInterop.Runtime.InteropTypes
+                {
+                    public class Il2CppObjectBase
+                    {
+                        public IntPtr Pointer { get; }
+                        public Il2CppObjectBase(IntPtr pointer) => Pointer = pointer;
+                    }
+                }
+
+                namespace EFT.UI
+                {
+                    using Il2CppInterop.Common.Attributes;
+                    using Il2CppInterop.Runtime.InteropTypes;
+
+                    public class DialogContext : Il2CppObjectBase
+                    {
+                        public DialogContext(IntPtr pointer) : base(pointer) { }
+                    }
+
+                    public class DialogWindow<T> : Il2CppObjectBase
+                    {
+                        public DialogWindow(IntPtr pointer) : base(pointer) { }
+                        public void Update() { }
+                    }
+
+                    public class PaginationWindow : Il2CppObjectBase
+                    {
+                        public PaginationWindow(IntPtr pointer) : base(pointer) { }
+
+                        [InlinedInto(new[] { "EFT.UI.RagfairPanel.Refresh()" }, 1, 0)]
+                        public void Update() { }
+
+                        public void Refresh(int page) { }
+                    }
+                }
+                """;
+
+            const string frameworkSource = """
+                using System;
+                using System.Reflection;
+
+                namespace HarmonyLib
+                {
+                    public static class AccessTools
+                    {
+                        public static MethodInfo? Method(Type type, string name, Type[]? parameters = null, Type[]? generics = null) => null;
+                    }
+                }
+
+                namespace SPTushonka.Reflection.Patching
+                {
+                    public abstract class ModulePatch
+                    {
+                        protected abstract MethodBase? GetTargetMethod();
+                    }
+
+                    [AttributeUsage(AttributeTargets.Method)]
+                    public sealed class PatchPrefixAttribute : Attribute { }
+                }
+                """;
+
+            var interopBytes = SyntheticAssemblyCompiler.CompileToBytes("Assembly-CSharp", interopSource);
+            File.WriteAllBytes(Path.Combine(interopDir, "Assembly-CSharp.dll"), interopBytes);
+            var frameworkBytes = SyntheticAssemblyCompiler.CompileToBytes("SPTushonka.Modules", frameworkSource);
+
+            const string modSource = """
+                using System;
+                using System.Reflection;
+                using EFT.UI;
+                using HarmonyLib;
+                using SPTushonka.Reflection.Patching;
+
+                namespace SampleGenericHelperMod;
+
+                internal static class TargetHelpers
+                {
+                    public static MethodBase Target<T>(string name, Type[]? parameterTypes = null)
+                    {
+                        var method = AccessTools.Method(typeof(T), name, parameterTypes);
+                        if (method is null)
+                        {
+                            throw new InvalidOperationException($"Missing {typeof(T).Name}.{name}");
+                        }
+                        return method;
+                    }
+
+                    public static MethodBase OuterTarget<T>(string name) => Target<T>(name);
+                }
+
+                internal static class GenericClassHelper<T>
+                {
+                    public static MethodBase Find(string name) => AccessTools.Method(typeof(T), name)!;
+                    public static MethodBase FindWithParam<TArg>(string name) => AccessTools.Method(typeof(T), name, new[] { typeof(TArg) })!;
+                }
+
+                public abstract class BaseGenericPatch<TWindow> : ModulePatch
+                {
+                    protected override MethodBase? GetTargetMethod() => TargetHelpers.Target<TWindow>("Update");
+                }
+
+                // 1. Generic static helper + if (m is null) throw -> reveals SPTIL009 on DialogWindow<DialogContext>.Update
+                public sealed class DialogWindowGenericHelperPatch : ModulePatch
+                {
+                    protected override MethodBase? GetTargetMethod() =>
+                        TargetHelpers.Target<DialogWindow<DialogContext>>("Update");
+
+                    [PatchPrefix]
+                    public static void Prefix() { }
+                }
+
+                // 2. Nested generic static helper -> reveals SPTIL008 on PaginationWindow.Update
+                public sealed class NestedGenericHelperInlinedPatch : ModulePatch
+                {
+                    protected override MethodBase? GetTargetMethod() =>
+                        TargetHelpers.OuterTarget<PaginationWindow>("Update");
+
+                    [PatchPrefix]
+                    public static void Prefix() { }
+                }
+
+                // 3. Generic declaring-type helper (!0 + !!0) -> resolves cleanly with 0 warnings
+                public sealed class GenericClassAndMethodHelperPatch : ModulePatch
+                {
+                    protected override MethodBase? GetTargetMethod() =>
+                        GenericClassHelper<PaginationWindow>.FindWithParam<int>("Refresh");
+
+                    [PatchPrefix]
+                    public static void Prefix(int page) { }
+                }
+
+                // 4. Inherited GetTargetMethod() on generic base ModulePatch (!0) -> reveals SPTIL008
+                public sealed class InheritedGenericBasePatch : BaseGenericPatch<PaginationWindow>
+                {
+                    [PatchPrefix]
+                    public static void Prefix() { }
+                }
+
+                // 5. Genuinely missing target through Target<T> with guard throw -> must NOT falsely succeed or match !!0
+                public sealed class MissingGenericHelperTargetPatch : ModulePatch
+                {
+                    protected override MethodBase? GetTargetMethod() =>
+                        TargetHelpers.Target<PaginationWindow>("DoesNotExist");
+
+                    [PatchPrefix]
+                    public static void Prefix() { }
+                }
+                """;
+
+            var modPath = SyntheticAssemblyCompiler.WriteAssembly(modDir, "SampleGenericHelperMod", modSource, [interopBytes, frameworkBytes]);
+            var report = PatchSafetyAnalyzer.Analyze([modPath], tempRoot);
+
+            Assert.NotNull(report.PatchResolution);
+            Assert.Equal(5, report.PatchResolution.TotalPatches);
+            Assert.Equal(4, report.PatchResolution.ResolvedPatches);
+
+            AssertRuleForPatch(report, "SampleGenericHelperMod.DialogWindowGenericHelperPatch", RuleIds.Sptil009GenericSharedBody, DiagnosticCertainty.ConfirmedTrap);
+            AssertRuleForPatch(report, "SampleGenericHelperMod.NestedGenericHelperInlinedPatch", RuleIds.Sptil008InlinedTarget, DiagnosticCertainty.ConfirmedTrap);
+            Assert.DoesNotContain(report.Diagnostics, static d => d.SourceType == "SampleGenericHelperMod.GenericClassAndMethodHelperPatch");
+            AssertRuleForPatch(report, "SampleGenericHelperMod.InheritedGenericBasePatch", RuleIds.Sptil008InlinedTarget, DiagnosticCertainty.ConfirmedTrap);
+            Assert.Contains(
+                report.Diagnostics,
+                static d => d.SourceType == "SampleGenericHelperMod.MissingGenericHelperTargetPatch" &&
+                            (d.RuleId == RuleIds.MissingTarget || d.RuleId == RuleIds.UnresolvedDynamicTarget));
+            Assert.DoesNotContain(report.Diagnostics, static d => d.Message.Contains("!!0", StringComparison.Ordinal));
+        }
+        finally
+        {
+            if (Directory.Exists(tempRoot))
+            {
+                Directory.Delete(tempRoot, recursive: true);
+            }
+        }
+    }
 }

@@ -48,8 +48,8 @@ public sealed class Il2CppInterfaceEqualityAnalyzer : DiagnosticAnalyzer
             return;
         }
 
-        var leftUnwrapped = UnwrapImplicitReferenceConversions(binaryOp.LeftOperand);
-        var rightUnwrapped = UnwrapImplicitReferenceConversions(binaryOp.RightOperand);
+        var leftUnwrapped = UnwrapSafeReferenceConversions(binaryOp.LeftOperand);
+        var rightUnwrapped = UnwrapSafeReferenceConversions(binaryOp.RightOperand);
 
         var matchedInterface = TryGetIl2CppInterfaceType(leftUnwrapped.Type) ??
                                TryGetIl2CppInterfaceType(rightUnwrapped.Type);
@@ -89,8 +89,8 @@ public sealed class Il2CppInterfaceEqualityAnalyzer : DiagnosticAnalyzer
             return;
         }
 
-        var leftUnwrapped = UnwrapImplicitReferenceConversions(leftArg);
-        var rightUnwrapped = UnwrapImplicitReferenceConversions(rightArg);
+        var leftUnwrapped = UnwrapSafeReferenceConversions(leftArg);
+        var rightUnwrapped = UnwrapSafeReferenceConversions(rightArg);
 
         // Allow standard IEquatable<T>.Equals / object.Equals fast-path (including explicit interface implementations):
         // if (ReferenceEquals(this, other)) return true;
@@ -125,16 +125,23 @@ public sealed class Il2CppInterfaceEqualityAnalyzer : DiagnosticAnalyzer
     private static bool IsNullOrDefaultOperand(IOperation operation)
     {
         var current = operation;
-        while (current is IParenthesizedOperation or IConversionOperation { IsImplicit: true })
+        while (true)
         {
             if (current is IParenthesizedOperation paren)
             {
                 current = paren.Operand;
+                continue;
             }
-            else if (current is IConversionOperation conv)
+
+            if (current is IConversionOperation conv &&
+                !conv.Conversion.IsUserDefined &&
+                (conv.IsImplicit || conv.Type?.SpecialType == SpecialType.System_Object))
             {
                 current = conv.Operand;
+                continue;
             }
+
+            break;
         }
 
         if (current is IDefaultValueOperation)
@@ -145,7 +152,7 @@ public sealed class Il2CppInterfaceEqualityAnalyzer : DiagnosticAnalyzer
         return current.ConstantValue is { HasValue: true, Value: null };
     }
 
-    private static IOperation UnwrapImplicitReferenceConversions(IOperation operation)
+    private static IOperation UnwrapSafeReferenceConversions(IOperation operation)
     {
         var current = operation;
         while (true)
@@ -156,9 +163,13 @@ public sealed class Il2CppInterfaceEqualityAnalyzer : DiagnosticAnalyzer
                 continue;
             }
 
-            if (current is IConversionOperation { IsImplicit: true } conv &&
+            // Unwrap implicit reference conversions and explicit upcasts to System.Object
+            // (e.g., '(object)iface == concrete', matching IL where upcasts emit zero opcodes),
+            // while never unwrapping explicit downcasts like '(IItemOwner)obj'.
+            if (current is IConversionOperation conv &&
                 !conv.Conversion.IsUserDefined &&
-                conv.Operand.Type is { IsValueType: false })
+                conv.Operand.Type is { IsValueType: false } &&
+                (conv.IsImplicit || conv.Type?.SpecialType == SpecialType.System_Object))
             {
                 current = conv.Operand;
                 continue;

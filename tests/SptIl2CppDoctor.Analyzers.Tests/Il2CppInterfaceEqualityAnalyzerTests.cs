@@ -239,4 +239,61 @@ public sealed class Il2CppInterfaceEqualityAnalyzerTests
 
         Assert.Single(diags, static d => d.Id == "SPTIL029");
     }
+
+    [Fact]
+    public async Task Sptil029_ExplicitObjectUpcastOnIl2CppInterface_ReportsWarning_WhilePreservingDowncastsNullsAndConcreteReferenceEquals()
+    {
+        const string source = """
+            using EFT;
+            using Il2CppInterop.Runtime.InteropTypes;
+
+            namespace SampleMod;
+
+            public sealed class CustomOwner : ConcreteOwner
+            {
+                public CustomOwner(System.IntPtr ptr) : base(ptr) { }
+
+                public bool Equals(IItemOwner? other)
+                {
+                    if (object.ReferenceEquals((object)this, other)) return true;
+                    return false;
+                }
+            }
+
+            public static class Probe
+            {
+                // True positives: explicit (object) upcast on IIl2CppObjectBase interface (Engine A parity)
+                public static bool ExplicitLeftObjEq(IItemOwner a, ConcreteOwner b) => (object)a == b;
+                public static bool ExplicitRightObjNeq(ConcreteOwner a, IItemOwner b) => a != (object)b;
+                public static bool ExplicitBothObjEq(IItemOwner a, IItemOwner b) => (object)a == (object)b;
+                public static bool ExplicitObjRefEqLeft(IItemOwner a, ConcreteOwner b) => object.ReferenceEquals((object)a, b);
+                public static bool ExplicitObjRefEqRight(ConcreteOwner a, IItemOwner b) => object.ReferenceEquals(a, (object)b);
+                public static bool ExplicitDowncastToInterface(object a, ConcreteOwner b) => (IItemOwner)a == b;
+
+                // Safe / exempt cases (0 FPs)
+                public static bool ExplicitObjNullEq(IItemOwner a) => (object)a == null;
+                public static bool ExplicitObjNullNeq(IItemOwner a) => (object)a != null;
+                public static bool ExplicitObjRefEqNull(IItemOwner a) => object.ReferenceEquals((object)a, null);
+                public static bool ConcreteExplicitObjEq(ConcreteOwner a, ConcreteOwner b) => (object)a == b;
+                public static bool ConcreteRefEq(ConcreteOwner a, ConcreteOwner b) => object.ReferenceEquals(a, b);
+                public static bool CastToIl2CppObjectBaseEq(IItemOwner a, ConcreteOwner b) => (Il2CppObjectBase)a == b;
+            }
+            """;
+
+        var compilation = AnalyzerTestHarness.CreateModCompilation(
+            source,
+            includeBepInExIl2Cpp: true,
+            extraReferences: [InterfaceEqStubRef.Value]);
+
+        Assert.DoesNotContain(compilation.GetDiagnostics(), static d => d.Severity == DiagnosticSeverity.Error);
+
+        var diags = (await AnalyzerTestHarness.RunAnalyzersAsync(
+            compilation,
+            [new Il2CppInterfaceEqualityAnalyzer()]))
+            .Where(static d => d.Id == "SPTIL029")
+            .ToArray();
+
+        Assert.Equal(6, diags.Length);
+        Assert.All(diags, static d => Assert.Equal(DiagnosticSeverity.Warning, d.Severity));
+    }
 }

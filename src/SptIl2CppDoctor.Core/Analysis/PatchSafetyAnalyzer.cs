@@ -2014,16 +2014,29 @@ public static class PatchSafetyAnalyzer
     {
         var cur = type;
         var depth = 0;
+        IReadOnlyList<TypeSig>? activeTypeArgs = null;
         while (cur is not null && depth++ < 12)
         {
             var getTarget = cur.FindMethods("GetTargetMethod").FirstOrDefault(static m => m.Parameters.Count == 0);
             if (getTarget is not null)
             {
-                return ("GetTargetMethod", IlTargetResolver.ExtractFromMethodBody(modAsm, getTarget.Handle, universe));
+                return ("GetTargetMethod", IlTargetResolver.ExtractFromMethodBody(modAsm, getTarget.Handle, universe, activeTypeArgs));
             }
 
             if (cur.BaseType is not null && localTypes.TryGetValue(cur.BaseType.FullName, out var baseHandle))
             {
+                if (cur.BaseType.Kind == TypeSigKind.GenericInstantiation &&
+                    cur.BaseType.GenericArguments is { Count: > 0 } rawBaseArgs)
+                {
+                    activeTypeArgs = activeTypeArgs is null
+                        ? rawBaseArgs
+                        : rawBaseArgs.Select(a => a.Substitute(activeTypeArgs, null)).ToArray();
+                }
+                else
+                {
+                    activeTypeArgs = null;
+                }
+
                 cur = modAsm.GetOrBuildIndexedType(baseHandle);
             }
             else
