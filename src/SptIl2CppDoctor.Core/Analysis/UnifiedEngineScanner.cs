@@ -1423,8 +1423,9 @@ public static partial class UnifiedEngineScanner
             }
         }
 
-        // Skip unported 4.1 Mono projects (avoids IErrorTypeSymbol cascades per locked architecture decision)
-        if (!tfms.Any(ProjectHealthAnalyzer.IsNet10TargetFramework))
+        // Skip unported 4.1 Mono / legacy pre-net6 projects (avoids IErrorTypeSymbol cascades per locked architecture decision);
+        // allow net6.0-net10.0 CoreCLR TFMs when the project declares SPT 5.0 IL2CPP client references.
+        if (!tfms.Any(ProjectHealthAnalyzer.IsModernCoreClrTargetFramework))
         {
             return [];
         }
@@ -1432,6 +1433,10 @@ public static partial class UnifiedEngineScanner
         if (branchCtx.HasNet10Branch)
         {
             tfms = tfms.Where(ProjectHealthAnalyzer.IsNet10TargetFramework).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+        }
+        else
+        {
+            tfms = tfms.Where(ProjectHealthAnalyzer.IsModernCoreClrTargetFramework).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
         }
 
         var declaresIl2CppClientReferences =
@@ -2236,18 +2241,30 @@ public static partial class UnifiedEngineScanner
                 return;
             }
 
-            JsonElement? net10Target = null;
+            JsonElement? selectedTargetElement = null;
+            var selectedMajor = -1;
             foreach (var targetProp in targetsObj.EnumerateObject())
             {
-                if (targetProp.Name.StartsWith("net10.0", StringComparison.OrdinalIgnoreCase) &&
-                    targetProp.Value.ValueKind == JsonValueKind.Object)
+                if (targetProp.Value.ValueKind != JsonValueKind.Object)
                 {
-                    net10Target = targetProp.Value;
-                    break;
+                    continue;
+                }
+
+                var slashIdx = targetProp.Name.IndexOf('/', StringComparison.Ordinal);
+                var targetTfm = slashIdx > 0 ? targetProp.Name[..slashIdx] : targetProp.Name;
+                if (ProjectHealthAnalyzer.TryParseModernCoreClrMajorVersion(targetTfm, out var major) &&
+                    major > selectedMajor)
+                {
+                    selectedMajor = major;
+                    selectedTargetElement = targetProp.Value;
+                    if (major == 10)
+                    {
+                        break;
+                    }
                 }
             }
 
-            if (net10Target is not { } selectedTarget)
+            if (selectedTargetElement is not { } selectedTarget)
             {
                 return;
             }

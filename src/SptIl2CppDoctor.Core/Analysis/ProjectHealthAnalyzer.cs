@@ -420,11 +420,11 @@ public static partial class ProjectHealthAnalyzer
             tfms = tfms.Where(static t => IsNet10TargetFramework(t.Tfm)).ToList();
         }
 
-        // 1. TargetFramework check (net10.0 required for SPT 5.0 CoreCLR 10)
-        var hasInvalidTfm = false;
+        // 1. TargetFramework check (net10.0 required for SPT 5.0 CoreCLR 10; net6.0-net9.0 warn without aborting Roslyn)
+        var hasLegacyOrMissingTfm = false;
         if (tfms.Count == 0)
         {
-            hasInvalidTfm = true;
+            hasLegacyOrMissingTfm = true;
             diagnostics.Add(new DoctorDiagnostic(
                 RuleId: RuleIds.TargetFrameworkMismatch,
                 Severity: DiagnosticSeverity.Error,
@@ -449,18 +449,25 @@ public static partial class ProjectHealthAnalyzer
                 .ToList();
             if (badTfms.Count > 0)
             {
-                hasInvalidTfm = true;
+                var allBadAreModernCoreClr = badTfms.All(static b => IsModernCoreClrTargetFramework(b.Tfm));
+                hasLegacyOrMissingTfm = !allBadAreModernCoreClr;
                 var listed = string.Join(", ", badTfms.Select(static b => b.Tfm).Distinct(StringComparer.OrdinalIgnoreCase));
                 var isPlural = badTfms.Any(static b => b.ElementName.Equals("TargetFrameworks", StringComparison.OrdinalIgnoreCase));
                 var elementLabel = isPlural ? "TargetFrameworks" : "TargetFramework";
                 var recommendedFix = isPlural
                     ? $"Update <TargetFrameworks> (currently '{listed}') to include 'net10.0' or replace with <TargetFramework>net10.0</TargetFramework>."
                     : $"Replace <TargetFramework>{listed}</TargetFramework> with <TargetFramework>net10.0</TargetFramework>.";
+                var severity = allBadAreModernCoreClr
+                    ? DiagnosticSeverity.Warning
+                    : DiagnosticSeverity.Error;
+                var message = allBadAreModernCoreClr
+                    ? $"Project '{project.ProjectName}' targets '{listed}' via <{elementLabel}>; while CoreCLR 10 may load older net6.0-net9.0 assemblies, SPT 5.0 packages and GameLibs require 'net10.0'."
+                    : $"Project '{project.ProjectName}' targets '{listed}' via <{elementLabel}>; SPT 5.0 runs on CoreCLR 10 and requires 'net10.0'.";
                 diagnostics.Add(new DoctorDiagnostic(
                     RuleId: RuleIds.TargetFrameworkMismatch,
-                    Severity: DiagnosticSeverity.Error,
+                    Severity: severity,
                     Certainty: DiagnosticCertainty.ConfirmedTrap,
-                    Message: $"Project '{project.ProjectName}' targets '{listed}' via <{elementLabel}>; SPT 5.0 runs on CoreCLR 10 and requires 'net10.0'.",
+                    Message: message,
                     RecommendedFix: recommendedFix,
                     AssemblyName: project.ProjectName,
                     AssemblyPath: null,
@@ -630,7 +637,7 @@ public static partial class ProjectHealthAnalyzer
             project,
             workspaceBoundaryDir,
             packageRefs,
-            hasInvalidTfm,
+            hasLegacyOrMissingTfm,
             reportedLegacyItems.Count > 0,
             isSelfBuildingSptushonkaModules,
             csprojRootLine,

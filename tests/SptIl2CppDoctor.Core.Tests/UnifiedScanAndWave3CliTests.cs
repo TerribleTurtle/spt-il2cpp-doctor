@@ -6345,4 +6345,207 @@ public sealed class UnifiedScanAndWave3CliTests
             }
         }
     }
+
+    [Fact]
+    public void Wave3_Net6CoreClrLocalRefProject_RunsRoslynWithAccurateDefines_AndWin64SlotGuardedDowngradesInUnbuiltSource()
+    {
+        var tempRoot = Path.Combine(Path.GetTempPath(), $"spt_wave3_tfm_shared_{Guid.NewGuid():N}");
+        try
+        {
+            var spt5Root = Path.Combine(tempRoot, "spt5");
+            var coreDir = Path.Combine(spt5Root, "BepInEx", "core");
+            var interopDir = Path.Combine(spt5Root, "BepInEx", "interop");
+            var modDir = Path.Combine(tempRoot, "net6_local_mod");
+            Directory.CreateDirectory(coreDir);
+            Directory.CreateDirectory(interopDir);
+            Directory.CreateDirectory(modDir);
+
+            var bepCoreBytes = SyntheticAssemblyCompiler.CompileToBytes(
+                "BepInEx.Core",
+                """
+                using System;
+                namespace BepInEx
+                {
+                    [AttributeUsage(AttributeTargets.Class)]
+                    public sealed class BepInPlugin : Attribute
+                    {
+                        public BepInPlugin(string guid, string name, string version) { }
+                    }
+                    public abstract class BaseUnityPlugin { }
+                }
+                """);
+            var bepIl2CppBytes = SyntheticAssemblyCompiler.CompileToBytes(
+                "BepInEx.Unity.IL2CPP",
+                """
+                namespace BepInEx.Unity.IL2CPP
+                {
+                    public abstract class BasePlugin { public abstract void Load(); }
+                }
+                """);
+            var il2cppRtBytes = SyntheticAssemblyCompiler.CompileToBytes(
+                "Il2CppInterop.Runtime",
+                """
+                using System;
+                namespace Il2CppInterop.Runtime.InteropTypes
+                {
+                    public class Il2CppObjectBase
+                    {
+                        public IntPtr Pointer { get; }
+                        public Il2CppObjectBase(IntPtr pointer) => Pointer = pointer;
+                    }
+                }
+                """);
+            var harmonyBytes = SyntheticAssemblyCompiler.CompileToBytes(
+                "0Harmony",
+                """
+                using System;
+                using System.Reflection;
+                namespace HarmonyLib
+                {
+                    public static class AccessTools
+                    {
+                        public static MethodInfo? Method(Type type, string name, Type[]? parameters = null, Type[]? generics = null) => null;
+                    }
+                }
+                namespace SPTushonka.Reflection.Patching
+                {
+                    public abstract class ModulePatch
+                    {
+                        protected abstract MethodBase? GetTargetMethod();
+                    }
+                    [AttributeUsage(AttributeTargets.Method)]
+                    public sealed class PatchPrefixAttribute : Attribute { }
+                }
+                """);
+            var acsBytes = SyntheticAssemblyCompiler.CompileToBytes(
+                "Assembly-CSharp",
+                """
+                using System;
+                using Il2CppInterop.Runtime.InteropTypes;
+                namespace EFT
+                {
+                    public class GuardedAlpha : Il2CppObjectBase
+                    {
+                        public GuardedAlpha(IntPtr ptr) : base(ptr) { }
+                        public int Guarded() => 1;
+                    }
+                    public class GuardedBeta : Il2CppObjectBase
+                    {
+                        public GuardedBeta(IntPtr ptr) : base(ptr) { }
+                        public int Peer() => 1;
+                    }
+                    public static class StaticFolded
+                    {
+                        public static int UnguardedA() => 1;
+                        public static int UnguardedB() => 1;
+                    }
+                }
+                """,
+                [il2cppRtBytes]);
+
+            File.WriteAllBytes(Path.Combine(coreDir, "BepInEx.Core.dll"), bepCoreBytes);
+            File.WriteAllBytes(Path.Combine(coreDir, "BepInEx.Unity.IL2CPP.dll"), bepIl2CppBytes);
+            File.WriteAllBytes(Path.Combine(coreDir, "Il2CppInterop.Runtime.dll"), il2cppRtBytes);
+            File.WriteAllBytes(Path.Combine(coreDir, "0Harmony.dll"), harmonyBytes);
+            var acsPath = Path.Combine(interopDir, "Assembly-CSharp.dll");
+            File.WriteAllBytes(acsPath, acsBytes);
+
+            using (var acsIdx = SptIl2CppDoctor.Core.Metadata.InteropAssemblyIndex.Load(acsPath))
+            {
+                var guardedToken = acsIdx.FindType("EFT.GuardedAlpha")!.FindMethods("Guarded").Single().MetadataToken;
+                var peerToken = acsIdx.FindType("EFT.GuardedBeta")!.FindMethods("Peer").Single().MetadataToken;
+                var unguardedAToken = acsIdx.FindType("EFT.StaticFolded")!.FindMethods("UnguardedA").Single().MetadataToken;
+                var unguardedBToken = acsIdx.FindType("EFT.StaticFolded")!.FindMethods("UnguardedB").Single().MetadataToken;
+
+                File.WriteAllBytes(
+                    Path.Combine(interopDir, "MethodAddressToToken.db"),
+                    MetadataBinaryIndexesTests.BuildSyntheticMethodAddressDb(
+                        ["Assembly-CSharp"],
+                        [
+                            (0x1000L, guardedToken, 0),
+                            (0x1000L, peerToken, 0),
+                            (0x2000L, unguardedAToken, 0),
+                            (0x2000L, unguardedBToken, 0),
+                        ]));
+            }
+
+            var csprojPath = Path.Combine(modDir, "Net6LocalMod.csproj");
+            File.WriteAllText(
+                csprojPath,
+                """
+                <Project Sdk="Microsoft.NET.Sdk">
+                  <PropertyGroup>
+                    <TargetFramework>net6.0</TargetFramework>
+                  </PropertyGroup>
+                  <ItemGroup>
+                    <Reference Include="BepInEx.Unity.IL2CPP" />
+                  </ItemGroup>
+                </Project>
+                """);
+            File.WriteAllText(
+                Path.Combine(modDir, "Plugin.cs"),
+                """
+                using System.Reflection;
+                using BepInEx;
+                using EFT;
+                using HarmonyLib;
+                using SPTushonka.Reflection.Patching;
+
+                namespace Net6LocalMod;
+
+                #if NET6_0_OR_GREATER
+                [BepInPlugin("com.test.net6", "Net6", "1.0.0")]
+                public sealed class BadLegacyPlugin : BaseUnityPlugin { }
+                #endif
+
+                #if NET10_0
+                [BepInPlugin("com.test.net10", "Net10", "1.0.0")]
+                public sealed class ShouldNotCompileUnderNet6 : BaseUnityPlugin { }
+                #endif
+
+                public sealed class GuardedSharedPatch : ModulePatch
+                {
+                    protected override MethodBase? GetTargetMethod() => AccessTools.Method(typeof(GuardedAlpha), nameof(GuardedAlpha.Guarded));
+                    [PatchPrefix] public static void Prefix() { }
+                }
+
+                public sealed class UnguardedSharedPatch : ModulePatch
+                {
+                    protected override MethodBase? GetTargetMethod() => AccessTools.Method(typeof(StaticFolded), nameof(StaticFolded.UnguardedA));
+                    [PatchPrefix] public static void Prefix() { }
+                }
+                """);
+
+            var report = SptIl2CppDoctor.Core.Analysis.UnifiedEngineScanner.Scan(csprojPath, spt5Dir: spt5Root);
+
+            // 1. net6.0 warns on TFM, skips false NUGET_SOURCE_MAPPING, and runs Roslyn with NET6_0_OR_GREATER (not NET10_0)
+            var tfmDiag = Assert.Single(report.Diagnostics, static d => d.RuleId == RuleIds.TargetFrameworkMismatch);
+            Assert.Equal(DiagnosticSeverity.Warning, tfmDiag.Severity);
+            Assert.DoesNotContain(report.Diagnostics, static d => d.RuleId == RuleIds.NuGetSourceMapping);
+
+            var sptil001 = Assert.Single(report.Diagnostics, static d => d.RuleId == RuleIds.Sptil001BaseUnityPluginOnIl2Cpp);
+            Assert.Contains("BadLegacyPlugin", sptil001.Message, StringComparison.Ordinal);
+
+            // 2. Unbuilt RoslynPatchDiscovery downgrades Win64SlotGuarded to Info/ManualCheck while keeping Unguarded Warning/ConfirmedTrap
+            var shared = report.Diagnostics.Where(static d => d.RuleId == RuleIds.SharedNativeBody).ToArray();
+            Assert.Equal(2, shared.Length);
+
+            var guarded = Assert.Single(shared, static d => d.TargetMember == "Guarded");
+            Assert.Contains("Win64SlotGuarded", guarded.Message, StringComparison.Ordinal);
+            Assert.Equal(DiagnosticSeverity.Info, guarded.Severity);
+            Assert.Equal(DiagnosticCertainty.ManualCheck, guarded.Certainty);
+
+            var unguarded = Assert.Single(shared, static d => d.TargetMember == "UnguardedA");
+            Assert.Contains("Unguarded", unguarded.Message, StringComparison.Ordinal);
+            Assert.Equal(DiagnosticSeverity.Warning, unguarded.Severity);
+            Assert.Equal(DiagnosticCertainty.ConfirmedTrap, unguarded.Certainty);
+        }
+        finally
+        {
+            if (Directory.Exists(tempRoot))
+            {
+                Directory.Delete(tempRoot, recursive: true);
+            }
+        }
+    }
 }

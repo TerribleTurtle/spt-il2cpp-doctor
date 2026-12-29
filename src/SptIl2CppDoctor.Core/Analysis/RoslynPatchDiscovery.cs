@@ -1098,10 +1098,11 @@ internal static class RoslynPatchDiscovery
                         targetRva,
                         sharedCount);
                     var guardSuffix = InteropInspector.FormatSharedBodyGuardSuffix(guardStatus, backingKind);
+                    var isWin64Guarded = guardStatus == SharedBodyGuardStatus.Win64SlotGuarded;
                     results.Add(new DoctorDiagnostic(
                         RuleId: RuleIds.SharedNativeBody,
-                        Severity: DoctorSeverity.Warning,
-                        Certainty: DiagnosticCertainty.ConfirmedTrap,
+                        Severity: isWin64Guarded ? DoctorSeverity.Info : DoctorSeverity.Warning,
+                        Certainty: isWin64Guarded ? DiagnosticCertainty.ManualCheck : DiagnosticCertainty.ConfirmedTrap,
                         Message: $"Target '{indexedType.FullName}.{indexedMethod.Name}' shares native RVA 0x{targetRva:X} with {sharedCount - 1} other method(s) ({string.Join(", ", sharerNames)}); a native detour intercepts all of them with mismatched arguments.{guardSuffix}",
                         RecommendedFix: "Patch a caller or callee that owns an unshared native body (Il2CppInterop 1.6.16+ SharedBodyGuard checks distinct class slots on Win64, not primitives, byref args, value-type 'this', Il2CppSystem.Object, generics, interfaces, or non-{1,2,4,8}B (>8B) struct return buffers).",
                         AssemblyName: project.AssemblyName,
