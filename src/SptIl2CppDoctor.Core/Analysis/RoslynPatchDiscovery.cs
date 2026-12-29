@@ -49,7 +49,7 @@ internal static class RoslynPatchDiscovery
     private sealed class UnbuiltCoverageTracker
     {
         public HashSet<(string AssemblyName, int MetadataToken)> NonReversePatchedMethods { get; } = [];
-        public List<(IndexedMethod Method, string SourceType, string SourceMember, string? FilePath, int? Line)> InlinedCandidates { get; } = [];
+        public List<(IndexedMethod Method, string TargetType, string TargetMember, string SourceType, string SourceMember, string? FilePath, int? Line)> InlinedCandidates { get; } = [];
     }
 
     public static void AnalyzeUnbuiltCompilation(
@@ -153,6 +153,10 @@ internal static class RoslynPatchDiscovery
                     continue;
                 }
 
+                var hasCandidateLocation =
+                    !string.IsNullOrWhiteSpace(candidate.FilePath) &&
+                    candidate.Line.HasValue;
+
                 for (var i = results.Count - 1; i >= 0; i--)
                 {
                     var d = results[i];
@@ -162,16 +166,37 @@ internal static class RoslynPatchDiscovery
                         continue;
                     }
 
-                    var matchesLocation =
-                        !string.IsNullOrWhiteSpace(candidate.FilePath) &&
-                        candidate.Line.HasValue &&
-                        string.Equals(d.FilePath, candidate.FilePath, StringComparison.OrdinalIgnoreCase) &&
-                        d.Line == candidate.Line;
-                    var matchesSymbol =
-                        string.Equals(d.SourceType, candidate.SourceType, StringComparison.Ordinal) &&
-                        string.Equals(d.SourceMember ?? string.Empty, candidate.SourceMember, StringComparison.Ordinal);
+                    if (!string.IsNullOrWhiteSpace(d.TargetType))
+                    {
+                        if (!string.Equals(d.TargetType, candidate.TargetType, StringComparison.Ordinal) ||
+                            !string.Equals(d.TargetMember ?? string.Empty, candidate.TargetMember, StringComparison.Ordinal))
+                        {
+                            continue;
+                        }
+                    }
 
-                    if (matchesLocation || matchesSymbol)
+                    var hasDiagLocation =
+                        !string.IsNullOrWhiteSpace(d.FilePath) &&
+                        d.Line.HasValue;
+                    bool isMatch;
+                    if (hasCandidateLocation && hasDiagLocation)
+                    {
+                        isMatch =
+                            string.Equals(d.FilePath, candidate.FilePath, StringComparison.OrdinalIgnoreCase) &&
+                            d.Line == candidate.Line &&
+                            (!string.IsNullOrWhiteSpace(d.TargetType) ||
+                             d.Message.Contains(candidate.TargetMember, StringComparison.Ordinal));
+                    }
+                    else
+                    {
+                        isMatch =
+                            string.Equals(d.SourceType, candidate.SourceType, StringComparison.Ordinal) &&
+                            string.Equals(d.SourceMember ?? string.Empty, candidate.SourceMember, StringComparison.Ordinal) &&
+                            (!string.IsNullOrWhiteSpace(d.TargetType) ||
+                             d.Message.Contains(candidate.TargetMember, StringComparison.Ordinal));
+                    }
+
+                    if (isMatch)
                     {
                         results.RemoveAt(i);
                     }
@@ -1066,7 +1091,14 @@ internal static class RoslynPatchDiscovery
             coverage.NonReversePatchedMethods.Add((definingAsm.ShortAssemblyName, indexedMethod.MetadataToken));
             if (indexedMethod.InlinedInto is { Count: > 0 })
             {
-                coverage.InlinedCandidates.Add((indexedMethod, sourceTypeName, sourceMemberName, diagFile, diagLine));
+                coverage.InlinedCandidates.Add((
+                    indexedMethod,
+                    indexedType.FullName,
+                    indexedMethod.Name,
+                    sourceTypeName,
+                    sourceMemberName,
+                    diagFile,
+                    diagLine));
             }
         }
 

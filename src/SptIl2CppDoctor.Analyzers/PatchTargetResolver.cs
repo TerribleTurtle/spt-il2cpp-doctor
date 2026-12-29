@@ -1598,20 +1598,44 @@ internal static class PatchTargetResolver
                     ? ptr
                     : ctx.Compilation.CreatePointerTypeSymbol(subPtr);
 
-            case INamedTypeSymbol named when named.IsGenericType && named.TypeArguments.Length > 0:
-                var changed = false;
-                var newArgs = new ITypeSymbol[named.TypeArguments.Length];
-                for (var i = 0; i < named.TypeArguments.Length; i++)
+            case INamedTypeSymbol named:
+            {
+                var target = named;
+                var containingChanged = false;
+                if (named.ContainingType is not null)
                 {
-                    var subArg = SubstituteTypeParameters(named.TypeArguments[i], ctx);
-                    if (!SymbolEqualityComparer.Default.Equals(subArg, named.TypeArguments[i]))
+                    var subContaining = SubstituteTypeParameters(named.ContainingType, ctx);
+                    if (!SymbolEqualityComparer.Default.Equals(subContaining, named.ContainingType) &&
+                        subContaining is INamedTypeSymbol subNamedContaining)
                     {
-                        changed = true;
+                        var nestedMatch = subNamedContaining.GetTypeMembers(named.Name, named.Arity).FirstOrDefault();
+                        if (nestedMatch is not null)
+                        {
+                            target = nestedMatch;
+                            containingChanged = true;
+                        }
                     }
-                    newArgs[i] = subArg;
                 }
 
-                return changed ? named.OriginalDefinition.Construct(newArgs) : named;
+                if (target.Arity > 0 && named.TypeArguments.Length == target.Arity)
+                {
+                    var argsChanged = containingChanged;
+                    var newArgs = new ITypeSymbol[named.TypeArguments.Length];
+                    for (var i = 0; i < named.TypeArguments.Length; i++)
+                    {
+                        var subArg = SubstituteTypeParameters(named.TypeArguments[i], ctx);
+                        if (!SymbolEqualityComparer.Default.Equals(subArg, named.TypeArguments[i]))
+                        {
+                            argsChanged = true;
+                        }
+                        newArgs[i] = subArg;
+                    }
+
+                    return argsChanged ? target.ConstructedFrom.Construct(newArgs) : named;
+                }
+
+                return containingChanged ? target : named;
+            }
 
             default:
                 return type;

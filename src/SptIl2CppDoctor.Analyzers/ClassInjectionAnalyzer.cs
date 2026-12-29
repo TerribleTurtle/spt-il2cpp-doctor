@@ -369,6 +369,11 @@ public sealed class ClassInjectionAnalyzer : DiagnosticAnalyzer
         var guard = 0;
         while (cur is not null && guard++ < 16 && Il2CppSymbols.IsManagedIl2CppSubclass(cur, compilation))
         {
+            if (!cur.InstanceConstructors.All(static c => c.IsImplicitlyDeclared))
+            {
+                return false;
+            }
+
             cur = cur.BaseType;
         }
 

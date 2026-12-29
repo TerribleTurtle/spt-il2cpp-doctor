@@ -5129,6 +5129,17 @@ public sealed class UnifiedScanAndWave3CliTests
                 using System.Reflection;
                 namespace HarmonyLib
                 {
+                    public sealed class HarmonyMethod
+                    {
+                        public HarmonyMethod(MethodInfo? method) { }
+                    }
+
+                    public sealed class Harmony
+                    {
+                        public Harmony(string id) { }
+                        public MethodInfo? Patch(MethodBase? original, HarmonyMethod? prefix = null, HarmonyMethod? postfix = null) => null;
+                    }
+
                     public static class AccessTools
                     {
                         public static MethodInfo? Method(Type type, string name, Type[]? parameters = null, Type[]? generics = null) => null;
@@ -6210,6 +6221,17 @@ public sealed class UnifiedScanAndWave3CliTests
                 using System.Reflection;
                 namespace HarmonyLib
                 {
+                    public sealed class HarmonyMethod
+                    {
+                        public HarmonyMethod(MethodInfo? method) { }
+                    }
+
+                    public sealed class Harmony
+                    {
+                        public Harmony(string id) { }
+                        public MethodInfo? Patch(MethodBase? original, HarmonyMethod? prefix = null, HarmonyMethod? postfix = null) => null;
+                    }
+
                     public static class AccessTools
                     {
                         public static MethodInfo? Method(Type type, string name, Type[]? parameters = null, Type[]? generics = null) => null;
@@ -6330,12 +6352,26 @@ public sealed class UnifiedScanAndWave3CliTests
                     protected override MethodBase? GetTargetMethod() => AccessTools.Method(typeof(BrowseCategoriesPanel), nameof(BrowseCategoriesPanel.UncoveredMethod));
                     [PatchPrefix] public static void Prefix() { }
                 }
+                public sealed class ImperativeSiblingPatches
+                {
+                    public static void Prefix() { }
+                    public static void Load()
+                    {
+                        var h = new Harmony("com.test.imp");
+                        var prefix = new HarmonyMethod(typeof(ImperativeSiblingPatches).GetMethod(nameof(Prefix)));
+                        // Covered imperative sibling and uncovered imperative sibling inside the SAME Load() method
+                        h.Patch(AccessTools.Method(typeof(BrowseCategoriesPanel), nameof(BrowseCategoriesPanel.Awake)), prefix: prefix);
+                        h.Patch(AccessTools.Method(typeof(BrowseCategoriesPanel), nameof(BrowseCategoriesPanel.UncoveredMethod)), prefix: prefix);
+                    }
+                }
                 """);
 
             var unbuiltReport = SptIl2CppDoctor.Core.Analysis.UnifiedEngineScanner.Scan(csprojPath, spt5Dir: spt5Root);
             var unbuilt008 = unbuiltReport.Diagnostics.Where(static d => d.RuleId == RuleIds.Sptil008InlinedTarget).ToArray();
-            var remaining = Assert.Single(unbuilt008);
-            Assert.Contains("UncoveredMethod", remaining.Message, StringComparison.Ordinal);
+            Assert.Equal(2, unbuilt008.Length);
+            Assert.All(unbuilt008, static d => Assert.Contains("UncoveredMethod", d.Message, StringComparison.Ordinal));
+            Assert.Contains(unbuilt008, static d => d.SourceType == "UnbuiltInlinedMod.UncoveredBrowsePatch");
+            Assert.Contains(unbuilt008, static d => d.SourceType == "UnbuiltInlinedMod.ImperativeSiblingPatches");
         }
         finally
         {
@@ -6402,6 +6438,17 @@ public sealed class UnifiedScanAndWave3CliTests
                 using System.Reflection;
                 namespace HarmonyLib
                 {
+                    public sealed class HarmonyMethod
+                    {
+                        public HarmonyMethod(MethodInfo? method) { }
+                    }
+
+                    public sealed class Harmony
+                    {
+                        public Harmony(string id) { }
+                        public MethodInfo? Patch(MethodBase? original, HarmonyMethod? prefix = null, HarmonyMethod? postfix = null) => null;
+                    }
+
                     public static class AccessTools
                     {
                         public static MethodInfo? Method(Type type, string name, Type[]? parameters = null, Type[]? generics = null) => null;
