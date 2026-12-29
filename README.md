@@ -59,7 +59,7 @@ spt-il2cpp-doctor v1.6.1 :: scan
 Check scope: Full SPT 5.0 checks (interop DLLs, MethodAddressToToken.db, and GameAssembly.dll .pdata).
 
 === ConfirmedTrap — Must-Fix Runtime & Compile Traps (1) ===
-[Warning][ConfirmedTrap] SPTIL008: Target 'EFT.UI.TransferItemsScreen.TryCloseScreen' is AOT-inlined into ...MoveNext() (0 direct native calls); calls from those functions skip this patch.
+[Warning][ConfirmedTrap] SPTIL008: Target 'EFT.UI.TransferItemsScreen.TryCloseScreen' (RVA 0x1737B70) is AOT-inlined into ...MoveNext() (0 direct native calls); calls from those functions skip this patch.
   Fix: Patch the inlining caller(s): EFT.UI.TransferItemsScreen+TransferItemsScreenController+_CloseScreenInterruption_d__11.MoveNext().
 ```
 
