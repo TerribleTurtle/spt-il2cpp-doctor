@@ -98,9 +98,7 @@ public sealed class BepInDependencyAnalyzer : DiagnosticAnalyzer
     {
         foreach (var arg in attribute.ConstructorArguments)
         {
-            if (arg.Kind == TypedConstantKind.Enum &&
-                arg.Value is not null &&
-                (Convert.ToInt32(arg.Value, System.Globalization.CultureInfo.InvariantCulture) & 2) != 0)
+            if (arg.Kind == TypedConstantKind.Enum && TryHasSoftDependencyBit(arg))
             {
                 return true;
             }
@@ -109,14 +107,35 @@ public sealed class BepInDependencyAnalyzer : DiagnosticAnalyzer
         foreach (var named in attribute.NamedArguments)
         {
             if (string.Equals(named.Key, "Flags", StringComparison.Ordinal) &&
-                named.Value.Value is not null &&
-                (Convert.ToInt32(named.Value.Value, System.Globalization.CultureInfo.InvariantCulture) & 2) != 0)
+                named.Value.Kind == TypedConstantKind.Enum &&
+                TryHasSoftDependencyBit(named.Value))
             {
                 return true;
             }
         }
 
         return false;
+    }
+
+    private static bool TryHasSoftDependencyBit(TypedConstant constant)
+    {
+        if (constant.Value is null)
+        {
+            return false;
+        }
+
+        return constant.Value switch
+        {
+            int i => (i & 2) != 0,
+            uint u => (u & 2u) != 0,
+            long l => (l & 2L) != 0,
+            ulong ul => (ul & 2UL) != 0,
+            short s => (s & 2) != 0,
+            ushort us => (us & 2) != 0,
+            sbyte sb => (sb & 2) != 0,
+            byte b => (b & 2) != 0,
+            _ => false,
+        };
     }
 
     internal static bool IsOfficialSptDependencyGuid(string? guid)

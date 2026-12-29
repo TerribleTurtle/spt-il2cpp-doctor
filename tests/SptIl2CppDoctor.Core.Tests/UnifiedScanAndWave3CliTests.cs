@@ -6372,6 +6372,24 @@ public sealed class UnifiedScanAndWave3CliTests
             Assert.All(unbuilt008, static d => Assert.Contains("UncoveredMethod", d.Message, StringComparison.Ordinal));
             Assert.Contains(unbuilt008, static d => d.SourceType == "UnbuiltInlinedMod.UncoveredBrowsePatch");
             Assert.Contains(unbuilt008, static d => d.SourceType == "UnbuiltInlinedMod.ImperativeSiblingPatches");
+
+            // 3. Built .csproj + --spt5-dir MUST ALSO suppress covered SPTIL008 (preventing Engine B from leaking what Engine A suppressed)
+            var builtBinDir = Path.Combine(unbuiltDir, "bin", "Debug", "net10.0");
+            Directory.CreateDirectory(builtBinDir);
+            var patchesSource = File.ReadAllText(Path.Combine(unbuiltDir, "Patches.cs"));
+            var builtModBytes = SyntheticAssemblyCompiler.CompileToBytes(
+                "UnbuiltInlinedMod",
+                patchesSource,
+                [bepCoreBytes, bepIl2CppBytes, il2cppRtBytes, harmonyBytes, acsBytes]);
+            File.WriteAllBytes(Path.Combine(builtBinDir, "UnbuiltInlinedMod.dll"), builtModBytes);
+
+            var builtReport = SptIl2CppDoctor.Core.Analysis.UnifiedEngineScanner.Scan(csprojPath, spt5Dir: spt5Root);
+            var built008 = builtReport.Diagnostics.Where(static d => d.RuleId == RuleIds.Sptil008InlinedTarget).ToArray();
+            Assert.Equal(2, built008.Length);
+            Assert.All(built008, static d => Assert.Contains("UncoveredMethod", d.Message, StringComparison.Ordinal));
+            Assert.DoesNotContain(built008, static d => d.SourceType == "UnbuiltInlinedMod.CoveredBrowseAwakePatch");
+            Assert.Contains(built008, static d => d.SourceType == "UnbuiltInlinedMod.UncoveredBrowsePatch");
+            Assert.Contains(built008, static d => d.SourceType == "UnbuiltInlinedMod.ImperativeSiblingPatches");
         }
         finally
         {

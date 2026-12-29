@@ -142,64 +142,77 @@ internal static class RoslynPatchDiscovery
             ref suppressedInSourceCount,
             coverage);
 
-        // Suppress SPTIL008 diagnostics whose complete named inlining caller set is already non-reverse patched in this project
-        if (coverage.InlinedCandidates.Count > 0 && coverage.NonReversePatchedMethods.Count > 0)
+        SuppressCoveredInlinedSptil008(project, universe, results, coverage);
+    }
+
+    private static void SuppressCoveredInlinedSptil008(
+        ProjectHealthAnalyzer.DiscoveredProject project,
+        InteropUniverse universe,
+        List<DoctorDiagnostic> results,
+        UnbuiltCoverageTracker coverage)
+    {
+        if (coverage.InlinedCandidates.Count == 0 || coverage.NonReversePatchedMethods.Count == 0)
         {
-            foreach (var candidate in coverage.InlinedCandidates)
+            return;
+        }
+
+        foreach (var candidate in coverage.InlinedCandidates)
+        {
+            if (candidate.Method.InlinedInto is not { Count: > 0 } inlined ||
+                !PatchSafetyAnalyzer.AreAllInliningCallersPatched(inlined, universe, coverage.NonReversePatchedMethods))
             {
-                if (candidate.Method.InlinedInto is not { Count: > 0 } inlined ||
-                    !PatchSafetyAnalyzer.AreAllInliningCallersPatched(inlined, universe, coverage.NonReversePatchedMethods))
+                continue;
+            }
+
+            var hasCandidateLocation =
+                !string.IsNullOrWhiteSpace(candidate.FilePath) &&
+                candidate.Line.HasValue;
+            var quotedMemberSuffix = $".{candidate.TargetMember}'";
+
+            for (var i = results.Count - 1; i >= 0; i--)
+            {
+                var d = results[i];
+                if (!string.Equals(d.RuleId, RuleIds.Sptil008InlinedTarget, StringComparison.Ordinal) ||
+                    !string.Equals(d.AssemblyName, project.AssemblyName, StringComparison.OrdinalIgnoreCase))
                 {
                     continue;
                 }
 
-                var hasCandidateLocation =
-                    !string.IsNullOrWhiteSpace(candidate.FilePath) &&
-                    candidate.Line.HasValue;
-
-                for (var i = results.Count - 1; i >= 0; i--)
+                if (!string.IsNullOrWhiteSpace(d.TargetType))
                 {
-                    var d = results[i];
-                    if (!string.Equals(d.RuleId, RuleIds.Sptil008InlinedTarget, StringComparison.Ordinal) ||
-                        !string.Equals(d.AssemblyName, project.AssemblyName, StringComparison.OrdinalIgnoreCase))
+                    if (!string.Equals(d.TargetType, candidate.TargetType, StringComparison.Ordinal) ||
+                        !string.Equals(d.TargetMember ?? string.Empty, candidate.TargetMember, StringComparison.Ordinal))
                     {
                         continue;
                     }
+                }
 
-                    if (!string.IsNullOrWhiteSpace(d.TargetType))
-                    {
-                        if (!string.Equals(d.TargetType, candidate.TargetType, StringComparison.Ordinal) ||
-                            !string.Equals(d.TargetMember ?? string.Empty, candidate.TargetMember, StringComparison.Ordinal))
-                        {
-                            continue;
-                        }
-                    }
+                var hasDiagLocation =
+                    !string.IsNullOrWhiteSpace(d.FilePath) &&
+                    d.Line.HasValue;
+                var matchesMessageMember =
+                    !string.IsNullOrWhiteSpace(d.TargetType) ||
+                    d.Message.Contains(quotedMemberSuffix, StringComparison.Ordinal);
 
-                    var hasDiagLocation =
-                        !string.IsNullOrWhiteSpace(d.FilePath) &&
-                        d.Line.HasValue;
-                    bool isMatch;
-                    if (hasCandidateLocation && hasDiagLocation)
-                    {
-                        isMatch =
-                            string.Equals(d.FilePath, candidate.FilePath, StringComparison.OrdinalIgnoreCase) &&
-                            d.Line == candidate.Line &&
-                            (!string.IsNullOrWhiteSpace(d.TargetType) ||
-                             d.Message.Contains(candidate.TargetMember, StringComparison.Ordinal));
-                    }
-                    else
-                    {
-                        isMatch =
-                            string.Equals(d.SourceType, candidate.SourceType, StringComparison.Ordinal) &&
-                            string.Equals(d.SourceMember ?? string.Empty, candidate.SourceMember, StringComparison.Ordinal) &&
-                            (!string.IsNullOrWhiteSpace(d.TargetType) ||
-                             d.Message.Contains(candidate.TargetMember, StringComparison.Ordinal));
-                    }
+                bool isMatch;
+                if (hasCandidateLocation && hasDiagLocation)
+                {
+                    isMatch =
+                        string.Equals(d.FilePath, candidate.FilePath, StringComparison.OrdinalIgnoreCase) &&
+                        d.Line == candidate.Line &&
+                        matchesMessageMember;
+                }
+                else
+                {
+                    isMatch =
+                        string.Equals(d.SourceType, candidate.SourceType, StringComparison.Ordinal) &&
+                        string.Equals(d.SourceMember ?? string.Empty, candidate.SourceMember, StringComparison.Ordinal) &&
+                        matchesMessageMember;
+                }
 
-                    if (isMatch)
-                    {
-                        results.RemoveAt(i);
-                    }
+                if (isMatch)
+                {
+                    results.RemoveAt(i);
                 }
             }
         }
@@ -254,6 +267,7 @@ internal static class RoslynPatchDiscovery
 
         // 1. Keep imperative harmony.Patch(...) checks active even when a built .dll exists, deduped against Engine A
         var imperativeResults = new List<DoctorDiagnostic>();
+        var builtCoverage = new UnbuiltCoverageTracker();
         AnalyzeImperativeHarmonyPatchCalls(
             compilation,
             project,
@@ -263,7 +277,8 @@ internal static class RoslynPatchDiscovery
             existingInlinedByLocation,
             imperativeResults,
             accumulator,
-            ref suppressedInSourceCount);
+            ref suppressedInSourceCount,
+            builtCoverage);
 
         foreach (var d in imperativeResults)
         {
@@ -278,6 +293,55 @@ internal static class RoslynPatchDiscovery
             {
                 results.Add(d);
             }
+        }
+
+        // 1b. If Engine B emitted SPTIL008 on a built project (e.g. because Engine A already suppressed it as 100%-covered),
+        //     collect declared ModulePatch/[HarmonyPatch] coverage without touching accumulator/diagnostics and apply the same subtraction.
+        if (results.Any(static d => string.Equals(d.RuleId, RuleIds.Sptil008InlinedTarget, StringComparison.Ordinal)))
+        {
+            var visitedTypes = new HashSet<INamedTypeSymbol>(SymbolEqualityComparer.Default);
+            CollectAllSourceClasses(compilation.Assembly.GlobalNamespace, visitedTypes);
+            var scratchResults = new List<DoctorDiagnostic>();
+            var scratchAccumulator = new UnbuiltPatchSummaryAccumulator();
+            var scratchSuppressed = 0;
+
+            foreach (var namedType in visitedTypes)
+            {
+                if (Il2CppSymbols.InheritsModulePatch(namedType))
+                {
+                    if (!namedType.IsAbstract)
+                    {
+                        AnalyzeModulePatchType(
+                            compilation,
+                            project,
+                            namedType,
+                            universe,
+                            lazyPrivateProbe,
+                            existingInlinedByTarget,
+                            existingInlinedByLocation,
+                            scratchResults,
+                            scratchAccumulator,
+                            builtCoverage,
+                            ref scratchSuppressed);
+                    }
+                    continue;
+                }
+
+                AnalyzeHarmonyPatchType(
+                    compilation,
+                    project,
+                    namedType,
+                    universe,
+                    lazyPrivateProbe,
+                    existingInlinedByTarget,
+                    existingInlinedByLocation,
+                    scratchResults,
+                    scratchAccumulator,
+                    builtCoverage,
+                    ref scratchSuppressed);
+            }
+
+            SuppressCoveredInlinedSptil008(project, universe, results, builtCoverage);
         }
 
         // 2. Share (SourceType, SourceMember) symbol lookup to:

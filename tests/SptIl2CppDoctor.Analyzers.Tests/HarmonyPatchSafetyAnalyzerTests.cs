@@ -2229,6 +2229,73 @@ public sealed class HarmonyPatchSafetyAnalyzerTests
         Assert.DoesNotContain(diagnostics, static d => d.Id == "SPTIL006");
     }
 
+    [Fact]
+    public async Task TargetResolver_TakenReturnNullGuardDoesNotFallThrough_AndUntakenReturnNullGuardResolves()
+    {
+        const string source = """
+            using System;
+            using System.Reflection;
+            using EFT;
+            using HarmonyLib;
+            using SPTushonka.Reflection.Patching;
+
+            namespace SampleMod;
+
+            // 1. Taken 'if (x == null) return null;' MUST stop immediately and NOT fall through to InRaid (0 SPTIL008)
+            public sealed class TakenReturnNullGuardPatch : ModulePatch
+            {
+                protected override MethodBase? GetTargetMethod()
+                {
+                    Type? missing = null;
+                    if (missing == null)
+                    {
+                        return null;
+                    }
+
+                    return AccessTools.PropertyGetter(typeof(GameWorld), nameof(GameWorld.InRaid));
+                }
+
+                [PatchPostfix]
+                private static void Postfix(ref bool __result) { }
+            }
+
+            // 2. Untaken 'if (m == null) return null;' resolves cleanly and catches SPTIL008 on GameWorld.InRaid
+            public sealed class UntakenReturnNullGuardPatch : ModulePatch
+            {
+                protected override MethodBase? GetTargetMethod()
+                {
+                    var method = AccessTools.PropertyGetter(typeof(GameWorld), nameof(GameWorld.InRaid));
+                    if (method is null)
+                    {
+                        return null;
+                    }
+
+                    return method;
+                }
+
+                [PatchPostfix]
+                private static void Postfix(ref bool __result) { }
+            }
+            """;
+
+        var compilation = AnalyzerTestHarness.CreateModCompilation(
+            source,
+            includeBepInExIl2Cpp: true,
+            extraReferences: [FullInteropRef.Value]);
+
+        var diagnostics = await AnalyzerTestHarness.RunAnalyzersAsync(
+            compilation,
+            [new HarmonyPatchSafetyAnalyzer()]);
+
+        var sptil008 = Assert.Single(diagnostics, static d => d.Id == "SPTIL008");
+        var diagLine = sptil008.Location.GetLineSpan().StartLinePosition.Line;
+        var untakenClassLine = source.Split('\n')
+            .Select(static (text, idx) => (text, idx))
+            .Single(static x => x.text.Contains("class UntakenReturnNullGuardPatch", StringComparison.Ordinal))
+            .idx;
+        Assert.True(diagLine > untakenClassLine);
+    }
+
     private static int ReplaceAsciiTokenInPlace(byte[] buffer, string search, string replacement)
     {
         var needle = Encoding.ASCII.GetBytes(search);

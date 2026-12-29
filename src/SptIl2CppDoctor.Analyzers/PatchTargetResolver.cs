@@ -1119,7 +1119,7 @@ internal static class PatchTargetResolver
                 case IReturnOperation retOp:
                     if (retOp.ReturnedValue is null)
                     {
-                        continue;
+                        return true;
                     }
 
                     var val = EvaluateExpression(retOp.ReturnedValue, ctx);
@@ -1128,16 +1128,13 @@ internal static class PatchTargetResolver
                         return false;
                     }
 
-                    if (val is not NullVal)
+                    if (singleReturnVal is not null)
                     {
-                        if (singleReturnVal is not null)
-                        {
-                            return false;
-                        }
-
-                        singleReturnVal = val;
+                        return false;
                     }
-                    break;
+
+                    singleReturnVal = val;
+                    return true;
 
                 case IConditionalOperation condOp:
                     if (!TryEvaluateNullGuardCondition(condOp.Condition, ctx, out var conditionHolds))
@@ -1147,13 +1144,14 @@ internal static class PatchTargetResolver
 
                     if (!conditionHolds)
                     {
-                        if (condOp.WhenFalse is null && IsUnconditionalThrowOperation(condOp.WhenTrue))
+                        if (condOp.WhenFalse is null)
                         {
+                            // Condition is provably false and there is no else branch: skip untaken guard body
+                            // (covers both 'if (m == null) throw ...;' and 'if (m == null) return null;').
                             break;
                         }
 
-                        if (condOp.WhenFalse is not null &&
-                            TryEvaluateConditionalBranch(condOp.WhenFalse, ctx, ref stepBudget, ref singleReturnVal, out var falseReturned))
+                        if (TryEvaluateConditionalBranch(condOp.WhenFalse, ctx, ref stepBudget, ref singleReturnVal, out var falseReturned))
                         {
                             if (falseReturned)
                             {
@@ -1208,7 +1206,7 @@ internal static class PatchTargetResolver
                     return false;
                 }
 
-                if (blockRet is not null && blockRet is not NullVal)
+                if (blockRet is not null)
                 {
                     if (singleReturnVal is not null)
                     {
@@ -1227,16 +1225,13 @@ internal static class PatchTargetResolver
                     return false;
                 }
 
-                if (retVal is not NullVal)
+                if (singleReturnVal is not null)
                 {
-                    if (singleReturnVal is not null)
-                    {
-                        return false;
-                    }
-
-                    singleReturnVal = retVal;
-                    returnedImmediately = true;
+                    return false;
                 }
+
+                singleReturnVal = retVal;
+                returnedImmediately = true;
                 return true;
 
             default:

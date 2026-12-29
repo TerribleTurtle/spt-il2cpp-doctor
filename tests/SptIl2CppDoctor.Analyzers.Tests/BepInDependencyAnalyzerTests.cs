@@ -249,4 +249,32 @@ public sealed class BepInDependencyAnalyzerTests
         var thirdPartyBare = Assert.Single(diagnostics, static d => d.GetMessage(CultureInfo.InvariantCulture).Contains("'1.0.0'", StringComparison.Ordinal));
         Assert.Equal(Microsoft.CodeAnalysis.DiagnosticSeverity.Warning, thirdPartyBare.Severity);
     }
+
+    [Fact]
+    public async Task Sptil003_MalformedNamedFlagsArgument_DoesNotThrow_AndStillReportsDiagnostic()
+    {
+        const string source = """
+            using BepInEx;
+            using BepInEx.Unity.IL2CPP;
+
+            namespace SampleMod;
+
+            [BepInPlugin("com.author.mod", "Mod", "1.0.0")]
+            [BepInDependency("com.spt.core", Flags = "not-an-enum")]
+            [BepInDependency("com.sptushonka.core", "5.0.0", Flags = typeof(int))]
+            public sealed class MalformedFlagsPlugin : BasePlugin
+            {
+                public override void Load() { }
+            }
+            """;
+
+        var compilation = AnalyzerTestHarness.CreateModCompilation(source, includeBepInExIl2Cpp: true);
+        var diagnostics = await AnalyzerTestHarness.RunAnalyzersAsync(
+            compilation,
+            [new BepInDependencyAnalyzer()]);
+
+        Assert.Equal(2, diagnostics.Length);
+        Assert.All(diagnostics, static d => Assert.Equal("SPTIL003", d.Id));
+        Assert.All(diagnostics, static d => Assert.Equal(Microsoft.CodeAnalysis.DiagnosticSeverity.Error, d.Severity));
+    }
 }

@@ -12,7 +12,7 @@ public static partial class ProjectHealthAnalyzer
         DiscoveredProject project,
         string workspaceBoundaryDir,
         List<(string Id, string? Version, string FilePath, int? Line, int? Column)> packageRefs,
-        bool hasInvalidTfm,
+        bool hasLegacyOrMissingTfm,
         bool hasLegacyRefs,
         bool isSelfBuildingSptushonkaModules,
         int? csprojRootLine,
@@ -27,9 +27,9 @@ public static partial class ProjectHealthAnalyzer
             p.Id.StartsWith("Il2CppInterop.", StringComparison.OrdinalIgnoreCase) ||
             p.Id.StartsWith("UnityEngine.", StringComparison.OrdinalIgnoreCase));
 
-        // Direct 5.0 local-reference projects (and non-SPT-NuGet net10.0 libraries) do not restore from nuget.sp-tushonka.com,
+        // Direct 5.0 local-reference projects (and non-SPT-NuGet net6.0-net10.0 libraries) do not restore from nuget.sp-tushonka.com,
         // even when a sibling server NuGet.Config exists in the repository.
-        if (!usesSptEcosystemPackages && !hasInvalidTfm && !hasLegacyRefs)
+        if (!usesSptEcosystemPackages && !hasLegacyOrMissingTfm && !hasLegacyRefs)
         {
             return;
         }
@@ -118,7 +118,7 @@ public static partial class ProjectHealthAnalyzer
         // Probe only SPT-feed packages actually referenced by this project (and their SPT-feed dependencies)
         var probeIds = BuildRequiredSptFeedProbeIds(
             packageRefs,
-            hasInvalidTfm,
+            hasLegacyOrMissingTfm,
             hasLegacyRefs,
             requireSptushonkaModulesMapping);
 
@@ -155,7 +155,7 @@ public static partial class ProjectHealthAnalyzer
 
     private static List<string> BuildRequiredSptFeedProbeIds(
         List<(string Id, string? Version, string FilePath, int? Line, int? Column)> packageRefs,
-        bool hasInvalidTfm,
+        bool hasLegacyOrMissingTfm,
         bool hasLegacyRefs,
         bool requireSptushonkaModulesMapping)
     {
@@ -234,7 +234,7 @@ public static partial class ProjectHealthAnalyzer
             }
         }
 
-        if (probeIds.Count == 0 && (hasInvalidTfm || hasLegacyRefs))
+        if (probeIds.Count == 0 && (hasLegacyOrMissingTfm || hasLegacyRefs))
         {
             AddProbe("BepInEx.Unity.IL2CPP");
             AddProbe("Il2CppInterop.Runtime");
