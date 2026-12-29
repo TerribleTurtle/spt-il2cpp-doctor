@@ -127,6 +127,31 @@ public static class PatchSafetyAnalyzer
             var resolverUniverse = universe.Capabilities.InteropAssembliesLoaded ? universe : null;
             var discoveredPatches = DiscoverPatchesInAssembly(modAsm, resolverUniverse);
 
+            HashSet<(string AssemblyName, int MetadataToken)>? nonReversePatchedMethods = null;
+            if (universe.Capabilities.InteropAssembliesLoaded && discoveredPatches.Count > 1)
+            {
+                nonReversePatchedMethods = new HashSet<(string AssemblyName, int MetadataToken)>();
+                foreach (var candidate in discoveredPatches)
+                {
+                    if (candidate.IsReverseOnlyPatch ||
+                        candidate.Extraction.Outcome != TargetExtractionOutcome.StaticQuery ||
+                        candidate.Extraction.Query is null)
+                    {
+                        continue;
+                    }
+
+                    var candidateResolution = ResolveQueryInUniverse(universe, candidate.Extraction.Query);
+                    if (candidateResolution.Status == QueryResolutionStatus.Resolved &&
+                        candidateResolution.TargetMethod is not null &&
+                        candidateResolution.DefiningAssembly is not null)
+                    {
+                        nonReversePatchedMethods.Add((
+                            candidateResolution.DefiningAssembly.ShortAssemblyName,
+                            candidateResolution.TargetMethod.MetadataToken));
+                    }
+                }
+            }
+
             foreach (var unit in discoveredPatches)
             {
                 totalPatches++;
@@ -467,7 +492,7 @@ public static class PatchSafetyAnalyzer
                 if (!unit.IsReverseOnlyPatch)
                 {
                     // SPTIL008: [InlinedInto] + PdataIndex unmarked leaf-function fallback
-                    CheckInlinedTarget(modAsm, unit, universe, definingAsm, targetType, targetMethod, targetRva, diagnostics);
+                    CheckInlinedTarget(modAsm, unit, universe, definingAsm, targetType, targetMethod, targetRva, nonReversePatchedMethods, diagnostics);
 
                     // SPTIL009: generic method or reference-type generic class body sharing
                     CheckGenericSharedBody(modAsm, unit, universe, definingAsm, query, targetType, targetMethod, effectiveTypeArgs, diagnostics);
@@ -965,6 +990,39 @@ public static class PatchSafetyAnalyzer
         return false;
     }
 
+    internal static bool AreAllInliningCallersPatched(
+        InlinedIntoInfo inlined,
+        InteropUniverse universe,
+        HashSet<(string AssemblyName, int MetadataToken)>? nonReversePatchedMethods)
+    {
+        if (nonReversePatchedMethods is null || nonReversePatchedMethods.Count == 0 || inlined.Count <= 0)
+        {
+            return false;
+        }
+
+        var callers = inlined.Callers
+            .Where(static c => !string.IsNullOrWhiteSpace(c))
+            .Select(static c => c.Trim())
+            .ToList();
+
+        // Never suppress when PassSptInlineMarks truncated the caller list (Count > Callers.Length).
+        if (callers.Count != inlined.Count)
+        {
+            return false;
+        }
+
+        foreach (var caller in callers)
+        {
+            if (!InteropInspector.TryResolveExactSingleCaller(universe, caller, out var callerAsm, out var callerToken) ||
+                !nonReversePatchedMethods.Contains((callerAsm, callerToken)))
+            {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
     private static void CheckInlinedTarget(
         InteropAssemblyIndex modAsm,
         DiscoveredPatchUnit unit,
@@ -973,6 +1031,7 @@ public static class PatchSafetyAnalyzer
         IndexedType targetType,
         IndexedMethod targetMethod,
         long targetRva,
+        HashSet<(string AssemblyName, int MetadataToken)>? nonReversePatchedMethods,
         List<DoctorDiagnostic> diagnostics)
     {
         if (targetMethod.InlinedInto is { } inlined)
@@ -984,6 +1043,10 @@ public static class PatchSafetyAnalyzer
 
             if (inlined.Count > 0)
             {
+                if (AreAllInliningCallersPatched(inlined, universe, nonReversePatchedMethods))
+                {
+                    return;
+                }
                 var more = callers.Count > 0 && inlined.Count > callers.Count
                     ? $" and {inlined.Count - callers.Count} more"
                     : string.Empty;

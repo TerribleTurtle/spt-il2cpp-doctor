@@ -3,6 +3,7 @@ using System.Collections.Immutable;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
 using Microsoft.CodeAnalysis.CSharp.Syntax;
+using Microsoft.CodeAnalysis.Diagnostics;
 using Microsoft.CodeAnalysis.Operations;
 
 namespace SptIl2CppDoctor.Analyzers;
@@ -53,6 +54,38 @@ internal static class ClassInjectionBaseConstructorAnalyzer
         }
 
         return false;
+    }
+
+    internal static void AnalyzeImplicitConstructorObjectCreation(OperationAnalysisContext context)
+    {
+        if (context.Operation is not IObjectCreationOperation objCreation ||
+            objCreation.Constructor is not { IsImplicitlyDeclared: true } implicitCtor ||
+            objCreation.Type is not INamedTypeSymbol createdType ||
+            createdType.IsAbstract ||
+            createdType.IsGenericType ||
+            Il2CppSymbols.HasGameClassAttribute(createdType) ||
+            !Il2CppSymbols.IsManagedIl2CppSubclass(createdType, context.Compilation))
+        {
+            return;
+        }
+
+        var directBase = createdType.BaseType;
+        if (directBase is null ||
+            directBase.TypeKind == TypeKind.Error ||
+            Il2CppSymbols.IsExactType(directBase, "Il2CppInterop.Runtime.InteropTypes", "Il2CppObjectBase"))
+        {
+            return;
+        }
+
+        context.ReportDiagnostic(
+            Diagnostic.Create(
+                DiagnosticDescriptors.Sptil017NonPointerBaseConstructor,
+                objCreation.Syntax.GetLocation(),
+                BuildSptil017Message(
+                    createdType,
+                    implicitCtor,
+                    baseCtorSignature: $"{directBase.Name}()",
+                    baseTypeDisplay: directBase.ToDisplayString(SymbolDisplayFormat.CSharpErrorMessageFormat))));
     }
 
     internal static void AnalyzeNonPointerBaseConstructors(

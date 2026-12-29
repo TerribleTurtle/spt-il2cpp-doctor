@@ -2376,4 +2376,211 @@ public sealed class PatchSafetyAnalyzerTests
             }
         }
     }
+
+    [Fact]
+    public void Analyze_Sptil008_SuppressesWhenAllNamedInliningCallersArePatched_AndPreservesTruncatedSubWrongOverloadAndReverseOnly()
+    {
+        var tempRoot = Path.Combine(Path.GetTempPath(), $"spt_inlined_covered_{Guid.NewGuid():N}");
+        try
+        {
+            var interopDir = Path.Combine(tempRoot, "BepInEx", "interop");
+            var modDir = Path.Combine(tempRoot, "mod");
+            Directory.CreateDirectory(interopDir);
+            Directory.CreateDirectory(modDir);
+
+            const string interopSource = """
+                using System;
+
+                namespace Il2CppInterop.Common.Attributes
+                {
+                    [AttributeUsage(AttributeTargets.All)]
+                    public sealed class InlinedIntoAttribute : Attribute
+                    {
+                        public InlinedIntoAttribute(string[] callers, int count, int directCalls, string? forwardsTo = null) { }
+                    }
+                }
+
+                namespace Il2CppInterop.Runtime.InteropTypes
+                {
+                    public class Il2CppObjectBase
+                    {
+                        public IntPtr Pointer { get; }
+                        public Il2CppObjectBase(IntPtr pointer) => Pointer = pointer;
+                    }
+                }
+
+                namespace EFT.UI
+                {
+                    using Il2CppInterop.Common.Attributes;
+                    using Il2CppInterop.Runtime.InteropTypes;
+
+                    public class ItemSelectionCell : Il2CppObjectBase
+                    {
+                        public ItemSelectionCell(IntPtr pointer) : base(pointer) { }
+
+                        [InlinedInto(new[] { "EFT.UI.FuelSelectionCell.Awake()" }, 1, 0)]
+                        public void Awake() { }
+
+                        [InlinedInto(new[] { "EFT.UI.FuelSelectionCell.Awake()" }, 2, 0)]
+                        public void TruncatedInlined() { }
+
+                        [InlinedInto(new[] { "EFT.UI.FuelSelectionCell.Awake()", "sub_18001234" }, 2, 0)]
+                        public void NativeSubInlined() { }
+
+                        [InlinedInto(new[] { "EFT.UI.FuelSelectionCell.Show(Int32)" }, 1, 0)]
+                        public void OverloadInlined() { }
+
+                        [InlinedInto(new[] { "EFT.UI.ReverseOnlyCaller.Run()" }, 1, 0)]
+                        public void ReverseCoveredInlined() { }
+
+                        [InlinedInto(new[] { "EFT.UI.UncoveredCaller.Run()" }, 1, 3)]
+                        public void PartialUncoveredInlined() { }
+                    }
+
+                    public class FuelSelectionCell : Il2CppObjectBase
+                    {
+                        public FuelSelectionCell(IntPtr pointer) : base(pointer) { }
+                        public void Awake() { }
+                        public void Show(int index) { }
+                        public void Show(string label) { }
+                    }
+
+                    public class ReverseOnlyCaller : Il2CppObjectBase
+                    {
+                        public ReverseOnlyCaller(IntPtr pointer) : base(pointer) { }
+                        public void Run() { }
+                    }
+
+                    public class UncoveredCaller : Il2CppObjectBase
+                    {
+                        public UncoveredCaller(IntPtr pointer) : base(pointer) { }
+                        public void Run() { }
+                    }
+                }
+                """;
+
+            const string frameworkSource = """
+                using System;
+                using System.Reflection;
+
+                namespace HarmonyLib
+                {
+                    public static class AccessTools
+                    {
+                        public static MethodInfo? Method(Type type, string name, Type[]? parameters = null, Type[]? generics = null) => null;
+                    }
+                }
+
+                namespace SPTushonka.Reflection.Patching
+                {
+                    public abstract class ModulePatch
+                    {
+                        protected abstract MethodBase? GetTargetMethod();
+                    }
+
+                    [AttributeUsage(AttributeTargets.Method)]
+                    public sealed class PatchPrefixAttribute : Attribute { }
+
+                    [AttributeUsage(AttributeTargets.Method)]
+                    public sealed class PatchReverseAttribute : Attribute { }
+                }
+                """;
+
+            var interopBytes = SyntheticAssemblyCompiler.CompileToBytes("Assembly-CSharp", interopSource);
+            File.WriteAllBytes(Path.Combine(interopDir, "Assembly-CSharp.dll"), interopBytes);
+            var frameworkBytes = SyntheticAssemblyCompiler.CompileToBytes("SPTushonka.Modules", frameworkSource);
+
+            const string modSource = """
+                using System;
+                using System.Reflection;
+                using EFT.UI;
+                using HarmonyLib;
+                using SPTushonka.Reflection.Patching;
+
+                namespace SampleCoveredInlinedMod;
+
+                // Caller patches
+                public sealed class FuelAwakePatch : ModulePatch
+                {
+                    protected override MethodBase? GetTargetMethod() => AccessTools.Method(typeof(FuelSelectionCell), nameof(FuelSelectionCell.Awake));
+                    [PatchPrefix] public static void Prefix() { }
+                }
+
+                public sealed class FuelShowStringPatch : ModulePatch
+                {
+                    protected override MethodBase? GetTargetMethod() => AccessTools.Method(typeof(FuelSelectionCell), nameof(FuelSelectionCell.Show), new[] { typeof(string) });
+                    [PatchPrefix] public static void Prefix(string label) { }
+                }
+
+                public sealed class ReverseOnlyCallerPatch : ModulePatch
+                {
+                    protected override MethodBase? GetTargetMethod() => AccessTools.Method(typeof(ReverseOnlyCaller), nameof(ReverseOnlyCaller.Run));
+                    [PatchReverse] public static void ReverseRun(ReverseOnlyCaller instance) { }
+                }
+
+                // 1. Sole inlining caller FuelSelectionCell.Awake() IS patched -> SUPPRESS SPTIL008
+                public sealed class CoveredItemAwakePatch : ModulePatch
+                {
+                    protected override MethodBase? GetTargetMethod() => AccessTools.Method(typeof(ItemSelectionCell), nameof(ItemSelectionCell.Awake));
+                    [PatchPrefix] public static void Prefix() { }
+                }
+
+                // 2. Truncated Count=2 > Callers.Length=1 -> KEEP SPTIL008 Warning
+                public sealed class TruncatedPatch : ModulePatch
+                {
+                    protected override MethodBase? GetTargetMethod() => AccessTools.Method(typeof(ItemSelectionCell), nameof(ItemSelectionCell.TruncatedInlined));
+                    [PatchPrefix] public static void Prefix() { }
+                }
+
+                // 3. Contains sub_* -> KEEP SPTIL008 Warning
+                public sealed class NativeSubPatch : ModulePatch
+                {
+                    protected override MethodBase? GetTargetMethod() => AccessTools.Method(typeof(ItemSelectionCell), nameof(ItemSelectionCell.NativeSubInlined));
+                    [PatchPrefix] public static void Prefix() { }
+                }
+
+                // 4. Caller overload Show(Int32) != patched Show(string) -> KEEP SPTIL008 Warning
+                public sealed class WrongOverloadPatch : ModulePatch
+                {
+                    protected override MethodBase? GetTargetMethod() => AccessTools.Method(typeof(ItemSelectionCell), nameof(ItemSelectionCell.OverloadInlined));
+                    [PatchPrefix] public static void Prefix() { }
+                }
+
+                // 5. Caller only has [PatchReverse] -> KEEP SPTIL008 Warning
+                public sealed class ReverseOnlyCoveredPatch : ModulePatch
+                {
+                    protected override MethodBase? GetTargetMethod() => AccessTools.Method(typeof(ItemSelectionCell), nameof(ItemSelectionCell.ReverseCoveredInlined));
+                    [PatchPrefix] public static void Prefix() { }
+                }
+
+                // 6. Uncovered partial (DirectCalls=3) -> KEEP SPTIL008 Warning
+                public sealed class PartialUncoveredPatch : ModulePatch
+                {
+                    protected override MethodBase? GetTargetMethod() => AccessTools.Method(typeof(ItemSelectionCell), nameof(ItemSelectionCell.PartialUncoveredInlined));
+                    [PatchPrefix] public static void Prefix() { }
+                }
+                """;
+
+            var modPath = SyntheticAssemblyCompiler.WriteAssembly(modDir, "SampleCoveredInlinedMod", modSource, [interopBytes, frameworkBytes]);
+            var report = PatchSafetyAnalyzer.Analyze([modPath], tempRoot);
+
+            var sptil008 = report.Diagnostics.Where(static d => d.RuleId == RuleIds.Sptil008InlinedTarget).ToArray();
+            Assert.DoesNotContain(sptil008, static d => d.SourceType == "SampleCoveredInlinedMod.CoveredItemAwakePatch");
+
+            Assert.Equal(5, sptil008.Length);
+            Assert.All(sptil008, static d => Assert.Equal(SptIl2CppDoctor.Core.Models.DiagnosticSeverity.Warning, d.Severity));
+            Assert.Contains(sptil008, static d => d.SourceType == "SampleCoveredInlinedMod.TruncatedPatch");
+            Assert.Contains(sptil008, static d => d.SourceType == "SampleCoveredInlinedMod.NativeSubPatch");
+            Assert.Contains(sptil008, static d => d.SourceType == "SampleCoveredInlinedMod.WrongOverloadPatch");
+            Assert.Contains(sptil008, static d => d.SourceType == "SampleCoveredInlinedMod.ReverseOnlyCoveredPatch");
+            Assert.Contains(sptil008, static d => d.SourceType == "SampleCoveredInlinedMod.PartialUncoveredPatch");
+        }
+        finally
+        {
+            if (Directory.Exists(tempRoot))
+            {
+                Directory.Delete(tempRoot, recursive: true);
+            }
+        }
+    }
 }

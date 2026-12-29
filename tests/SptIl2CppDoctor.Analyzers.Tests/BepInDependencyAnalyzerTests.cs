@@ -205,4 +205,48 @@ public sealed class BepInDependencyAnalyzerTests
         Assert.Contains(messages, static m => m.Contains("com.spt.singleplayer", StringComparison.Ordinal) && m.Contains("com.sptushonka.singleplayer", StringComparison.Ordinal));
         Assert.Contains(messages, static m => m.Contains("com.aki.prepatch", StringComparison.Ordinal) && m.Contains("com.sptushonka.prepatch", StringComparison.Ordinal));
     }
+
+    [Fact]
+    public async Task Sptil003_HardBlockingOfficialAndLegacySptDependencies_ReportError_WhileThirdPartyAndSoftStayWarning()
+    {
+        const string source = """
+            using BepInEx;
+            using BepInEx.Unity.IL2CPP;
+
+            namespace SampleMod;
+
+            [BepInPlugin("com.author.mod", "Mod", "1.0.0")]
+            [BepInDependency("com.sptushonka.core", "5.0.0")]
+            [BepInDependency("com.spt.core")]
+            [BepInDependency("com.spt.debugging", "4.0.0")]
+            [BepInDependency("com.aki.singleplayer", BepInDependency.DependencyFlags.SoftDependency)]
+            [BepInDependency("com.other.mod", "1.0.0")]
+            public sealed class SamplePlugin : BasePlugin
+            {
+                public override void Load() { }
+            }
+            """;
+
+        var compilation = AnalyzerTestHarness.CreateModCompilation(source, includeBepInExIl2Cpp: true);
+        var diagnostics = await AnalyzerTestHarness.RunAnalyzersAsync(
+            compilation,
+            [new BepInDependencyAnalyzer()]);
+
+        Assert.Equal(5, diagnostics.Length);
+
+        var officialBare = Assert.Single(diagnostics, static d => d.GetMessage(CultureInfo.InvariantCulture).Contains("'5.0.0'", StringComparison.Ordinal));
+        Assert.Equal(Microsoft.CodeAnalysis.DiagnosticSeverity.Error, officialBare.Severity);
+
+        var legacyHard = Assert.Single(diagnostics, static d => d.GetMessage(CultureInfo.InvariantCulture).Contains("com.spt.core", StringComparison.Ordinal));
+        Assert.Equal(Microsoft.CodeAnalysis.DiagnosticSeverity.Error, legacyHard.Severity);
+
+        var legacyBare = Assert.Single(diagnostics, static d => d.GetMessage(CultureInfo.InvariantCulture).Contains("com.spt.debugging", StringComparison.Ordinal));
+        Assert.Equal(Microsoft.CodeAnalysis.DiagnosticSeverity.Error, legacyBare.Severity);
+
+        var legacySoft = Assert.Single(diagnostics, static d => d.GetMessage(CultureInfo.InvariantCulture).Contains("com.aki.singleplayer", StringComparison.Ordinal));
+        Assert.Equal(Microsoft.CodeAnalysis.DiagnosticSeverity.Warning, legacySoft.Severity);
+
+        var thirdPartyBare = Assert.Single(diagnostics, static d => d.GetMessage(CultureInfo.InvariantCulture).Contains("'1.0.0'", StringComparison.Ordinal));
+        Assert.Equal(Microsoft.CodeAnalysis.DiagnosticSeverity.Warning, thirdPartyBare.Severity);
+    }
 }

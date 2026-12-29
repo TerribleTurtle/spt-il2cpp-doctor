@@ -76,6 +76,10 @@ public sealed class BepInDependencyAnalyzer : DiagnosticAnalyzer
                 ? attribute.ApplicationSyntaxReference.GetSyntax(context.CancellationToken).GetLocation()
                 : Il2CppSymbols.GetPrimaryLocation(namedType);
 
+            var isSoftDependency = IsSoftDependencyAttribute(attribute);
+            var isHardBlocking = IsHardBlockingSptDependency(rawGuid, hasLegacyGuid, hasBadVersionRange, isSoftDependency);
+            var effectiveSeverity = isHardBlocking ? DiagnosticSeverity.Error : DiagnosticSeverity.Warning;
+
             var message = BuildDiagnosticMessage(rawGuid, replacementGuid, hasLegacyGuid, rawVersion, hasBadVersionRange);
             var recommendedFix = BuildRecommendedFix(rawGuid, replacementGuid, hasLegacyGuid, rawVersion, hasBadVersionRange);
             var properties = ImmutableDictionary<string, string?>.Empty.Add(RecommendedFixPropertyKey, recommendedFix);
@@ -83,9 +87,59 @@ public sealed class BepInDependencyAnalyzer : DiagnosticAnalyzer
                 Diagnostic.Create(
                     DiagnosticDescriptors.Sptil003BepInDependencyRangeOrLegacyGuid,
                     location,
-                    properties,
-                    message));
+                    effectiveSeverity,
+                    additionalLocations: null,
+                    properties: properties,
+                    messageArgs: [message]));
         }
+    }
+
+    private static bool IsSoftDependencyAttribute(AttributeData attribute)
+    {
+        foreach (var arg in attribute.ConstructorArguments)
+        {
+            if (arg.Kind == TypedConstantKind.Enum &&
+                arg.Value is not null &&
+                (Convert.ToInt32(arg.Value, System.Globalization.CultureInfo.InvariantCulture) & 2) != 0)
+            {
+                return true;
+            }
+        }
+
+        foreach (var named in attribute.NamedArguments)
+        {
+            if (string.Equals(named.Key, "Flags", StringComparison.Ordinal) &&
+                named.Value.Value is not null &&
+                (Convert.ToInt32(named.Value.Value, System.Globalization.CultureInfo.InvariantCulture) & 2) != 0)
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    internal static bool IsOfficialSptDependencyGuid(string? guid)
+    {
+        if (string.IsNullOrWhiteSpace(guid))
+        {
+            return false;
+        }
+
+        var trimmed = guid!.Trim();
+        return trimmed.StartsWith("com.sptushonka.", StringComparison.OrdinalIgnoreCase) ||
+               TryMapLegacySptGuid(trimmed, out _);
+    }
+
+    internal static bool IsHardBlockingSptDependency(
+        string? rawGuid,
+        bool hasLegacyGuid,
+        bool hasBadVersionRange,
+        bool isSoftDependency)
+    {
+        return !isSoftDependency &&
+               (hasLegacyGuid || hasBadVersionRange) &&
+               IsOfficialSptDependencyGuid(rawGuid);
     }
 
     internal static string BuildRecommendedFix(

@@ -49,6 +49,10 @@ public sealed class ClassInjectionAnalyzer : DiagnosticAnalyzer
                 symbolStartContext => AnalyzeNamedTypeStart(symbolStartContext, compilationState),
                 SymbolKind.NamedType);
 
+            compilationContext.RegisterOperationAction(
+                ClassInjectionBaseConstructorAnalyzer.AnalyzeImplicitConstructorObjectCreation,
+                OperationKind.ObjectCreation);
+
             compilationContext.RegisterCompilationEndAction(endContext =>
             {
                 // Fallback for types whose SymbolEnd action was skipped by the compiler driver (e.g. C# 14 partial constructors).
@@ -251,11 +255,20 @@ public sealed class ClassInjectionAnalyzer : DiagnosticAnalyzer
                  (Il2CppSymbols.InheritsFrom(namedType, "UnityEngine", "Object") &&
                   ClassInjectionBaseConstructorAnalyzer.HasExplicitPublicIntPtrConstructor(namedType))))
             {
+                var isParameterlessUnityComponent =
+                    IsParameterlessDirectUnityComponent(namedType, compilation);
+                var effectiveSeverity = isParameterlessUnityComponent
+                    ? DiagnosticSeverity.Warning
+                    : DiagnosticSeverity.Error;
+
                 reportDiagnostic(
                     Diagnostic.Create(
                         DiagnosticDescriptors.Sptil010MissingIntPtrConstructor,
                         Il2CppSymbols.GetPrimaryLocation(namedType),
-                        namedType.Name));
+                        effectiveSeverity,
+                        additionalLocations: null,
+                        properties: null,
+                        messageArgs: [namedType.Name]));
             }
 
             ClassInjectionBaseConstructorAnalyzer.AnalyzeNonPointerBaseConstructors(
@@ -340,6 +353,28 @@ public sealed class ClassInjectionAnalyzer : DiagnosticAnalyzer
                full.StartsWith("Comfort.", StringComparison.Ordinal) ||
                full.Equals("Diz", StringComparison.Ordinal) ||
                full.StartsWith("Diz.", StringComparison.Ordinal);
+    }
+
+    private static bool IsParameterlessDirectUnityComponent(INamedTypeSymbol namedType, Compilation compilation)
+    {
+        if (!namedType.InstanceConstructors.All(static c => c.IsImplicitlyDeclared))
+        {
+            return false;
+        }
+
+        // Walk past any intermediate managed subclasses in the same assembly to the first generated IL2CPP base.
+        // Only direct UnityEngine.MonoBehaviour / ScriptableObject subclasses (e.g., AyaBehaviour : MonoBehaviour)
+        // safely survive via CreateEmptyCtor; EFT game subclasses like EFT.Player : MonoBehaviour stay Error.
+        var cur = namedType.BaseType;
+        var guard = 0;
+        while (cur is not null && guard++ < 16 && Il2CppSymbols.IsManagedIl2CppSubclass(cur, compilation))
+        {
+            cur = cur.BaseType;
+        }
+
+        return cur is not null &&
+               (Il2CppSymbols.IsExactType(cur, "UnityEngine", "MonoBehaviour") ||
+                Il2CppSymbols.IsExactType(cur, "UnityEngine", "ScriptableObject"));
     }
 }
 

@@ -6143,4 +6143,206 @@ public sealed class UnifiedScanAndWave3CliTests
             }
         }
     }
+
+    [Fact]
+    public void Wave2_CompiledDllSptil003SeverityParity_AndUnbuiltProjSptil008CallerSubtraction()
+    {
+        var tempRoot = Path.Combine(Path.GetTempPath(), $"spt_wave2_parity_{Guid.NewGuid():N}");
+        try
+        {
+            var spt5Root = Path.Combine(tempRoot, "spt5");
+            var coreDir = Path.Combine(spt5Root, "BepInEx", "core");
+            var interopDir = Path.Combine(spt5Root, "BepInEx", "interop");
+            var modDir = Path.Combine(tempRoot, "mod");
+            var unbuiltDir = Path.Combine(tempRoot, "unbuilt_proj");
+            Directory.CreateDirectory(coreDir);
+            Directory.CreateDirectory(interopDir);
+            Directory.CreateDirectory(modDir);
+            Directory.CreateDirectory(unbuiltDir);
+
+            const string bepCoreSource = """
+                using System;
+                namespace BepInEx
+                {
+                    [AttributeUsage(AttributeTargets.Class)]
+                    public sealed class BepInPlugin : Attribute
+                    {
+                        public BepInPlugin(string guid, string name, string version) { }
+                    }
+
+                    [AttributeUsage(AttributeTargets.Class, AllowMultiple = true)]
+                    public sealed class BepInDependency : Attribute
+                    {
+                        [Flags]
+                        public enum DependencyFlags { HardDependency = 1, SoftDependency = 2 }
+                        public BepInDependency(string guid, DependencyFlags flags = DependencyFlags.HardDependency) { }
+                        public BepInDependency(string guid, string version) { }
+                    }
+                }
+                """;
+            const string bepIl2CppSource = """
+                namespace BepInEx.Unity.IL2CPP
+                {
+                    public abstract class BasePlugin { public abstract void Load(); }
+                }
+                """;
+            const string il2cppRtSource = """
+                using System;
+                namespace Il2CppInterop.Common.Attributes
+                {
+                    [AttributeUsage(AttributeTargets.All)]
+                    public sealed class InlinedIntoAttribute : Attribute
+                    {
+                        public InlinedIntoAttribute(string[] callers, int count, int directCalls, string? forwardsTo = null) { }
+                    }
+                }
+                namespace Il2CppInterop.Runtime.InteropTypes
+                {
+                    public class Il2CppObjectBase
+                    {
+                        public IntPtr Pointer { get; }
+                        public Il2CppObjectBase(IntPtr pointer) => Pointer = pointer;
+                    }
+                }
+                """;
+            const string harmonySource = """
+                using System;
+                using System.Reflection;
+                namespace HarmonyLib
+                {
+                    public static class AccessTools
+                    {
+                        public static MethodInfo? Method(Type type, string name, Type[]? parameters = null, Type[]? generics = null) => null;
+                    }
+                }
+                namespace SPTushonka.Reflection.Patching
+                {
+                    public abstract class ModulePatch
+                    {
+                        protected abstract MethodBase? GetTargetMethod();
+                    }
+                    [AttributeUsage(AttributeTargets.Method)]
+                    public sealed class PatchPrefixAttribute : Attribute { }
+                }
+                """;
+            const string acsSource = """
+                using System;
+                using Il2CppInterop.Common.Attributes;
+                using Il2CppInterop.Runtime.InteropTypes;
+                namespace EFT.UI
+                {
+                    public class BrowseCategoriesPanel : Il2CppObjectBase
+                    {
+                        public BrowseCategoriesPanel(IntPtr ptr) : base(ptr) { }
+
+                        [InlinedInto(new[] { "EFT.UI.RagfairCategoriesPanel.Awake()" }, 1, 0)]
+                        public void Awake() { }
+
+                        [InlinedInto(new[] { "EFT.UI.UnpatchedCaller.Run()" }, 1, 0)]
+                        public void UncoveredMethod() { }
+                    }
+
+                    public class RagfairCategoriesPanel : Il2CppObjectBase
+                    {
+                        public RagfairCategoriesPanel(IntPtr ptr) : base(ptr) { }
+                        public void Awake() { }
+                    }
+
+                    public class UnpatchedCaller : Il2CppObjectBase
+                    {
+                        public UnpatchedCaller(IntPtr ptr) : base(ptr) { }
+                        public void Run() { }
+                    }
+                }
+                """;
+
+            var bepCoreBytes = SyntheticAssemblyCompiler.CompileToBytes("BepInEx.Core", bepCoreSource);
+            var bepIl2CppBytes = SyntheticAssemblyCompiler.CompileToBytes("BepInEx.Unity.IL2CPP", bepIl2CppSource);
+            var il2cppRtBytes = SyntheticAssemblyCompiler.CompileToBytes("Il2CppInterop.Runtime", il2cppRtSource);
+            var harmonyBytes = SyntheticAssemblyCompiler.CompileToBytes("0Harmony", harmonySource);
+            var acsBytes = SyntheticAssemblyCompiler.CompileToBytes("Assembly-CSharp", acsSource, [il2cppRtBytes]);
+
+            File.WriteAllBytes(Path.Combine(coreDir, "BepInEx.Core.dll"), bepCoreBytes);
+            File.WriteAllBytes(Path.Combine(coreDir, "BepInEx.Unity.IL2CPP.dll"), bepIl2CppBytes);
+            File.WriteAllBytes(Path.Combine(coreDir, "Il2CppInterop.Runtime.dll"), il2cppRtBytes);
+            File.WriteAllBytes(Path.Combine(coreDir, "0Harmony.dll"), harmonyBytes);
+            File.WriteAllBytes(Path.Combine(interopDir, "Assembly-CSharp.dll"), acsBytes);
+
+            // 1. Engine A compiled-DLL SPTIL003 severity parity
+            var depModDll = SyntheticAssemblyCompiler.WriteAssembly(
+                modDir,
+                "DepSeverityMod",
+                """
+                using BepInEx;
+                using BepInEx.Unity.IL2CPP;
+                namespace DepSeverityMod;
+                [BepInPlugin("com.author.dep", "Dep", "1.0.0")]
+                [BepInDependency("com.sptushonka.core", "5.0.0")]
+                [BepInDependency("com.spt.core")]
+                [BepInDependency("com.aki.singleplayer", BepInDependency.DependencyFlags.SoftDependency)]
+                [BepInDependency("com.other.mod", "1.0.0")]
+                public sealed class DepPlugin : BasePlugin { public override void Load() { } }
+                """,
+                [bepCoreBytes, bepIl2CppBytes]);
+
+            var dllReport = SptIl2CppDoctor.Core.Analysis.UnifiedEngineScanner.Scan(depModDll);
+            var sptil003 = dllReport.Diagnostics.Where(static d => d.RuleId == RuleIds.Sptil003BepInDependencyRangeOrLegacyGuid).ToArray();
+            Assert.Equal(4, sptil003.Length);
+            Assert.Equal(DiagnosticSeverity.Error, Assert.Single(sptil003, static d => d.Message.Contains("'5.0.0'", StringComparison.Ordinal)).Severity);
+            Assert.Equal(DiagnosticSeverity.Error, Assert.Single(sptil003, static d => d.Message.Contains("com.spt.core", StringComparison.Ordinal)).Severity);
+            Assert.Equal(DiagnosticSeverity.Warning, Assert.Single(sptil003, static d => d.Message.Contains("com.aki.singleplayer", StringComparison.Ordinal)).Severity);
+            Assert.Equal(DiagnosticSeverity.Warning, Assert.Single(sptil003, static d => d.Message.Contains("'1.0.0'", StringComparison.Ordinal)).Severity);
+
+            // 2. Unbuilt .csproj + --spt5-dir suppresses SPTIL008 when all named inlining callers are patched
+            var csprojPath = Path.Combine(unbuiltDir, "UnbuiltInlinedMod.csproj");
+            File.WriteAllText(
+                csprojPath,
+                """
+                <Project Sdk="Microsoft.NET.Sdk">
+                  <PropertyGroup>
+                    <TargetFramework>net10.0</TargetFramework>
+                  </PropertyGroup>
+                  <ItemGroup>
+                    <Reference Include="BepInEx.Unity.IL2CPP" />
+                  </ItemGroup>
+                </Project>
+                """);
+            File.WriteAllText(
+                Path.Combine(unbuiltDir, "Patches.cs"),
+                """
+                using System.Reflection;
+                using EFT.UI;
+                using HarmonyLib;
+                using SPTushonka.Reflection.Patching;
+                namespace UnbuiltInlinedMod;
+                public sealed class RagfairAwakePatch : ModulePatch
+                {
+                    protected override MethodBase? GetTargetMethod() => AccessTools.Method(typeof(RagfairCategoriesPanel), nameof(RagfairCategoriesPanel.Awake));
+                    [PatchPrefix] public static void Prefix() { }
+                }
+                public sealed class CoveredBrowseAwakePatch : ModulePatch
+                {
+                    protected override MethodBase? GetTargetMethod() => AccessTools.Method(typeof(BrowseCategoriesPanel), nameof(BrowseCategoriesPanel.Awake));
+                    [PatchPrefix] public static void Prefix() { }
+                }
+                public sealed class UncoveredBrowsePatch : ModulePatch
+                {
+                    protected override MethodBase? GetTargetMethod() => AccessTools.Method(typeof(BrowseCategoriesPanel), nameof(BrowseCategoriesPanel.UncoveredMethod));
+                    [PatchPrefix] public static void Prefix() { }
+                }
+                """);
+
+            var unbuiltReport = SptIl2CppDoctor.Core.Analysis.UnifiedEngineScanner.Scan(csprojPath, spt5Dir: spt5Root);
+            var unbuilt008 = unbuiltReport.Diagnostics.Where(static d => d.RuleId == RuleIds.Sptil008InlinedTarget).ToArray();
+            var remaining = Assert.Single(unbuilt008);
+            Assert.Contains("UncoveredMethod", remaining.Message, StringComparison.Ordinal);
+        }
+        finally
+        {
+            if (Directory.Exists(tempRoot))
+            {
+                Directory.Delete(tempRoot, recursive: true);
+            }
+        }
+    }
 }
