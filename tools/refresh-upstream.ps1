@@ -1149,7 +1149,7 @@ function Get-AffectedRuleIdsForSurface {
             "ClassInjector.cs" { & $addRules @("SPTIL010", "SPTIL011", "SPTIL012", "SPTIL016", "SPTIL017", "SPTIL020", "SPTIL024", "SPTIL030") }
             "EnumInjector.cs" { & $addRules @("SPTIL025") }
             "ClassInterfaces.cs" { & $addRules @("SPTIL024") }
-            "Il2CppObjectPool.cs" { & $addRules @("SPTIL013", "SPTIL027", "SPTIL029") }
+            "Il2CppObjectPool.cs" { & $addRules @("SPTIL009", "SPTIL013", "SPTIL027", "SPTIL029") }
             "Il2CppWrapperTypes.cs" { & $addRules @("SPTIL013") }
             "Il2CppObjectBase.cs" { & $addRules @("SPTIL010", "SPTIL017", "SPTIL018", "SPTIL032", "SPTIL033") }
             "Il2CppObjectBase.Lifetime.cs" { & $addRules @("SPTIL027") }
@@ -1183,7 +1183,7 @@ function Get-AffectedRuleIdsForSurface {
             "Il2CppInterop:Common" { & $addRules @("SPTIL007", "SPTIL008", "SPTIL031", "SHARED_NATIVE_BODY") }
             "Il2CppInterop:HarmonySupport" { & $addRules @("SPTIL004", "SPTIL006", "SPTIL007", "SPTIL008", "SPTIL009", "SPTIL037", "SHARED_NATIVE_BODY") }
             "Il2CppInterop:Runtime/Injection" { & $addRules @("SPTIL010", "SPTIL011", "SPTIL012", "SPTIL016", "SPTIL017", "SPTIL020", "SPTIL024", "SPTIL025", "SPTIL030") }
-            "Il2CppInterop:Runtime/Runtime" { & $addRules @("SPTIL013", "SPTIL024", "SPTIL027", "SPTIL029") }
+            "Il2CppInterop:Runtime/Runtime" { & $addRules @("SPTIL009", "SPTIL013", "SPTIL024", "SPTIL027", "SPTIL029") }
             "Il2CppInterop:Runtime/InteropTypes" { & $addRules @("SPTIL010", "SPTIL015", "SPTIL017", "SPTIL018", "SPTIL026", "SPTIL027", "SPTIL029", "SPTIL031", "SPTIL032", "SPTIL033") }
             "Il2CppInterop:ManagedArguments.cs" { & $addRules @("SPTIL014", "SPTIL028", "SPTIL037") }
             "modules:PrePatch+Reflection" { & $addRules @("SPTIL004", "SPTIL008", "SPTIL009", "SPTIL019", "SPTIL023", "SPTIL025", "SPTIL030", "SPTIL035", "SPTIL037", "PREPATCH_VERSION_GATE", "LEGACY_SPT_GUID", "MISSING_TARGET", "UNRESOLVED_DYNAMIC_TARGET") }
@@ -1191,7 +1191,7 @@ function Get-AffectedRuleIdsForSurface {
             "Analyzers:README+Rules" { & $addRules $coexistenceRuleIds }
             "Analyzers:GameClassAttributes.g.cs" { & $addRules @("SPTIL010", "SPTIL011", "SPTIL016", "SPTIL017", "SPTIL020", "SPTIL030") }
             "Wiki:SP-Tushonka/wiki" { & $addRules @("SPTIL022", "NUGET_SOURCE_MAPPING", "SERVER_PACKAGE_TRAP", "LEGACY_FRAMEWORK", "LEGACY_SPT_GUID", "LEGACY_SPT_DATA_PATH") }
-            "NuGet:Il2CppInterop.Runtime" { & $addRules @("SPTIL010", "SPTIL011", "SPTIL012", "SPTIL013", "SPTIL015", "SPTIL016", "SPTIL017", "SPTIL018", "SPTIL020", "SPTIL024", "SPTIL025", "SPTIL026", "SPTIL027", "SPTIL029", "SPTIL030", "SPTIL031", "SPTIL032", "SPTIL033", "SHARED_NATIVE_BODY") }
+            "NuGet:Il2CppInterop.Runtime" { & $addRules @("SPTIL009", "SPTIL010", "SPTIL011", "SPTIL012", "SPTIL013", "SPTIL015", "SPTIL016", "SPTIL017", "SPTIL018", "SPTIL020", "SPTIL024", "SPTIL025", "SPTIL026", "SPTIL027", "SPTIL029", "SPTIL030", "SPTIL031", "SPTIL032", "SPTIL033", "SHARED_NATIVE_BODY") }
             "NuGet:BepInEx.Unity.IL2CPP" { & $addRules @("SPTIL001", "SPTIL002", "SPTIL003", "SPTIL022", "TARGET_FRAMEWORK_MISMATCH", "INTEROP_ASSEMBLY_SHADOW") }
             "NuGet:SPTushonka.Modules" { & $addRules @("SPTIL004", "SPTIL008", "SPTIL009", "SPTIL019", "SPTIL023", "SPTIL025", "SPTIL030", "SPTIL035", "SPTIL037", "PREPATCH_VERSION_GATE", "LEGACY_SPT_GUID", "NUGET_SOURCE_MAPPING", "MISSING_TARGET", "UNRESOLVED_DYNAMIC_TARGET") }
             "NuGet:EscapeFromTushonka.GameLibs" { & $addRules @("SPTIL007", "SPTIL008", "SPTIL018", "SPTIL021", "SPTIL034", "SPTIL035", "MOVED_ASSEMBLY", "MISSING_TYPE", "MISSING_MEMBER") }

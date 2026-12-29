@@ -3,7 +3,7 @@ name: spt-il2cpp-porting
 description: Use when porting SPT 4.1 client mods to SPT 5.0 or writing and auditing SPT 5.0 .NET 10 IL2CPP client mods with spt-il2cpp-doctor.
 ---
 
-<!-- last_verified: 2026-12-27 -->
+<!-- last_verified: 2026-12-28 -->
 
 # SPT 4.1 -> 5.0 Porting & SPT 5.0 Client Mod Loop
 
@@ -38,7 +38,7 @@ spt-il2cpp-doctor scan ./MyMod.sln --format json --fail-on warn
 spt-il2cpp-doctor scan ./BepInEx/plugins --baseline ../prev-scan.json --redact-paths
 ```
 - Use `--baseline <prev.json>` to suppress prior known `doctor-report.v1` findings, `--redact-paths` to scrub local user/workspace/SPT prefixes before sharing, and save reports outside mod and game folders (`-o ../doctor-report.md --sarif ../doctor-report.sarif`).
-- Intentionally guarded shared-generic or patch findings waived with `#pragma warning disable` (e.g., `SPTIL008`, `SPTIL009`) or `[SuppressMessage]` in C# source are honored by CLI `scan` across built and unbuilt projects (raw compiled-DLL-only scans stay strict).
+- Intentionally waived patch findings using `#pragma warning disable` (e.g., `SPTIL008`, or `SPTIL009` only when no sibling instantiation reaches the shared body) or `[SuppressMessage]` in C# source are honored by CLI `scan` across built and unbuilt projects (raw compiled-DLL-only scans stay strict).
 - **Done when:** `scan` reports `confirmedTrapCount == 0`, `apiDiffHandoffCount == 0`, and exits `0`.
 
 ## 4. Complete the 6-Item Runtime Checklist in BepInXDX

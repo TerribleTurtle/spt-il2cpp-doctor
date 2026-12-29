@@ -973,6 +973,29 @@ public sealed class HarmonyPatchSafetyAnalyzerTests
         Assert.Contains(sptil008, static d => d.GetMessage(CultureInfo.InvariantCulture).Contains("BlittableHitInfo.Apply", StringComparison.Ordinal));
 
         Assert.Equal(6, sptil009.Length);
+        var sptil009GenericClass = sptil009
+            .Where(static d => d.GetMessage(CultureInfo.InvariantCulture).Contains("generic IL2CPP class", StringComparison.Ordinal))
+            .ToArray();
+        Assert.Equal(4, sptil009GenericClass.Length);
+        foreach (var diag in sptil009GenericClass)
+        {
+            var message = diag.GetMessage(CultureInfo.InvariantCulture);
+            Assert.Contains("Il2CppDetourMethodPatcher", message, StringComparison.Ordinal);
+            Assert.Contains("Il2CppObjectPool.Get<T>", message, StringComparison.Ordinal);
+            Assert.Contains("Original.DeclaringType", message, StringComparison.Ordinal);
+            Assert.Contains("before handlers run", message, StringComparison.Ordinal);
+            Assert.Contains("MonoBehaviour", message, StringComparison.Ordinal);
+            Assert.Contains("no sibling instantiation reaches", message, StringComparison.Ordinal);
+            Assert.DoesNotContain("__instance", message, StringComparison.Ordinal);
+            Assert.DoesNotContain("TryCast", message, StringComparison.Ordinal);
+        }
+
+        Assert.All(sptil009, static d =>
+        {
+            var message = d.GetMessage(CultureInfo.InvariantCulture);
+            Assert.DoesNotContain("guard __instance", message, StringComparison.OrdinalIgnoreCase);
+            Assert.DoesNotContain("TryCast", message, StringComparison.Ordinal);
+        });
         Assert.Equal(9, diagnostics.Length);
     }
 
