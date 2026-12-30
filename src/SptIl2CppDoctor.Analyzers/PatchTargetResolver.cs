@@ -332,7 +332,8 @@ internal static class PatchTargetResolver
             ConcurrentDictionary<ISymbol, IOperation> sameClassInitializers,
             Dictionary<IParameterSymbol, EvalVal>? callArguments,
             int depth,
-            INamedTypeSymbol? concretePatchType = null)
+            INamedTypeSymbol? concretePatchType = null,
+            IReadOnlyDictionary<ITypeParameterSymbol, ITypeSymbol>? typeArguments = null)
         {
             Compilation = compilation;
             SameClassMethods = sameClassMethods;
@@ -340,6 +341,7 @@ internal static class PatchTargetResolver
             CallArguments = callArguments;
             Depth = depth;
             ConcretePatchType = concretePatchType;
+            TypeArguments = typeArguments;
         }
 
         public Compilation Compilation { get; }
@@ -350,6 +352,7 @@ internal static class PatchTargetResolver
         public EvalVal? ConditionalInstance { get; set; }
         public int Depth { get; }
         public INamedTypeSymbol? ConcretePatchType { get; }
+        public IReadOnlyDictionary<ITypeParameterSymbol, ITypeSymbol>? TypeArguments { get; }
     }
 
     public static ResolvedPatchTarget ResolveFromMethodBody(
@@ -1025,7 +1028,8 @@ internal static class PatchTargetResolver
         ConcurrentDictionary<ISymbol, IOperation> sameClassInitializers,
         Dictionary<IParameterSymbol, EvalVal>? callArguments,
         int depth,
-        INamedTypeSymbol? concretePatchType = null)
+        INamedTypeSymbol? concretePatchType = null,
+        IReadOnlyDictionary<ITypeParameterSymbol, ITypeSymbol>? typeArguments = null)
     {
         if (operationBlocks.IsDefaultOrEmpty || depth > MaxHelperCallDepth)
         {
@@ -1042,7 +1046,7 @@ internal static class PatchTargetResolver
             }
         }
 
-        var ctx = new EvalContext(compilation, sameClassMethods, sameClassInitializers, callArguments, depth, concretePatchType);
+        var ctx = new EvalContext(compilation, sameClassMethods, sameClassInitializers, callArguments, depth, concretePatchType, typeArguments);
         if (bodyBlock is null)
         {
             return operationBlocks.Length == 1
@@ -1115,7 +1119,7 @@ internal static class PatchTargetResolver
                 case IReturnOperation retOp:
                     if (retOp.ReturnedValue is null)
                     {
-                        continue;
+                        return true;
                     }
 
                     var val = EvaluateExpression(retOp.ReturnedValue, ctx);
@@ -1124,16 +1128,58 @@ internal static class PatchTargetResolver
                         return false;
                     }
 
-                    if (val is not NullVal)
+                    if (singleReturnVal is not null)
                     {
-                        if (singleReturnVal is not null)
+                        return false;
+                    }
+
+                    singleReturnVal = val;
+                    return true;
+
+                case IConditionalOperation condOp:
+                    if (!TryEvaluateNullGuardCondition(condOp.Condition, ctx, out var conditionHolds))
+                    {
+                        return false;
+                    }
+
+                    if (!conditionHolds)
+                    {
+                        if (condOp.WhenFalse is null)
+                        {
+                            // Condition is provably false and there is no else branch: skip untaken guard body
+                            // (covers both 'if (m == null) throw ...;' and 'if (m == null) return null;').
+                            break;
+                        }
+
+                        if (TryEvaluateConditionalBranch(condOp.WhenFalse, ctx, ref stepBudget, ref singleReturnVal, out var falseReturned))
+                        {
+                            if (falseReturned)
+                            {
+                                return true;
+                            }
+                            break;
+                        }
+
+                        return false;
+                    }
+                    else
+                    {
+                        if (IsUnconditionalThrowOperation(condOp.WhenTrue))
                         {
                             return false;
                         }
 
-                        singleReturnVal = val;
+                        if (TryEvaluateConditionalBranch(condOp.WhenTrue, ctx, ref stepBudget, ref singleReturnVal, out var trueReturned))
+                        {
+                            if (trueReturned)
+                            {
+                                return true;
+                            }
+                            break;
+                        }
+
+                        return false;
                     }
-                    break;
 
                 default:
                     // Branches, loops, switches, or exception handlers make target selection runtime-dependent
@@ -1142,6 +1188,176 @@ internal static class PatchTargetResolver
         }
 
         return true;
+    }
+
+    private static bool TryEvaluateConditionalBranch(
+        IOperation branch,
+        EvalContext ctx,
+        ref int stepBudget,
+        ref EvalVal? singleReturnVal,
+        out bool returnedImmediately)
+    {
+        returnedImmediately = false;
+        switch (branch)
+        {
+            case IBlockOperation branchBlock:
+                if (!TryEvaluateLinearBlock(branchBlock, ctx, ref stepBudget, out var blockRet))
+                {
+                    return false;
+                }
+
+                if (blockRet is not null)
+                {
+                    if (singleReturnVal is not null)
+                    {
+                        return false;
+                    }
+
+                    singleReturnVal = blockRet;
+                    returnedImmediately = true;
+                }
+                return true;
+
+            case IReturnOperation retOp when retOp.ReturnedValue is not null:
+                var retVal = EvaluateExpression(retOp.ReturnedValue, ctx);
+                if (retVal is DynamicVal)
+                {
+                    return false;
+                }
+
+                if (singleReturnVal is not null)
+                {
+                    return false;
+                }
+
+                singleReturnVal = retVal;
+                returnedImmediately = true;
+                return true;
+
+            default:
+                return false;
+        }
+    }
+
+    private static bool IsUnconditionalThrowOperation(IOperation op)
+    {
+        switch (op)
+        {
+            case IThrowOperation:
+                return true;
+
+            case IExpressionStatementOperation { Operation: IThrowOperation }:
+                return true;
+
+            case IBlockOperation block:
+                for (var i = block.Operations.Length - 1; i >= 0; i--)
+                {
+                    var stmt = block.Operations[i];
+                    if (stmt is IThrowOperation or IExpressionStatementOperation { Operation: IThrowOperation })
+                    {
+                        return true;
+                    }
+                }
+                return false;
+
+            default:
+                return false;
+        }
+    }
+
+    private static bool TryEvaluateNullGuardCondition(IOperation condition, EvalContext ctx, out bool conditionHolds)
+    {
+        conditionHolds = false;
+        var op = UnwrapTrivialConversions(condition);
+
+        if (op is IUnaryOperation { OperatorKind: UnaryOperatorKind.Not } notOp)
+        {
+            if (TryEvaluateNullGuardCondition(notOp.Operand, ctx, out var inner))
+            {
+                conditionHolds = !inner;
+                return true;
+            }
+
+            return false;
+        }
+
+        if (op is IBinaryOperation { OperatorKind: BinaryOperatorKind.Equals or BinaryOperatorKind.NotEquals } binOp)
+        {
+            var leftIsNullLit = IsNullLiteralOperation(binOp.LeftOperand);
+            var rightIsNullLit = IsNullLiteralOperation(binOp.RightOperand);
+            if (leftIsNullLit == rightIsNullLit)
+            {
+                return false;
+            }
+
+            var valueOp = leftIsNullLit ? binOp.RightOperand : binOp.LeftOperand;
+            var evaluated = EvaluateExpression(valueOp, ctx);
+            if (evaluated is DynamicVal)
+            {
+                return false;
+            }
+
+            var isNull = evaluated is NullVal;
+            conditionHolds = binOp.OperatorKind == BinaryOperatorKind.Equals ? isNull : !isNull;
+            return true;
+        }
+
+        if (op is IIsPatternOperation isPattern)
+        {
+            var evaluated = EvaluateExpression(isPattern.Value, ctx);
+            if (evaluated is DynamicVal)
+            {
+                return false;
+            }
+
+            var isNull = evaluated is NullVal;
+            if (isPattern.Pattern is IConstantPatternOperation constPat && IsNullLiteralOperation(constPat.Value))
+            {
+                conditionHolds = isNull;
+                return true;
+            }
+
+            if (isPattern.Pattern is INegatedPatternOperation { Pattern: IConstantPatternOperation negConst } &&
+                IsNullLiteralOperation(negConst.Value))
+            {
+                conditionHolds = !isNull;
+                return true;
+            }
+
+            return false;
+        }
+
+        if (op is IInvocationOperation inv &&
+            string.Equals(inv.TargetMethod.Name, "ReferenceEquals", StringComparison.Ordinal) &&
+            inv.TargetMethod.ContainingType?.SpecialType == SpecialType.System_Object &&
+            inv.Arguments.Length == 2)
+        {
+            var leftIsNullLit = IsNullLiteralOperation(inv.Arguments[0].Value);
+            var rightIsNullLit = IsNullLiteralOperation(inv.Arguments[1].Value);
+            if (leftIsNullLit == rightIsNullLit)
+            {
+                return false;
+            }
+
+            var valueOp = leftIsNullLit ? inv.Arguments[1].Value : inv.Arguments[0].Value;
+            var evaluated = EvaluateExpression(valueOp, ctx);
+            if (evaluated is DynamicVal)
+            {
+                return false;
+            }
+
+            conditionHolds = evaluated is NullVal;
+            return true;
+        }
+
+        return false;
+    }
+
+    private static bool IsNullLiteralOperation(IOperation operation)
+    {
+        var current = UnwrapTrivialConversions(operation);
+        return current is IDefaultValueOperation ||
+               current.ConstantValue is { HasValue: true, Value: null };
     }
 
     private static EvalVal EvaluateExpression(IOperation operation, EvalContext ctx)
@@ -1178,19 +1394,15 @@ internal static class PatchTargetResolver
                 return NullVal.Instance;
 
             case ITypeOfOperation typeOfOp:
-                if (typeOfOp.TypeOperand.TypeKind == TypeKind.Error)
+            {
+                var resolved = SubstituteTypeParameters(typeOfOp.TypeOperand, ctx);
+                if (resolved.TypeKind == TypeKind.Error || ContainsUnboundTypeParameter(resolved))
                 {
                     return DynamicVal.Instance;
                 }
 
-                if (typeOfOp.TypeOperand is ITypeParameterSymbol tp &&
-                    ctx.ConcretePatchType is not null &&
-                    TrySubstituteBaseTypeParameter(ctx.ConcretePatchType, tp) is { TypeKind: not TypeKind.Error } substituted)
-                {
-                    return new TypeVal(substituted);
-                }
-
-                return new TypeVal(typeOfOp.TypeOperand);
+                return new TypeVal(resolved);
+            }
 
             case ILocalReferenceOperation localRef:
                 return ctx.Locals.TryGetValue(localRef.Local, out var locVal)
@@ -1347,6 +1559,111 @@ internal static class PatchTargetResolver
         }
 
         return DynamicVal.Instance;
+    }
+
+    private static ITypeSymbol SubstituteTypeParameters(ITypeSymbol type, EvalContext ctx)
+    {
+        switch (type)
+        {
+            case ITypeParameterSymbol tp:
+                if (ctx.TypeArguments is not null &&
+                    ctx.TypeArguments.TryGetValue(tp, out var mapped) &&
+                    mapped.TypeKind != TypeKind.Error)
+                {
+                    return mapped;
+                }
+
+                if (ctx.ConcretePatchType is not null &&
+                    TrySubstituteBaseTypeParameter(ctx.ConcretePatchType, tp) is { TypeKind: not TypeKind.Error } baseMapped)
+                {
+                    return baseMapped;
+                }
+
+                return type;
+
+            case IArrayTypeSymbol arr:
+                var subElem = SubstituteTypeParameters(arr.ElementType, ctx);
+                return SymbolEqualityComparer.Default.Equals(subElem, arr.ElementType)
+                    ? arr
+                    : ctx.Compilation.CreateArrayTypeSymbol(subElem, arr.Rank);
+
+            case IPointerTypeSymbol ptr:
+                var subPtr = SubstituteTypeParameters(ptr.PointedAtType, ctx);
+                return SymbolEqualityComparer.Default.Equals(subPtr, ptr.PointedAtType)
+                    ? ptr
+                    : ctx.Compilation.CreatePointerTypeSymbol(subPtr);
+
+            case INamedTypeSymbol named:
+            {
+                var target = named;
+                var containingChanged = false;
+                if (named.ContainingType is not null)
+                {
+                    var subContaining = SubstituteTypeParameters(named.ContainingType, ctx);
+                    if (!SymbolEqualityComparer.Default.Equals(subContaining, named.ContainingType) &&
+                        subContaining is INamedTypeSymbol subNamedContaining)
+                    {
+                        var nestedMatch = subNamedContaining.GetTypeMembers(named.Name, named.Arity).FirstOrDefault();
+                        if (nestedMatch is not null)
+                        {
+                            target = nestedMatch;
+                            containingChanged = true;
+                        }
+                    }
+                }
+
+                if (target.Arity > 0 && named.TypeArguments.Length == target.Arity)
+                {
+                    var argsChanged = containingChanged;
+                    var newArgs = new ITypeSymbol[named.TypeArguments.Length];
+                    for (var i = 0; i < named.TypeArguments.Length; i++)
+                    {
+                        var subArg = SubstituteTypeParameters(named.TypeArguments[i], ctx);
+                        if (!SymbolEqualityComparer.Default.Equals(subArg, named.TypeArguments[i]))
+                        {
+                            argsChanged = true;
+                        }
+                        newArgs[i] = subArg;
+                    }
+
+                    return argsChanged ? target.ConstructedFrom.Construct(newArgs) : named;
+                }
+
+                return containingChanged ? target : named;
+            }
+
+            default:
+                return type;
+        }
+    }
+
+    private static bool ContainsUnboundTypeParameter(ITypeSymbol type)
+    {
+        switch (type)
+        {
+            case ITypeParameterSymbol:
+                return true;
+
+            case IArrayTypeSymbol arr:
+                return ContainsUnboundTypeParameter(arr.ElementType);
+
+            case IPointerTypeSymbol ptr:
+                return ContainsUnboundTypeParameter(ptr.PointedAtType);
+
+            case INamedTypeSymbol named:
+                foreach (var arg in named.TypeArguments)
+                {
+                    if (ContainsUnboundTypeParameter(arg))
+                    {
+                        return true;
+                    }
+                }
+
+                return named.ContainingType is not null && ContainsUnboundTypeParameter(named.ContainingType);
+
+            default:
+                return false;
+        }
     }
 
     private static ITypeSymbol? TrySubstituteBaseTypeParameter(
@@ -1755,8 +2072,8 @@ internal static class PatchTargetResolver
             return DynamicVal.Instance;
         }
 
-        // 7. Bounded same-class or same-compilation helper method call (depth < 2)
-        if (ctx.Depth < MaxHelperCallDepth && !target.IsGenericMethod)
+        // 7. Bounded same-class or same-compilation helper method call (depth < 2), including generic helpers
+        if (ctx.Depth < MaxHelperCallDepth)
         {
             ImmutableArray<IOperation> helperBlocks = default;
             var hasHelperBlocks = ctx.SameClassMethods.TryGetValue(target.OriginalDefinition, out helperBlocks);
@@ -1782,6 +2099,40 @@ internal static class PatchTargetResolver
                     helperArgs[origParams[i]] = val;
                 }
 
+                Dictionary<ITypeParameterSymbol, ITypeSymbol>? helperTypeArgs = null;
+                if (target.IsGenericMethod && target.OriginalDefinition.TypeParameters.Length == target.TypeArguments.Length)
+                {
+                    helperTypeArgs ??= new Dictionary<ITypeParameterSymbol, ITypeSymbol>(SymbolEqualityComparer.Default);
+                    for (var i = 0; i < target.OriginalDefinition.TypeParameters.Length; i++)
+                    {
+                        var substituted = SubstituteTypeParameters(target.TypeArguments[i], ctx);
+                        if (substituted.TypeKind != TypeKind.Error)
+                        {
+                            helperTypeArgs[target.OriginalDefinition.TypeParameters[i]] = substituted;
+                        }
+                    }
+                }
+
+                for (INamedTypeSymbol? curOrigType = target.OriginalDefinition.ContainingType,
+                     curConcreteType = target.ContainingType;
+                     curOrigType is not null && curConcreteType is not null;
+                     curOrigType = curOrigType.ContainingType, curConcreteType = curConcreteType.ContainingType)
+                {
+                    if (curOrigType.TypeParameters.Length > 0 &&
+                        curOrigType.TypeParameters.Length == curConcreteType.TypeArguments.Length)
+                    {
+                        helperTypeArgs ??= new Dictionary<ITypeParameterSymbol, ITypeSymbol>(SymbolEqualityComparer.Default);
+                        for (var i = 0; i < curOrigType.TypeParameters.Length; i++)
+                        {
+                            var substituted = SubstituteTypeParameters(curConcreteType.TypeArguments[i], ctx);
+                            if (substituted.TypeKind != TypeKind.Error)
+                            {
+                                helperTypeArgs[curOrigType.TypeParameters[i]] = substituted;
+                            }
+                        }
+                    }
+                }
+
                 return EvaluateMethodBlocks(
                     ctx.Compilation,
                     helperBlocks,
@@ -1789,7 +2140,8 @@ internal static class PatchTargetResolver
                     ctx.SameClassInitializers,
                     helperArgs,
                     ctx.Depth + 1,
-                    ctx.ConcretePatchType);
+                    ctx.ConcretePatchType,
+                    helperTypeArgs);
             }
         }
 

@@ -127,6 +127,31 @@ public static class PatchSafetyAnalyzer
             var resolverUniverse = universe.Capabilities.InteropAssembliesLoaded ? universe : null;
             var discoveredPatches = DiscoverPatchesInAssembly(modAsm, resolverUniverse);
 
+            HashSet<(string AssemblyName, int MetadataToken)>? nonReversePatchedMethods = null;
+            if (universe.Capabilities.InteropAssembliesLoaded && discoveredPatches.Count > 1)
+            {
+                nonReversePatchedMethods = new HashSet<(string AssemblyName, int MetadataToken)>();
+                foreach (var candidate in discoveredPatches)
+                {
+                    if (candidate.IsReverseOnlyPatch ||
+                        candidate.Extraction.Outcome != TargetExtractionOutcome.StaticQuery ||
+                        candidate.Extraction.Query is null)
+                    {
+                        continue;
+                    }
+
+                    var candidateResolution = ResolveQueryInUniverse(universe, candidate.Extraction.Query);
+                    if (candidateResolution.Status == QueryResolutionStatus.Resolved &&
+                        candidateResolution.TargetMethod is not null &&
+                        candidateResolution.DefiningAssembly is not null)
+                    {
+                        nonReversePatchedMethods.Add((
+                            candidateResolution.DefiningAssembly.ShortAssemblyName,
+                            candidateResolution.TargetMethod.MetadataToken));
+                    }
+                }
+            }
+
             foreach (var unit in discoveredPatches)
             {
                 totalPatches++;
@@ -265,10 +290,11 @@ public static class PatchSafetyAnalyzer
                             targetRva,
                             sharedCount);
                         var guardSuffix = InteropInspector.FormatSharedBodyGuardSuffix(guardStatus, backingKind);
+                        var isWin64Guarded = guardStatus == SharedBodyGuardStatus.Win64SlotGuarded;
                         diagnostics.Add(new DoctorDiagnostic(
                             RuleId: RuleIds.SharedNativeBody,
-                            Severity: DiagnosticSeverity.Warning,
-                            Certainty: DiagnosticCertainty.ConfirmedTrap,
+                            Severity: isWin64Guarded ? DiagnosticSeverity.Info : DiagnosticSeverity.Warning,
+                            Certainty: isWin64Guarded ? DiagnosticCertainty.ManualCheck : DiagnosticCertainty.ConfirmedTrap,
                             Message: $"Target '{targetType.FullName}.{targetMethod.Name}' shares native RVA 0x{targetRva:X} with {sharedCount - 1} other method(s) ({string.Join(", ", sharerNames)}); a native detour intercepts all of them with mismatched arguments.{guardSuffix}",
                             RecommendedFix: "Patch a caller or callee that owns an unshared native body (Il2CppInterop 1.6.16+ SharedBodyGuard checks distinct class slots on Win64, not primitives, byref args, value-type 'this', Il2CppSystem.Object, generics, interfaces, or non-{1,2,4,8}B (>8B) struct return buffers).",
                             AssemblyName: modAsm.ShortAssemblyName,
@@ -467,7 +493,7 @@ public static class PatchSafetyAnalyzer
                 if (!unit.IsReverseOnlyPatch)
                 {
                     // SPTIL008: [InlinedInto] + PdataIndex unmarked leaf-function fallback
-                    CheckInlinedTarget(modAsm, unit, universe, definingAsm, targetType, targetMethod, targetRva, diagnostics);
+                    CheckInlinedTarget(modAsm, unit, universe, definingAsm, targetType, targetMethod, targetRva, nonReversePatchedMethods, diagnostics);
 
                     // SPTIL009: generic method or reference-type generic class body sharing
                     CheckGenericSharedBody(modAsm, unit, universe, definingAsm, query, targetType, targetMethod, effectiveTypeArgs, diagnostics);
@@ -965,6 +991,102 @@ public static class PatchSafetyAnalyzer
         return false;
     }
 
+    internal static (List<string> Callers, List<string> UncoveredCallers, int PatchedNamedCount, bool AllCallersPatched)
+        PartitionInliningCallers(
+            InlinedIntoInfo inlined,
+            InteropUniverse universe,
+            HashSet<(string AssemblyName, int MetadataToken)>? nonReversePatchedMethods)
+    {
+        var callers = inlined.Callers
+            .Where(static c => !string.IsNullOrWhiteSpace(c))
+            .Select(static c => c.Trim())
+            .ToList();
+
+        if (nonReversePatchedMethods is null || nonReversePatchedMethods.Count == 0 || inlined.Count <= 0 || callers.Count == 0)
+        {
+            return (callers, callers, 0, false);
+        }
+
+        var uncoveredCallers = new List<string>(callers.Count);
+        var patchedNamedCount = 0;
+
+        foreach (var caller in callers)
+        {
+            if (InteropInspector.TryResolveExactSingleCaller(universe, caller, out var callerAsm, out var callerToken) &&
+                nonReversePatchedMethods.Contains((callerAsm, callerToken)))
+            {
+                patchedNamedCount++;
+            }
+            else
+            {
+                uncoveredCallers.Add(caller);
+            }
+        }
+
+        // Never suppress when PassSptInlineMarks truncated the caller list (Count > Callers.Length).
+        var allCallersPatched = callers.Count == inlined.Count && uncoveredCallers.Count == 0 && patchedNamedCount == inlined.Count;
+        return (callers, uncoveredCallers, patchedNamedCount, allCallersPatched);
+    }
+
+    internal static string BuildInlinedCallersRecommendedFix(
+        InlinedIntoInfo inlined,
+        IReadOnlyList<string> callers,
+        IReadOnlyList<string> uncoveredCallers,
+        int patchedNamedCount)
+    {
+        if (callers.Count == 0)
+        {
+            return "Patch the inlining caller(s) instead.";
+        }
+
+        if (patchedNamedCount <= 0)
+        {
+            var gameCallers = callers.Where(static c => !IsGlobalEngineOrBclMethodTarget(c)).ToList();
+            if (gameCallers.Count == callers.Count)
+            {
+                return $"Patch the inlining caller(s): {string.Join(", ", callers)}.";
+            }
+
+            if (gameCallers.Count > 0)
+            {
+                return $"Patch the EFT/game inlining caller(s): {string.Join(", ", gameCallers)} (do not hook global engine/BCL callers).";
+            }
+
+            return "Do not patch global engine/BCL callers directly; patch an EFT/game caller higher in the call chain instead.";
+        }
+
+        var hiddenMoreCount = Math.Max(0, inlined.Count - callers.Count);
+        var alreadyPatchedNote = string.Create(
+            CultureInfo.InvariantCulture,
+            $" ({patchedNamedCount} of {inlined.Count} already patched)");
+
+        if (uncoveredCallers.Count == 0)
+        {
+            return string.Create(
+                CultureInfo.InvariantCulture,
+                $"Patch the remaining {hiddenMoreCount} unlisted inlining caller(s){alreadyPatchedNote}.");
+        }
+
+        var moreFixNote = hiddenMoreCount > 0
+            ? string.Create(CultureInfo.InvariantCulture, $" and {hiddenMoreCount} more unlisted caller(s)")
+            : string.Empty;
+        var remainingGameCallers = uncoveredCallers.Where(static c => !IsGlobalEngineOrBclMethodTarget(c)).ToList();
+
+        if (remainingGameCallers.Count == uncoveredCallers.Count)
+        {
+            return $"Patch the remaining inlining caller(s): {string.Join(", ", uncoveredCallers)}{moreFixNote}{alreadyPatchedNote}.";
+        }
+
+        if (remainingGameCallers.Count > 0)
+        {
+            return string.Create(
+                CultureInfo.InvariantCulture,
+                $"Patch the remaining EFT/game inlining caller(s): {string.Join(", ", remainingGameCallers)}{moreFixNote} (do not hook global engine/BCL callers; {patchedNamedCount} of {inlined.Count} already patched).");
+        }
+
+        return $"Do not patch global engine/BCL callers directly; patch an EFT/game caller higher in the call chain instead{moreFixNote}{alreadyPatchedNote}.";
+    }
+
     private static void CheckInlinedTarget(
         InteropAssemblyIndex modAsm,
         DiscoveredPatchUnit unit,
@@ -973,17 +1095,23 @@ public static class PatchSafetyAnalyzer
         IndexedType targetType,
         IndexedMethod targetMethod,
         long targetRva,
+        HashSet<(string AssemblyName, int MetadataToken)>? nonReversePatchedMethods,
         List<DoctorDiagnostic> diagnostics)
     {
         if (targetMethod.InlinedInto is { } inlined)
         {
-            var callers = inlined.Callers
-                .Where(static c => !string.IsNullOrWhiteSpace(c))
-                .Select(static c => c.Trim())
-                .ToList();
+            var rvaSuffix = targetRva > 0
+                ? string.Create(CultureInfo.InvariantCulture, $" (RVA 0x{targetRva:X})")
+                : string.Empty;
 
             if (inlined.Count > 0)
             {
+                var (callers, uncoveredCallers, patchedNamedCount, allCallersPatched) =
+                    PartitionInliningCallers(inlined, universe, nonReversePatchedMethods);
+                if (allCallersPatched)
+                {
+                    return;
+                }
                 var more = callers.Count > 0 && inlined.Count > callers.Count
                     ? $" and {inlined.Count - callers.Count} more"
                     : string.Empty;
@@ -1008,30 +1136,13 @@ public static class PatchSafetyAnalyzer
                     directNote = "(0 direct native calls)";
                 }
 
-                var gameCallers = callers.Where(static c => !IsGlobalEngineOrBclMethodTarget(c)).ToList();
-                string recommendedFix;
-                if (callers.Count == 0)
-                {
-                    recommendedFix = "Patch the inlining caller(s) instead.";
-                }
-                else if (gameCallers.Count == callers.Count)
-                {
-                    recommendedFix = $"Patch the inlining caller(s): {callersList}.";
-                }
-                else if (gameCallers.Count > 0)
-                {
-                    recommendedFix = $"Patch the EFT/game inlining caller(s): {string.Join(", ", gameCallers)} (do not hook global engine/BCL callers).";
-                }
-                else
-                {
-                    recommendedFix = "Do not patch global engine/BCL callers directly; patch an EFT/game caller higher in the call chain instead.";
-                }
+                var recommendedFix = BuildInlinedCallersRecommendedFix(inlined, callers, uncoveredCallers, patchedNamedCount);
 
                 diagnostics.Add(new DoctorDiagnostic(
                     RuleId: RuleIds.Sptil008InlinedTarget,
                     Severity: DiagnosticSeverity.Warning,
                     Certainty: DiagnosticCertainty.ConfirmedTrap,
-                    Message: $"Target '{targetType.FullName}.{targetMethod.Name}' is AOT-inlined into {callersList}{more} {directNote}; calls from those functions skip this patch.",
+                    Message: $"Target '{targetType.FullName}.{targetMethod.Name}'{rvaSuffix} is AOT-inlined into {callersList}{more} {directNote}; calls from those functions skip this patch.",
                     RecommendedFix: recommendedFix,
                     AssemblyName: modAsm.ShortAssemblyName,
                     AssemblyPath: modAsm.FilePath,
@@ -1042,6 +1153,11 @@ public static class PatchSafetyAnalyzer
                     TargetMember: targetMethod.Name));
                 return;
             }
+
+            var stubCallers = inlined.Callers
+                .Where(static c => !string.IsNullOrWhiteSpace(c))
+                .Select(static c => c.Trim())
+                .ToList();
 
             if (inlined.DirectCalls != 0)
             {
@@ -1061,9 +1177,9 @@ public static class PatchSafetyAnalyzer
             {
                 if (IsGlobalEngineOrBclMethodTarget(trimmedForwardsTo))
                 {
-                    var fallbackGameCallers = callers.Where(static c => !IsGlobalEngineOrBclMethodTarget(c)).ToList();
+                    var fallbackGameCallers = stubCallers.Where(static c => !IsGlobalEngineOrBclMethodTarget(c)).ToList();
                     stubMsg =
-                        $"Target '{targetType.FullName}.{targetMethod.Name}' is a small stub never called directly by the game; its callers inlined it and forward only to global engine/BCL method '{trimmedForwardsTo}'.";
+                        $"Target '{targetType.FullName}.{targetMethod.Name}'{rvaSuffix} is a small stub never called directly by the game; its callers inlined it and forward only to global engine/BCL method '{trimmedForwardsTo}'.";
                     stubFix = fallbackGameCallers.Count > 0
                         ? $"Do not patch global engine/BCL method '{trimmedForwardsTo}'; patch EFT/game caller(s) instead: {string.Join(", ", fallbackGameCallers)}."
                         : $"Do not patch global engine/BCL method '{trimmedForwardsTo}'; patch the EFT/game calling methods instead unless reached via delegate/reflection.";
@@ -1071,7 +1187,7 @@ public static class PatchSafetyAnalyzer
                 else
                 {
                     stubMsg =
-                        $"Target '{targetType.FullName}.{targetMethod.Name}' is a small stub never called directly by the game; its callers inlined it and call '{trimmedForwardsTo}' instead.";
+                        $"Target '{targetType.FullName}.{targetMethod.Name}'{rvaSuffix} is a small stub never called directly by the game; its callers inlined it and call '{trimmedForwardsTo}' instead.";
                     stubFix =
                         $"Patch '{trimmedForwardsTo}' instead unless reached via delegate/reflection.";
                 }
@@ -1079,7 +1195,7 @@ public static class PatchSafetyAnalyzer
             else
             {
                 stubMsg =
-                    $"Target '{targetType.FullName}.{targetMethod.Name}' is a small method never called directly by the game; its callers most likely inlined it.";
+                    $"Target '{targetType.FullName}.{targetMethod.Name}'{rvaSuffix} is a small method never called directly by the game; its callers most likely inlined it.";
                 stubFix =
                     "Patch the calling methods instead unless reached via delegate/reflection.";
             }
@@ -2014,16 +2130,29 @@ public static class PatchSafetyAnalyzer
     {
         var cur = type;
         var depth = 0;
+        IReadOnlyList<TypeSig>? activeTypeArgs = null;
         while (cur is not null && depth++ < 12)
         {
             var getTarget = cur.FindMethods("GetTargetMethod").FirstOrDefault(static m => m.Parameters.Count == 0);
             if (getTarget is not null)
             {
-                return ("GetTargetMethod", IlTargetResolver.ExtractFromMethodBody(modAsm, getTarget.Handle, universe));
+                return ("GetTargetMethod", IlTargetResolver.ExtractFromMethodBody(modAsm, getTarget.Handle, universe, activeTypeArgs));
             }
 
             if (cur.BaseType is not null && localTypes.TryGetValue(cur.BaseType.FullName, out var baseHandle))
             {
+                if (cur.BaseType.Kind == TypeSigKind.GenericInstantiation &&
+                    cur.BaseType.GenericArguments is { Count: > 0 } rawBaseArgs)
+                {
+                    activeTypeArgs = activeTypeArgs is null
+                        ? rawBaseArgs
+                        : rawBaseArgs.Select(a => a.Substitute(activeTypeArgs, null)).ToArray();
+                }
+                else
+                {
+                    activeTypeArgs = null;
+                }
+
                 cur = modAsm.GetOrBuildIndexedType(baseHandle);
             }
             else

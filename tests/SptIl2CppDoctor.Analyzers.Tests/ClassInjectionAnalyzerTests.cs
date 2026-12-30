@@ -2532,4 +2532,120 @@ public sealed class ClassInjectionAnalyzerTests
 
         Assert.Single(diags, static d => d.Id == "SPTIL030");
     }
+
+    [Fact]
+    public async Task Sptil010_ParameterlessMonoBehaviourAndScriptableObject_ReportsWarning_WhileNonUnityAndExplicitCtorStayError()
+    {
+        const string source = """
+            using System;
+            using EFT;
+            using UnityEngine;
+
+            namespace SampleMod;
+
+            public sealed class ParameterlessBehaviour : MonoBehaviour
+            {
+                public int Value;
+            }
+
+            public sealed class ParameterlessAsset : ScriptableObject
+            {
+                public string NameTag = string.Empty;
+            }
+
+            public sealed class ExplicitCtorBehaviour : MonoBehaviour
+            {
+                public ExplicitCtorBehaviour() { }
+            }
+
+            public sealed class ParameterlessPlayer : Player;
+            """;
+
+        var compilation = AnalyzerTestHarness.CreateModCompilation(
+            source,
+            includeBepInExIl2Cpp: true,
+            extraReferences: [SyntheticIl2CppBasesReference.Value]);
+
+        var diags = (await AnalyzerTestHarness.RunAnalyzersAsync(
+            compilation,
+            [new ClassInjectionAnalyzer()]))
+            .Where(static d => d.Id == "SPTIL010")
+            .ToArray();
+
+        Assert.Equal(4, diags.Length);
+
+        var beh = Assert.Single(diags, static d => d.GetMessage(CultureInfo.InvariantCulture).Contains("ParameterlessBehaviour", StringComparison.Ordinal));
+        Assert.Equal(DiagnosticSeverity.Warning, beh.Severity);
+
+        var asset = Assert.Single(diags, static d => d.GetMessage(CultureInfo.InvariantCulture).Contains("ParameterlessAsset", StringComparison.Ordinal));
+        Assert.Equal(DiagnosticSeverity.Warning, asset.Severity);
+
+        var explicitBeh = Assert.Single(diags, static d => d.GetMessage(CultureInfo.InvariantCulture).Contains("ExplicitCtorBehaviour", StringComparison.Ordinal));
+        Assert.Equal(DiagnosticSeverity.Error, explicitBeh.Severity);
+
+        var player = Assert.Single(diags, static d => d.GetMessage(CultureInfo.InvariantCulture).Contains("ParameterlessPlayer", StringComparison.Ordinal));
+        Assert.Equal(DiagnosticSeverity.Error, player.Severity);
+    }
+
+    [Theory]
+    [InlineData("full", true)]
+    [InlineData("auto", true)]
+    [InlineData("defer", true)]
+    public async Task Sptil017_ObjectCreationOnImplicitParameterlessCtor_ReportsErrorInAllCoexistenceModes(
+        string mode,
+        bool includeUpstreamGameClass)
+    {
+        const string source = """
+            using System;
+            using EFT;
+            using Il2CppInterop.Runtime.Injection;
+
+            namespace SampleMod;
+
+            public sealed class ExtendedProductionScheme : Player
+            {
+                public string Tag { get; set; } = string.Empty;
+            }
+
+            // Never instantiated via 'new' -> must NOT trigger SPTIL017
+            public sealed class NeverConstructedSubclass : Player;
+
+            // Proper derived pointer ctor -> must NOT trigger SPTIL017
+            public sealed class SafeDerivedScheme : Player
+            {
+                public SafeDerivedScheme(IntPtr ptr) : base(ptr) { }
+                public SafeDerivedScheme() : base(ClassInjector.DerivedConstructorPointer<SafeDerivedScheme>())
+                {
+                    ClassInjector.DerivedConstructorBody(this);
+                }
+            }
+
+            public static class Factory
+            {
+                public static ExtendedProductionScheme CreateBroken() => new ExtendedProductionScheme { Tag = "x" };
+                public static SafeDerivedScheme CreateSafe() => new SafeDerivedScheme();
+            }
+            """;
+
+        var sources = includeUpstreamGameClass
+            ? new[] { source, AnalyzerTestHarness.UpstreamGameClassAttributesStubSource }
+            : new[] { source };
+
+        var compilation = AnalyzerTestHarness.CreateMultiFileModCompilation(
+            sources,
+            includeBepInExIl2Cpp: true,
+            extraReferences: [SyntheticIl2CppBasesReference.Value]);
+
+        var diags = (await AnalyzerTestHarness.RunAnalyzersAsync(
+            compilation,
+            [new ClassInjectionAnalyzer()],
+            globalOptions: AnalyzerTestHarness.CreateCoexistenceGlobalOptions(mode)))
+            .Where(static d => d.Id == "SPTIL017")
+            .ToArray();
+
+        var hit = Assert.Single(diags);
+        Assert.Equal(DiagnosticSeverity.Error, hit.Severity);
+        Assert.Contains("ExtendedProductionScheme", hit.GetMessage(CultureInfo.InvariantCulture), StringComparison.Ordinal);
+        Assert.DoesNotContain(diags, static d => d.GetMessage(CultureInfo.InvariantCulture).Contains("NeverConstructedSubclass", StringComparison.Ordinal));
+    }
 }

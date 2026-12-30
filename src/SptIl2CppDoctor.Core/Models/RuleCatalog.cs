@@ -89,10 +89,10 @@ public static class RuleCatalog
         Create(
             RuleIds.Sptil003BepInDependencyRangeOrLegacyGuid,
             "Manifest",
-            "[BepInDependency] uses a bare exact-match version string or legacy com.spt.*/com.aki.* GUID.",
+            "[BepInDependency] bare version or legacy com.spt.*/com.aki.* GUID (Error on hard SPT deps).",
             DiagnosticSeverity.Warning,
             DiagnosticCertainty.ConfirmedTrap,
-            "Use a SemVer range operator (e.g. \">=5.0.0\") in [BepInDependency] and migrate com.spt.*/com.aki.* GUIDs to com.sptushonka.*.",
+            "Use a SemVer range (e.g. \">=5.0.0\") in [BepInDependency] and migrate com.spt.*/com.aki.* to com.sptushonka.* (hard official SPT deps elevate to Error).",
             "[BepInDependency(\"com.spt.core\", \"5.0.0\")]",
             "[BepInDependency(\"com.sptushonka.core\", \">=5.0.0\")]"),
 
@@ -142,7 +142,7 @@ public static class RuleCatalog
             "Patch targets an AOT-inlined IL2CPP method whose native callers bypass detours.",
             DiagnosticSeverity.Warning,
             DiagnosticCertainty.ConfirmedTrap,
-            "Patch the named EFT/game inlining caller(s) (or non-global ForwardsTo target) instead of the AOT-inlined method.",
+            "Patch the named EFT/game inlining caller(s) (or non-global ForwardsTo target); CLI scans auto-suppress when 100% of untruncated named callers are patched.",
             "protected override MethodBase GetTargetMethod() =>\n    AccessTools.PropertyGetter(typeof(AbstractGame), nameof(AbstractGame.InRaid));",
             "protected override MethodBase GetTargetMethod() =>\n    AccessTools.PropertyGetter(typeof(Skill), nameof(Skill.IsInRaid));"),
 
@@ -159,10 +159,10 @@ public static class RuleCatalog
         Create(
             RuleIds.Sptil010MissingIntPtrConstructor,
             "ClassInjection",
-            "Managed Il2CppObjectBase subclass lacks a public (IntPtr) constructor chaining to base(ptr).",
+            "Managed Il2CppObjectBase lacks public (IntPtr) : base(ptr) ctor (Warning on parameterless MonoBehaviour).",
             DiagnosticSeverity.Error,
             DiagnosticCertainty.ConfirmedTrap,
-            "Add public T(IntPtr ptr) : base(ptr) { } on non-abstract managed Il2CppObjectBase subclasses (Il2CppInterop 1.6.30+ supports lazy first-use registration).",
+            "Add public T(IntPtr ptr) : base(ptr) { } on non-abstract Il2CppObjectBase subclasses (parameterless direct MonoBehaviour/ScriptableObject warns; others error).",
             "public sealed class CustomHud : MonoBehaviour\n{\n    private void Update() { }\n}",
             "public sealed class CustomHud : MonoBehaviour\n{\n    public CustomHud(IntPtr ptr) : base(ptr) { }\n    private void Update() { }\n}"),
 
@@ -229,7 +229,7 @@ public static class RuleCatalog
         Create(
             RuleIds.Sptil017NonPointerBaseConstructor,
             "ClassInjection",
-            "Managed Il2CppObjectBase ctor chains to non-IntPtr base instead of DerivedConstructorPointer<T>().",
+            "Il2CppObjectBase ctor or new Derived() chains to non-IntPtr base instead of DerivedConstructorPointer.",
             DiagnosticSeverity.Error,
             DiagnosticCertainty.ConfirmedTrap,
             "Chain managed constructors to : base(ClassInjector.DerivedConstructorPointer<T>()) and call ClassInjector.DerivedConstructorBody(this).",
@@ -429,10 +429,10 @@ public static class RuleCatalog
         Create(
             RuleIds.SharedNativeBody,
             "Patching",
-            "Target method shares its native COMDAT/folded RVA with other IL2CPP methods.",
+            "Target shares folded native RVA with other IL2CPP methods (Info/ManualCheck if Win64SlotGuarded).",
             DiagnosticSeverity.Warning,
             DiagnosticCertainty.ConfirmedTrap,
-            "Patch an unshared caller/callee (1.6.16+ SharedBodyGuard checks distinct class slots, not primitives/byref/generics/interfaces/>8B; 1.6.30+ refuses unguarded interface detours).",
+            "Patch an unshared caller/callee (1.6.16+ SharedBodyGuard -> Info/ManualCheck when Win64SlotGuarded; primitives/byref/generics/interfaces/>8B warn; 1.6.30+ refuses interfaces).",
             "protected override MethodBase GetTargetMethod() =>\n    AccessTools.Method(typeof(FoldedHelper), nameof(FoldedHelper.IsActive));",
             "protected override MethodBase GetTargetMethod() =>\n    AccessTools.Method(typeof(RaidController), nameof(RaidController.TickActiveState));"),
 
@@ -509,10 +509,10 @@ public static class RuleCatalog
         Create(
             RuleIds.TargetFrameworkMismatch,
             "Manifest",
-            "Project TargetFramework must be net10.0 for SPT 5.0 CoreCLR 10.",
+            "Project TargetFramework must be net10.0 for SPT 5.0 (Warning + Roslyn on net6.0-net9.0; Error if older).",
             DiagnosticSeverity.Error,
             DiagnosticCertainty.ConfirmedTrap,
-            "Set <TargetFramework>net10.0</TargetFramework> in your .csproj or imported Build.props.",
+            "Set <TargetFramework>net10.0</TargetFramework> in your .csproj or imported Build.props (net6.0-net9.0 warn and keep Roslyn enabled).",
             "<TargetFramework>netstandard2.1</TargetFramework>",
             "<TargetFramework>net10.0</TargetFramework>"),
 

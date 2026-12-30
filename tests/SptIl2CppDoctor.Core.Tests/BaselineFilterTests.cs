@@ -416,13 +416,19 @@ public sealed class BaselineFilterTests
 
             var guardedDiag = Assert.Single(sharedDiags, static d => d.TargetMember == "Guarded");
             Assert.Contains("Win64SlotGuarded", guardedDiag.Message, StringComparison.Ordinal);
+            Assert.Equal(DiagnosticSeverity.Info, guardedDiag.Severity);
+            Assert.Equal(DiagnosticCertainty.ManualCheck, guardedDiag.Certainty);
 
             var unguardedDiag = Assert.Single(sharedDiags, static d => d.TargetMember == "A");
             Assert.Contains("Unguarded", unguardedDiag.Message, StringComparison.Ordinal);
+            Assert.Equal(DiagnosticSeverity.Warning, unguardedDiag.Severity);
+            Assert.Equal(DiagnosticCertainty.ConfirmedTrap, unguardedDiag.Certainty);
 
             // [SharedBody] fallback has targetRva == 0 -> must NEVER map NotApplicable to "Unguarded"!
             var attrDiag = Assert.Single(sharedDiags, static d => d.TargetMember == "AttrOnly");
             Assert.DoesNotContain("Unguarded", attrDiag.Message, StringComparison.Ordinal);
+            Assert.Equal(DiagnosticSeverity.Warning, attrDiag.Severity);
+            Assert.Equal(DiagnosticCertainty.ConfirmedTrap, attrDiag.Certainty);
         }
         finally
         {

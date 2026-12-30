@@ -38,17 +38,29 @@ public static partial class ProjectHealthAnalyzer
         IReadOnlyList<string> tfms)
     {
         var symbols = new HashSet<string>(unconditionalDefines, StringComparer.Ordinal);
-        if (tfms.Count > 0 && tfms.All(IsNet10TargetFramework))
+        if (tfms.Count > 0 && tfms.All(IsModernCoreClrTargetFramework))
         {
-            symbols.Add("NET");
-            symbols.Add("NETCOREAPP");
-            symbols.Add("NET5_0_OR_GREATER");
-            symbols.Add("NET6_0_OR_GREATER");
-            symbols.Add("NET7_0_OR_GREATER");
-            symbols.Add("NET8_0_OR_GREATER");
-            symbols.Add("NET9_0_OR_GREATER");
-            symbols.Add("NET10_0_OR_GREATER");
-            symbols.Add("NET10_0");
+            var highestMajor = 0;
+            foreach (var tfm in tfms)
+            {
+                if (TryParseModernCoreClrMajorVersion(tfm, out var major) && major > highestMajor)
+                {
+                    highestMajor = major;
+                }
+            }
+
+            if (highestMajor >= 6)
+            {
+                symbols.Add("NET");
+                symbols.Add("NETCOREAPP");
+                symbols.Add("NET5_0_OR_GREATER");
+                for (var v = 6; v <= highestMajor; v++)
+                {
+                    symbols.Add($"NET{v}_0_OR_GREATER");
+                }
+
+                symbols.Add($"NET{highestMajor}_0");
+            }
         }
         else if (tfms.Count > 0 && tfms.All(static t => t.Equals("netstandard2.1", StringComparison.OrdinalIgnoreCase)))
         {

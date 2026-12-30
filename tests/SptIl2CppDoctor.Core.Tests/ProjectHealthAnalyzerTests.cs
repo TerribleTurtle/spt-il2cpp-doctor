@@ -2425,4 +2425,98 @@ public sealed class ProjectHealthAnalyzerTests
             }
         }
     }
+
+    [Fact]
+    public void Analyze_Net6ToNet9CoreClrLocalRefProjects_WarnOnTfmWithoutFalseNuGetMapping_WhileLegacyStaysError()
+    {
+        var tempRoot = Path.Combine(Path.GetTempPath(), $"spt_coreclr_tfm_{Guid.NewGuid():N}");
+        try
+        {
+            var net6Dir = Path.Combine(tempRoot, "net6_mod");
+            var net8WinDir = Path.Combine(tempRoot, "net8_win_mod");
+            var legacyDir = Path.Combine(tempRoot, "legacy_mod");
+            Directory.CreateDirectory(net6Dir);
+            Directory.CreateDirectory(net8WinDir);
+            Directory.CreateDirectory(legacyDir);
+
+            var net6Csproj = Path.Combine(net6Dir, "MenuOverhaul.csproj");
+            File.WriteAllText(
+                net6Csproj,
+                """
+                <Project Sdk="Microsoft.NET.Sdk">
+                  <PropertyGroup>
+                    <TargetFramework>net6.0</TargetFramework>
+                  </PropertyGroup>
+                  <ItemGroup>
+                    <Reference Include="BepInEx.Unity.IL2CPP" />
+                  </ItemGroup>
+                </Project>
+                """);
+
+            var net8WinCsproj = Path.Combine(net8WinDir, "MapsMod.csproj");
+            File.WriteAllText(
+                net8WinCsproj,
+                """
+                <Project Sdk="Microsoft.NET.Sdk">
+                  <PropertyGroup>
+                    <TargetFramework>net8.0-windows</TargetFramework>
+                  </PropertyGroup>
+                  <ItemGroup>
+                    <Reference Include="BepInEx.Unity.IL2CPP" />
+                  </ItemGroup>
+                </Project>
+                """);
+
+            var legacyCsproj = Path.Combine(legacyDir, "Old41Mod.csproj");
+            File.WriteAllText(
+                legacyCsproj,
+                """
+                <Project Sdk="Microsoft.NET.Sdk">
+                  <PropertyGroup>
+                    <TargetFramework>netstandard2.1</TargetFramework>
+                  </PropertyGroup>
+                  <ItemGroup>
+                    <Reference Include="BepInEx.Unity.IL2CPP" />
+                  </ItemGroup>
+                </Project>
+                """);
+
+            var net6Report = ProjectHealthAnalyzer.Analyze(net6Csproj);
+            var net6Tfm = Assert.Single(net6Report.Diagnostics, static d => d.RuleId == RuleIds.TargetFrameworkMismatch);
+            Assert.Equal(DiagnosticSeverity.Warning, net6Tfm.Severity);
+            Assert.DoesNotContain(net6Report.Diagnostics, static d => d.RuleId == RuleIds.NuGetSourceMapping);
+
+            var net8Report = ProjectHealthAnalyzer.Analyze(net8WinCsproj);
+            var net8Tfm = Assert.Single(net8Report.Diagnostics, static d => d.RuleId == RuleIds.TargetFrameworkMismatch);
+            Assert.Equal(DiagnosticSeverity.Warning, net8Tfm.Severity);
+            Assert.DoesNotContain(net8Report.Diagnostics, static d => d.RuleId == RuleIds.NuGetSourceMapping);
+
+            var legacyReport = ProjectHealthAnalyzer.Analyze(legacyCsproj);
+            var legacyTfm = Assert.Single(legacyReport.Diagnostics, static d => d.RuleId == RuleIds.TargetFrameworkMismatch);
+            Assert.Equal(DiagnosticSeverity.Error, legacyTfm.Severity);
+
+            // Preprocessor symbols must match the declared CoreCLR major version (never injecting NET10_0 for net6.0-net9.0)
+            var net6Defines = ProjectHealthAnalyzer.BuildEffectivePreprocessorSymbols([], ["net6.0"]);
+            Assert.Contains("NET", net6Defines);
+            Assert.Contains("NETCOREAPP", net6Defines);
+            Assert.Contains("NET5_0_OR_GREATER", net6Defines);
+            Assert.Contains("NET6_0_OR_GREATER", net6Defines);
+            Assert.Contains("NET6_0", net6Defines);
+            Assert.DoesNotContain("NET7_0_OR_GREATER", net6Defines);
+            Assert.DoesNotContain("NET10_0", net6Defines);
+
+            var net8WinDefines = ProjectHealthAnalyzer.BuildEffectivePreprocessorSymbols([], ["net8.0-windows"]);
+            Assert.Contains("NET8_0_OR_GREATER", net8WinDefines);
+            Assert.Contains("NET8_0", net8WinDefines);
+            Assert.DoesNotContain("NET9_0_OR_GREATER", net8WinDefines);
+            Assert.DoesNotContain("NET10_0", net8WinDefines);
+        }
+        finally
+        {
+            if (Directory.Exists(tempRoot))
+            {
+                Directory.Delete(tempRoot, recursive: true);
+            }
+        }
+    }
 }

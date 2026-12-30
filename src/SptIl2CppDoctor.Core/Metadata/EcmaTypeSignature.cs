@@ -35,11 +35,11 @@ public sealed record TypeSig(
             TypeSigKind.MethodParameter when methodArgs is not null && (uint)GenericParameterIndex < (uint)methodArgs.Count =>
                 methodArgs[GenericParameterIndex],
             TypeSigKind.ByRef when ElementType is not null =>
-                this with { ElementType = ElementType.Substitute(typeArgs, methodArgs) },
+                SubstituteUnary(ElementType.Substitute(typeArgs, methodArgs), "&"),
             TypeSigKind.UnmanagedPointer when ElementType is not null =>
-                this with { ElementType = ElementType.Substitute(typeArgs, methodArgs) },
+                SubstituteUnary(ElementType.Substitute(typeArgs, methodArgs), "*"),
             TypeSigKind.Array when ElementType is not null =>
-                this with { ElementType = ElementType.Substitute(typeArgs, methodArgs) },
+                SubstituteUnary(ElementType.Substitute(typeArgs, methodArgs), ExtractArrayBracketSuffix(FullName)),
             TypeSigKind.GenericInstantiation when ElementType is not null && GenericArguments is not null =>
                 new TypeSig(
                     TypeSigKind.GenericInstantiation,
@@ -49,6 +49,26 @@ public sealed record TypeSig(
                     GenericArguments.Select(a => a.Substitute(typeArgs, methodArgs)).ToArray(),
                     IsValueTypeHint: IsValueTypeHint),
             _ => this,
+        };
+
+    private TypeSig SubstituteUnary(TypeSig substitutedElement, string suffix) =>
+        this with
+        {
+            AssemblyName = substitutedElement.AssemblyName,
+            FullName = $"{substitutedElement.FullName}{suffix}",
+            ElementType = substitutedElement,
+        };
+
+    public bool ContainsOpenGenericParameter() =>
+        Kind switch
+        {
+            TypeSigKind.TypeParameter or TypeSigKind.MethodParameter => true,
+            TypeSigKind.ByRef or TypeSigKind.UnmanagedPointer or TypeSigKind.Array =>
+                ElementType is not null && ElementType.ContainsOpenGenericParameter(),
+            TypeSigKind.GenericInstantiation =>
+                (ElementType is not null && ElementType.ContainsOpenGenericParameter()) ||
+                (GenericArguments is not null && GenericArguments.Any(static a => a.ContainsOpenGenericParameter())),
+            _ => false,
         };
 
     public string ToDisplayString() =>

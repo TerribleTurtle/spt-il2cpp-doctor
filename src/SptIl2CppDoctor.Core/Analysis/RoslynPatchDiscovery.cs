@@ -46,6 +46,12 @@ internal sealed class UnbuiltPatchSummaryAccumulator
 
 internal static class RoslynPatchDiscovery
 {
+    private sealed class UnbuiltCoverageTracker
+    {
+        public HashSet<(string AssemblyName, int MetadataToken)> NonReversePatchedMethods { get; } = [];
+        public List<(IndexedMethod Method, string TargetType, string TargetMember, string SourceType, string SourceMember, string? FilePath, int? Line)> InlinedCandidates { get; } = [];
+    }
+
     public static void AnalyzeUnbuiltCompilation(
         CSharpCompilation compilation,
         ProjectHealthAnalyzer.DiscoveredProject project,
@@ -57,6 +63,7 @@ internal static class RoslynPatchDiscovery
         var lazyPrivateProbe = new Lazy<CSharpCompilation>(
             () => Il2CppSymbols.CreatePrivateMetadataProbe(compilation),
             LazyThreadSafetyMode.ExecutionAndPublication);
+        var coverage = new UnbuiltCoverageTracker();
 
         var existingInlinedByTarget = new HashSet<(string SourceType, string SourceMember, string TargetType, string TargetMember)>();
         var existingInlinedByLocation = new HashSet<(string FilePath, int Line)>();
@@ -103,6 +110,7 @@ internal static class RoslynPatchDiscovery
                     existingInlinedByLocation,
                     results,
                     accumulator,
+                    coverage,
                     ref suppressedInSourceCount);
                 continue;
             }
@@ -117,6 +125,7 @@ internal static class RoslynPatchDiscovery
                 existingInlinedByLocation,
                 results,
                 accumulator,
+                coverage,
                 ref suppressedInSourceCount);
         }
 
@@ -130,7 +139,100 @@ internal static class RoslynPatchDiscovery
             existingInlinedByLocation,
             results,
             accumulator,
-            ref suppressedInSourceCount);
+            ref suppressedInSourceCount,
+            coverage);
+
+        SuppressCoveredInlinedSptil008(project, universe, results, coverage);
+    }
+
+    private static void SuppressCoveredInlinedSptil008(
+        ProjectHealthAnalyzer.DiscoveredProject project,
+        InteropUniverse universe,
+        List<DoctorDiagnostic> results,
+        UnbuiltCoverageTracker coverage)
+    {
+        if (coverage.InlinedCandidates.Count == 0 || coverage.NonReversePatchedMethods.Count == 0)
+        {
+            return;
+        }
+
+        foreach (var candidate in coverage.InlinedCandidates)
+        {
+            if (candidate.Method.InlinedInto is not { Count: > 0 } inlined)
+            {
+                continue;
+            }
+
+            var (callers, uncoveredCallers, patchedNamedCount, allCallersPatched) =
+                PatchSafetyAnalyzer.PartitionInliningCallers(inlined, universe, coverage.NonReversePatchedMethods);
+            if (!allCallersPatched && patchedNamedCount <= 0)
+            {
+                continue;
+            }
+
+            var updatedRecommendedFix = allCallersPatched
+                ? null
+                : PatchSafetyAnalyzer.BuildInlinedCallersRecommendedFix(inlined, callers, uncoveredCallers, patchedNamedCount);
+
+            var hasCandidateLocation =
+                !string.IsNullOrWhiteSpace(candidate.FilePath) &&
+                candidate.Line.HasValue;
+            var quotedMemberSuffix = $".{candidate.TargetMember}'";
+
+            for (var i = results.Count - 1; i >= 0; i--)
+            {
+                var d = results[i];
+                if (!string.Equals(d.RuleId, RuleIds.Sptil008InlinedTarget, StringComparison.Ordinal) ||
+                    !string.Equals(d.AssemblyName, project.AssemblyName, StringComparison.OrdinalIgnoreCase))
+                {
+                    continue;
+                }
+
+                if (!string.IsNullOrWhiteSpace(d.TargetType))
+                {
+                    if (!string.Equals(d.TargetType, candidate.TargetType, StringComparison.Ordinal) ||
+                        !string.Equals(d.TargetMember ?? string.Empty, candidate.TargetMember, StringComparison.Ordinal))
+                    {
+                        continue;
+                    }
+                }
+
+                var hasDiagLocation =
+                    !string.IsNullOrWhiteSpace(d.FilePath) &&
+                    d.Line.HasValue;
+                var matchesMessageMember =
+                    !string.IsNullOrWhiteSpace(d.TargetType) ||
+                    d.Message.Contains(quotedMemberSuffix, StringComparison.Ordinal);
+
+                bool isMatch;
+                if (hasCandidateLocation && hasDiagLocation)
+                {
+                    isMatch =
+                        string.Equals(d.FilePath, candidate.FilePath, StringComparison.OrdinalIgnoreCase) &&
+                        d.Line == candidate.Line &&
+                        matchesMessageMember;
+                }
+                else
+                {
+                    isMatch =
+                        string.Equals(d.SourceType, candidate.SourceType, StringComparison.Ordinal) &&
+                        string.Equals(d.SourceMember ?? string.Empty, candidate.SourceMember, StringComparison.Ordinal) &&
+                        matchesMessageMember;
+                }
+
+                if (isMatch)
+                {
+                    if (allCallersPatched)
+                    {
+                        results.RemoveAt(i);
+                    }
+                    else if (updatedRecommendedFix is not null)
+                    {
+                        results[i] = d with { RecommendedFix = updatedRecommendedFix };
+                    }
+                }
+            }
+        }
     }
 
     public static void AnalyzeBuiltCompilationParity(
@@ -182,6 +284,7 @@ internal static class RoslynPatchDiscovery
 
         // 1. Keep imperative harmony.Patch(...) checks active even when a built .dll exists, deduped against Engine A
         var imperativeResults = new List<DoctorDiagnostic>();
+        var builtCoverage = new UnbuiltCoverageTracker();
         AnalyzeImperativeHarmonyPatchCalls(
             compilation,
             project,
@@ -191,7 +294,8 @@ internal static class RoslynPatchDiscovery
             existingInlinedByLocation,
             imperativeResults,
             accumulator,
-            ref suppressedInSourceCount);
+            ref suppressedInSourceCount,
+            builtCoverage);
 
         foreach (var d in imperativeResults)
         {
@@ -205,6 +309,70 @@ internal static class RoslynPatchDiscovery
             if (!existingEngineAKeys.Contains(key))
             {
                 results.Add(d);
+            }
+        }
+
+        // 1b. If Engine B emitted SPTIL008 on a built project (e.g. because Engine A already suppressed it as 100%-covered),
+        //     or if Engine A emitted SPTIL008 whose callers may be covered by imperative harmony.Patch(...) calls,
+        //     collect declared ModulePatch/[HarmonyPatch] coverage without touching accumulator/diagnostics and apply subtraction.
+        var hasResultsSptil008 = results.Any(static d => string.Equals(d.RuleId, RuleIds.Sptil008InlinedTarget, StringComparison.Ordinal));
+        var hasExistingSptil008WithImperativeCoverage =
+            builtCoverage.NonReversePatchedMethods.Count > 0 &&
+            existingDiagnostics.Any(d =>
+                string.Equals(d.RuleId, RuleIds.Sptil008InlinedTarget, StringComparison.Ordinal) &&
+                string.Equals(d.AssemblyName, project.AssemblyName, StringComparison.OrdinalIgnoreCase));
+        if (hasResultsSptil008 || hasExistingSptil008WithImperativeCoverage)
+        {
+            var visitedTypes = new HashSet<INamedTypeSymbol>(SymbolEqualityComparer.Default);
+            CollectAllSourceClasses(compilation.Assembly.GlobalNamespace, visitedTypes);
+            var scratchResults = new List<DoctorDiagnostic>();
+            var scratchAccumulator = new UnbuiltPatchSummaryAccumulator();
+            var scratchSuppressed = 0;
+
+            foreach (var namedType in visitedTypes)
+            {
+                if (Il2CppSymbols.InheritsModulePatch(namedType))
+                {
+                    if (!namedType.IsAbstract)
+                    {
+                        AnalyzeModulePatchType(
+                            compilation,
+                            project,
+                            namedType,
+                            universe,
+                            lazyPrivateProbe,
+                            existingInlinedByTarget,
+                            existingInlinedByLocation,
+                            scratchResults,
+                            scratchAccumulator,
+                            builtCoverage,
+                            ref scratchSuppressed);
+                    }
+                    continue;
+                }
+
+                AnalyzeHarmonyPatchType(
+                    compilation,
+                    project,
+                    namedType,
+                    universe,
+                    lazyPrivateProbe,
+                    existingInlinedByTarget,
+                    existingInlinedByLocation,
+                    scratchResults,
+                    scratchAccumulator,
+                    builtCoverage,
+                    ref scratchSuppressed);
+            }
+
+            if (hasResultsSptil008)
+            {
+                SuppressCoveredInlinedSptil008(project, universe, results, builtCoverage);
+            }
+
+            if (hasExistingSptil008WithImperativeCoverage)
+            {
+                SuppressCoveredInlinedSptil008(project, universe, existingDiagnostics, builtCoverage);
             }
         }
 
@@ -543,6 +711,7 @@ internal static class RoslynPatchDiscovery
         HashSet<(string FilePath, int Line)> existingInlinedByLocation,
         List<DoctorDiagnostic> results,
         UnbuiltPatchSummaryAccumulator accumulator,
+        UnbuiltCoverageTracker coverage,
         ref int suppressedInSourceCount)
     {
         var getTargetMethod = HarmonyPatchSafetyAnalyzer.FindDeclaredGetTargetMethod(namedType);
@@ -598,7 +767,8 @@ internal static class RoslynPatchDiscovery
             existingInlinedByLocation,
             results,
             accumulator,
-            ref suppressedInSourceCount);
+            ref suppressedInSourceCount,
+            coverage);
     }
 
     private static void AnalyzeHarmonyPatchType(
@@ -611,6 +781,7 @@ internal static class RoslynPatchDiscovery
         HashSet<(string FilePath, int Line)> existingInlinedByLocation,
         List<DoctorDiagnostic> results,
         UnbuiltPatchSummaryAccumulator accumulator,
+        UnbuiltCoverageTracker coverage,
         ref int suppressedInSourceCount)
     {
         var classHarmonyAttrs = CollectHarmonyPatchAttrs(namedType);
@@ -660,7 +831,8 @@ internal static class RoslynPatchDiscovery
                     existingInlinedByLocation,
                     results,
                     accumulator,
-                    ref suppressedInSourceCount);
+                    ref suppressedInSourceCount,
+                    coverage);
             }
             else if (IsClassScopedHarmonyHandlerMethod(method))
             {
@@ -751,7 +923,8 @@ internal static class RoslynPatchDiscovery
                 existingInlinedByLocation,
                 results,
                 accumulator,
-                ref suppressedInSourceCount);
+                ref suppressedInSourceCount,
+                coverage);
             return;
         }
 
@@ -781,7 +954,8 @@ internal static class RoslynPatchDiscovery
                 existingInlinedByLocation,
                 results,
                 accumulator,
-                ref suppressedInSourceCount);
+                ref suppressedInSourceCount,
+                coverage);
         }
     }
 
@@ -812,7 +986,8 @@ internal static class RoslynPatchDiscovery
         HashSet<(string FilePath, int Line)> existingInlinedByLocation,
         List<DoctorDiagnostic> results,
         UnbuiltPatchSummaryAccumulator accumulator,
-        ref int suppressedInSourceCount)
+        ref int suppressedInSourceCount,
+        UnbuiltCoverageTracker? coverage = null)
     {
         foreach (var tree in compilation.SyntaxTrees)
         {
@@ -914,7 +1089,8 @@ internal static class RoslynPatchDiscovery
                     existingInlinedByLocation,
                     results,
                     accumulator,
-                    ref suppressedInSourceCount);
+                    ref suppressedInSourceCount,
+                    coverage);
             }
         }
     }
@@ -945,7 +1121,8 @@ internal static class RoslynPatchDiscovery
         HashSet<(string FilePath, int Line)> existingInlinedByLocation,
         List<DoctorDiagnostic> results,
         UnbuiltPatchSummaryAccumulator accumulator,
-        ref int suppressedInSourceCount)
+        ref int suppressedInSourceCount,
+        UnbuiltCoverageTracker? coverage = null)
     {
         if (target.TargetType is null || target.TargetMethod is null)
         {
@@ -1005,6 +1182,22 @@ internal static class RoslynPatchDiscovery
 
         var (diagFile, diagLine, diagCol, diagEndLine) = ExtractLocation(target.ProviderLocation, project.CsprojPath);
 
+        if (coverage is not null)
+        {
+            coverage.NonReversePatchedMethods.Add((definingAsm.ShortAssemblyName, indexedMethod.MetadataToken));
+            if (indexedMethod.InlinedInto is { Count: > 0 })
+            {
+                coverage.InlinedCandidates.Add((
+                    indexedMethod,
+                    indexedType.FullName,
+                    indexedMethod.Name,
+                    sourceTypeName,
+                    sourceMemberName,
+                    diagFile,
+                    diagLine));
+            }
+        }
+
         // 1. MethodAddressToToken.db -> SHARED_NATIVE_BODY (with [SharedBody] fallback)
         long targetRva = 0;
         var reportedSharedBody = false;
@@ -1033,10 +1226,11 @@ internal static class RoslynPatchDiscovery
                         targetRva,
                         sharedCount);
                     var guardSuffix = InteropInspector.FormatSharedBodyGuardSuffix(guardStatus, backingKind);
+                    var isWin64Guarded = guardStatus == SharedBodyGuardStatus.Win64SlotGuarded;
                     results.Add(new DoctorDiagnostic(
                         RuleId: RuleIds.SharedNativeBody,
-                        Severity: DoctorSeverity.Warning,
-                        Certainty: DiagnosticCertainty.ConfirmedTrap,
+                        Severity: isWin64Guarded ? DoctorSeverity.Info : DoctorSeverity.Warning,
+                        Certainty: isWin64Guarded ? DiagnosticCertainty.ManualCheck : DiagnosticCertainty.ConfirmedTrap,
                         Message: $"Target '{indexedType.FullName}.{indexedMethod.Name}' shares native RVA 0x{targetRva:X} with {sharedCount - 1} other method(s) ({string.Join(", ", sharerNames)}); a native detour intercepts all of them with mismatched arguments.{guardSuffix}",
                         RecommendedFix: "Patch a caller or callee that owns an unshared native body (Il2CppInterop 1.6.16+ SharedBodyGuard checks distinct class slots on Win64, not primitives, byref args, value-type 'this', Il2CppSystem.Object, generics, interfaces, or non-{1,2,4,8}B (>8B) struct return buffers).",
                         AssemblyName: project.AssemblyName,

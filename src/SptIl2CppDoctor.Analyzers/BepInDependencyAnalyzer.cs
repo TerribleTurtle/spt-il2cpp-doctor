@@ -76,6 +76,10 @@ public sealed class BepInDependencyAnalyzer : DiagnosticAnalyzer
                 ? attribute.ApplicationSyntaxReference.GetSyntax(context.CancellationToken).GetLocation()
                 : Il2CppSymbols.GetPrimaryLocation(namedType);
 
+            var isSoftDependency = IsSoftDependencyAttribute(attribute);
+            var isHardBlocking = IsHardBlockingSptDependency(rawGuid, hasLegacyGuid, hasBadVersionRange, isSoftDependency);
+            var effectiveSeverity = isHardBlocking ? DiagnosticSeverity.Error : DiagnosticSeverity.Warning;
+
             var message = BuildDiagnosticMessage(rawGuid, replacementGuid, hasLegacyGuid, rawVersion, hasBadVersionRange);
             var recommendedFix = BuildRecommendedFix(rawGuid, replacementGuid, hasLegacyGuid, rawVersion, hasBadVersionRange);
             var properties = ImmutableDictionary<string, string?>.Empty.Add(RecommendedFixPropertyKey, recommendedFix);
@@ -83,9 +87,78 @@ public sealed class BepInDependencyAnalyzer : DiagnosticAnalyzer
                 Diagnostic.Create(
                     DiagnosticDescriptors.Sptil003BepInDependencyRangeOrLegacyGuid,
                     location,
-                    properties,
-                    message));
+                    effectiveSeverity,
+                    additionalLocations: null,
+                    properties: properties,
+                    messageArgs: [message]));
         }
+    }
+
+    private static bool IsSoftDependencyAttribute(AttributeData attribute)
+    {
+        foreach (var arg in attribute.ConstructorArguments)
+        {
+            if (arg.Kind == TypedConstantKind.Enum && TryHasSoftDependencyBit(arg))
+            {
+                return true;
+            }
+        }
+
+        foreach (var named in attribute.NamedArguments)
+        {
+            if (string.Equals(named.Key, "Flags", StringComparison.Ordinal) &&
+                named.Value.Kind == TypedConstantKind.Enum &&
+                TryHasSoftDependencyBit(named.Value))
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    private static bool TryHasSoftDependencyBit(TypedConstant constant)
+    {
+        if (constant.Value is null)
+        {
+            return false;
+        }
+
+        return constant.Value switch
+        {
+            int i => (i & 2) != 0,
+            uint u => (u & 2u) != 0,
+            long l => (l & 2L) != 0,
+            ulong ul => (ul & 2UL) != 0,
+            short s => (s & 2) != 0,
+            ushort us => (us & 2) != 0,
+            sbyte sb => (sb & 2) != 0,
+            byte b => (b & 2) != 0,
+            _ => false,
+        };
+    }
+
+    internal static bool IsOfficialSptDependencyGuid(string? guid)
+    {
+        if (string.IsNullOrWhiteSpace(guid))
+        {
+            return false;
+        }
+
+        var trimmed = guid!.Trim();
+        return trimmed.StartsWith("com.sptushonka.", StringComparison.OrdinalIgnoreCase) ||
+               TryMapLegacySptGuid(trimmed, out _);
+    }
+
+    internal static bool IsHardBlockingSptDependency(
+        string? rawGuid,
+        bool hasLegacyGuid,
+        bool hasBadVersionRange,
+        bool isSoftDependency)
+    {
+        return !isSoftDependency &&
+               (hasLegacyGuid || hasBadVersionRange) &&
+               IsOfficialSptDependencyGuid(rawGuid);
     }
 
     internal static string BuildRecommendedFix(
@@ -129,12 +202,13 @@ public sealed class BepInDependencyAnalyzer : DiagnosticAnalyzer
         }
 
         var trimmed = rawVersion?.Trim() ?? string.Empty;
+        var guidClause = string.IsNullOrWhiteSpace(rawGuid) ? string.Empty : $" for '{rawGuid}'";
         if (TryBuildSuggestedThreePartRange(trimmed, out var normalizedSuggestion))
         {
-            return $"[BepInDependency] version '{rawVersion}' is an exact-version match or 4-part System.Version in BepInEx 6 (unlike BepInEx 5 minimum >= matching); use an explicit 3-part SemVer range such as '{normalizedSuggestion}', '^{normalizedSuggestion.Substring(2)}', or '~{normalizedSuggestion.Substring(2)}'";
+            return $"[BepInDependency]{guidClause} version '{rawVersion}' is an exact-version match or 4-part System.Version in BepInEx 6 (unlike BepInEx 5 minimum >= matching); use an explicit 3-part SemVer range such as '{normalizedSuggestion}', '^{normalizedSuggestion.Substring(2)}', or '~{normalizedSuggestion.Substring(2)}'";
         }
 
-        return $"[BepInDependency] version '{rawVersion}' is not a valid 3-part BepInEx 6 SemVer range; use an explicit SemVer range such as '{suggestedRange}'";
+        return $"[BepInDependency]{guidClause} version '{rawVersion}' is not a valid 3-part BepInEx 6 SemVer range; use an explicit SemVer range such as '{suggestedRange}'";
     }
 
     private static string BuildSuggestedRange(string? rawVersion)

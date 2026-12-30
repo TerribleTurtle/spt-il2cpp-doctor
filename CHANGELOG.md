@@ -4,13 +4,30 @@ All notable changes to `spt-il2cpp-doctor` are documented in this file.
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## [1.6.2] - 2026-12-29
+
+### Changed
+- **SPT 5.0.1 calibration severity & precision hardening:**
+  - `SPTIL003`: kept default severity `Warning` while elevating hard-blocking `[BepInDependency]` entries on official `com.sptushonka.*` and legacy `com.spt.*`/`com.aki.*` GUIDs (bare/invalid version ranges or legacy GUIDs) to per-instance `Error` across Engine A and Engine B (third-party exact pins and `SoftDependency` entries remain `Warning`), and included the dependency GUID in version-only `SPTIL003` messages so multi-dependency plugins identify which dependency needs a SemVer range without changing `v1` JSON or `--baseline` keys.
+  - `SPTIL008`: suppressed findings in CLI scans (`PatchSafetyAnalyzer` and `RoslynPatchDiscovery` across built and unbuilt projects, including built projects whose inlining callers are covered via imperative `Harmony.Patch(...)`) when `inlined.Count == callers.Count` (untruncated), every named caller resolves uniquely (no `sub_*` or ambiguous overloads), and the same mod assembly/project already applies a non-reverse patch to 100% of those callers (uncovered partial inlining stays `Warning`, and `RecommendedFix` now filters out already-patched callers with `(N of M already patched)`), and included resolved native `(RVA 0x...)` in compiled-DLL / built-project `PatchSafetyAnalyzer` `[InlinedInto]` messages (alongside `.pdata` fallback) when `MethodAddressToToken.db` is loaded to disambiguate overloaded targets while keeping `v1` JSON and `--baseline` keys unchanged.
+  - `SPTIL010`: downgraded parameterless direct `UnityEngine.MonoBehaviour` / `ScriptableObject` subclasses (no explicit constructors anywhere in the managed chain) per-instance to `Warning` (matching upstream `SPT0301`), while keeping EFT game subclasses (such as `EFT.Player`), explicit-constructor classes, and unchained `(IntPtr)` constructors as `Error`.
+  - `TARGET_FRAMEWORK_MISMATCH` & `NUGET_SOURCE_MAPPING`: downgraded modern CoreCLR TFMs (`net6.0`–`net9.0`, including OS suffixes such as `net8.0-windows`) to `Warning`, emitted accurate `NET{major}_0_OR_GREATER` / `NET{major}_0` defines, unblocked Roslyn scanning (including wildcard `BepInEx/interop` / `BepInEx/plugins/sptushonka` `<Reference>` paths and `project.assets.json` target fallback) when IL2CPP client references exist, and stopped `net6.0`–`net9.0` local-`<Reference>` projects from triggering false `NUGET_SOURCE_MAPPING` warnings; missing/legacy pre-`net6.0` TFMs remain `Error` and skip Roslyn.
+  - `SHARED_NATIVE_BODY`: downgraded `SharedBodyGuardStatus.Win64SlotGuarded` per-instance to `Info` / `ManualCheck` across `PatchSafetyAnalyzer` and `RoslynPatchDiscovery`, keeping `PartiallyCheckable`, `Unguarded`, and `[SharedBody]` fallbacks as `Warning` / `ConfirmedTrap`.
+- **CLI help & porting skill refresh:**
+  - Updated CLI `--help` usage strings for `--redact-paths` and `1-3 hop` `[InlinedInto]` callers, refreshed [skills/spt-il2cpp-porting/SKILL.md](https://github.com/TerribleTurtle/spt-il2cpp-doctor/blob/main/skills/spt-il2cpp-porting/SKILL.md), and bumped package and CLI versions to `1.6.2`.
 
 ### Fixed
+- **Generic patch target helpers, null-guard throws, `SPTIL029`, & `SPTIL017` blind spots:**
+  - Propagated `methodSpecGenericArgs`, generic declaring-type `MemberReference` arguments, and inherited generic `ModulePatch` base arguments via `TypeSig.Substitute` in Engine A (`IlTargetResolver`, `PatchSafetyAnalyzer`, `EcmaTypeSignature`), and lifted generic helper + null-guard `throw`/`return` limitations with recursive `typeof(...)` substitution in Engine B (`PatchTargetResolver`), while preserving safe open-generic degradation and never skipping `OpCodes.Throw` on `MissingMethodVal`.
+  - Fixed Roslyn `SPTIL029` parity (`Il2CppInterfaceEqualityAnalyzer`) to unwrap explicit `(object)` upcasts on `IIl2CppObjectBase` interface operands (`(object)iface == concrete`, `ReferenceEquals((object)iface, concrete)`) while preserving explicit interface downcasts, null/default checks, `Equals()` `this`-fast-paths, and concrete `Il2CppObjectBase` exemptions.
+  - Extended `SPTIL017` (`ClassInjectionAnalyzer`, `ClassInjectionBaseConstructorAnalyzer`) to flag `new Derived()` object creations invoking compiler-synthesized implicit parameterless constructors on non-abstract, non-generic, non-`[GameClass]` managed `Il2CppObjectBase` subclasses across all coexistence modes without double-firing on non-instantiated declarations.
 - **`SPTIL009` shared-generic pool-poisoning guidance & upstream watch mapping:**
   - Removed misleading `SPTIL009` advice recommending `__instance` guards or `Il2CppObjectBase` + `.TryCast<T>()` as safe workarounds across Engine B (`HarmonyPatchSafetyAnalyzer`), Engine A (`PatchSafetyAnalyzer`), `RuleCatalog`, [docs/RULES.md](https://github.com/TerribleTurtle/spt-il2cpp-doctor/blob/main/docs/RULES.md), and [skills/spt-il2cpp-porting/SKILL.md](https://github.com/TerribleTurtle/spt-il2cpp-doctor/blob/main/skills/spt-il2cpp-porting/SKILL.md).
   - Documented that `Il2CppDetourMethodPatcher` calls `Il2CppObjectPool.Get<T>` on `Original.DeclaringType` before handlers run, poisoning the object pool cache for sibling instantiations, recommended patching a non-generic subclass/caller or attaching a helper `MonoBehaviour`, and noted waivers are safe only when no sibling instantiation reaches the shared body.
   - Mapped `Il2CppObjectPool.cs` (and its `Il2CppInterop:Runtime/Runtime` / `NuGet:Il2CppInterop.Runtime` fallbacks) to `SPTIL009` in `tools/refresh-upstream.ps1`.
+
+### Verification
+- `613/613` unit tests passing (`dotnet build -c Release -warnaserror`, `dotnet test -c Release --no-build`, `dotnet pack -c Release --no-build` emitting `1.6.2` `Cli` and `Analyzers` packages), `0` edits across all 5 `schemas/*.v1.schema.json`, and `Microsoft.CodeAnalysis.CSharp.Workspaces` kept isolated to `SptIl2CppDoctor.CodeFixes`.
 
 ## [1.6.1] - 2026-12-27
 

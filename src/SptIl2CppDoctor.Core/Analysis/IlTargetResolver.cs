@@ -125,7 +125,8 @@ public static class IlTargetResolver
     public static TargetExtractionResult ExtractFromMethodBody(
         InteropAssemblyIndex modAssembly,
         MethodDefinitionHandle methodHandle,
-        InteropUniverse? universe = null)
+        InteropUniverse? universe = null,
+        IReadOnlyList<TypeSig>? declaringTypeArgs = null)
     {
         ArgumentNullException.ThrowIfNull(modAssembly);
         var state = new SimulationState(universe);
@@ -136,7 +137,9 @@ public static class IlTargetResolver
             args: [],
             depth: 0,
             maxMethodSteps: MaxMethodInstructions,
-            state);
+            state,
+            declaringTypeArgs: declaringTypeArgs,
+            methodTypeArgs: null);
 
         return val switch
         {
@@ -167,7 +170,9 @@ public static class IlTargetResolver
         IReadOnlyList<EvalValue> args,
         int depth,
         int maxMethodSteps,
-        SimulationState state)
+        SimulationState state,
+        IReadOnlyList<TypeSig>? declaringTypeArgs = null,
+        IReadOnlyList<TypeSig>? methodTypeArgs = null)
     {
         if (!state.ActiveCalls.Add(methodHandle))
         {
@@ -176,7 +181,16 @@ public static class IlTargetResolver
 
         try
         {
-            return SimulateMethodCore(modAssembly, methodHandle, instanceReceiver, args, depth, maxMethodSteps, state);
+            return SimulateMethodCore(
+                modAssembly,
+                methodHandle,
+                instanceReceiver,
+                args,
+                depth,
+                maxMethodSteps,
+                state,
+                declaringTypeArgs,
+                methodTypeArgs);
         }
         finally
         {
@@ -191,7 +205,9 @@ public static class IlTargetResolver
         IReadOnlyList<EvalValue> args,
         int depth,
         int maxMethodSteps,
-        SimulationState state)
+        SimulationState state,
+        IReadOnlyList<TypeSig>? declaringTypeArgs,
+        IReadOnlyList<TypeSig>? methodTypeArgs)
     {
         var mr = modAssembly.MetadataReader;
         var md = mr.GetMethodDefinition(methodHandle);
@@ -447,7 +463,19 @@ public static class IlTargetResolver
                         modAssembly.SignatureProvider,
                         modAssembly.ShortAssemblyName,
                         handle);
-                    stack.Push(new TypeVal(typeSig));
+                    if (declaringTypeArgs is not null || methodTypeArgs is not null)
+                    {
+                        typeSig = typeSig.Substitute(declaringTypeArgs, methodTypeArgs);
+                    }
+
+                    if (typeSig.ContainsOpenGenericParameter())
+                    {
+                        stack.Push(new DynamicVal($"Unbound generic type parameter '{typeSig.ToDisplayString()}' in ldtoken."));
+                    }
+                    else
+                    {
+                        stack.Push(new TypeVal(typeSig));
+                    }
                 }
                 else
                 {
@@ -724,7 +752,16 @@ public static class IlTargetResolver
 
             if (op == OpCodes.Call || op == OpCodes.Callvirt || op == OpCodes.Newobj)
             {
-                var callResult = EvaluateCall(modAssembly, inst.OperandToken, isNewObj: op == OpCodes.Newobj, stack, depth, state);
+                var callResult = EvaluateCall(
+                    modAssembly,
+                    inst.OperandToken,
+                    isNewObj: op == OpCodes.Newobj,
+                    stack,
+                    depth,
+                    state,
+                    callerDeclaringType: md.GetDeclaringType(),
+                    callerDeclaringTypeArgs: declaringTypeArgs,
+                    callerMethodTypeArgs: methodTypeArgs);
                 if (callResult is not null)
                 {
                     if (callResult is DynamicVal dv)
@@ -1087,7 +1124,10 @@ public static class IlTargetResolver
         bool isNewObj,
         Stack<EvalValue> stack,
         int depth,
-        SimulationState state)
+        SimulationState state,
+        TypeDefinitionHandle callerDeclaringType,
+        IReadOnlyList<TypeSig>? callerDeclaringTypeArgs,
+        IReadOnlyList<TypeSig>? callerMethodTypeArgs)
     {
         var mr = modAssembly.MetadataReader;
         var handle = MetadataTokens.EntityHandle(methodToken);
@@ -1096,7 +1136,8 @@ public static class IlTargetResolver
         if (handle.Kind == HandleKind.MethodSpecification)
         {
             var spec = mr.GetMethodSpecification((MethodSpecificationHandle)handle);
-            methodSpecGenericArgs = spec.DecodeSignature(modAssembly.SignatureProvider, default);
+            var rawMethodArgs = spec.DecodeSignature(modAssembly.SignatureProvider, default);
+            methodSpecGenericArgs = SubstituteTypeArgList(rawMethodArgs, callerDeclaringTypeArgs, callerMethodTypeArgs);
             handle = spec.Method;
         }
 
@@ -1106,6 +1147,7 @@ public static class IlTargetResolver
         bool isStatic;
         bool returnsVoid;
         MethodDefinitionHandle localMethodDef = default;
+        IReadOnlyList<TypeSig>? calleeDeclaringTypeArgs = null;
 
         if (handle.Kind == HandleKind.MemberReference)
         {
@@ -1116,6 +1158,29 @@ public static class IlTargetResolver
             isStatic = !sig.Header.IsInstance;
             returnsVoid = sig.ReturnType.FullName == "System.Void" && !isNewObj;
             declaringTypeName = ResolveMemberRefParentName(mr, modAssembly, memRef.Parent);
+
+            if (isStatic && !isNewObj && memRef.Parent.Kind == HandleKind.TypeSpecification)
+            {
+                var rawParentSig = mr.GetTypeSpecification((TypeSpecificationHandle)memRef.Parent)
+                    .DecodeSignature(modAssembly.SignatureProvider, default);
+                var substitutedParentSig = callerDeclaringTypeArgs is not null || callerMethodTypeArgs is not null
+                    ? rawParentSig.Substitute(callerDeclaringTypeArgs, callerMethodTypeArgs)
+                    : rawParentSig;
+                if (substitutedParentSig.Kind == TypeSigKind.GenericInstantiation &&
+                    substitutedParentSig.ElementType is { } elemType &&
+                    string.Equals(elemType.AssemblyName, modAssembly.ShortAssemblyName, StringComparison.OrdinalIgnoreCase) &&
+                    TryResolveLocalStaticGenericHelper(
+                        modAssembly,
+                        elemType.FullName,
+                        methodName,
+                        methodSpecGenericArgs?.Count ?? 0,
+                        signatureParamTypes,
+                        out var resolvedLocalHandle))
+                {
+                    localMethodDef = resolvedLocalHandle;
+                    calleeDeclaringTypeArgs = substitutedParentSig.GenericArguments;
+                }
+            }
         }
         else if (handle.Kind == HandleKind.MethodDefinition)
         {
@@ -1128,6 +1193,10 @@ public static class IlTargetResolver
             returnsVoid = sig.ReturnType.FullName == "System.Void" && !isNewObj;
             var decl = md.GetDeclaringType();
             declaringTypeName = decl.IsNil ? string.Empty : MetadataNameHelper.GetTypeDefinitionFullName(mr, decl);
+            if (!decl.IsNil && decl == callerDeclaringType)
+            {
+                calleeDeclaringTypeArgs = callerDeclaringTypeArgs;
+            }
         }
         else
         {
@@ -1594,11 +1663,88 @@ public static class IlTargetResolver
                 poppedArgs,
                 depth + 1,
                 MaxMethodInstructions,
-                state);
+                state,
+                declaringTypeArgs: calleeDeclaringTypeArgs,
+                methodTypeArgs: methodSpecGenericArgs);
         }
 
-        _ = methodSpecGenericArgs;
         return new DynamicVal($"Dynamic call to {declaringTypeName}.{methodName}().");
+    }
+
+    private static IReadOnlyList<TypeSig> SubstituteTypeArgList(
+        IReadOnlyList<TypeSig> rawArgs,
+        IReadOnlyList<TypeSig>? callerTypeArgs,
+        IReadOnlyList<TypeSig>? callerMethodArgs)
+    {
+        if (rawArgs.Count == 0)
+        {
+            return [];
+        }
+
+        if (callerTypeArgs is null && callerMethodArgs is null)
+        {
+            return rawArgs;
+        }
+
+        var result = new TypeSig[rawArgs.Count];
+        for (var i = 0; i < rawArgs.Count; i++)
+        {
+            result[i] = rawArgs[i].Substitute(callerTypeArgs, callerMethodArgs);
+        }
+
+        return result;
+    }
+
+    private static bool TryResolveLocalStaticGenericHelper(
+        InteropAssemblyIndex modAssembly,
+        string localTypeFullName,
+        string methodName,
+        int genericArity,
+        IReadOnlyList<TypeSig> refParamTypes,
+        out MethodDefinitionHandle handle)
+    {
+        handle = default;
+        var localType = modAssembly.FindType(localTypeFullName);
+        if (localType is null)
+        {
+            return false;
+        }
+
+        var candidates = localType.FindMethods(methodName)
+            .Where(m => m.IsStatic && m.GenericArity == genericArity && m.Parameters.Count == refParamTypes.Count)
+            .ToList();
+
+        if (candidates.Count == 1)
+        {
+            handle = candidates[0].Handle;
+            return true;
+        }
+
+        if (candidates.Count > 1)
+        {
+            var exactMatches = candidates
+                .Where(m =>
+                {
+                    for (var i = 0; i < refParamTypes.Count; i++)
+                    {
+                        if (!TypeSig.MatchesNormalized(m.Parameters[i].Type, refParamTypes[i]))
+                        {
+                            return false;
+                        }
+                    }
+
+                    return true;
+                })
+                .ToList();
+
+            if (exactMatches.Count == 1)
+            {
+                handle = exactMatches[0].Handle;
+                return true;
+            }
+        }
+
+        return false;
     }
 
     private static EvalValue EvaluateLinqCall(

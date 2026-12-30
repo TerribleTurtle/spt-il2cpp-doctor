@@ -2179,4 +2179,650 @@ public sealed class PatchSafetyAnalyzerTests
                  d.RuleId == expectedRuleId &&
                  d.Certainty == expectedCertainty);
     }
+
+    [Fact]
+    public void Analyze_GenericStaticHelpersAndGuardThrows_ResolveTargetsWithoutHidingMissingTargets()
+    {
+        var tempRoot = Path.Combine(Path.GetTempPath(), $"spt_generic_helper_{Guid.NewGuid():N}");
+        try
+        {
+            var interopDir = Path.Combine(tempRoot, "BepInEx", "interop");
+            var modDir = Path.Combine(tempRoot, "mod");
+            Directory.CreateDirectory(interopDir);
+            Directory.CreateDirectory(modDir);
+
+            const string interopSource = """
+                using System;
+
+                namespace Il2CppInterop.Common.Attributes
+                {
+                    [AttributeUsage(AttributeTargets.All)]
+                    public sealed class InlinedIntoAttribute : Attribute
+                    {
+                        public InlinedIntoAttribute(string[] callers, int count, int directCalls, string? forwardsTo = null) { }
+                    }
+                }
+
+                namespace Il2CppInterop.Runtime.InteropTypes
+                {
+                    public class Il2CppObjectBase
+                    {
+                        public IntPtr Pointer { get; }
+                        public Il2CppObjectBase(IntPtr pointer) => Pointer = pointer;
+                    }
+                }
+
+                namespace EFT.UI
+                {
+                    using Il2CppInterop.Common.Attributes;
+                    using Il2CppInterop.Runtime.InteropTypes;
+
+                    public class DialogContext : Il2CppObjectBase
+                    {
+                        public DialogContext(IntPtr pointer) : base(pointer) { }
+                    }
+
+                    public class DialogWindow<T> : Il2CppObjectBase
+                    {
+                        public DialogWindow(IntPtr pointer) : base(pointer) { }
+                        public void Update() { }
+                    }
+
+                    public class PaginationWindow : Il2CppObjectBase
+                    {
+                        public PaginationWindow(IntPtr pointer) : base(pointer) { }
+
+                        [InlinedInto(new[] { "EFT.UI.RagfairPanel.Refresh()" }, 1, 0)]
+                        public void Update() { }
+
+                        public void Refresh(int page) { }
+                    }
+                }
+                """;
+
+            const string frameworkSource = """
+                using System;
+                using System.Reflection;
+
+                namespace HarmonyLib
+                {
+                    public static class AccessTools
+                    {
+                        public static MethodInfo? Method(Type type, string name, Type[]? parameters = null, Type[]? generics = null) => null;
+                    }
+                }
+
+                namespace SPTushonka.Reflection.Patching
+                {
+                    public abstract class ModulePatch
+                    {
+                        protected abstract MethodBase? GetTargetMethod();
+                    }
+
+                    [AttributeUsage(AttributeTargets.Method)]
+                    public sealed class PatchPrefixAttribute : Attribute { }
+                }
+                """;
+
+            var interopBytes = SyntheticAssemblyCompiler.CompileToBytes("Assembly-CSharp", interopSource);
+            File.WriteAllBytes(Path.Combine(interopDir, "Assembly-CSharp.dll"), interopBytes);
+            var frameworkBytes = SyntheticAssemblyCompiler.CompileToBytes("SPTushonka.Modules", frameworkSource);
+
+            const string modSource = """
+                using System;
+                using System.Reflection;
+                using EFT.UI;
+                using HarmonyLib;
+                using SPTushonka.Reflection.Patching;
+
+                namespace SampleGenericHelperMod;
+
+                internal static class TargetHelpers
+                {
+                    public static MethodBase Target<T>(string name, Type[]? parameterTypes = null)
+                    {
+                        var method = AccessTools.Method(typeof(T), name, parameterTypes);
+                        if (method is null)
+                        {
+                            throw new InvalidOperationException($"Missing {typeof(T).Name}.{name}");
+                        }
+                        return method;
+                    }
+
+                    public static MethodBase OuterTarget<T>(string name) => Target<T>(name);
+                }
+
+                internal static class GenericClassHelper<T>
+                {
+                    public static MethodBase Find(string name) => AccessTools.Method(typeof(T), name)!;
+                    public static MethodBase FindWithParam<TArg>(string name) => AccessTools.Method(typeof(T), name, new[] { typeof(TArg) })!;
+                }
+
+                public abstract class BaseGenericPatch<TWindow> : ModulePatch
+                {
+                    protected override MethodBase? GetTargetMethod() => TargetHelpers.Target<TWindow>("Update");
+                }
+
+                // 1. Generic static helper + if (m is null) throw -> reveals SPTIL009 on DialogWindow<DialogContext>.Update
+                public sealed class DialogWindowGenericHelperPatch : ModulePatch
+                {
+                    protected override MethodBase? GetTargetMethod() =>
+                        TargetHelpers.Target<DialogWindow<DialogContext>>("Update");
+
+                    [PatchPrefix]
+                    public static void Prefix() { }
+                }
+
+                // 2. Nested generic static helper -> reveals SPTIL008 on PaginationWindow.Update
+                public sealed class NestedGenericHelperInlinedPatch : ModulePatch
+                {
+                    protected override MethodBase? GetTargetMethod() =>
+                        TargetHelpers.OuterTarget<PaginationWindow>("Update");
+
+                    [PatchPrefix]
+                    public static void Prefix() { }
+                }
+
+                // 3. Generic declaring-type helper (!0 + !!0) -> resolves cleanly with 0 warnings
+                public sealed class GenericClassAndMethodHelperPatch : ModulePatch
+                {
+                    protected override MethodBase? GetTargetMethod() =>
+                        GenericClassHelper<PaginationWindow>.FindWithParam<int>("Refresh");
+
+                    [PatchPrefix]
+                    public static void Prefix(int page) { }
+                }
+
+                // 4. Inherited GetTargetMethod() on generic base ModulePatch (!0) -> reveals SPTIL008
+                public sealed class InheritedGenericBasePatch : BaseGenericPatch<PaginationWindow>
+                {
+                    [PatchPrefix]
+                    public static void Prefix() { }
+                }
+
+                // 5. Genuinely missing target through Target<T> with guard throw -> must NOT falsely succeed or match !!0
+                public sealed class MissingGenericHelperTargetPatch : ModulePatch
+                {
+                    protected override MethodBase? GetTargetMethod() =>
+                        TargetHelpers.Target<PaginationWindow>("DoesNotExist");
+
+                    [PatchPrefix]
+                    public static void Prefix() { }
+                }
+                """;
+
+            var modPath = SyntheticAssemblyCompiler.WriteAssembly(modDir, "SampleGenericHelperMod", modSource, [interopBytes, frameworkBytes]);
+            var report = PatchSafetyAnalyzer.Analyze([modPath], tempRoot);
+
+            Assert.NotNull(report.PatchResolution);
+            Assert.Equal(5, report.PatchResolution.TotalPatches);
+            Assert.Equal(4, report.PatchResolution.ResolvedPatches);
+
+            AssertRuleForPatch(report, "SampleGenericHelperMod.DialogWindowGenericHelperPatch", RuleIds.Sptil009GenericSharedBody, DiagnosticCertainty.ConfirmedTrap);
+            AssertRuleForPatch(report, "SampleGenericHelperMod.NestedGenericHelperInlinedPatch", RuleIds.Sptil008InlinedTarget, DiagnosticCertainty.ConfirmedTrap);
+            Assert.DoesNotContain(report.Diagnostics, static d => d.SourceType == "SampleGenericHelperMod.GenericClassAndMethodHelperPatch");
+            AssertRuleForPatch(report, "SampleGenericHelperMod.InheritedGenericBasePatch", RuleIds.Sptil008InlinedTarget, DiagnosticCertainty.ConfirmedTrap);
+            Assert.Contains(
+                report.Diagnostics,
+                static d => d.SourceType == "SampleGenericHelperMod.MissingGenericHelperTargetPatch" &&
+                            (d.RuleId == RuleIds.MissingTarget || d.RuleId == RuleIds.UnresolvedDynamicTarget));
+            Assert.DoesNotContain(report.Diagnostics, static d => d.Message.Contains("!!0", StringComparison.Ordinal));
+        }
+        finally
+        {
+            if (Directory.Exists(tempRoot))
+            {
+                Directory.Delete(tempRoot, recursive: true);
+            }
+        }
+    }
+
+    [Fact]
+    public void Analyze_Sptil008_SuppressesWhenAllNamedInliningCallersArePatched_AndPreservesTruncatedSubWrongOverloadAndReverseOnly()
+    {
+        var tempRoot = Path.Combine(Path.GetTempPath(), $"spt_inlined_covered_{Guid.NewGuid():N}");
+        try
+        {
+            var interopDir = Path.Combine(tempRoot, "BepInEx", "interop");
+            var modDir = Path.Combine(tempRoot, "mod");
+            Directory.CreateDirectory(interopDir);
+            Directory.CreateDirectory(modDir);
+
+            const string interopSource = """
+                using System;
+
+                namespace Il2CppInterop.Common.Attributes
+                {
+                    [AttributeUsage(AttributeTargets.All)]
+                    public sealed class InlinedIntoAttribute : Attribute
+                    {
+                        public InlinedIntoAttribute(string[] callers, int count, int directCalls, string? forwardsTo = null) { }
+                    }
+                }
+
+                namespace Il2CppInterop.Runtime.InteropTypes
+                {
+                    public class Il2CppObjectBase
+                    {
+                        public IntPtr Pointer { get; }
+                        public Il2CppObjectBase(IntPtr pointer) => Pointer = pointer;
+                    }
+                }
+
+                namespace EFT.UI
+                {
+                    using Il2CppInterop.Common.Attributes;
+                    using Il2CppInterop.Runtime.InteropTypes;
+
+                    public class ItemSelectionCell : Il2CppObjectBase
+                    {
+                        public ItemSelectionCell(IntPtr pointer) : base(pointer) { }
+
+                        [InlinedInto(new[] { "EFT.UI.FuelSelectionCell.Awake()" }, 1, 0)]
+                        public void Awake() { }
+
+                        [InlinedInto(new[] { "EFT.UI.FuelSelectionCell.Awake()" }, 2, 0)]
+                        public void TruncatedInlined() { }
+
+                        [InlinedInto(new[] { "EFT.UI.FuelSelectionCell.Awake()", "sub_18001234" }, 2, 0)]
+                        public void NativeSubInlined() { }
+
+                        [InlinedInto(new[] { "EFT.UI.FuelSelectionCell.Show(Int32)" }, 1, 0)]
+                        public void OverloadInlined() { }
+
+                        [InlinedInto(new[] { "EFT.UI.ReverseOnlyCaller.Run()" }, 1, 0)]
+                        public void ReverseCoveredInlined() { }
+
+                        [InlinedInto(new[] { "EFT.UI.UncoveredCaller.Run()" }, 1, 3)]
+                        public void PartialUncoveredInlined() { }
+                    }
+
+                    public class FuelSelectionCell : Il2CppObjectBase
+                    {
+                        public FuelSelectionCell(IntPtr pointer) : base(pointer) { }
+                        public void Awake() { }
+                        public void Show(int index) { }
+                        public void Show(string label) { }
+                    }
+
+                    public class ReverseOnlyCaller : Il2CppObjectBase
+                    {
+                        public ReverseOnlyCaller(IntPtr pointer) : base(pointer) { }
+                        public void Run() { }
+                    }
+
+                    public class UncoveredCaller : Il2CppObjectBase
+                    {
+                        public UncoveredCaller(IntPtr pointer) : base(pointer) { }
+                        public void Run() { }
+                    }
+                }
+                """;
+
+            const string frameworkSource = """
+                using System;
+                using System.Reflection;
+
+                namespace HarmonyLib
+                {
+                    public static class AccessTools
+                    {
+                        public static MethodInfo? Method(Type type, string name, Type[]? parameters = null, Type[]? generics = null) => null;
+                    }
+                }
+
+                namespace SPTushonka.Reflection.Patching
+                {
+                    public abstract class ModulePatch
+                    {
+                        protected abstract MethodBase? GetTargetMethod();
+                    }
+
+                    [AttributeUsage(AttributeTargets.Method)]
+                    public sealed class PatchPrefixAttribute : Attribute { }
+
+                    [AttributeUsage(AttributeTargets.Method)]
+                    public sealed class PatchReverseAttribute : Attribute { }
+                }
+                """;
+
+            var interopBytes = SyntheticAssemblyCompiler.CompileToBytes("Assembly-CSharp", interopSource);
+            File.WriteAllBytes(Path.Combine(interopDir, "Assembly-CSharp.dll"), interopBytes);
+            var frameworkBytes = SyntheticAssemblyCompiler.CompileToBytes("SPTushonka.Modules", frameworkSource);
+
+            const string modSource = """
+                using System;
+                using System.Reflection;
+                using EFT.UI;
+                using HarmonyLib;
+                using SPTushonka.Reflection.Patching;
+
+                namespace SampleCoveredInlinedMod;
+
+                // Caller patches
+                public sealed class FuelAwakePatch : ModulePatch
+                {
+                    protected override MethodBase? GetTargetMethod() => AccessTools.Method(typeof(FuelSelectionCell), nameof(FuelSelectionCell.Awake));
+                    [PatchPrefix] public static void Prefix() { }
+                }
+
+                public sealed class FuelShowStringPatch : ModulePatch
+                {
+                    protected override MethodBase? GetTargetMethod() => AccessTools.Method(typeof(FuelSelectionCell), nameof(FuelSelectionCell.Show), new[] { typeof(string) });
+                    [PatchPrefix] public static void Prefix(string label) { }
+                }
+
+                public sealed class ReverseOnlyCallerPatch : ModulePatch
+                {
+                    protected override MethodBase? GetTargetMethod() => AccessTools.Method(typeof(ReverseOnlyCaller), nameof(ReverseOnlyCaller.Run));
+                    [PatchReverse] public static void ReverseRun(ReverseOnlyCaller instance) { }
+                }
+
+                // 1. Sole inlining caller FuelSelectionCell.Awake() IS patched -> SUPPRESS SPTIL008
+                public sealed class CoveredItemAwakePatch : ModulePatch
+                {
+                    protected override MethodBase? GetTargetMethod() => AccessTools.Method(typeof(ItemSelectionCell), nameof(ItemSelectionCell.Awake));
+                    [PatchPrefix] public static void Prefix() { }
+                }
+
+                // 2. Truncated Count=2 > Callers.Length=1 -> KEEP SPTIL008 Warning
+                public sealed class TruncatedPatch : ModulePatch
+                {
+                    protected override MethodBase? GetTargetMethod() => AccessTools.Method(typeof(ItemSelectionCell), nameof(ItemSelectionCell.TruncatedInlined));
+                    [PatchPrefix] public static void Prefix() { }
+                }
+
+                // 3. Contains sub_* -> KEEP SPTIL008 Warning
+                public sealed class NativeSubPatch : ModulePatch
+                {
+                    protected override MethodBase? GetTargetMethod() => AccessTools.Method(typeof(ItemSelectionCell), nameof(ItemSelectionCell.NativeSubInlined));
+                    [PatchPrefix] public static void Prefix() { }
+                }
+
+                // 4. Caller overload Show(Int32) != patched Show(string) -> KEEP SPTIL008 Warning
+                public sealed class WrongOverloadPatch : ModulePatch
+                {
+                    protected override MethodBase? GetTargetMethod() => AccessTools.Method(typeof(ItemSelectionCell), nameof(ItemSelectionCell.OverloadInlined));
+                    [PatchPrefix] public static void Prefix() { }
+                }
+
+                // 5. Caller only has [PatchReverse] -> KEEP SPTIL008 Warning
+                public sealed class ReverseOnlyCoveredPatch : ModulePatch
+                {
+                    protected override MethodBase? GetTargetMethod() => AccessTools.Method(typeof(ItemSelectionCell), nameof(ItemSelectionCell.ReverseCoveredInlined));
+                    [PatchPrefix] public static void Prefix() { }
+                }
+
+                // 6. Uncovered partial (DirectCalls=3) -> KEEP SPTIL008 Warning
+                public sealed class PartialUncoveredPatch : ModulePatch
+                {
+                    protected override MethodBase? GetTargetMethod() => AccessTools.Method(typeof(ItemSelectionCell), nameof(ItemSelectionCell.PartialUncoveredInlined));
+                    [PatchPrefix] public static void Prefix() { }
+                }
+                """;
+
+            var modPath = SyntheticAssemblyCompiler.WriteAssembly(modDir, "SampleCoveredInlinedMod", modSource, [interopBytes, frameworkBytes]);
+            var report = PatchSafetyAnalyzer.Analyze([modPath], tempRoot);
+
+            var sptil008 = report.Diagnostics.Where(static d => d.RuleId == RuleIds.Sptil008InlinedTarget).ToArray();
+            Assert.DoesNotContain(sptil008, static d => d.SourceType == "SampleCoveredInlinedMod.CoveredItemAwakePatch");
+
+            Assert.Equal(5, sptil008.Length);
+            Assert.All(sptil008, static d => Assert.Equal(SptIl2CppDoctor.Core.Models.DiagnosticSeverity.Warning, d.Severity));
+            var truncatedDiag = Assert.Single(sptil008, static d => d.SourceType == "SampleCoveredInlinedMod.TruncatedPatch");
+            Assert.NotNull(truncatedDiag.RecommendedFix);
+            Assert.DoesNotContain("FuelSelectionCell.Awake", truncatedDiag.RecommendedFix, StringComparison.Ordinal);
+            Assert.Contains("remaining 1 unlisted inlining caller(s)", truncatedDiag.RecommendedFix, StringComparison.Ordinal);
+            Assert.Contains("(1 of 2 already patched)", truncatedDiag.RecommendedFix, StringComparison.Ordinal);
+
+            var nativeSubDiag = Assert.Single(sptil008, static d => d.SourceType == "SampleCoveredInlinedMod.NativeSubPatch");
+            Assert.NotNull(nativeSubDiag.RecommendedFix);
+            Assert.DoesNotContain("FuelSelectionCell.Awake", nativeSubDiag.RecommendedFix, StringComparison.Ordinal);
+            Assert.Contains("sub_18001234", nativeSubDiag.RecommendedFix, StringComparison.Ordinal);
+            Assert.Contains("(1 of 2 already patched)", nativeSubDiag.RecommendedFix, StringComparison.Ordinal);
+
+            Assert.Contains(sptil008, static d => d.SourceType == "SampleCoveredInlinedMod.WrongOverloadPatch");
+            Assert.Contains(sptil008, static d => d.SourceType == "SampleCoveredInlinedMod.ReverseOnlyCoveredPatch");
+            Assert.Contains(sptil008, static d => d.SourceType == "SampleCoveredInlinedMod.PartialUncoveredPatch");
+        }
+        finally
+        {
+            if (Directory.Exists(tempRoot))
+            {
+                Directory.Delete(tempRoot, recursive: true);
+            }
+        }
+    }
+
+    [Fact]
+    public void Analyze_Sptil008_PartiallyCoveredCallers_FiltersAlreadyPatchedOutOfRecommendedFix_AcrossGameGlobalAndUnbuiltPaths()
+    {
+        var tempRoot = Path.Combine(Path.GetTempPath(), $"spt_inlined_partial_{Guid.NewGuid():N}");
+        try
+        {
+            var interopDir = Path.Combine(tempRoot, "BepInEx", "interop");
+            var modDir = Path.Combine(tempRoot, "mod");
+            var unbuiltDir = Path.Combine(tempRoot, "unbuilt");
+            Directory.CreateDirectory(interopDir);
+            Directory.CreateDirectory(modDir);
+            Directory.CreateDirectory(unbuiltDir);
+
+            const string interopSource = """
+                using System;
+
+                namespace Il2CppInterop.Common.Attributes
+                {
+                    [AttributeUsage(AttributeTargets.All)]
+                    public sealed class InlinedIntoAttribute : Attribute
+                    {
+                        public InlinedIntoAttribute(string[] callers, int count, int directCalls, string? forwardsTo = null) { }
+                    }
+                }
+
+                namespace Il2CppInterop.Runtime.InteropTypes
+                {
+                    public class Il2CppObjectBase
+                    {
+                        public IntPtr Pointer { get; }
+                        public Il2CppObjectBase(IntPtr pointer) => Pointer = pointer;
+                    }
+                }
+
+                namespace EFT.InventoryLogic
+                {
+                    using Il2CppInterop.Common.Attributes;
+                    using Il2CppInterop.Runtime.InteropTypes;
+
+                    public class ItemManipulator : Il2CppObjectBase
+                    {
+                        public ItemManipulator(IntPtr pointer) : base(pointer) { }
+
+                        [InlinedInto(new[]
+                        {
+                            "EFT.InventoryLogic.FoldDescriptor.ToOp()",
+                            "EFT.InventoryLogic.HandsTranslator.Translate()",
+                            "EFT.InventoryLogic.Switcher.IsInteractive()",
+                            "EFT.InventoryLogic.UiContext.FoldItem()"
+                        }, 4, 2)]
+                        public void Fold() { }
+
+                        [InlinedInto(new[]
+                        {
+                            "EFT.InventoryLogic.HandsTranslator.Translate()",
+                            "UnityEngine.Object.Instantiate()"
+                        }, 2, 0)]
+                        public void MixedGlobalRemaining() { }
+
+                        [InlinedInto(new[]
+                        {
+                            "EFT.InventoryLogic.HandsTranslator.Translate()",
+                            "EFT.InventoryLogic.FoldDescriptor.ToOp()",
+                            "UnityEngine.Object.Instantiate()"
+                        }, 3, 0)]
+                        public void MixedGameAndGlobalRemaining() { }
+                    }
+
+                    public class FoldDescriptor : Il2CppObjectBase
+                    {
+                        public FoldDescriptor(IntPtr p) : base(p) { }
+                        public void ToOp() { }
+                    }
+
+                    public class HandsTranslator : Il2CppObjectBase
+                    {
+                        public HandsTranslator(IntPtr p) : base(p) { }
+                        public void Translate() { }
+                    }
+
+                    public class Switcher : Il2CppObjectBase
+                    {
+                        public Switcher(IntPtr p) : base(p) { }
+                        public void IsInteractive() { }
+                    }
+
+                    public class UiContext : Il2CppObjectBase
+                    {
+                        public UiContext(IntPtr p) : base(p) { }
+                        public void FoldItem() { }
+                    }
+                }
+                """;
+
+            const string frameworkSource = """
+                using System;
+                using System.Reflection;
+
+                namespace BepInEx.Unity.IL2CPP
+                {
+                    public abstract class BasePlugin { }
+                }
+
+                namespace HarmonyLib
+                {
+                    public static class AccessTools
+                    {
+                        public static MethodInfo? Method(Type type, string name, Type[]? parameters = null, Type[]? generics = null) => null;
+                    }
+                }
+
+                namespace SPTushonka.Reflection.Patching
+                {
+                    public abstract class ModulePatch
+                    {
+                        protected abstract MethodBase? GetTargetMethod();
+                    }
+
+                    [AttributeUsage(AttributeTargets.Method)]
+                    public sealed class PatchPrefixAttribute : Attribute { }
+                }
+                """;
+
+            var interopBytes = SyntheticAssemblyCompiler.CompileToBytes("Assembly-CSharp", interopSource);
+            File.WriteAllBytes(Path.Combine(interopDir, "Assembly-CSharp.dll"), interopBytes);
+            var frameworkBytes = SyntheticAssemblyCompiler.CompileToBytes("BepInEx.Unity.IL2CPP", frameworkSource);
+            File.WriteAllBytes(Path.Combine(tempRoot, "BepInEx", "BepInEx.Unity.IL2CPP.dll"), frameworkBytes);
+            Directory.CreateDirectory(Path.Combine(tempRoot, "BepInEx", "core"));
+            File.WriteAllBytes(Path.Combine(tempRoot, "BepInEx", "core", "BepInEx.Unity.IL2CPP.dll"), frameworkBytes);
+
+            const string modSource = """
+                using System.Reflection;
+                using EFT.InventoryLogic;
+                using HarmonyLib;
+                using SPTushonka.Reflection.Patching;
+
+                namespace SamplePartialMod;
+
+                public sealed class HandsPatch : ModulePatch
+                {
+                    protected override MethodBase? GetTargetMethod() => AccessTools.Method(typeof(HandsTranslator), nameof(HandsTranslator.Translate));
+                    [PatchPrefix] public static void Prefix() { }
+                }
+
+                public sealed class SwitcherPatch : ModulePatch
+                {
+                    protected override MethodBase? GetTargetMethod() => AccessTools.Method(typeof(Switcher), nameof(Switcher.IsInteractive));
+                    [PatchPrefix] public static void Prefix() { }
+                }
+
+                public sealed class UiContextPatch : ModulePatch
+                {
+                    protected override MethodBase? GetTargetMethod() => AccessTools.Method(typeof(UiContext), nameof(UiContext.FoldItem));
+                    [PatchPrefix] public static void Prefix() { }
+                }
+
+                public sealed class FoldPatch : ModulePatch
+                {
+                    protected override MethodBase? GetTargetMethod() => AccessTools.Method(typeof(ItemManipulator), nameof(ItemManipulator.Fold));
+                    [PatchPrefix] public static void Prefix() { }
+                }
+
+                public sealed class MixedGlobalOnlyRemainingPatch : ModulePatch
+                {
+                    protected override MethodBase? GetTargetMethod() => AccessTools.Method(typeof(ItemManipulator), nameof(ItemManipulator.MixedGlobalRemaining));
+                    [PatchPrefix] public static void Prefix() { }
+                }
+
+                public sealed class MixedGameAndGlobalRemainingPatch : ModulePatch
+                {
+                    protected override MethodBase? GetTargetMethod() => AccessTools.Method(typeof(ItemManipulator), nameof(ItemManipulator.MixedGameAndGlobalRemaining));
+                    [PatchPrefix] public static void Prefix() { }
+                }
+                """;
+
+            // 1. Compiled DLL (Engine A)
+            var modPath = SyntheticAssemblyCompiler.WriteAssembly(modDir, "SamplePartialMod", modSource, [interopBytes, frameworkBytes]);
+            var report = PatchSafetyAnalyzer.Analyze([modPath], tempRoot);
+            var diags = report.Diagnostics.Where(static d => d.RuleId == RuleIds.Sptil008InlinedTarget).ToArray();
+            Assert.Equal(3, diags.Length);
+
+            var foldDiag = Assert.Single(diags, static d => d.SourceType == "SamplePartialMod.FoldPatch");
+            Assert.Equal(
+                "Patch the remaining inlining caller(s): EFT.InventoryLogic.FoldDescriptor.ToOp() (3 of 4 already patched).",
+                foldDiag.RecommendedFix);
+            // Message preserves the factual inlining list so SARIF fingerprints remain stable
+            Assert.Contains("EFT.InventoryLogic.HandsTranslator.Translate()", foldDiag.Message, StringComparison.Ordinal);
+
+            var globalOnlyDiag = Assert.Single(diags, static d => d.SourceType == "SamplePartialMod.MixedGlobalOnlyRemainingPatch");
+            Assert.Equal(
+                "Do not patch global engine/BCL callers directly; patch an EFT/game caller higher in the call chain instead (1 of 2 already patched).",
+                globalOnlyDiag.RecommendedFix);
+
+            var mixedDiag = Assert.Single(diags, static d => d.SourceType == "SamplePartialMod.MixedGameAndGlobalRemainingPatch");
+            Assert.Equal(
+                "Patch the remaining EFT/game inlining caller(s): EFT.InventoryLogic.FoldDescriptor.ToOp() (do not hook global engine/BCL callers; 1 of 3 already patched).",
+                mixedDiag.RecommendedFix);
+
+            // 2. Unbuilt .csproj (RoslynPatchDiscovery parity)
+            var csprojPath = Path.Combine(unbuiltDir, "SamplePartialUnbuilt.csproj");
+            File.WriteAllText(
+                csprojPath,
+                """
+                <Project Sdk="Microsoft.NET.Sdk">
+                  <PropertyGroup>
+                    <TargetFramework>net10.0</TargetFramework>
+                  </PropertyGroup>
+                  <ItemGroup>
+                    <Reference Include="BepInEx.Unity.IL2CPP" />
+                  </ItemGroup>
+                </Project>
+                """);
+            File.WriteAllText(Path.Combine(unbuiltDir, "Patches.cs"), modSource);
+
+            var unbuiltReport = UnifiedEngineScanner.Scan(csprojPath, spt5Dir: tempRoot);
+            var unbuiltFoldDiag = Assert.Single(
+                unbuiltReport.Diagnostics,
+                static d => d.RuleId == RuleIds.Sptil008InlinedTarget &&
+                            d.SourceType == "SamplePartialMod.FoldPatch");
+            Assert.Equal(
+                "Patch the remaining inlining caller(s): EFT.InventoryLogic.FoldDescriptor.ToOp() (3 of 4 already patched).",
+                unbuiltFoldDiag.RecommendedFix);
+        }
+        finally
+        {
+            if (Directory.Exists(tempRoot))
+            {
+                Directory.Delete(tempRoot, recursive: true);
+            }
+        }
+    }
 }

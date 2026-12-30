@@ -1351,6 +1351,53 @@ public static class InteropInspector
         return notes;
     }
 
+    internal static bool TryResolveExactSingleCaller(
+        InteropUniverse universe,
+        string rawDescription,
+        out string definingAssemblyName,
+        out int metadataToken)
+    {
+        definingAssemblyName = string.Empty;
+        metadataToken = 0;
+
+        if (string.IsNullOrWhiteSpace(rawDescription) ||
+            TryParseNativeSubroutineRva(rawDescription, out _))
+        {
+            return false;
+        }
+
+        if (!TrySplitTrailingParameterList(rawDescription, out var memberPrefix, out var rawParams))
+        {
+            return false;
+        }
+
+        var paramTokens = SplitBracketAwareParameters(rawParams);
+        if (!TryResolveTypeAndMemberPrefix(universe, assemblyHint: null, memberPrefix, out var declType, out var defAsm, out var methodName) ||
+            declType is null ||
+            defAsm is null)
+        {
+            return false;
+        }
+
+        var matched = FindMatchingMemberMethods(declType, methodName, includePropertyFallback: false)
+            .Where(m => MatchesParameterList(m.Parameters, paramTokens))
+            .ToList();
+
+        if (matched.Count > 1 && matched.Any(m => !IsSyntheticOverloadPriority(universe, declType, m)))
+        {
+            matched = matched.Where(m => !IsSyntheticOverloadPriority(universe, declType, m)).ToList();
+        }
+
+        if (matched.Count != 1)
+        {
+            return false;
+        }
+
+        definingAssemblyName = defAsm.ShortAssemblyName;
+        metadataToken = matched[0].MetadataToken;
+        return true;
+    }
+
     private static InspectedCallerResolution ResolveOneHopTarget(
         string rawDescription,
         CallerRelationKind relation,

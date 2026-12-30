@@ -87,7 +87,7 @@ public static partial class CompiledIlTrapAnalyzer
                 continue;
             }
 
-            if (!TryDecodeBepInDependencyConstructorSignature(mr, sigProvider, ca.Constructor, out var hasVersionStringParam))
+            if (!TryDecodeBepInDependencyConstructorSignature(mr, sigProvider, ca.Constructor, out var hasVersionStringParam, out var hasFlagsEnumParam))
             {
                 continue;
             }
@@ -99,6 +99,7 @@ public static partial class CompiledIlTrapAnalyzer
 
             string? rawGuid;
             string? rawVersion = null;
+            var isSoftDependency = false;
             try
             {
                 var blob = mr.GetBlobReader(ca.Value);
@@ -112,6 +113,49 @@ public static partial class CompiledIlTrapAnalyzer
                 {
                     rawVersion = blob.ReadSerializedString();
                 }
+                else if (hasFlagsEnumParam && blob.RemainingBytes >= 4)
+                {
+                    isSoftDependency = (blob.ReadInt32() & 2) != 0;
+                }
+
+                if (!isSoftDependency && blob.RemainingBytes >= 2)
+                {
+                    var namedCount = blob.ReadUInt16();
+                    for (var n = 0; n < namedCount && blob.RemainingBytes > 0; n++)
+                    {
+                        var memberKind = blob.ReadByte();
+                        if (memberKind is not (0x53 or 0x54))
+                        {
+                            break;
+                        }
+
+                        var fieldType = blob.ReadByte();
+                        if (fieldType == 0x55)
+                        {
+                            _ = blob.ReadSerializedString(); // enum type name
+                            var propName = blob.ReadSerializedString();
+                            if (blob.RemainingBytes < 4)
+                            {
+                                break;
+                            }
+
+                            var enumVal = blob.ReadInt32();
+                            if (string.Equals(propName, "Flags", StringComparison.Ordinal) && (enumVal & 2) != 0)
+                            {
+                                isSoftDependency = true;
+                            }
+                        }
+                        else if (fieldType == 0x0E)
+                        {
+                            _ = blob.ReadSerializedString();
+                            _ = blob.ReadSerializedString();
+                        }
+                        else
+                        {
+                            break;
+                        }
+                    }
+                }
             }
             catch (BadImageFormatException)
             {
@@ -124,6 +168,12 @@ public static partial class CompiledIlTrapAnalyzer
             {
                 continue;
             }
+
+            var isHardBlocking = BepInDependencyAnalyzer.IsHardBlockingSptDependency(
+                rawGuid,
+                hasLegacyGuid,
+                hasBadVersionRange,
+                isSoftDependency);
 
             var message = BepInDependencyAnalyzer.BuildDiagnosticMessage(
                 rawGuid,
@@ -140,7 +190,7 @@ public static partial class CompiledIlTrapAnalyzer
 
             diagnostics.Add(new DoctorDiagnostic(
                 RuleId: RuleIds.Sptil003BepInDependencyRangeOrLegacyGuid,
-                Severity: DiagnosticSeverity.Warning,
+                Severity: isHardBlocking ? DiagnosticSeverity.Error : DiagnosticSeverity.Warning,
                 Certainty: DiagnosticCertainty.ConfirmedTrap,
                 Message: message,
                 RecommendedFix: recommendedFix,
@@ -201,9 +251,11 @@ public static partial class CompiledIlTrapAnalyzer
         MetadataReader mr,
         EcmaTypeSigProvider sigProvider,
         EntityHandle ctorHandle,
-        out bool hasVersionStringParam)
+        out bool hasVersionStringParam,
+        out bool hasFlagsEnumParam)
     {
         hasVersionStringParam = false;
+        hasFlagsEnumParam = false;
         try
         {
             MethodSignature<TypeSig> sig;
@@ -229,6 +281,9 @@ public static partial class CompiledIlTrapAnalyzer
             hasVersionStringParam =
                 sig.ParameterTypes.Length >= 2 &&
                 string.Equals(sig.ParameterTypes[1].FullName, "System.String", StringComparison.Ordinal);
+            hasFlagsEnumParam =
+                sig.ParameterTypes.Length >= 2 &&
+                sig.ParameterTypes[1].FullName.EndsWith("DependencyFlags", StringComparison.Ordinal);
             return true;
         }
         catch (BadImageFormatException)

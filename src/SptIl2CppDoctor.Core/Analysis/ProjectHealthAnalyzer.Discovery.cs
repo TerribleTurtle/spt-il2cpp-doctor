@@ -600,6 +600,13 @@ public static partial class ProjectHealthAnalyzer
                             hasSptOrBepInExOrHarmonyRef = true;
                         }
 
+                        if (ContainsIl2CppClientPathHint(expandedInc) || ContainsIl2CppClientPathHint(expandedHint))
+                        {
+                            hasClientRef = true;
+                            hasModEcosystemRef = true;
+                            hasSptOrBepInExOrHarmonyRef = true;
+                        }
+
                         if (ContainsModEcosystemPathHint(expandedInc) || ContainsModEcosystemPathHint(expandedHint))
                         {
                             hasModEcosystemRef = true;
@@ -931,6 +938,40 @@ public static partial class ProjectHealthAnalyzer
         tfm.Equals("net10.0", StringComparison.OrdinalIgnoreCase) ||
         tfm.StartsWith("net10.0-", StringComparison.OrdinalIgnoreCase);
 
+    internal static bool TryParseModernCoreClrMajorVersion(string tfm, out int majorVersion)
+    {
+        majorVersion = 0;
+        if (string.IsNullOrWhiteSpace(tfm))
+        {
+            return false;
+        }
+
+        var trimmed = tfm.Trim();
+        var dashIdx = trimmed.IndexOf('-', StringComparison.Ordinal);
+        var baseTfm = dashIdx > 0 ? trimmed[..dashIdx] : trimmed;
+
+        if (!baseTfm.StartsWith("net", StringComparison.OrdinalIgnoreCase) ||
+            !baseTfm.EndsWith(".0", StringComparison.OrdinalIgnoreCase) ||
+            baseTfm.Length < 6)
+        {
+            return false;
+        }
+
+        var majorSlice = baseTfm.AsSpan(3, baseTfm.Length - 5);
+        if (!int.TryParse(majorSlice, System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out var parsed) ||
+            parsed < 6 ||
+            parsed > 10)
+        {
+            return false;
+        }
+
+        majorVersion = parsed;
+        return true;
+    }
+
+    internal static bool IsModernCoreClrTargetFramework(string tfm) =>
+        TryParseModernCoreClrMajorVersion(tfm, out _);
+
     private static bool IsLegacyPreNet6TargetFramework(string tfm) =>
         tfm.StartsWith("netstandard", StringComparison.OrdinalIgnoreCase) ||
         tfm.StartsWith("net4", StringComparison.OrdinalIgnoreCase) ||
@@ -1061,6 +1102,18 @@ public static partial class ProjectHealthAnalyzer
         id.StartsWith("Il2Cpp", StringComparison.OrdinalIgnoreCase) ||
         id.StartsWith("Comfort", StringComparison.OrdinalIgnoreCase) ||
         id.Equals("DissonanceVoip", StringComparison.OrdinalIgnoreCase);
+
+    private static bool ContainsIl2CppClientPathHint(string? rawValue)
+    {
+        if (string.IsNullOrWhiteSpace(rawValue))
+        {
+            return false;
+        }
+
+        var normalized = rawValue.Replace('\\', '/');
+        return normalized.Contains("BepInEx/interop", StringComparison.OrdinalIgnoreCase) ||
+               normalized.Contains("BepInEx/plugins/sptushonka", StringComparison.OrdinalIgnoreCase);
+    }
 
     private static bool ContainsModEcosystemPathHint(string? rawValue) =>
         !string.IsNullOrWhiteSpace(rawValue) &&
