@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "capturedAtUtc": "2026-12-28T03:50:45Z",
+  "capturedAtUtc": "2026-12-30T19:43:27Z",
   "description": "Pinned SPT 5.0 upstream versions, repository HEADs, and Il2CppInterop rule-surface hashes for tools/refresh-upstream.ps1.",
   "nuget": {
     "serviceIndexUrl": "https://nuget.sp-tushonka.com/v3/index.json",
@@ -66,9 +66,9 @@
       {
         "repo": "SP-Tushonka/Il2CppInterop",
         "branch": "master",
-        "headSha": "1d69a199bfdfe92fa083d006f536d625735ed49e",
-        "commitDateUtc": "2026-12-27T21:18:15Z",
-        "commitSubject": "Fix skipped patches with ref arguments throwing",
+        "headSha": "b4a9e7d89dea5d13066f148fc9af4b248db7b261",
+        "commitDateUtc": "2026-12-30T17:50:24Z",
+        "commitSubject": "Keep unpooled wrappers as asset unload roots",
         "impact": "Doctor rules & local SPT 5.0 install"
       },
       {
@@ -97,7 +97,7 @@
     "sptAdditionsBlobSha": "29ffcd5fa8d922f2e144df734e1c0815e811f865",
     "passesDirectoryPrefix": "Il2CppInterop.Generator/Passes/",
     "passesCount": 43,
-    "passesAggregateSha256": "0324d8aa76f17526d6891232d389710345b9271685871be7285e60573f05cad6",
+    "passesAggregateSha256": "0d4ea1075a4b8efcd9b62dafd29452399b3cc77abd3d8cb5b6ba520f4e1d35be",
     "passes": {
       "Pass05CreateRenameGroups.cs": "e48edbc3dd39da736ea85b631d2a9befdaa562e3",
       "Pass10CreateTypedefs.cs": "84e8ecfa02c9aa2f65d680c4a9d114c41b6fe85c",
@@ -122,7 +122,7 @@
       "Pass70GenerateProperties.cs": "e80e7911b2a785b174885d6c38f6f9cf595ca0dd",
       "Pass79UnstripTypes.cs": "b0e8b1f6ea79289eeb4a4d3d1669ebd1896f0dd2",
       "Pass80UnstripFields.cs": "0eaec4ec82909c9896a3afdcf99d5f9d61a6a189",
-      "Pass80UnstripMethods.cs": "7848f71387047a39f2921a1744c757d19e06e953",
+      "Pass80UnstripMethods.cs": "fad9c175969ba35c5b13e96dcf108443465c3626",
       "Pass81FillUnstrippedMethodBodies.cs": "9038331c48faee79b01e31c75af03b5621a7f92f",
       "Pass89GenerateForwarders.cs": "70b77aeeaceeb3d797bab29dceff426e9d5db9fe",
       "Pass89GenerateMethodXrefCache.cs": "4ee5a9ab96c673209ccf57862adb7397ace7341b",
@@ -217,11 +217,11 @@
     },
     "runtimeCoreDirectoryPrefix": "Il2CppInterop.Runtime/Runtime/",
     "runtimeCoreCount": 110,
-    "runtimeCoreAggregateSha256": "e24a4443b3a6b02f7b2baf1f4bef51a48cab87f72424d37cb4d9d5ae8aa550fc",
+    "runtimeCoreAggregateSha256": "40aaaafcc369bcf37c4e53a1da3186a3fc997e78650539f1827fbb6d1cf91e27",
     "runtimeCore": {
       "ClassInjectorBase.cs": "96ea8d052dde5bb12b7d580a47832e4b1fce3f07",
       "ClassInterfaces.cs": "55eb4388f88d5a720bd1cf76a406368efaa28c2a",
-      "Il2CppObjectPool.cs": "2fcc49b2c265818b3059fbda68fc1c0c60a0b818",
+      "Il2CppObjectPool.cs": "cda8e45dd30fced72d8fc7f3d41f8f1c05b44612",
       "Il2CppStructs.cs": "398668611ebbb478c68add2ae7244da1a19459c8",
       "Il2CppWrapperTypes.cs": "db7d63f5338a0110ac1fb4ad7199dfe690ebea24",
       "NativeStructUtils.cs": "26fefde5d33c99eb469d2713d09c05fbc0164b1f",
