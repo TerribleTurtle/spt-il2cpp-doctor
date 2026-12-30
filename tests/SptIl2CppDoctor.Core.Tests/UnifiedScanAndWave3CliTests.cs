@@ -6878,4 +6878,404 @@ public sealed class UnifiedScanAndWave3CliTests
             }
         }
     }
+
+    [Fact]
+    public void Bl181_Sptil008_HandlerKindCoverage_EnforcesPrefixRuleAcrossUnbuiltBuiltAndImperativePaths()
+    {
+        var tempRoot = Path.Combine(Path.GetTempPath(), $"spt_bl181_cli_{Guid.NewGuid():N}");
+        try
+        {
+            var spt5Root = Path.Combine(tempRoot, "spt5");
+            var coreDir = Path.Combine(spt5Root, "BepInEx", "core");
+            var interopDir = Path.Combine(spt5Root, "BepInEx", "interop");
+            var projDir = Path.Combine(tempRoot, "proj");
+            Directory.CreateDirectory(coreDir);
+            Directory.CreateDirectory(interopDir);
+            Directory.CreateDirectory(projDir);
+
+            var bepCoreBytes = SyntheticAssemblyCompiler.CompileToBytes(
+                "BepInEx.Core",
+                """
+                using System;
+                namespace BepInEx
+                {
+                    [AttributeUsage(AttributeTargets.Class)]
+                    public sealed class BepInPlugin : Attribute
+                    {
+                        public BepInPlugin(string guid, string name, string version) { }
+                    }
+                }
+                """);
+            var bepIl2CppBytes = SyntheticAssemblyCompiler.CompileToBytes(
+                "BepInEx.Unity.IL2CPP",
+                """
+                namespace BepInEx.Unity.IL2CPP
+                {
+                    public abstract class BasePlugin { public abstract void Load(); }
+                }
+                """);
+            var il2cppRtBytes = SyntheticAssemblyCompiler.CompileToBytes(
+                "Il2CppInterop.Runtime",
+                """
+                using System;
+                namespace Il2CppInterop.Common.Attributes
+                {
+                    [AttributeUsage(AttributeTargets.All)]
+                    public sealed class InlinedIntoAttribute : Attribute
+                    {
+                        public InlinedIntoAttribute(string[] callers, int count, int directCalls, string? forwardsTo = null) { }
+                    }
+                }
+                namespace Il2CppInterop.Runtime.InteropTypes
+                {
+                    public class Il2CppObjectBase
+                    {
+                        public IntPtr Pointer { get; }
+                        public Il2CppObjectBase(IntPtr pointer) => Pointer = pointer;
+                    }
+                }
+                namespace SPTushonka.Reflection.Patching
+                {
+                    using System.Reflection;
+                    public abstract class ModulePatch
+                    {
+                        protected abstract MethodBase? GetTargetMethod();
+                    }
+                    [AttributeUsage(AttributeTargets.Method)] public sealed class PatchPrefixAttribute : Attribute { }
+                    [AttributeUsage(AttributeTargets.Method)] public sealed class PatchPostfixAttribute : Attribute { }
+                    [AttributeUsage(AttributeTargets.Method)] public sealed class PatchFinalizerAttribute : Attribute { }
+                }
+                """);
+            var harmonyBytes = SyntheticAssemblyCompiler.CompileToBytes(
+                "0Harmony",
+                """
+                using System;
+                using System.Reflection;
+                namespace HarmonyLib
+                {
+                    [AttributeUsage(AttributeTargets.Class | AttributeTargets.Method, AllowMultiple = true)]
+                    public sealed class HarmonyPatch : Attribute
+                    {
+                        public HarmonyPatch(Type declaringType, string methodName) { }
+                    }
+                    [AttributeUsage(AttributeTargets.Method)] public sealed class HarmonyPrefix : Attribute { }
+                    [AttributeUsage(AttributeTargets.Method)] public sealed class HarmonyPostfix : Attribute { }
+                    [AttributeUsage(AttributeTargets.Method)] public sealed class HarmonyFinalizer : Attribute { }
+                    public sealed class HarmonyMethod
+                    {
+                        public HarmonyMethod(MethodInfo? method) { }
+                    }
+                    public sealed class Harmony
+                    {
+                        public Harmony(string id) { }
+                        public MethodInfo? Patch(
+                            MethodBase? original,
+                            HarmonyMethod? prefix = null,
+                            HarmonyMethod? postfix = null,
+                            HarmonyMethod? transpiler = null,
+                            HarmonyMethod? finalizer = null,
+                            HarmonyMethod? ilmanipulator = null) => null;
+                    }
+                    public static class AccessTools
+                    {
+                        public static MethodInfo? Method(Type type, string name) => null;
+                    }
+                }
+                """);
+            var acsBytes = SyntheticAssemblyCompiler.CompileToBytes(
+                "Assembly-CSharp",
+                """
+                using System;
+                using Il2CppInterop.Common.Attributes;
+                using Il2CppInterop.Runtime.InteropTypes;
+                namespace EFT
+                {
+                    public class BotOwner : Il2CppObjectBase
+                    {
+                        public BotOwner(IntPtr p) : base(p) { }
+                        public void Activate() { }
+                    }
+                    public class BotHearingSensor : Il2CppObjectBase
+                    {
+                        public BotHearingSensor(IntPtr p) : base(p) { }
+
+                        [InlinedInto(new[] { "EFT.BotOwner.Activate()" }, 1, 0)]
+                        public void Init() { }
+
+                        [InlinedInto(new[] { "EFT.ZeroCaller.Run()" }, 1, 0)]
+                        public void InitZero() { }
+
+                        [InlinedInto(new[] { "EFT.HarmonyPostfixCaller.Run()" }, 1, 0)]
+                        public void InitHarmonyPostfix() { }
+
+                        [InlinedInto(new[] { "EFT.HarmonyPrefixCaller.Run()" }, 1, 0)]
+                        public void InitHarmonyPrefix() { }
+
+                        [InlinedInto(new[] { "EFT.ImpPostfixCaller.Run()" }, 1, 0)]
+                        public void InitImpPostfix() { }
+
+                        [InlinedInto(new[] { "EFT.ImpZeroCaller.Run()" }, 1, 0)]
+                        public void InitImpZero() { }
+
+                        [InlinedInto(new[] { "EFT.ImpPrefixCaller.Run()" }, 1, 0)]
+                        public void InitImpPrefix() { }
+                    }
+                    public class ZeroCaller : Il2CppObjectBase { public ZeroCaller(IntPtr p) : base(p) { } public void Run() { } }
+                    public class HarmonyPostfixCaller : Il2CppObjectBase { public HarmonyPostfixCaller(IntPtr p) : base(p) { } public void Run() { } }
+                    public class HarmonyPrefixCaller : Il2CppObjectBase { public HarmonyPrefixCaller(IntPtr p) : base(p) { } public void Run() { } }
+                    public class ImpPostfixCaller : Il2CppObjectBase { public ImpPostfixCaller(IntPtr p) : base(p) { } public void Run() { } }
+                    public class ImpZeroCaller : Il2CppObjectBase { public ImpZeroCaller(IntPtr p) : base(p) { } public void Run() { } }
+                    public class ImpPrefixCaller : Il2CppObjectBase { public ImpPrefixCaller(IntPtr p) : base(p) { } public void Run() { } }
+                    public class CutscenesClientController : Il2CppObjectBase
+                    {
+                        public CutscenesClientController(IntPtr p) : base(p) { }
+                        public void TimelineShowed(string id, bool skip) { }
+                    }
+                    public class CutscenesServerController : Il2CppObjectBase
+                    {
+                        public CutscenesServerController(IntPtr p) : base(p) { }
+
+                        [InlinedInto(new[] { "EFT.CutscenesClientController.TimelineShowed(String, Boolean)" }, 1, 0)]
+                        public void PlayerViewCutsceneComplete() { }
+                    }
+                }
+                """,
+                [il2cppRtBytes]);
+
+            File.WriteAllBytes(Path.Combine(coreDir, "BepInEx.Core.dll"), bepCoreBytes);
+            File.WriteAllBytes(Path.Combine(coreDir, "BepInEx.Unity.IL2CPP.dll"), bepIl2CppBytes);
+            File.WriteAllBytes(Path.Combine(coreDir, "Il2CppInterop.Runtime.dll"), il2cppRtBytes);
+            File.WriteAllBytes(Path.Combine(coreDir, "0Harmony.dll"), harmonyBytes);
+            File.WriteAllBytes(Path.Combine(interopDir, "Assembly-CSharp.dll"), acsBytes);
+
+            var csprojPath = Path.Combine(projDir, "HandlerKindsCliMod.csproj");
+            File.WriteAllText(
+                csprojPath,
+                """
+                <Project Sdk="Microsoft.NET.Sdk">
+                  <PropertyGroup>
+                    <TargetFramework>net10.0</TargetFramework>
+                  </PropertyGroup>
+                  <ItemGroup>
+                    <Reference Include="BepInEx.Unity.IL2CPP" />
+                  </ItemGroup>
+                </Project>
+                """);
+
+            const string modSource = """
+                using System.Reflection;
+                using EFT;
+                using HarmonyLib;
+                using SPTushonka.Reflection.Patching;
+
+                namespace HandlerKindsCliMod;
+
+                // ModulePatch callers
+                public sealed class ActivateBotComponentPatch : ModulePatch
+                {
+                    protected override MethodBase? GetTargetMethod() => AccessTools.Method(typeof(BotOwner), nameof(BotOwner.Activate));
+                    [PatchPostfix] public static void PatchPostfix() { }
+                }
+
+                public sealed class TimelineShowedPatch : ModulePatch
+                {
+                    protected override MethodBase? GetTargetMethod() => AccessTools.Method(typeof(CutscenesClientController), nameof(CutscenesClientController.TimelineShowed));
+                    [PatchPrefix] public static void Prefix(ref bool skip) { skip = true; }
+                }
+
+                public sealed class ZeroHandlerCallerPatch : ModulePatch
+                {
+                    protected override MethodBase? GetTargetMethod() => AccessTools.Method(typeof(ZeroCaller), nameof(ZeroCaller.Run));
+                }
+
+                // [HarmonyPatch] callers
+                [HarmonyPatch(typeof(HarmonyPostfixCaller), nameof(HarmonyPostfixCaller.Run))]
+                public static class HarmonyPostfixCallerPatch
+                {
+                    [HarmonyPostfix] public static void After() { }
+                }
+
+                [HarmonyPatch(typeof(HarmonyPrefixCaller), nameof(HarmonyPrefixCaller.Run))]
+                public static class HarmonyPrefixCallerPatch
+                {
+                    public static void Prefix() { }
+                }
+
+                // ModulePatch callees
+                // 1. Prefix callee vs Postfix-only caller -> KEEP SPTIL008
+                public sealed class HearingSensorPatch : ModulePatch
+                {
+                    protected override MethodBase? GetTargetMethod() => AccessTools.Method(typeof(BotHearingSensor), nameof(BotHearingSensor.Init));
+                    [PatchPrefix] public static bool PatchPrefix() => false;
+                }
+
+                // 2. Postfix callee vs Postfix-only caller -> SUPPRESS SPTIL008
+                public sealed class PostfixOnInitPatch : ModulePatch
+                {
+                    protected override MethodBase? GetTargetMethod() => AccessTools.Method(typeof(BotHearingSensor), nameof(BotHearingSensor.Init));
+                    [PatchPostfix] public static void PatchPostfix() { }
+                }
+
+                // 3. Mixed Prefix+Postfix+Finalizer callee vs void Prefix caller -> SUPPRESS SPTIL008
+                public sealed class CutsceneCompletePatch : ModulePatch
+                {
+                    protected override MethodBase? GetTargetMethod() => AccessTools.Method(typeof(CutscenesServerController), nameof(CutscenesServerController.PlayerViewCutsceneComplete));
+                    [PatchPrefix] public static void Prefix() { }
+                    [PatchPostfix] public static void Postfix() { }
+                    [PatchFinalizer] public static void Finalizer() { }
+                }
+
+                // 4. Prefix callee vs 0-handler caller -> KEEP SPTIL008
+                public sealed class ZeroCallerTargetPatch : ModulePatch
+                {
+                    protected override MethodBase? GetTargetMethod() => AccessTools.Method(typeof(BotHearingSensor), nameof(BotHearingSensor.InitZero));
+                    [PatchPrefix] public static bool PatchPrefix() => false;
+                }
+
+                // 5. [HarmonyPatch] Prefix callee vs [HarmonyPatch] Postfix-only caller -> KEEP SPTIL008
+                [HarmonyPatch(typeof(BotHearingSensor), nameof(BotHearingSensor.InitHarmonyPostfix))]
+                public static class HarmonyPrefixOnPostfixCallerPatch
+                {
+                    [HarmonyPrefix] public static bool Before() => false;
+                }
+
+                // 6. [HarmonyPatch] Prefix callee vs [HarmonyPatch] Prefix caller -> SUPPRESS SPTIL008
+                [HarmonyPatch(typeof(BotHearingSensor), nameof(BotHearingSensor.InitHarmonyPrefix))]
+                public static class HarmonyPrefixOnPrefixCallerPatch
+                {
+                    public static void Prefix() { }
+                }
+
+                // 7. Imperative Harmony.Patch callers and callees
+                public static class ImperativePatches
+                {
+                    public static void Handler() { }
+                    public static void Apply()
+                    {
+                        var h = new Harmony("com.test.bl181");
+                        var hm = new HarmonyMethod(typeof(ImperativePatches).GetMethod(nameof(Handler)));
+
+                        // Callers: Postfix-only (named), 0-handler (omitted/null), and Prefix (positional)
+                        h.Patch(AccessTools.Method(typeof(ImpPostfixCaller), nameof(ImpPostfixCaller.Run)), postfix: hm);
+                        h.Patch(AccessTools.Method(typeof(ImpZeroCaller), nameof(ImpZeroCaller.Run)), null, null);
+                        h.Patch(AccessTools.Method(typeof(ImpPrefixCaller), nameof(ImpPrefixCaller.Run)), hm);
+
+                        // Callee A: Prefix vs Postfix-only imperative caller -> KEEP SPTIL008
+                        h.Patch(AccessTools.Method(typeof(BotHearingSensor), nameof(BotHearingSensor.InitImpPostfix)), prefix: hm);
+                        // Callee B: Postfix vs Postfix-only imperative caller -> SUPPRESS SPTIL008
+                        h.Patch(AccessTools.Method(typeof(BotHearingSensor), nameof(BotHearingSensor.InitImpPostfix)), postfix: hm);
+                        // Callee C: Prefix vs 0-handler imperative caller -> KEEP SPTIL008
+                        h.Patch(AccessTools.Method(typeof(BotHearingSensor), nameof(BotHearingSensor.InitImpZero)), prefix: hm);
+                        // Callee D: Prefix vs positional Prefix imperative caller -> SUPPRESS SPTIL008
+                        h.Patch(AccessTools.Method(typeof(BotHearingSensor), nameof(BotHearingSensor.InitImpPrefix)), hm);
+                    }
+                }
+                """;
+            File.WriteAllText(Path.Combine(projDir, "Patches.cs"), modSource);
+
+            static void AssertExpectedSptil008(DoctorReport report)
+            {
+                var sptil008 = report.Diagnostics.Where(static d => d.RuleId == RuleIds.Sptil008InlinedTarget).ToArray();
+                Assert.Equal(5, sptil008.Length);
+                Assert.Contains(sptil008, static d => d.SourceType == "HandlerKindsCliMod.HearingSensorPatch");
+                Assert.Contains(sptil008, static d => d.SourceType == "HandlerKindsCliMod.ZeroCallerTargetPatch");
+                Assert.Contains(sptil008, static d => d.SourceType == "HandlerKindsCliMod.HarmonyPrefixOnPostfixCallerPatch");
+                Assert.Contains(sptil008, static d => d.SourceType == "HandlerKindsCliMod.ImperativePatches" && d.Message.Contains("InitImpPostfix", StringComparison.Ordinal));
+                Assert.Contains(sptil008, static d => d.SourceType == "HandlerKindsCliMod.ImperativePatches" && d.Message.Contains("InitImpZero", StringComparison.Ordinal));
+
+                Assert.DoesNotContain(sptil008, static d => d.SourceType == "HandlerKindsCliMod.PostfixOnInitPatch");
+                Assert.DoesNotContain(sptil008, static d => d.SourceType == "HandlerKindsCliMod.CutsceneCompletePatch");
+                Assert.DoesNotContain(sptil008, static d => d.SourceType == "HandlerKindsCliMod.HarmonyPrefixOnPrefixCallerPatch");
+                Assert.DoesNotContain(sptil008, static d => d.Message.Contains("InitImpPrefix", StringComparison.Ordinal));
+            }
+
+            // Path A: Unbuilt .csproj
+            var unbuiltReport = SptIl2CppDoctor.Core.Analysis.UnifiedEngineScanner.Scan(csprojPath, spt5Dir: spt5Root);
+            AssertExpectedSptil008(unbuiltReport);
+
+            // Path B: Built .csproj (same source compiled into bin/Debug/net10.0)
+            var builtBinDir = Path.Combine(projDir, "bin", "Debug", "net10.0");
+            Directory.CreateDirectory(builtBinDir);
+            var builtBytes = SyntheticAssemblyCompiler.CompileToBytes(
+                "HandlerKindsCliMod",
+                modSource,
+                [bepCoreBytes, bepIl2CppBytes, il2cppRtBytes, harmonyBytes, acsBytes]);
+            File.WriteAllBytes(Path.Combine(builtBinDir, "HandlerKindsCliMod.dll"), builtBytes);
+
+            var builtReport = SptIl2CppDoctor.Core.Analysis.UnifiedEngineScanner.Scan(csprojPath, spt5Dir: spt5Root);
+            AssertExpectedSptil008(builtReport);
+
+            // Path C: Built .csproj where Engine A emits SPTIL008 on ModulePatch callees and ONLY imperative harmony.Patch(...) covers callers
+            var impBuiltDir = Path.Combine(tempRoot, "built_imp_only");
+            var impBuiltBinDir = Path.Combine(impBuiltDir, "bin", "Debug", "net10.0");
+            Directory.CreateDirectory(impBuiltBinDir);
+            var impBuiltCsproj = Path.Combine(impBuiltDir, "BuiltImpKindsMod.csproj");
+            File.WriteAllText(
+                impBuiltCsproj,
+                """
+                <Project Sdk="Microsoft.NET.Sdk">
+                  <PropertyGroup>
+                    <TargetFramework>net10.0</TargetFramework>
+                  </PropertyGroup>
+                  <ItemGroup>
+                    <Reference Include="BepInEx.Unity.IL2CPP" />
+                  </ItemGroup>
+                </Project>
+                """);
+            const string impBuiltSource = """
+                using System.Reflection;
+                using EFT;
+                using HarmonyLib;
+                using SPTushonka.Reflection.Patching;
+
+                namespace BuiltImpKindsMod;
+
+                // Postfix-only imperative caller MUST NOT suppress Engine A's Prefix HearingSensorPatch
+                public sealed class HearingSensorPatch : ModulePatch
+                {
+                    protected override MethodBase? GetTargetMethod() => AccessTools.Method(typeof(BotHearingSensor), nameof(BotHearingSensor.Init));
+                    [PatchPrefix] public static bool PatchPrefix() => false;
+                }
+
+                // Prefix imperative caller MUST suppress Engine A's mixed CutsceneCompletePatch
+                public sealed class CutsceneCompletePatch : ModulePatch
+                {
+                    protected override MethodBase? GetTargetMethod() => AccessTools.Method(typeof(CutscenesServerController), nameof(CutscenesServerController.PlayerViewCutsceneComplete));
+                    [PatchPrefix] public static void Prefix() { }
+                    [PatchPostfix] public static void Postfix() { }
+                    [PatchFinalizer] public static void Finalizer() { }
+                }
+
+                public static class ImperativeCallerOnly
+                {
+                    public static void Handler() { }
+                    public static void Load()
+                    {
+                        var h = new Harmony("com.test.builtimp");
+                        var hm = new HarmonyMethod(typeof(ImperativeCallerOnly).GetMethod(nameof(Handler)));
+                        h.Patch(AccessTools.Method(typeof(BotOwner), nameof(BotOwner.Activate)), null, hm);
+                        h.Patch(AccessTools.Method(typeof(CutscenesClientController), nameof(CutscenesClientController.TimelineShowed)), prefix: hm);
+                    }
+                }
+                """;
+            File.WriteAllText(Path.Combine(impBuiltDir, "Patches.cs"), impBuiltSource);
+            var impBuiltBytes = SyntheticAssemblyCompiler.CompileToBytes(
+                "BuiltImpKindsMod",
+                impBuiltSource,
+                [bepCoreBytes, bepIl2CppBytes, il2cppRtBytes, harmonyBytes, acsBytes]);
+            File.WriteAllBytes(Path.Combine(impBuiltBinDir, "BuiltImpKindsMod.dll"), impBuiltBytes);
+
+            var impBuiltReport = SptIl2CppDoctor.Core.Analysis.UnifiedEngineScanner.Scan(impBuiltCsproj, spt5Dir: spt5Root);
+            var impBuilt008 = impBuiltReport.Diagnostics.Where(static d => d.RuleId == RuleIds.Sptil008InlinedTarget).ToArray();
+            var impHearing = Assert.Single(impBuilt008);
+            Assert.Equal("BuiltImpKindsMod.HearingSensorPatch", impHearing.SourceType);
+        }
+        finally
+        {
+            if (Directory.Exists(tempRoot))
+            {
+                Directory.Delete(tempRoot, recursive: true);
+            }
+        }
+    }
 }

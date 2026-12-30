@@ -142,7 +142,7 @@ public static class RuleCatalog
             "Patch targets an AOT-inlined IL2CPP method whose native callers bypass detours.",
             DiagnosticSeverity.Warning,
             DiagnosticCertainty.ConfirmedTrap,
-            "Patch the named EFT/game inlining caller(s) (or non-global ForwardsTo target); CLI scans auto-suppress when 100% of untruncated named callers are patched.",
+            "Patch named EFT/game inlining caller(s) (or non-global ForwardsTo target); CLI auto-suppresses when 100% of untruncated named callers have compatible handlers.",
             "protected override MethodBase GetTargetMethod() =>\n    AccessTools.PropertyGetter(typeof(AbstractGame), nameof(AbstractGame.InRaid));",
             "protected override MethodBase GetTargetMethod() =>\n    AccessTools.PropertyGetter(typeof(Skill), nameof(Skill.IsInRaid));"),
 

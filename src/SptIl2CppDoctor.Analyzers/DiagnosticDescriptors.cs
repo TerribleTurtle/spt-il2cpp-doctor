@@ -84,7 +84,7 @@ internal static class DiagnosticDescriptors
         category: "Patching",
         defaultSeverity: DiagnosticSeverity.Warning,
         isEnabledByDefault: true,
-        description: "Methods marked [InlinedInto] with inlined native copies (Count > 0) or zero direct native callers (DirectCalls == 0) skip native detours at inlined call sites; patch the EFT/game callers or non-global ForwardsTo target instead (avoid hooking global UnityEngine.*/System.* methods; CLI scans auto-suppress when the same mod patches 100% of untruncated named callers).",
+        description: "Methods marked [InlinedInto] with inlined native copies (Count > 0) or zero direct native callers (DirectCalls == 0) skip native detours at inlined call sites; patch the EFT/game callers or non-global ForwardsTo target instead (avoid hooking global UnityEngine.*/System.* methods; CLI scans auto-suppress when the same mod patches 100% of untruncated named callers with compatible handler kinds, never letting Postfix/Finalizer-only callers suppress Prefix callees).",
         helpLinkUri: RulesDocBaseUri + "#sptil008");
 
     public static readonly DiagnosticDescriptor Sptil009GenericSharedBody = new(

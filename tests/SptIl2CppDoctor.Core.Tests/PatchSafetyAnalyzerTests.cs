@@ -2825,4 +2825,294 @@ public sealed class PatchSafetyAnalyzerTests
             }
         }
     }
+
+    [Fact]
+    public void Analyze_Sptil008_CoveredCallerHandlerKinds_BlocksPostfixFinalizerOnPrefix_IgnoresZeroHandler_AndPreservesVoidPrefix()
+    {
+        var tempRoot = Path.Combine(Path.GetTempPath(), $"spt_inlined_kinds_{Guid.NewGuid():N}");
+        try
+        {
+            var interopDir = Path.Combine(tempRoot, "BepInEx", "interop");
+            var modDir = Path.Combine(tempRoot, "mod");
+            Directory.CreateDirectory(interopDir);
+            Directory.CreateDirectory(modDir);
+
+            const string interopSource = """
+                using System;
+
+                namespace Il2CppInterop.Common.Attributes
+                {
+                    [AttributeUsage(AttributeTargets.All)]
+                    public sealed class InlinedIntoAttribute : Attribute
+                    {
+                        public InlinedIntoAttribute(string[] callers, int count, int directCalls, string? forwardsTo = null) { }
+                    }
+                }
+
+                namespace Il2CppInterop.Runtime.InteropTypes
+                {
+                    public class Il2CppObjectBase
+                    {
+                        public IntPtr Pointer { get; }
+                        public Il2CppObjectBase(IntPtr pointer) => Pointer = pointer;
+                    }
+                }
+
+                namespace EFT
+                {
+                    using Il2CppInterop.Common.Attributes;
+                    using Il2CppInterop.Runtime.InteropTypes;
+
+                    public class BotOwner : Il2CppObjectBase
+                    {
+                        public BotOwner(IntPtr p) : base(p) { }
+                        public void Activate() { }
+                    }
+
+                    public class BotHearingSensor : Il2CppObjectBase
+                    {
+                        public BotHearingSensor(IntPtr p) : base(p) { }
+
+                        [InlinedInto(new[] { "EFT.BotOwner.Activate()" }, 1, 0)]
+                        public void Init() { }
+
+                        [InlinedInto(new[] { "EFT.FinalizerOnlyCaller.Run()" }, 1, 0)]
+                        public void InitInFinalizerCaller() { }
+
+                        [InlinedInto(new[] { "EFT.ZeroHandlerCaller.Run()" }, 1, 0)]
+                        public void InitInZeroHandlerCaller() { }
+
+                        [InlinedInto(new[] { "EFT.MultiPatchCaller.Run()" }, 1, 0)]
+                        public void InitInMultiPatchCaller() { }
+
+                        [InlinedInto(new[] { "EFT.BotOwner.Activate()", "EFT.UnpatchedCaller.Run()" }, 2, 0)]
+                        public void InitPartiallyInPostfixCaller() { }
+                    }
+
+                    public class FinalizerOnlyCaller : Il2CppObjectBase
+                    {
+                        public FinalizerOnlyCaller(IntPtr p) : base(p) { }
+                        public void Run() { }
+                    }
+
+                    public class ZeroHandlerCaller : Il2CppObjectBase
+                    {
+                        public ZeroHandlerCaller(IntPtr p) : base(p) { }
+                        public void Run() { }
+                    }
+
+                    public class MultiPatchCaller : Il2CppObjectBase
+                    {
+                        public MultiPatchCaller(IntPtr p) : base(p) { }
+                        public void Run() { }
+                    }
+
+                    public class UnpatchedCaller : Il2CppObjectBase
+                    {
+                        public UnpatchedCaller(IntPtr p) : base(p) { }
+                        public void Run() { }
+                    }
+
+                    public class CutscenesClientController : Il2CppObjectBase
+                    {
+                        public CutscenesClientController(IntPtr p) : base(p) { }
+                        public void TimelineShowed(string id, bool skip) { }
+                    }
+
+                    public class CutscenesServerController : Il2CppObjectBase
+                    {
+                        public CutscenesServerController(IntPtr p) : base(p) { }
+
+                        [InlinedInto(new[] { "EFT.CutscenesClientController.TimelineShowed(String, Boolean)" }, 1, 0)]
+                        public void PlayerViewCutsceneComplete() { }
+                    }
+                }
+                """;
+
+            const string frameworkSource = """
+                using System;
+                using System.Reflection;
+
+                namespace HarmonyLib
+                {
+                    public static class AccessTools
+                    {
+                        public static MethodInfo? Method(Type type, string name, Type[]? parameters = null, Type[]? generics = null) => null;
+                    }
+                }
+
+                namespace SPTushonka.Reflection.Patching
+                {
+                    public abstract class ModulePatch
+                    {
+                        protected abstract MethodBase? GetTargetMethod();
+                    }
+
+                    [AttributeUsage(AttributeTargets.Method)]
+                    public sealed class PatchPrefixAttribute : Attribute { }
+
+                    [AttributeUsage(AttributeTargets.Method)]
+                    public sealed class PatchPostfixAttribute : Attribute { }
+
+                    [AttributeUsage(AttributeTargets.Method)]
+                    public sealed class PatchFinalizerAttribute : Attribute { }
+                }
+                """;
+
+            var interopBytes = SyntheticAssemblyCompiler.CompileToBytes("Assembly-CSharp", interopSource);
+            File.WriteAllBytes(Path.Combine(interopDir, "Assembly-CSharp.dll"), interopBytes);
+            var frameworkBytes = SyntheticAssemblyCompiler.CompileToBytes("SPTushonka.Reflection", frameworkSource);
+
+            const string modSource = """
+                using System.Reflection;
+                using EFT;
+                using HarmonyLib;
+                using SPTushonka.Reflection.Patching;
+
+                namespace SampleHandlerKindsMod;
+
+                // Caller patches
+                public sealed class ActivateBotComponentPatch : ModulePatch
+                {
+                    protected override MethodBase? GetTargetMethod() => AccessTools.Method(typeof(BotOwner), nameof(BotOwner.Activate));
+                    [PatchPostfix] public static void PatchPostfix(BotOwner __instance) { }
+                }
+
+                public sealed class FinalizerCallerPatch : ModulePatch
+                {
+                    protected override MethodBase? GetTargetMethod() => AccessTools.Method(typeof(FinalizerOnlyCaller), nameof(FinalizerOnlyCaller.Run));
+                    [PatchFinalizer] public static void PatchFinalizer() { }
+                }
+
+                // 0-handler caller unit: MUST NOT count as caller coverage
+                public sealed class ZeroHandlerCallerPatch : ModulePatch
+                {
+                    protected override MethodBase? GetTargetMethod() => AccessTools.Method(typeof(ZeroHandlerCaller), nameof(ZeroHandlerCaller.Run));
+                }
+
+                // Multiple patches on same caller: Postfix + Prefix union covers Prefix callee
+                public sealed class MultiCallerPostfixPatch : ModulePatch
+                {
+                    protected override MethodBase? GetTargetMethod() => AccessTools.Method(typeof(MultiPatchCaller), nameof(MultiPatchCaller.Run));
+                    [PatchPostfix] public static void Postfix() { }
+                }
+
+                public sealed class MultiCallerPrefixPatch : ModulePatch
+                {
+                    protected override MethodBase? GetTargetMethod() => AccessTools.Method(typeof(MultiPatchCaller), nameof(MultiPatchCaller.Run));
+                    [PatchPrefix] public static void Prefix() { }
+                }
+
+                // Fika TimelineShowed pattern: void Prefix with ref bool skip (NO bool return!)
+                public sealed class TimelineShowedPatch : ModulePatch
+                {
+                    protected override MethodBase? GetTargetMethod() => AccessTools.Method(typeof(CutscenesClientController), nameof(CutscenesClientController.TimelineShowed));
+                    [PatchPrefix] public static void Prefix(ref bool skip) { skip = true; }
+                }
+
+                // 1. SAIN HearingSensorPatch pattern: Prefix callee vs Postfix-only caller -> MUST FLAG SPTIL008
+                public sealed class HearingSensorPatch : ModulePatch
+                {
+                    protected override MethodBase? GetTargetMethod() => AccessTools.Method(typeof(BotHearingSensor), nameof(BotHearingSensor.Init));
+                    [PatchPrefix] public static bool PatchPrefix() => false;
+                }
+
+                // 2. Prefix callee vs Finalizer-only caller -> MUST FLAG SPTIL008
+                public sealed class PrefixInFinalizerCallerPatch : ModulePatch
+                {
+                    protected override MethodBase? GetTargetMethod() => AccessTools.Method(typeof(BotHearingSensor), nameof(BotHearingSensor.InitInFinalizerCaller));
+                    [PatchPrefix] public static bool PatchPrefix() => false;
+                }
+
+                // 3. Finalizer-only callee vs Postfix-only caller -> MUST FLAG SPTIL008
+                public sealed class FinalizerInPostfixCallerPatch : ModulePatch
+                {
+                    protected override MethodBase? GetTargetMethod() => AccessTools.Method(typeof(BotHearingSensor), nameof(BotHearingSensor.Init));
+                    [PatchFinalizer] public static void PatchFinalizer() { }
+                }
+
+                // 4. Prefix callee vs 0-handler caller -> MUST FLAG SPTIL008
+                public sealed class PrefixInZeroHandlerCallerPatch : ModulePatch
+                {
+                    protected override MethodBase? GetTargetMethod() => AccessTools.Method(typeof(BotHearingSensor), nameof(BotHearingSensor.InitInZeroHandlerCaller));
+                    [PatchPrefix] public static bool PatchPrefix() => false;
+                }
+
+                // 5. 0-handler callee even when caller has Prefix -> MUST FLAG SPTIL008 (ignore 0-handler units)
+                public sealed class ZeroHandlerCalleePatch : ModulePatch
+                {
+                    protected override MethodBase? GetTargetMethod() => AccessTools.Method(typeof(CutscenesServerController), nameof(CutscenesServerController.PlayerViewCutsceneComplete));
+                }
+
+                // 6. Partial coverage: Prefix callee with 1 Postfix-only caller + 1 unpatched caller -> MUST NOT count Postfix-only caller as already patched
+                public sealed class PartialPrefixInPostfixCallerPatch : ModulePatch
+                {
+                    protected override MethodBase? GetTargetMethod() => AccessTools.Method(typeof(BotHearingSensor), nameof(BotHearingSensor.InitPartiallyInPostfixCaller));
+                    [PatchPrefix] public static bool PatchPrefix() => false;
+                }
+
+                // 7. Fika PlayerViewCutsceneComplete pattern: Prefix+Postfix+Finalizer callee vs void Prefix caller -> SUPPRESS SPTIL008
+                public sealed class PlayerViewCutsceneCompletePatch : ModulePatch
+                {
+                    protected override MethodBase? GetTargetMethod() => AccessTools.Method(typeof(CutscenesServerController), nameof(CutscenesServerController.PlayerViewCutsceneComplete));
+                    [PatchPrefix] public static void Prefix() { }
+                    [PatchPostfix] public static void Postfix() { }
+                    [PatchFinalizer] public static void Finalizer() { }
+                }
+
+                // 8. Postfix callee vs Postfix-only caller -> SUPPRESS SPTIL008
+                public sealed class PostfixInPostfixCallerPatch : ModulePatch
+                {
+                    protected override MethodBase? GetTargetMethod() => AccessTools.Method(typeof(BotHearingSensor), nameof(BotHearingSensor.Init));
+                    [PatchPostfix] public static void PatchPostfix() { }
+                }
+
+                // 9. Finalizer callee vs Finalizer caller -> SUPPRESS SPTIL008
+                public sealed class FinalizerInFinalizerCallerPatch : ModulePatch
+                {
+                    protected override MethodBase? GetTargetMethod() => AccessTools.Method(typeof(BotHearingSensor), nameof(BotHearingSensor.InitInFinalizerCaller));
+                    [PatchFinalizer] public static void PatchFinalizer() { }
+                }
+
+                // 10. Prefix callee vs union of Postfix + Prefix patches on same caller -> SUPPRESS SPTIL008
+                public sealed class PrefixInMultiPatchCallerPatch : ModulePatch
+                {
+                    protected override MethodBase? GetTargetMethod() => AccessTools.Method(typeof(BotHearingSensor), nameof(BotHearingSensor.InitInMultiPatchCaller));
+                    [PatchPrefix] public static bool PatchPrefix() => false;
+                }
+                """;
+
+            var modPath = SyntheticAssemblyCompiler.WriteAssembly(modDir, "SampleHandlerKindsMod", modSource, [interopBytes, frameworkBytes]);
+            var report = PatchSafetyAnalyzer.Analyze([modPath], tempRoot);
+            var sptil008 = report.Diagnostics.Where(static d => d.RuleId == RuleIds.Sptil008InlinedTarget).ToArray();
+
+            var hearingDiag = Assert.Single(sptil008, static d => d.SourceType == "SampleHandlerKindsMod.HearingSensorPatch");
+            Assert.Equal(SptIl2CppDoctor.Core.Models.DiagnosticSeverity.Warning, hearingDiag.Severity);
+            Assert.Contains("EFT.BotOwner.Activate()", hearingDiag.RecommendedFix, StringComparison.Ordinal);
+            Assert.DoesNotContain("already patched", hearingDiag.RecommendedFix, StringComparison.Ordinal);
+
+            Assert.Contains(sptil008, static d => d.SourceType == "SampleHandlerKindsMod.PrefixInFinalizerCallerPatch");
+            Assert.Contains(sptil008, static d => d.SourceType == "SampleHandlerKindsMod.FinalizerInPostfixCallerPatch");
+            Assert.Contains(sptil008, static d => d.SourceType == "SampleHandlerKindsMod.PrefixInZeroHandlerCallerPatch");
+            Assert.Contains(sptil008, static d => d.SourceType == "SampleHandlerKindsMod.ZeroHandlerCalleePatch");
+
+            var partialDiag = Assert.Single(sptil008, static d => d.SourceType == "SampleHandlerKindsMod.PartialPrefixInPostfixCallerPatch");
+            Assert.Contains("EFT.BotOwner.Activate()", partialDiag.RecommendedFix, StringComparison.Ordinal);
+            Assert.Contains("EFT.UnpatchedCaller.Run()", partialDiag.RecommendedFix, StringComparison.Ordinal);
+            Assert.DoesNotContain("already patched", partialDiag.RecommendedFix, StringComparison.Ordinal);
+
+            Assert.Equal(6, sptil008.Length);
+            Assert.DoesNotContain(sptil008, static d => d.SourceType == "SampleHandlerKindsMod.PlayerViewCutsceneCompletePatch");
+            Assert.DoesNotContain(sptil008, static d => d.SourceType == "SampleHandlerKindsMod.PostfixInPostfixCallerPatch");
+            Assert.DoesNotContain(sptil008, static d => d.SourceType == "SampleHandlerKindsMod.FinalizerInFinalizerCallerPatch");
+            Assert.DoesNotContain(sptil008, static d => d.SourceType == "SampleHandlerKindsMod.PrefixInMultiPatchCallerPatch");
+        }
+        finally
+        {
+            if (Directory.Exists(tempRoot))
+            {
+                Directory.Delete(tempRoot, recursive: true);
+            }
+        }
+    }
 }

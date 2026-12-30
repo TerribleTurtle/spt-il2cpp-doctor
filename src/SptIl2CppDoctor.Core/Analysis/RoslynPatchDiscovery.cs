@@ -48,8 +48,8 @@ internal static class RoslynPatchDiscovery
 {
     private sealed class UnbuiltCoverageTracker
     {
-        public HashSet<(string AssemblyName, int MetadataToken)> NonReversePatchedMethods { get; } = [];
-        public List<(IndexedMethod Method, string TargetType, string TargetMember, string SourceType, string SourceMember, string? FilePath, int? Line)> InlinedCandidates { get; } = [];
+        public Dictionary<(string AssemblyName, int MetadataToken), PatchSafetyAnalyzer.PatchHandlerKinds> PatchedCallerKindsByMethod { get; } = [];
+        public List<(IndexedMethod Method, string TargetType, string TargetMember, string SourceType, string SourceMember, string? FilePath, int? Line, PatchSafetyAnalyzer.PatchHandlerKinds HandlerKinds)> InlinedCandidates { get; } = [];
     }
 
     public static void AnalyzeUnbuiltCompilation(
@@ -151,7 +151,7 @@ internal static class RoslynPatchDiscovery
         List<DoctorDiagnostic> results,
         UnbuiltCoverageTracker coverage)
     {
-        if (coverage.InlinedCandidates.Count == 0 || coverage.NonReversePatchedMethods.Count == 0)
+        if (coverage.InlinedCandidates.Count == 0 || coverage.PatchedCallerKindsByMethod.Count == 0)
         {
             return;
         }
@@ -164,7 +164,7 @@ internal static class RoslynPatchDiscovery
             }
 
             var (callers, uncoveredCallers, patchedNamedCount, allCallersPatched) =
-                PatchSafetyAnalyzer.PartitionInliningCallers(inlined, universe, coverage.NonReversePatchedMethods);
+                PatchSafetyAnalyzer.PartitionInliningCallers(inlined, universe, candidate.HandlerKinds, coverage.PatchedCallerKindsByMethod);
             if (!allCallersPatched && patchedNamedCount <= 0)
             {
                 continue;
@@ -317,7 +317,7 @@ internal static class RoslynPatchDiscovery
         //     collect declared ModulePatch/[HarmonyPatch] coverage without touching accumulator/diagnostics and apply subtraction.
         var hasResultsSptil008 = results.Any(static d => string.Equals(d.RuleId, RuleIds.Sptil008InlinedTarget, StringComparison.Ordinal));
         var hasExistingSptil008WithImperativeCoverage =
-            builtCoverage.NonReversePatchedMethods.Count > 0 &&
+            builtCoverage.PatchedCallerKindsByMethod.Count > 0 &&
             existingDiagnostics.Any(d =>
                 string.Equals(d.RuleId, RuleIds.Sptil008InlinedTarget, StringComparison.Ordinal) &&
                 string.Equals(d.AssemblyName, project.AssemblyName, StringComparison.OrdinalIgnoreCase));
@@ -751,6 +751,7 @@ internal static class RoslynPatchDiscovery
             overrideProviderLocation: providerLocOverride);
 
         var isReverseOnly = IsReverseOnlyPatchType(namedType);
+        var handlerKinds = CollectTypeActiveHandlerKinds(namedType, isModulePatch: true);
         var sourceTypeName = Il2CppSymbols.BuildClrMetadataTypeName(namedType.OriginalDefinition);
         EvaluateResolvedOrDynamicTarget(
             compilation,
@@ -762,6 +763,7 @@ internal static class RoslynPatchDiscovery
             target,
             targetBlocks,
             isReverseOnly,
+            handlerKinds,
             universe,
             existingInlinedByTarget,
             existingInlinedByLocation,
@@ -790,6 +792,7 @@ internal static class RoslynPatchDiscovery
         IMethodSymbol? harmonyTargetMethods = null;
         var hasMethodLevelPatch = false;
         var hasClassScopedHandler = false;
+        HashSet<IMethodSymbol>? methodScopedMethods = null;
         var sourceTypeName = Il2CppSymbols.BuildClrMetadataTypeName(namedType.OriginalDefinition);
 
         foreach (var member in namedType.GetMembers())
@@ -803,6 +806,7 @@ internal static class RoslynPatchDiscovery
             if (methodAttrs.Count > 0)
             {
                 hasMethodLevelPatch = true;
+                (methodScopedMethods ??= new HashSet<IMethodSymbol>(SymbolEqualityComparer.Default)).Add(method);
                 var combined = new List<AttributeData>(methodAttrs.Count + classHarmonyAttrs.Count);
                 combined.AddRange(methodAttrs);
                 combined.AddRange(classHarmonyAttrs);
@@ -816,6 +820,7 @@ internal static class RoslynPatchDiscovery
                     loc,
                     CancellationToken.None);
 
+                var methodHandlerKinds = CollectMethodActiveHandlerKinds(method, isModulePatch: false);
                 EvaluateResolvedOrDynamicTarget(
                     compilation,
                     project,
@@ -826,6 +831,7 @@ internal static class RoslynPatchDiscovery
                     target,
                     default,
                     isClassReverse || HasReversePatchAttr(method),
+                    methodHandlerKinds,
                     universe,
                     existingInlinedByTarget,
                     existingInlinedByLocation,
@@ -908,6 +914,7 @@ internal static class RoslynPatchDiscovery
                 sameClassMethods,
                 sameClassInitializers,
                 concretePatchType: namedType);
+            var classHandlerKinds = CollectTypeActiveHandlerKinds(namedType, isModulePatch: false, excludedMethods: methodScopedMethods);
             EvaluateResolvedOrDynamicTarget(
                 compilation,
                 project,
@@ -917,7 +924,8 @@ internal static class RoslynPatchDiscovery
                 harmonyTargetMethod.Name,
                 target,
                 tmBlocks,
-                isClassReverse || IsReverseOnlyPatchType(namedType),
+                isClassReverse || (classHandlerKinds == PatchSafetyAnalyzer.PatchHandlerKinds.None && IsReverseOnlyPatchType(namedType)),
+                classHandlerKinds,
                 universe,
                 existingInlinedByTarget,
                 existingInlinedByLocation,
@@ -939,6 +947,7 @@ internal static class RoslynPatchDiscovery
                 isMethodLevel: false,
                 loc,
                 CancellationToken.None);
+            var classHandlerKinds = CollectTypeActiveHandlerKinds(namedType, isModulePatch: false, excludedMethods: methodScopedMethods);
             EvaluateResolvedOrDynamicTarget(
                 compilation,
                 project,
@@ -948,7 +957,8 @@ internal static class RoslynPatchDiscovery
                 "[HarmonyPatch]",
                 target,
                 default,
-                isClassReverse || IsReverseOnlyPatchType(namedType),
+                isClassReverse || (classHandlerKinds == PatchSafetyAnalyzer.PatchHandlerKinds.None && IsReverseOnlyPatchType(namedType)),
+                classHandlerKinds,
                 universe,
                 existingInlinedByTarget,
                 existingInlinedByLocation,
@@ -1074,6 +1084,7 @@ internal static class RoslynPatchDiscovery
                     ? Il2CppSymbols.BuildClrMetadataTypeName(enclosingType.OriginalDefinition)
                     : project.AssemblyName;
                 var sourceMemberName = enclosing?.Name ?? "Patch";
+                var imperativeHandlerKinds = ExtractImperativeHandlerKinds(invOp);
                 EvaluateResolvedOrDynamicTarget(
                     compilation,
                     project,
@@ -1084,6 +1095,7 @@ internal static class RoslynPatchDiscovery
                     target,
                     ImmutableArray.Create(originalArg.Value),
                     isReverseOnly: false,
+                    imperativeHandlerKinds,
                     universe,
                     existingInlinedByTarget,
                     existingInlinedByLocation,
@@ -1093,6 +1105,59 @@ internal static class RoslynPatchDiscovery
                     coverage);
             }
         }
+    }
+
+    private static PatchSafetyAnalyzer.PatchHandlerKinds ExtractImperativeHandlerKinds(IInvocationOperation invOp)
+    {
+        var kinds = PatchSafetyAnalyzer.PatchHandlerKinds.None;
+        foreach (var arg in invOp.Arguments)
+        {
+            if (arg.Parameter is null || !IsNonNullHarmonyMethodArgument(arg))
+            {
+                continue;
+            }
+
+            if (string.Equals(arg.Parameter.Name, "prefix", StringComparison.OrdinalIgnoreCase))
+            {
+                kinds |= PatchSafetyAnalyzer.PatchHandlerKinds.Prefix;
+            }
+            else if (string.Equals(arg.Parameter.Name, "postfix", StringComparison.OrdinalIgnoreCase))
+            {
+                kinds |= PatchSafetyAnalyzer.PatchHandlerKinds.Postfix;
+            }
+            else if (string.Equals(arg.Parameter.Name, "finalizer", StringComparison.OrdinalIgnoreCase))
+            {
+                kinds |= PatchSafetyAnalyzer.PatchHandlerKinds.Finalizer;
+            }
+        }
+
+        return kinds;
+    }
+
+    private static bool IsNonNullHarmonyMethodArgument(IArgumentOperation arg)
+    {
+        if (arg.ArgumentKind == ArgumentKind.DefaultValue || arg.IsImplicit)
+        {
+            return false;
+        }
+
+        var value = arg.Value;
+        while (value is IConversionOperation conv)
+        {
+            value = conv.Operand;
+        }
+
+        if (value is IDefaultValueOperation)
+        {
+            return false;
+        }
+
+        if (value.ConstantValue is { HasValue: true, Value: null })
+        {
+            return false;
+        }
+
+        return true;
     }
 
     private static bool IsParameterBackedExpression(IOperation operation)
@@ -1116,6 +1181,7 @@ internal static class RoslynPatchDiscovery
         ResolvedPatchTarget target,
         ImmutableArray<IOperation> providerOps,
         bool isReverseOnly,
+        PatchSafetyAnalyzer.PatchHandlerKinds handlerKinds,
         InteropUniverse universe,
         HashSet<(string SourceType, string SourceMember, string TargetType, string TargetMember)> existingInlinedByTarget,
         HashSet<(string FilePath, int Line)> existingInlinedByLocation,
@@ -1182,9 +1248,13 @@ internal static class RoslynPatchDiscovery
 
         var (diagFile, diagLine, diagCol, diagEndLine) = ExtractLocation(target.ProviderLocation, project.CsprojPath);
 
-        if (coverage is not null)
+        if (coverage is not null && handlerKinds != PatchSafetyAnalyzer.PatchHandlerKinds.None)
         {
-            coverage.NonReversePatchedMethods.Add((definingAsm.ShortAssemblyName, indexedMethod.MetadataToken));
+            var callerKey = (definingAsm.ShortAssemblyName, indexedMethod.MetadataToken);
+            coverage.PatchedCallerKindsByMethod[callerKey] =
+                coverage.PatchedCallerKindsByMethod.TryGetValue(callerKey, out var existingKinds)
+                    ? existingKinds | handlerKinds
+                    : handlerKinds;
             if (indexedMethod.InlinedInto is { Count: > 0 })
             {
                 coverage.InlinedCandidates.Add((
@@ -1194,7 +1264,8 @@ internal static class RoslynPatchDiscovery
                     sourceTypeName,
                     sourceMemberName,
                     diagFile,
-                    diagLine));
+                    diagLine,
+                    handlerKinds));
             }
         }
 
@@ -1645,6 +1716,81 @@ internal static class RoslynPatchDiscovery
         }
 
         return false;
+    }
+
+    private static PatchSafetyAnalyzer.PatchHandlerKinds CollectTypeActiveHandlerKinds(
+        INamedTypeSymbol namedType,
+        bool isModulePatch,
+        HashSet<IMethodSymbol>? excludedMethods = null)
+    {
+        var kinds = PatchSafetyAnalyzer.PatchHandlerKinds.None;
+        foreach (var m in namedType.GetMembers().OfType<IMethodSymbol>())
+        {
+            if (m.IsImplicitlyDeclared || m.MethodKind != MethodKind.Ordinary)
+            {
+                continue;
+            }
+
+            if (excludedMethods is not null && excludedMethods.Contains(m))
+            {
+                continue;
+            }
+
+            kinds |= CollectMethodActiveHandlerKinds(m, isModulePatch);
+        }
+
+        return kinds;
+    }
+
+    private static PatchSafetyAnalyzer.PatchHandlerKinds CollectMethodActiveHandlerKinds(
+        IMethodSymbol method,
+        bool isModulePatch)
+    {
+        var kinds = PatchSafetyAnalyzer.PatchHandlerKinds.None;
+        var hasExplicitHandlerAttr = false;
+
+        foreach (var attr in method.GetAttributes())
+        {
+            var name = attr.AttributeClass?.Name;
+            if (name is "PatchReverse" or "PatchReverseAttribute" or
+                "HarmonyReversePatch" or "HarmonyReversePatchAttribute" or
+                "PatchTranspiler" or "PatchTranspilerAttribute" or
+                "PatchILManipulator" or "PatchILManipulatorAttribute" or
+                "HarmonyTranspiler" or "HarmonyTranspilerAttribute" or
+                "HarmonyILManipulator" or "HarmonyILManipulatorAttribute")
+            {
+                return PatchSafetyAnalyzer.PatchHandlerKinds.None;
+            }
+
+            if (name is "PatchPrefix" or "PatchPrefixAttribute" or "HarmonyPrefix" or "HarmonyPrefixAttribute")
+            {
+                hasExplicitHandlerAttr = true;
+                kinds |= PatchSafetyAnalyzer.PatchHandlerKinds.Prefix;
+            }
+            else if (name is "PatchPostfix" or "PatchPostfixAttribute" or "HarmonyPostfix" or "HarmonyPostfixAttribute")
+            {
+                hasExplicitHandlerAttr = true;
+                kinds |= PatchSafetyAnalyzer.PatchHandlerKinds.Postfix;
+            }
+            else if (name is "PatchFinalizer" or "PatchFinalizerAttribute" or "HarmonyFinalizer" or "HarmonyFinalizerAttribute")
+            {
+                hasExplicitHandlerAttr = true;
+                kinds |= PatchSafetyAnalyzer.PatchHandlerKinds.Finalizer;
+            }
+        }
+
+        if (!isModulePatch && !hasExplicitHandlerAttr)
+        {
+            kinds |= method.Name switch
+            {
+                "Prefix" => PatchSafetyAnalyzer.PatchHandlerKinds.Prefix,
+                "Postfix" => PatchSafetyAnalyzer.PatchHandlerKinds.Postfix,
+                "Finalizer" => PatchSafetyAnalyzer.PatchHandlerKinds.Finalizer,
+                _ => PatchSafetyAnalyzer.PatchHandlerKinds.None,
+            };
+        }
+
+        return kinds;
     }
 
     private static bool IsReverseOnlyPatchType(INamedTypeSymbol namedType)
