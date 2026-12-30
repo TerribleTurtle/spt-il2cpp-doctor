@@ -30,8 +30,11 @@ public static class PatchSafetyAnalyzer
 
     private static readonly HashSet<string> ActivePatchHandlerAttributes = new(StringComparer.Ordinal)
     {
+        "PatchPrefix",
         "PatchPrefixAttribute",
+        "PatchPostfix",
         "PatchPostfixAttribute",
+        "PatchFinalizer",
         "PatchFinalizerAttribute",
         "HarmonyPrefix",
         "HarmonyPrefixAttribute",
@@ -40,6 +43,41 @@ public static class PatchSafetyAnalyzer
         "HarmonyFinalizer",
         "HarmonyFinalizerAttribute",
     };
+
+    [Flags]
+    internal enum PatchHandlerKinds
+    {
+        None = 0,
+        Prefix = 1,
+        Postfix = 2,
+        Finalizer = 4,
+    }
+
+    internal static bool IsCallerHandlerKindCompatible(
+        PatchHandlerKinds calleeKinds,
+        PatchHandlerKinds callerKinds)
+    {
+        if (calleeKinds == PatchHandlerKinds.None || callerKinds == PatchHandlerKinds.None)
+        {
+            return false;
+        }
+
+        // A Postfix/Finalizer-only caller executes after the inlined callee body and can never cover a Prefix callee.
+        if ((calleeKinds & PatchHandlerKinds.Prefix) != 0 &&
+            (callerKinds & PatchHandlerKinds.Prefix) == 0)
+        {
+            return false;
+        }
+
+        // A Postfix-only caller does not execute on thrown exceptions, so it cannot cover a Finalizer callee.
+        if ((calleeKinds & PatchHandlerKinds.Finalizer) != 0 &&
+            (callerKinds & (PatchHandlerKinds.Prefix | PatchHandlerKinds.Finalizer)) == 0)
+        {
+            return false;
+        }
+
+        return true;
+    }
 
     public static DoctorReport Analyze(
         IReadOnlyList<string> assemblyPaths,
@@ -127,13 +165,15 @@ public static class PatchSafetyAnalyzer
             var resolverUniverse = universe.Capabilities.InteropAssembliesLoaded ? universe : null;
             var discoveredPatches = DiscoverPatchesInAssembly(modAsm, resolverUniverse);
 
-            HashSet<(string AssemblyName, int MetadataToken)>? nonReversePatchedMethods = null;
+            Dictionary<(string AssemblyName, int MetadataToken), PatchHandlerKinds>? patchedCallerKindsByMethod = null;
             if (universe.Capabilities.InteropAssembliesLoaded && discoveredPatches.Count > 1)
             {
-                nonReversePatchedMethods = new HashSet<(string AssemblyName, int MetadataToken)>();
+                patchedCallerKindsByMethod = new Dictionary<(string AssemblyName, int MetadataToken), PatchHandlerKinds>();
                 foreach (var candidate in discoveredPatches)
                 {
+                    var candidateKinds = ComputeActiveHandlerKinds(candidate.Handlers);
                     if (candidate.IsReverseOnlyPatch ||
+                        candidateKinds == PatchHandlerKinds.None ||
                         candidate.Extraction.Outcome != TargetExtractionOutcome.StaticQuery ||
                         candidate.Extraction.Query is null)
                     {
@@ -145,9 +185,12 @@ public static class PatchSafetyAnalyzer
                         candidateResolution.TargetMethod is not null &&
                         candidateResolution.DefiningAssembly is not null)
                     {
-                        nonReversePatchedMethods.Add((
+                        var callerKey = (
                             candidateResolution.DefiningAssembly.ShortAssemblyName,
-                            candidateResolution.TargetMethod.MetadataToken));
+                            candidateResolution.TargetMethod.MetadataToken);
+                        patchedCallerKindsByMethod[callerKey] = patchedCallerKindsByMethod.TryGetValue(callerKey, out var existingKinds)
+                            ? existingKinds | candidateKinds
+                            : candidateKinds;
                     }
                 }
             }
@@ -493,7 +536,7 @@ public static class PatchSafetyAnalyzer
                 if (!unit.IsReverseOnlyPatch)
                 {
                     // SPTIL008: [InlinedInto] + PdataIndex unmarked leaf-function fallback
-                    CheckInlinedTarget(modAsm, unit, universe, definingAsm, targetType, targetMethod, targetRva, nonReversePatchedMethods, diagnostics);
+                    CheckInlinedTarget(modAsm, unit, universe, definingAsm, targetType, targetMethod, targetRva, patchedCallerKindsByMethod, diagnostics);
 
                     // SPTIL009: generic method or reference-type generic class body sharing
                     CheckGenericSharedBody(modAsm, unit, universe, definingAsm, query, targetType, targetMethod, effectiveTypeArgs, diagnostics);
@@ -995,14 +1038,19 @@ public static class PatchSafetyAnalyzer
         PartitionInliningCallers(
             InlinedIntoInfo inlined,
             InteropUniverse universe,
-            HashSet<(string AssemblyName, int MetadataToken)>? nonReversePatchedMethods)
+            PatchHandlerKinds calleeHandlerKinds,
+            IReadOnlyDictionary<(string AssemblyName, int MetadataToken), PatchHandlerKinds>? patchedCallerKindsByMethod)
     {
         var callers = inlined.Callers
             .Where(static c => !string.IsNullOrWhiteSpace(c))
             .Select(static c => c.Trim())
             .ToList();
 
-        if (nonReversePatchedMethods is null || nonReversePatchedMethods.Count == 0 || inlined.Count <= 0 || callers.Count == 0)
+        if (calleeHandlerKinds == PatchHandlerKinds.None ||
+            patchedCallerKindsByMethod is null ||
+            patchedCallerKindsByMethod.Count == 0 ||
+            inlined.Count <= 0 ||
+            callers.Count == 0)
         {
             return (callers, callers, 0, false);
         }
@@ -1013,7 +1061,8 @@ public static class PatchSafetyAnalyzer
         foreach (var caller in callers)
         {
             if (InteropInspector.TryResolveExactSingleCaller(universe, caller, out var callerAsm, out var callerToken) &&
-                nonReversePatchedMethods.Contains((callerAsm, callerToken)))
+                patchedCallerKindsByMethod.TryGetValue((callerAsm, callerToken), out var callerKinds) &&
+                IsCallerHandlerKindCompatible(calleeHandlerKinds, callerKinds))
             {
                 patchedNamedCount++;
             }
@@ -1095,7 +1144,7 @@ public static class PatchSafetyAnalyzer
         IndexedType targetType,
         IndexedMethod targetMethod,
         long targetRva,
-        HashSet<(string AssemblyName, int MetadataToken)>? nonReversePatchedMethods,
+        IReadOnlyDictionary<(string AssemblyName, int MetadataToken), PatchHandlerKinds>? patchedCallerKindsByMethod,
         List<DoctorDiagnostic> diagnostics)
     {
         if (targetMethod.InlinedInto is { } inlined)
@@ -1106,8 +1155,9 @@ public static class PatchSafetyAnalyzer
 
             if (inlined.Count > 0)
             {
+                var calleeHandlerKinds = ComputeActiveHandlerKinds(unit.Handlers);
                 var (callers, uncoveredCallers, patchedNamedCount, allCallersPatched) =
-                    PartitionInliningCallers(inlined, universe, nonReversePatchedMethods);
+                    PartitionInliningCallers(inlined, universe, calleeHandlerKinds, patchedCallerKindsByMethod);
                 if (allCallersPatched)
                 {
                     return;
@@ -2025,12 +2075,29 @@ public static class PatchSafetyAnalyzer
     private sealed record PatchHandlerInfo(
         IndexedMethod Method,
         bool IsSignatureCheckedHandler,
-        bool IsPrefix,
+        PatchHandlerKinds HandlerKinds,
         bool IsReversePatch,
         bool HasRemovedSptAttribute,
         bool HasUnsupportedHarmonyIlAttribute,
         string? RemovedOrUnsupportedAttributeName,
-        Dictionary<int, HarmonyArgumentTarget>? HarmonyArgumentMappings);
+        Dictionary<int, HarmonyArgumentTarget>? HarmonyArgumentMappings)
+    {
+        public bool IsPrefix => (HandlerKinds & PatchHandlerKinds.Prefix) != 0;
+    }
+
+    private static PatchHandlerKinds ComputeActiveHandlerKinds(IReadOnlyList<PatchHandlerInfo> handlers)
+    {
+        var kinds = PatchHandlerKinds.None;
+        foreach (var handler in handlers)
+        {
+            if (!handler.IsReversePatch && !handler.HasRemovedSptAttribute && !handler.HasUnsupportedHarmonyIlAttribute)
+            {
+                kinds |= handler.HandlerKinds;
+            }
+        }
+
+        return kinds;
+    }
 
     private sealed record DiscoveredPatchUnit(
         IndexedType PatchType,
@@ -2186,7 +2253,7 @@ public static class PatchSafetyAnalyzer
 
             var md = mr.GetMethodDefinition(mdHandle);
             var isSigChecked = false;
-            var isPrefix = false;
+            var handlerKinds = PatchHandlerKinds.None;
             var isReversePatch = false;
             var hasRemovedSpt = false;
             var hasUnsupportedHarmony = false;
@@ -2217,9 +2284,17 @@ public static class PatchSafetyAnalyzer
                 else if (ActivePatchHandlerAttributes.Contains(attrName))
                 {
                     isSigChecked = true;
-                    if (attrName is "PatchPrefixAttribute" or "HarmonyPrefix" or "HarmonyPrefixAttribute")
+                    if (attrName is "PatchPrefix" or "PatchPrefixAttribute" or "HarmonyPrefix" or "HarmonyPrefixAttribute")
                     {
-                        isPrefix = true;
+                        handlerKinds |= PatchHandlerKinds.Prefix;
+                    }
+                    else if (attrName is "PatchPostfix" or "PatchPostfixAttribute" or "HarmonyPostfix" or "HarmonyPostfixAttribute")
+                    {
+                        handlerKinds |= PatchHandlerKinds.Postfix;
+                    }
+                    else if (attrName is "PatchFinalizer" or "PatchFinalizerAttribute" or "HarmonyFinalizer" or "HarmonyFinalizerAttribute")
+                    {
+                        handlerKinds |= PatchHandlerKinds.Finalizer;
                     }
                 }
             }
@@ -2230,10 +2305,13 @@ public static class PatchSafetyAnalyzer
                 if (indexedMethod.Name is "Prefix" or "Postfix" or "Finalizer")
                 {
                     isSigChecked = true;
-                    if (string.Equals(indexedMethod.Name, "Prefix", StringComparison.Ordinal))
+                    handlerKinds |= indexedMethod.Name switch
                     {
-                        isPrefix = true;
-                    }
+                        "Prefix" => PatchHandlerKinds.Prefix,
+                        "Postfix" => PatchHandlerKinds.Postfix,
+                        "Finalizer" => PatchHandlerKinds.Finalizer,
+                        _ => PatchHandlerKinds.None,
+                    };
                 }
                 else if (indexedMethod.Name is "Transpiler" or "ILManipulator")
                 {
@@ -2250,7 +2328,7 @@ public static class PatchSafetyAnalyzer
                 list.Add(new PatchHandlerInfo(
                     indexedMethod,
                     isSigChecked,
-                    isPrefix,
+                    handlerKinds,
                     isReversePatch,
                     hasRemovedSpt,
                     hasUnsupportedHarmony,
