@@ -1804,7 +1804,7 @@ public sealed class RuleDocumentationAndSchemaParityTests
         return sb.ToString();
     }
 
-    private static string FindRepositoryRoot()
+    internal static string FindRepositoryRoot()
     {
         var dir = new DirectoryInfo(AppContext.BaseDirectory);
         while (dir is not null)
@@ -1848,7 +1848,7 @@ public sealed class RuleDocumentationAndSchemaParityTests
         }
     }
 
-    private static void AssertValidAgainstDraft202012Schema(JsonElement rootSchema, string schemaFilePath, string jsonPayload)
+    internal static void AssertValidAgainstDraft202012Schema(JsonElement rootSchema, string schemaFilePath, string jsonPayload)
     {
         using var doc = JsonDocument.Parse(jsonPayload);
         var errors = new List<string>();

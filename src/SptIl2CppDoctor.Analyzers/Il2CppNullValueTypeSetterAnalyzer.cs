@@ -120,7 +120,173 @@ public sealed class Il2CppNullValueTypeSetterAnalyzer : DiagnosticAnalyzer
                     DiagnosticDescriptors.Sptil031NullValueTypeSetter,
                     assignment.Value.Syntax.GetLocation(),
                     fieldMessage));
+            return;
         }
+
+        // Case 3: Active Harmony / ModulePatch handler assigning null/default to ref/out non-blittable Il2CppSystem.ValueType param or __result.
+        if (assignment.Target is IParameterReferenceOperation paramRef)
+        {
+            var param = paramRef.Parameter;
+            if (param.RefKind is not (RefKind.Ref or RefKind.Out) ||
+                string.Equals(param.Name, "__state", StringComparison.Ordinal))
+            {
+                return;
+            }
+
+            if (!IsIl2CppBoxedValueType(param.Type, out var boxedValueType))
+            {
+                return;
+            }
+
+            if (param.ContainingSymbol is not IMethodSymbol handlerMethod ||
+                !IsActiveHarmonyOrModulePatchHandler(handlerMethod))
+            {
+                return;
+            }
+
+            var kindLabel = isDefaultExpression ? "default" : "null";
+            var refKindLabel = param.RefKind == RefKind.Out ? "out" : "ref";
+            var typeDisplay = boxedValueType
+                .WithNullableAnnotation(NullableAnnotation.NotAnnotated)
+                .ToDisplayString(SymbolDisplayFormat.MinimallyQualifiedFormat);
+
+            var paramMessage = string.Equals(param.Name, "__result", StringComparison.Ordinal)
+                ? $"Assigning '{kindLabel}' to Harmony '{refKindLabel} __result' (type '{typeDisplay}') leaves a null wrapper that can throw NullReferenceException in downstream Harmony postfixes or later reads (even though native return unboxing zero-initializes via Initblk/Initobj); assign 'new {typeDisplay}()' instead"
+                : $"Assigning '{kindLabel}' to Harmony '{refKindLabel} {param.Name}' (type '{typeDisplay}') throws NullReferenceException in Il2CppObjectBaseToPtrNotNull when the original runs or silently drops the write-back in TrampolineHelpers.CopyBoxedStructTo; assign 'new {typeDisplay}()' instead";
+
+            context.ReportDiagnostic(
+                Diagnostic.Create(
+                    DiagnosticDescriptors.Sptil031NullValueTypeSetter,
+                    assignment.Value.Syntax.GetLocation(),
+                    paramMessage));
+        }
+    }
+
+    private static bool IsActiveHarmonyOrModulePatchHandler(IMethodSymbol method)
+    {
+        if (method.IsImplicitlyDeclared ||
+            method.MethodKind != MethodKind.Ordinary ||
+            method.ContainingType is not { } ownerType)
+        {
+            return false;
+        }
+
+        // Reverse patches (class-level or method-level) are always exempt.
+        if (HasReversePatchAttribute(ownerType) || HasReversePatchAttribute(method))
+        {
+            return false;
+        }
+
+        var hasHarmonyPatchOnMethod = false;
+        foreach (var attr in method.GetAttributes())
+        {
+            var attrClass = attr.AttributeClass;
+            if (attrClass is null || attrClass.ContainingType is not null)
+            {
+                continue;
+            }
+
+            if (IsActiveSptOrHarmonyHandlerAttribute(attrClass))
+            {
+                return true;
+            }
+
+            if (IsHarmonyPatchAttribute(attrClass))
+            {
+                hasHarmonyPatchOnMethod = true;
+            }
+        }
+
+        if (method.Name is "Prefix" or "Postfix" or "Finalizer" &&
+            (hasHarmonyPatchOnMethod || HasHarmonyPatchAttribute(ownerType)))
+        {
+            return true;
+        }
+
+        return false;
+    }
+
+    private static bool HasReversePatchAttribute(ISymbol symbol)
+    {
+        foreach (var attr in symbol.GetAttributes())
+        {
+            var attrClass = attr.AttributeClass;
+            if (attrClass is null || attrClass.ContainingType is not null)
+            {
+                continue;
+            }
+
+            if (attrClass.TypeKind != TypeKind.Error &&
+                attrClass.MetadataName is "HarmonyReversePatch" or "HarmonyReversePatchAttribute" &&
+                Il2CppSymbols.HasFullNamespace(attrClass.ContainingNamespace, "HarmonyLib"))
+            {
+                return true;
+            }
+
+            if (attrClass.Name is "PatchReverse" or "PatchReverseAttribute" ||
+                attrClass.MetadataName is "PatchReverse" or "PatchReverseAttribute")
+            {
+                if (attrClass.TypeKind == TypeKind.Error
+                    ? Il2CppSymbols.IsSptPatchingOrGlobalErrorNamespace(attrClass.ContainingNamespace)
+                    : Il2CppSymbols.IsSptPatchingNamespace(attrClass.ContainingNamespace))
+                {
+                    return true;
+                }
+            }
+        }
+
+        return false;
+    }
+
+    private static bool HasHarmonyPatchAttribute(ISymbol symbol)
+    {
+        foreach (var attr in symbol.GetAttributes())
+        {
+            if (IsHarmonyPatchAttribute(attr.AttributeClass))
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    private static bool IsHarmonyPatchAttribute(INamedTypeSymbol? attrClass)
+    {
+        return attrClass is not null &&
+               attrClass.TypeKind != TypeKind.Error &&
+               attrClass.ContainingType is null &&
+               attrClass.MetadataName is "HarmonyPatch" or "HarmonyPatchAttribute" &&
+               Il2CppSymbols.HasFullNamespace(attrClass.ContainingNamespace, "HarmonyLib");
+    }
+
+    private static bool IsActiveSptOrHarmonyHandlerAttribute(INamedTypeSymbol attrClass)
+    {
+        if (attrClass.TypeKind != TypeKind.Error &&
+            attrClass.MetadataName is
+                "HarmonyPrefix" or "HarmonyPrefixAttribute" or
+                "HarmonyPostfix" or "HarmonyPostfixAttribute" or
+                "HarmonyFinalizer" or "HarmonyFinalizerAttribute" &&
+            Il2CppSymbols.HasFullNamespace(attrClass.ContainingNamespace, "HarmonyLib"))
+        {
+            return true;
+        }
+
+        if (attrClass.Name is
+                "PatchPrefix" or "PatchPrefixAttribute" or
+                "PatchPostfix" or "PatchPostfixAttribute" or
+                "PatchFinalizer" or "PatchFinalizerAttribute" ||
+            attrClass.MetadataName is
+                "PatchPrefix" or "PatchPrefixAttribute" or
+                "PatchPostfix" or "PatchPostfixAttribute" or
+                "PatchFinalizer" or "PatchFinalizerAttribute")
+        {
+            return attrClass.TypeKind == TypeKind.Error
+                ? Il2CppSymbols.IsSptPatchingOrGlobalErrorNamespace(attrClass.ContainingNamespace)
+                : Il2CppSymbols.IsSptPatchingNamespace(attrClass.ContainingNamespace);
+        }
+
+        return false;
     }
 
     internal static bool IsIl2CppBoxedValueType(ITypeSymbol? type, out INamedTypeSymbol boxedValueType)

@@ -6,19 +6,24 @@ namespace SptIl2CppDoctor.Core.Metadata;
 public sealed class PdataIndex
 {
     private const int RuntimeFunctionEntrySize = 12;
+    private const int UnwindHeaderSize = 4;
+    private const byte UnwFlagChainInfo = 0x4;
+    private const int MaxChainDepth = 32;
 
-    public static PdataIndex Empty { get; } = new([], isAvailable: false);
+    public static PdataIndex Empty { get; } = new([], chainedEntryCount: 0, isAvailable: false);
 
-    private readonly (uint Begin, uint End)[] _ranges;
+    private readonly (uint Begin, uint End, uint PrimaryBegin)[] _ranges;
 
-    private PdataIndex((uint Begin, uint End)[] ranges, bool isAvailable)
+    private PdataIndex((uint Begin, uint End, uint PrimaryBegin)[] ranges, int chainedEntryCount, bool isAvailable)
     {
         _ranges = ranges;
+        ChainedEntryCount = chainedEntryCount;
         IsAvailable = isAvailable;
     }
 
     public bool IsAvailable { get; }
     public int EntryCount => _ranges.Length;
+    public int ChainedEntryCount { get; }
 
     public static PdataIndex Load(string gameAssemblyPath)
     {
@@ -56,10 +61,28 @@ public sealed class PdataIndex
             return Empty;
         }
 
+        var sectionHeaders = pe.PEHeaders.SectionHeaders;
+        var sectionBlocks = new List<PeSectionBlock>(sectionHeaders.Length);
+        foreach (var header in sectionHeaders)
+        {
+            if (header.VirtualAddress <= 0 || header.SizeOfRawData <= 0)
+            {
+                continue;
+            }
+
+            var block = pe.GetSectionData(header.VirtualAddress);
+            if (block.Length > 0)
+            {
+                sectionBlocks.Add(new PeSectionBlock((uint)header.VirtualAddress, block));
+            }
+        }
+
+        var sectionsSpan = System.Runtime.InteropServices.CollectionsMarshal.AsSpan(sectionBlocks);
         var bytes = sectionData.GetContent(0, entryCount * RuntimeFunctionEntrySize).AsSpan();
-        var list = new List<(uint Begin, uint End)>(entryCount);
+        var list = new List<(uint Begin, uint End, uint PrimaryBegin)>(entryCount);
         var isSorted = true;
         var prevBegin = 0u;
+        var chainedCount = 0;
 
         for (var i = 0; i < entryCount; i++)
         {
@@ -71,12 +94,19 @@ public sealed class PdataIndex
                 continue;
             }
 
+            var unwindRva = BinaryPrimitives.ReadUInt32LittleEndian(slice.Slice(8, 4));
+            var primaryBegin = ResolvePrimaryBegin(sectionsSpan, begin, unwindRva);
+            if (primaryBegin != begin)
+            {
+                chainedCount++;
+            }
+
             if (begin < prevBegin)
             {
                 isSorted = false;
             }
             prevBegin = begin;
-            list.Add((begin, end));
+            list.Add((begin, end, primaryBegin));
         }
 
         var arr = list.ToArray();
@@ -85,15 +115,19 @@ public sealed class PdataIndex
             Array.Sort(arr, static (a, b) => a.Begin.CompareTo(b.Begin));
         }
 
-        return new PdataIndex(arr, isAvailable: true);
+        return new PdataIndex(arr, chainedCount, isAvailable: true);
     }
 
-    public bool Contains(long rva) => TryGetFunctionRange(rva, out _, out _);
+    public bool Contains(long rva) => TryGetFunctionRange(rva, out _, out _, out _);
 
-    public bool TryGetFunctionRange(long rva, out uint begin, out uint end)
+    public bool TryGetFunctionRange(long rva, out uint begin, out uint end) =>
+        TryGetFunctionRange(rva, out begin, out end, out _);
+
+    public bool TryGetFunctionRange(long rva, out uint begin, out uint end, out uint primaryBegin)
     {
         begin = 0;
         end = 0;
+        primaryBegin = 0;
         if (!IsAvailable || rva <= 0 || rva > uint.MaxValue || _ranges.Length == 0)
         {
             return false;
@@ -122,6 +156,7 @@ public sealed class PdataIndex
         {
             begin = _ranges[candidate].Begin;
             end = _ranges[candidate].End;
+            primaryBegin = _ranges[candidate].PrimaryBegin;
             return true;
         }
 
@@ -164,5 +199,120 @@ public sealed class PdataIndex
         }
 
         return false;
+    }
+
+    private static uint ResolvePrimaryBegin(
+        ReadOnlySpan<PeSectionBlock> sections,
+        uint originalBegin,
+        uint initialUnwindRva)
+    {
+        var currentBegin = originalBegin;
+        var currentUnwind = initialUnwindRva & ~1u;
+        Span<uint> visited = stackalloc uint[MaxChainDepth + 1];
+
+        for (var depth = 0; depth <= MaxChainDepth; depth++)
+        {
+            if (currentUnwind == 0)
+            {
+                return originalBegin;
+            }
+
+            for (var v = 0; v < depth; v++)
+            {
+                if (visited[v] == currentUnwind)
+                {
+                    return originalBegin;
+                }
+            }
+
+            visited[depth] = currentUnwind;
+
+            if (!TryReadUnwindHeader(sections, currentUnwind, out var block, out var offset, out var flags, out var countOfCodes))
+            {
+                return originalBegin;
+            }
+
+            if ((flags & UnwFlagChainInfo) == 0)
+            {
+                return currentBegin;
+            }
+
+            if (depth == MaxChainDepth)
+            {
+                return originalBegin;
+            }
+
+            var alignedCodeCount = (countOfCodes + 1) & ~1;
+            var chainOffset = UnwindHeaderSize + (alignedCodeCount * 2);
+            if (block.Length - offset < chainOffset + RuntimeFunctionEntrySize)
+            {
+                return originalBegin;
+            }
+
+            var chainReader = block.GetReader(offset + chainOffset, RuntimeFunctionEntrySize);
+            var parentBegin = chainReader.ReadUInt32();
+            var parentEnd = chainReader.ReadUInt32();
+            var parentUnwind = chainReader.ReadUInt32();
+            if (parentBegin == 0 || parentEnd <= parentBegin)
+            {
+                return originalBegin;
+            }
+
+            currentBegin = parentBegin;
+            currentUnwind = parentUnwind & ~1u;
+        }
+
+        return originalBegin;
+    }
+
+    private static bool TryReadUnwindHeader(
+        ReadOnlySpan<PeSectionBlock> sections,
+        uint unwindRva,
+        out PEMemoryBlock block,
+        out int offset,
+        out int flags,
+        out byte countOfCodes)
+    {
+        for (var i = 0; i < sections.Length; i++)
+        {
+            var sec = sections[i];
+            if (unwindRva < sec.VirtualAddress)
+            {
+                continue;
+            }
+
+            var rel = unwindRva - sec.VirtualAddress;
+            if (rel >= (uint)sec.Block.Length)
+            {
+                continue;
+            }
+
+            var localOffset = (int)rel;
+            if (sec.Block.Length - localOffset < UnwindHeaderSize)
+            {
+                break;
+            }
+
+            var reader = sec.Block.GetReader(localOffset, UnwindHeaderSize);
+            var versionAndFlags = reader.ReadByte();
+            _ = reader.ReadByte(); // SizeOfProlog
+            countOfCodes = reader.ReadByte();
+            flags = versionAndFlags >> 3;
+            block = sec.Block;
+            offset = localOffset;
+            return true;
+        }
+
+        block = default;
+        offset = 0;
+        flags = 0;
+        countOfCodes = 0;
+        return false;
+    }
+
+    private readonly struct PeSectionBlock(uint virtualAddress, PEMemoryBlock block)
+    {
+        public uint VirtualAddress { get; } = virtualAddress;
+        public PEMemoryBlock Block { get; } = block;
     }
 }

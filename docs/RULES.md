@@ -51,7 +51,7 @@ CLI exit gating defaults to `--fail-on error`; pass `--fail-on warn` in CI to al
 | [`SPTIL028`](#sptil028) | `Reflection` | `Warning` | `ConfirmedTrap` | Engine A + B | CLR `System.*` or `T[]` type in reflection `Type[]` signature misses the IL2CPP method overload or hits a synthetic wrapper. |
 | [`SPTIL029`](#sptil029) | `RuntimeFootgun` | `Warning` | `ConfirmedTrap` | Engine A + B | CLR reference equality (`==`, `!=`, or `ReferenceEquals`) on `IIl2CppObjectBase` interface operands compares transient managed proxies instead of native pointers. |
 | [`SPTIL030`](#sptil030) | `ClassInjection` | `Error` | `ConfirmedTrap` | Engine A + B | Generic managed subclass of `Il2CppObjectBase` (or concrete subclass of one) cannot be registered by `ClassInjector`. |
-| [`SPTIL031`](#sptil031) | `RuntimeFootgun` | `Error` | `ConfirmedTrap` | Engine A + B | Passing `null` or `default` to an IL2CPP value-type setter (`Il2CppSystem.ValueType` / `Il2CppSystem.Nullable<T>`) throws `NullReferenceException` at runtime. |
+| [`SPTIL031`](#sptil031) | `RuntimeFootgun` | `Error` | `ConfirmedTrap` | Engine A + B | Assigning `null` or `default` to an IL2CPP `ValueType` field accessor, array element, or Harmony `ref`/`out` parameter throws `NullReferenceException` or silently drops write-backs. |
 | [`SPTIL032`](#sptil032) | `ClassInjection` | `Error` | `ConfirmedTrap` | Engine A + B | Plain managed class implements an `IIl2CppObjectBase` interface without inheriting `Il2CppObjectBase`. |
 | [`SPTIL033`](#sptil033) | `Threading` | `Warning` | `ConfirmedTrap` | Engine A + B | `lock(...)` or `Monitor.Enter(...)` on an `Il2CppObjectBase` / `IIl2CppObjectBase` wrapper locks a transient proxy instead of native identity. |
 | [`SPTIL034`](#sptil034) | `Reflection` | `Warning` | `ConfirmedTrap` | Engine A + B | Unfiltered constructor reflection on an IL2CPP wrapper includes synthetic `T(IntPtr)` constructors and throws `InvalidOperationException` on `.Single()`. |
@@ -981,12 +981,19 @@ public sealed class IntPooledBehaviour : MonoBehaviour
 ---
 
 ### SPTIL031
-**Assigning `null` or `default` to an IL2CPP value-type setter throws `NullReferenceException`**
+**Assigning `null` or `default` to an IL2CPP `ValueType` field, array element, or Harmony `ref`/`out` parameter**
 - **Category:** `RuntimeFootgun` · **Severity:** `Error` · **Certainty:** `ConfirmedTrap` · **Engine:** `Engine A (Compiled IL) + Engine B (Roslyn)`
-- **Trigger:** Assigning `null`, `default`, or `default(T)` to an instance IL2CPP `[FieldAccessor]` property setter or `Il2CppReferenceArray<T>` / `Il2CppArrayBase<T>` indexer typed as a non-blittable `Il2CppSystem.ValueType` wrapper (such as `Il2CppSystem.Nullable<T>`, `Il2CppSystem.Guid`, or EFT non-blittable struct wrappers). Method parameters and closed static `[FieldAccessor]` setters (which call `Il2CppValueTypeToPtr` and safely zero-box) are exempt.
-- **Why it breaks in SPT 5.0 IL2CPP:** `Il2CppInterop` represents non-blittable IL2CPP structs as managed reference wrapper classes inheriting `Il2CppSystem.ValueType`, and generated setters call `IL2CPP.Il2CppObjectBaseToPtrNotNull(value)` before copying the native value bytes. Passing `null` or `default` throws `NullReferenceException` at runtime instead of writing a zeroed or empty struct.
+- **Trigger:** Assigning `null`, `default`, or `default(T)` to a non-blittable `Il2CppSystem.ValueType` wrapper (such as `Il2CppSystem.Nullable<T>`, `Il2CppSystem.Guid`, `EFT.MongoID`, or EFT non-blittable struct wrappers) via:
+  1. An instance IL2CPP `[FieldAccessor]` property setter;
+  2. An `Il2CppReferenceArray<T>` / `Il2CppArrayBase<T>` indexer; or
+  3. A `ref` or `out` parameter (including `__result`) inside an active Harmony / `ModulePatch` handler (`[PatchPrefix]`/`[PatchPostfix]`/`[PatchFinalizer]`, `[HarmonyPrefix]`/`[HarmonyPostfix]`/`[HarmonyFinalizer]`, or convention `Prefix`/`Postfix`/`Finalizer` on a `[HarmonyPatch]` type or method).
+  Non-patch methods, helper methods inside patch classes, `[PatchReverse]`/`[HarmonyReversePatch]`, Harmony `__state`, closed static `[FieldAccessor]` setters (which call `Il2CppValueTypeToPtr` and safely zero-box), blittable C# structs, `Il2CppSystem.Enum`, and `Il2CppSystem.Object` are exempt.
+- **Why it breaks in SPT 5.0 IL2CPP:** `Il2CppInterop` represents non-blittable IL2CPP structs as managed reference wrapper classes inheriting `Il2CppSystem.ValueType`:
+  - Instance `[FieldAccessor]` setters and `Il2CppReferenceArray<T>.StoreValue` unbox via `IL2CPP.Il2CppObjectBaseToPtrNotNull(value)` and throw `NullReferenceException` on `null`/`default`.
+  - Harmony `ref`/`out` parameters throw `NullReferenceException` inside `Il2CppObjectBaseToPtrNotNull` when the original method runs, or silently drop the native write-back in `TrampolineHelpers.CopyBoxedStructTo`.
+  - Harmony `ref`/`out` `__result` leaves a `null` wrapper that can throw `NullReferenceException` in downstream Harmony postfixes or later reads (even though `Il2CppDetourMethodPatcher` native return unboxing zero-initializes via `Initblk`/`Initobj`).
 - **Coexistence (`auto` / `defer`):** Defers `default` / `default(T)` assignments to upstream `SPT0103`, while keeping `null` assignments active (with zero duplicate lightbulbs); `full` mode and CLI `scan` check both.
-- **IDE CodeFix (`Alt+Enter` / Fix All):** Replaces `null` or `default` with `new T()` (`BatchFixer`-enabled).
+- **IDE CodeFix (`Alt+Enter` / Fix All):** Replaces `null` or `default` with `new T()` (`BatchFixer`-enabled) across field setters, array indexers, and Harmony `ref`/`out` parameters.
 
 **Before:**
 ```csharp

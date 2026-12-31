@@ -498,12 +498,15 @@ public static partial class CompiledIlTrapAnalyzer
                             universe,
                             diagnostics);
 
-                        // 1d. Wave 4 parity: SPTIL031 (null/default ValueType setter), SPTIL033 (lock/Monitor), SPTIL034 (unfiltered GetConstructors)
+                        // 1d. Wave 4 parity: SPTIL031 (null/default ValueType setter & Harmony ref/out params), SPTIL033 (lock/Monitor), SPTIL034 (unfiltered GetConstructors)
                         AnalyzeNullValueTypeSetterCalls(
                             mr,
                             sigProvider,
                             assemblyName,
                             fullPath,
+                            typeDef,
+                            methodDef,
+                            rawMethodName,
                             sourceType,
                             sourceMember,
                             genericContext,

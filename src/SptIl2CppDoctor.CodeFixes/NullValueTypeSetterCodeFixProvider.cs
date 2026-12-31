@@ -44,9 +44,18 @@ public sealed class NullValueTypeSetterCodeFixProvider : CodeFixProvider
         }
 
         var semanticModel = await context.Document.GetSemanticModelAsync(context.CancellationToken).ConfigureAwait(false);
-        if (semanticModel?.GetOperation(assignmentSyntax, context.CancellationToken) is not ISimpleAssignmentOperation assignmentOp ||
-            assignmentOp.Target is not IPropertyReferenceOperation propRef ||
-            !Il2CppNullValueTypeSetterAnalyzer.IsIl2CppBoxedValueType(propRef.Property.Type, out var boxedValueType))
+        if (semanticModel?.GetOperation(assignmentSyntax, context.CancellationToken) is not ISimpleAssignmentOperation assignmentOp)
+        {
+            return;
+        }
+
+        var targetType = assignmentOp.Target switch
+        {
+            IPropertyReferenceOperation propRef => propRef.Property.Type,
+            IParameterReferenceOperation paramRef => paramRef.Parameter.Type,
+            _ => null,
+        };
+        if (!Il2CppNullValueTypeSetterAnalyzer.IsIl2CppBoxedValueType(targetType, out var boxedValueType))
         {
             return;
         }

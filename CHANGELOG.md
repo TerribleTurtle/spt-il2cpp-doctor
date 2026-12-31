@@ -4,6 +4,22 @@ All notable changes to `spt-il2cpp-doctor` are documented in this file.
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.6.3] - 2026-12-31
+
+### Fixed
+- **x64 `UNW_FLAG_CHAININFO` `.pdata` unwinding in `find --rva`:**
+  - Unwound chained x64 `RUNTIME_FUNCTION` entries (`flags & 0x4`, `unwindRva & ~1u`, even-aligned `CountOfCodes`, depth cap `32`, zero-copy `PEMemoryBlock.GetReader` lookups, safe fallback on malformed/unmapped unwind data) in `PdataIndex` (exposing 4-arg `TryGetFunctionRange` and `ChainedEntryCount`), `InteropFinder`, and `FindReportRenderer`.
+  - Split cold/chained `.pdata` chunks (such as `ItemManipulator.MovePathCheck`, `ItemSpecificationPanel.GetModLockedState`, and `Mod.CanBeMoved` on SPT 5.0.1) now resolve to their primary function start instead of being misreported as unknown `NativeSubroutine` entries while keeping `schemas/find.v1.schema.json` strictly unchanged (`offsetFromStart = null` for backward cold chunks).
+- **`SPTIL031` coverage for Harmony `ref`/`out` non-blittable `ValueType` parameters & `__result`:**
+  - Extended `SPTIL031` across Roslyn (`Il2CppNullValueTypeSetterAnalyzer`), `BatchFixer` CodeFix (`NullValueTypeSetterCodeFixProvider`), Engine A IL (`CompiledIlTrapAnalyzer.Wave4`), `DiagnosticDescriptors`, `RuleCatalog`, and [docs/RULES.md](https://github.com/TerribleTurtle/spt-il2cpp-doctor/blob/main/docs/RULES.md) strictly for active Harmony/`ModulePatch` handlers (`[PatchPrefix/Postfix/Finalizer]`, `[HarmonyPrefix/Postfix/Finalizer]`, and convention `Prefix`/`Postfix`/`Finalizer` on `[HarmonyPatch]` types/methods).
+  - Exempted non-patch methods, helper methods inside patch classes, `[PatchReverse]`/`[HarmonyReversePatch]`, `__state`, blittable structs, `Il2CppSystem.Enum`, and `Il2CppSystem.Object`, preserved `auto`/`defer` deferral of `default`/`default(T)` to upstream `SPT0103`, and differentiated runtime diagnostics for `__result` (downstream postfix/later-read NRE) vs `ref`/`out` parameters (`Il2CppObjectBaseToPtrNotNull` NRE or silent `TrampolineHelpers.CopyBoxedStructTo` dropped write-backs).
+- **`SPTIL008` covered-caller handler-kind compatibility & upstream baseline refresh:**
+  - Required compatible non-reverse handler kinds (`Prefix`, `Postfix`, `Finalizer`) for `SPTIL008` covered-caller suppression across Engine A and Engine B CLI scans so `Postfix`/`Finalizer`-only callers never suppress `Prefix` callees (and `Postfix`-only callers never suppress `Finalizer` callees).
+  - Refreshed tracked upstream `Il2CppInterop` baseline commit SHAs in `tools/upstream-baseline.json`.
+
+### Verification
+- `621/621` unit tests passing (`dotnet build -c Release -warnaserror`, `dotnet test -c Release --no-build`, `dotnet pack -c Release --no-build` emitting `1.6.3` `Cli` and `Analyzers` packages), `LocalCorpusOracleTests` (`6/6` on `D:\SPT5.0.1`), `34/34` external corpus scorecard PASS (`0` crashes, `0` Tier-1 FPs), `0` edits across all 5 `schemas/*.v1.schema.json`, and `Microsoft.CodeAnalysis.CSharp.Workspaces` kept isolated to `SptIl2CppDoctor.CodeFixes`.
+
 ## [1.6.2] - 2026-12-29
 
 ### Changed

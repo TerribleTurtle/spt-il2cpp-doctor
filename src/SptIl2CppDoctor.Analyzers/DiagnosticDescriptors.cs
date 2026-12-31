@@ -311,12 +311,12 @@ internal static class DiagnosticDescriptors
 
     public static readonly DiagnosticDescriptor Sptil031NullValueTypeSetter = new(
         id: "SPTIL031",
-        title: "Assigning null or default to instance IL2CPP ValueType field accessor or Il2CppReferenceArray<T> throws NullReferenceException",
+        title: "Assigning null or default to an IL2CPP ValueType field, array element, or Harmony ref/out parameter",
         messageFormat: "{0}",
         category: "RuntimeFootgun",
         defaultSeverity: DiagnosticSeverity.Error,
         isEnabledByDefault: true,
-        description: "Instance [FieldAccessor] setters and Il2CppReferenceArray<T>[i] indexers for non-blittable Il2CppSystem.ValueType wrappers unbox the value via Il2CppObjectBaseToPtrNotNull / IL2CPP.StoreValue and throw NullReferenceException on null or default; assign new T() instead.",
+        description: "Instance [FieldAccessor] setters and Il2CppReferenceArray<T>[i] indexers for non-blittable Il2CppSystem.ValueType wrappers unbox via Il2CppObjectBaseToPtrNotNull / IL2CPP.StoreValue and throw NullReferenceException on null or default; in Harmony/ModulePatch handlers, assigning null or default to ref/out ValueType parameters throws in Il2CppObjectBaseToPtrNotNull (when the original runs) or silently drops write-backs in TrampolineHelpers.CopyBoxedStructTo, and assigning null or default to ref/out __result leaves a null wrapper that can throw NullReferenceException in downstream Harmony postfixes or later reads. Assign new T() instead.",
         helpLinkUri: RulesDocBaseUri + "#sptil031");
 
     public static readonly DiagnosticDescriptor Sptil032PlainClassImplementsIl2CppInterface = new(

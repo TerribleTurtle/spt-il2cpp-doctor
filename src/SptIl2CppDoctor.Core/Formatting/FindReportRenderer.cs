@@ -144,13 +144,18 @@ public static class FindReportRenderer
             var offsetSuffix = rva.OffsetFromStart is > 0
                 ? string.Create(CultureInfo.InvariantCulture, $"+0x{rva.OffsetFromStart.Value:X}")
                 : string.Empty;
-            writer.WriteLine($"Match: {kindLabel} {rva.NativeSubroutine}{offsetSuffix} (.pdata range [{rva.PdataBegin}, {rva.PdataEnd}))");
+            var isChainedChunk = !string.IsNullOrEmpty(rva.ResolvedRva) &&
+                !string.Equals(rva.ResolvedRva, rva.PdataBegin, StringComparison.OrdinalIgnoreCase);
+            var rangeLabel = isChainedChunk ? "chained .pdata chunk" : ".pdata range";
+            writer.WriteLine($"Match: {kindLabel} {rva.NativeSubroutine}{offsetSuffix} ({rangeLabel} [{rva.PdataBegin}, {rva.PdataEnd}))");
         }
         else
         {
             var offsetPart = rva.OffsetFromStart is > 0
                 ? string.Create(CultureInfo.InvariantCulture, $" (start={rva.ResolvedRva}, offset=+0x{rva.OffsetFromStart.Value:X})")
-                : string.Empty;
+                : rva.MatchKind == RvaMatchKind.PdataFunctionStart && !string.IsNullOrEmpty(rva.ResolvedRva)
+                    ? $" (start={rva.ResolvedRva}, chained)"
+                    : string.Empty;
             var pdataPart = rva.HasPdataUnwindEntry.HasValue
                 ? rva.HasPdataUnwindEntry.Value
                     ? $", pdata=[{rva.PdataBegin}, {rva.PdataEnd})"
