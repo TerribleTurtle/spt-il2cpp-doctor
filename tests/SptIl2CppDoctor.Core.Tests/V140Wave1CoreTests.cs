@@ -832,4 +832,306 @@ public sealed class V140Wave1CoreTests
             }
         }
     }
+
+    [Fact]
+    public void EngineAParity_Sptil031HarmonyRefOutValueTypeParamsAndResult_FlagsActiveHandlersAndSkipsExemptions()
+    {
+        var tempRoot = Path.Combine(Path.GetTempPath(), $"spt-bl184-031-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(tempRoot);
+        try
+        {
+            var spt5Dir = Path.Combine(tempRoot, "spt5");
+            var interopDir = Path.Combine(spt5Dir, "BepInEx", "interop");
+            Directory.CreateDirectory(interopDir);
+
+            var il2cppRtBytes = SyntheticAssemblyCompiler.CompileToBytes(
+                "Il2CppInterop.Runtime",
+                """
+                using System;
+                namespace Il2CppInterop.Runtime.InteropTypes
+                {
+                    public interface IIl2CppObjectBase { IntPtr Pointer { get; } }
+                    public class Il2CppObjectBase : IIl2CppObjectBase
+                    {
+                        public IntPtr Pointer { get; }
+                        public Il2CppObjectBase(IntPtr ptr) => Pointer = ptr;
+                    }
+                }
+                namespace Il2CppSystem
+                {
+                    public class Object : Il2CppInterop.Runtime.InteropTypes.Il2CppObjectBase
+                    {
+                        public Object(IntPtr ptr) : base(ptr) { }
+                    }
+                    public class ValueType : Object
+                    {
+                        public ValueType(IntPtr ptr) : base(ptr) { }
+                    }
+                    public abstract class Enum : ValueType
+                    {
+                        protected Enum(IntPtr ptr) : base(ptr) { }
+                    }
+                }
+                """);
+
+            var harmonyBytes = SyntheticAssemblyCompiler.CompileToBytes(
+                "0Harmony",
+                """
+                using System;
+                using System.Reflection;
+                namespace HarmonyLib
+                {
+                    [AttributeUsage(AttributeTargets.Class | AttributeTargets.Method, AllowMultiple = true)]
+                    public sealed class HarmonyPatch : Attribute
+                    {
+                        public HarmonyPatch(Type t, string name) { }
+                    }
+                    [AttributeUsage(AttributeTargets.Method)]
+                    public sealed class HarmonyPrefix : Attribute { }
+                    [AttributeUsage(AttributeTargets.Method)]
+                    public sealed class HarmonyPostfix : Attribute { }
+                    [AttributeUsage(AttributeTargets.Method)]
+                    public sealed class HarmonyFinalizer : Attribute { }
+                    [AttributeUsage(AttributeTargets.Class | AttributeTargets.Method)]
+                    public sealed class HarmonyReversePatch : Attribute { }
+                }
+                namespace SPTushonka.Reflection.Patching
+                {
+                    public abstract class ModulePatch
+                    {
+                        protected abstract MethodBase? GetTargetMethod();
+                    }
+                    [AttributeUsage(AttributeTargets.Method)]
+                    public sealed class PatchPrefixAttribute : Attribute { }
+                    [AttributeUsage(AttributeTargets.Method)]
+                    public sealed class PatchPostfixAttribute : Attribute { }
+                    [AttributeUsage(AttributeTargets.Method)]
+                    public sealed class PatchFinalizerAttribute : Attribute { }
+                    [AttributeUsage(AttributeTargets.Method)]
+                    public sealed class PatchReverseAttribute : Attribute { }
+                }
+                """);
+
+            var acsBytes = SyntheticAssemblyCompiler.CompileToBytes(
+                "Assembly-CSharp",
+                """
+                using System;
+                namespace EFT
+                {
+                    public class BotControllerSettings : Il2CppSystem.ValueType
+                    {
+                        private static readonly IntPtr NativeClassPtr = new IntPtr(1);
+                        public BotControllerSettings(IntPtr ptr) : base(ptr) => _ = NativeClassPtr;
+                        public BotControllerSettings() : base(IntPtr.Zero) { }
+                    }
+
+                    public class SampleIl2CppEnum : Il2CppSystem.Enum
+                    {
+                        private static readonly IntPtr NativeClassPtr = new IntPtr(2);
+                        public SampleIl2CppEnum(IntPtr ptr) : base(ptr) => _ = NativeClassPtr;
+                    }
+
+                    public struct BlittablePair
+                    {
+                        public int A;
+                        public int B;
+                    }
+
+                    public class Player : Il2CppSystem.Object
+                    {
+                        private static readonly IntPtr NativeClassPtr = new IntPtr(3);
+                        public Player(IntPtr ptr) : base(ptr) => _ = NativeClassPtr;
+                        public void SetSettings(BotControllerSettings s) => _ = s;
+                    }
+                }
+                """,
+                [il2cppRtBytes]);
+
+            File.WriteAllBytes(Path.Combine(interopDir, "Il2CppInterop.Runtime.dll"), il2cppRtBytes);
+            File.WriteAllBytes(Path.Combine(interopDir, "Assembly-CSharp.dll"), acsBytes);
+
+            var modBytes = SyntheticAssemblyCompiler.CompileToBytes(
+                "HarmonyParamParityMod",
+                """
+                #nullable enable
+                using System;
+                using System.Reflection;
+                using EFT;
+                using HarmonyLib;
+                using Il2CppInterop.Runtime.InteropTypes;
+                using SPTushonka.Reflection.Patching;
+
+                namespace HarmonyParamParityMod;
+
+                public sealed class ActiveModulePatch : ModulePatch
+                {
+                    private static readonly Type Il2CppMarker = typeof(Il2CppObjectBase);
+                    protected override MethodBase? GetTargetMethod() => null;
+
+                    [PatchPrefix]
+                    private static bool PrefixHandler(
+                        ref BotControllerSettings? settings,
+                        out BotControllerSettings __result,
+                        out BotControllerSettings __state,
+                        ref BlittablePair pair,
+                        ref SampleIl2CppEnum enumVal,
+                        ref Player player)
+                    {
+                        settings = null;                        // 1. SPTIL031 (ref param)
+                        __result = default!;                    // 2. SPTIL031 (out __result)
+                        __state = null!;                        // Exempt
+                        pair = default;                         // Exempt
+                        enumVal = null!;                        // Exempt
+                        player = null!;                         // Exempt
+                        return false;
+                    }
+
+                    [PatchPostfix]
+                    private static void PostfixHandler(ref BotControllerSettings __result, ref BotControllerSettings ok)
+                    {
+                        __result = null!;                       // 3. SPTIL031 (ref __result)
+                        ok = new BotControllerSettings();       // Exempt
+                    }
+
+                    [PatchFinalizer]
+                    private static Exception? FinalizerHandler(ref BotControllerSettings? extra)
+                    {
+                        extra = default(BotControllerSettings); // 4. SPTIL031 (ref param)
+                        return null;
+                    }
+
+                    [PatchReverse]
+                    private static void ReverseHandler(out BotControllerSettings? ignored)
+                    {
+                        ignored = null;                         // Exempt
+                    }
+
+                    private static void Prefix(out BotControllerSettings? ignored)
+                    {
+                        ignored = null;                         // Exempt
+                    }
+                }
+
+                public static class ActiveHarmonyAttributeHandlers
+                {
+                    [HarmonyPrefix]
+                    public static bool Pref(out BotControllerSettings outParam)
+                    {
+                        outParam = null!;                       // 5. SPTIL031 (out param)
+                        return false;
+                    }
+
+                    [HarmonyPostfix]
+                    public static void Post(ref BotControllerSettings __result)
+                    {
+                        __result = default!;                    // 6. SPTIL031 (ref __result)
+                    }
+
+                    [HarmonyFinalizer]
+                    public static Exception? Fin(ref BotControllerSettings finParam)
+                    {
+                        finParam = null!;                       // 7. SPTIL031 (ref param)
+                        return null;
+                    }
+
+                    [HarmonyReversePatch]
+                    public static void ReverseMethod(out BotControllerSettings? ignored)
+                    {
+                        ignored = null;                         // Exempt
+                    }
+                }
+
+                [HarmonyPatch(typeof(Player), nameof(Player.SetSettings))]
+                public static class ConventionHarmonyClassPatch
+                {
+                    public static bool Prefix(ref BotControllerSettings p)
+                    {
+                        p = null!;                              // 8. SPTIL031 (ref param)
+                        return false;
+                    }
+
+                    public static void Postfix(ref BotControllerSettings __result)
+                    {
+                        __result = default(BotControllerSettings)!; // 9. SPTIL031 (ref __result)
+                    }
+
+                    public static void Helper(out BotControllerSettings? ignored)
+                    {
+                        ignored = null;                         // Exempt
+                    }
+                }
+
+                public static class ConventionHarmonyMethodPatch
+                {
+                    [HarmonyPatch(typeof(Player), nameof(Player.SetSettings))]
+                    public static Exception? Finalizer(out BotControllerSettings? p)
+                    {
+                        p = null;                               // 10. SPTIL031 (out param)
+                        return null;
+                    }
+                }
+
+                [HarmonyPatch(typeof(Player), nameof(Player.SetSettings))]
+                [HarmonyReversePatch]
+                public static class ClassLevelReversePatch
+                {
+                    public static void Prefix(out BotControllerSettings? ignored)
+                    {
+                        ignored = null;                         // Exempt
+                    }
+                }
+
+                public static class NonPatchSerializationExtensions
+                {
+                    public static bool TryGetNullableMongoId(out BotControllerSettings? value)
+                    {
+                        value = null;                           // Exempt
+                        return false;
+                    }
+                }
+                """,
+                [il2cppRtBytes, harmonyBytes, acsBytes]);
+
+            var modPath = Path.Combine(tempRoot, "HarmonyParamParityMod.dll");
+            File.WriteAllBytes(modPath, modBytes);
+
+            using var universe = InteropUniverse.Open(spt5Dir);
+            var diags = CompiledIlTrapAnalyzer.Analyze([modPath], universe)
+                .Where(static d => d.RuleId == RuleIds.Sptil031NullValueTypeSetter)
+                .ToArray();
+
+            Assert.Equal(10, diags.Length);
+
+            var resultDiags = diags
+                .Where(static d => d.Message.Contains("__result", StringComparison.Ordinal))
+                .ToArray();
+            Assert.Equal(4, resultDiags.Length);
+            Assert.All(resultDiags, static d =>
+            {
+                Assert.Contains("postfix", d.Message, StringComparison.OrdinalIgnoreCase);
+                Assert.DoesNotContain("Il2CppObjectBaseToPtrNotNull", d.Message, StringComparison.Ordinal);
+            });
+
+            var paramDiags = diags
+                .Where(static d => !d.Message.Contains("__result", StringComparison.Ordinal))
+                .ToArray();
+            Assert.Equal(6, paramDiags.Length);
+            Assert.All(paramDiags, static d =>
+            {
+                Assert.Contains("Il2CppObjectBaseToPtrNotNull", d.Message, StringComparison.Ordinal);
+                Assert.Contains("CopyBoxedStructTo", d.Message, StringComparison.Ordinal);
+            });
+
+            Assert.DoesNotContain(diags, static d => d.SourceType == "HarmonyParamParityMod.NonPatchSerializationExtensions");
+            Assert.DoesNotContain(diags, static d => d.SourceType == "HarmonyParamParityMod.ClassLevelReversePatch");
+            Assert.DoesNotContain(diags, static d => d.SourceMember is "ReverseHandler" or "ReverseMethod" or "Helper");
+        }
+        finally
+        {
+            if (Directory.Exists(tempRoot))
+            {
+                Directory.Delete(tempRoot, recursive: true);
+            }
+        }
+    }
 }

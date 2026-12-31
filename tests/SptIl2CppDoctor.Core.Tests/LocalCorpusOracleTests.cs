@@ -1,5 +1,7 @@
 using System.Diagnostics;
+using System.Text.Json;
 using SptIl2CppDoctor.Core.Analysis;
+using SptIl2CppDoctor.Core.Formatting;
 using SptIl2CppDoctor.Core.Metadata;
 using SptIl2CppDoctor.Core.Models;
 using SptIl2CppDoctor.Core.Tests.TestHelpers;
@@ -166,6 +168,7 @@ public sealed class LocalCorpusOracleTests
         var pdata = PdataIndex.Load(gameAsmPath);
         Assert.True(pdata.IsAvailable);
         Assert.Equal(354_811, pdata.EntryCount);
+        Assert.Equal(117_515, pdata.ChainedEntryCount);
 
         // 3. Tier-1 Zero-FP Gate across all 6 shipped SPTushonka.*.dll 5.0 modules
         var tier1Dlls = Directory.EnumerateFiles(tier1Dir, "*.dll", SearchOption.TopDirectoryOnly)
@@ -574,6 +577,68 @@ public sealed class LocalCorpusOracleTests
 
         Assert.Equal(200, checkedInlinedMethods);
         Assert.Empty(unresolvedHops);
+    }
+
+    [Fact]
+    public void LocalSpt501Corpus_ChainedPdataUnwinding_FindByRva_SchemaParity_AndTier1ZeroSptil031Fps()
+    {
+        var spt5Dir = ResolveOptionalSpt5Dir();
+        if (spt5Dir is null)
+        {
+            return;
+        }
+
+        var repoRoot = RuleDocumentationAndSchemaParityTests.FindRepositoryRoot();
+        var schemaPath = Path.Combine(repoRoot, "schemas", "find.v1.schema.json");
+        Assert.True(File.Exists(schemaPath), $"Missing {schemaPath}.");
+        using var schemaDoc = JsonDocument.Parse(File.ReadAllText(schemaPath));
+
+        using var universe = InteropUniverse.Open(spt5Dir, loadNativeMaps: true);
+        Assert.True(universe.PdataIndex.IsAvailable);
+        Assert.Equal(354_811, universe.PdataIndex.EntryCount);
+        Assert.Equal(117_515, universe.PdataIndex.ChainedEntryCount);
+
+        (string QueryRva, string ExpectedPrimaryRva, long ExpectedOffset, string ExpectedDeclaringType, string ExpectedMethod, string ExpectedToken)[] cases =
+        [
+            ("0x1141969", "0x11417E0", 0x189L, "EFT.InventoryLogic.ItemManipulator", "MovePathCheck", "0x06025F5C"),
+            ("0x1551A8C", "0x1551930", 0x15CL, "EFT.UI.ItemSpecificationPanel", "GetModLockedState", "0x0602BE25"),
+            ("0x10EA325", "0x10EA280", 0xA5L, "EFT.InventoryLogic.Mod", "CanBeMoved", "0x0602547B"),
+        ];
+
+        foreach (var (queryRva, expectedPrimaryRva, expectedOffset, expectedDeclaringType, expectedMethod, expectedToken) in cases)
+        {
+            var report = InteropFinder.FindByRva(queryRva, universe);
+            Assert.True(report.Found, $"Expected FindByRva({queryRva}) to resolve.");
+            Assert.NotNull(report.RvaLookup);
+            Assert.Equal(RvaMatchKind.PdataFunctionStart, report.RvaLookup.MatchKind);
+            Assert.Equal(expectedPrimaryRva, report.RvaLookup.ResolvedRva);
+            Assert.Equal(expectedOffset, report.RvaLookup.OffsetFromStart);
+            Assert.Contains("chained", report.Notes, StringComparison.OrdinalIgnoreCase);
+
+            var match = Assert.Single(report.RvaLookup.Methods);
+            Assert.Equal(expectedDeclaringType, match.DeclaringType);
+            Assert.Equal(expectedMethod, match.MethodName);
+            Assert.Equal(expectedToken, match.MetadataToken);
+
+            using var jsonWriter = new StringWriter();
+            FindReportRenderer.RenderJson(report, jsonWriter);
+            RuleDocumentationAndSchemaParityTests.AssertValidAgainstDraft202012Schema(
+                schemaDoc.RootElement,
+                schemaPath,
+                jsonWriter.ToString());
+        }
+
+        // Verify 0 Tier-1 SPTIL031 FPs across all 6 shipped SPTushonka.*.dll modules
+        var tier1Dir = Path.Combine(spt5Dir, "BepInEx", "plugins", "sptushonka");
+        Assert.True(Directory.Exists(tier1Dir), $"Expected {tier1Dir}");
+        var tier1Dlls = Directory.EnumerateFiles(tier1Dir, "*.dll", SearchOption.TopDirectoryOnly)
+            .OrderBy(static p => p, StringComparer.OrdinalIgnoreCase)
+            .ToArray();
+        Assert.Equal(6, tier1Dlls.Length);
+
+        var trapDiags = CompiledIlTrapAnalyzer.Analyze(tier1Dlls, universe);
+        var sptil031Hits = trapDiags.Where(static d => d.RuleId == RuleIds.Sptil031NullValueTypeSetter).ToArray();
+        Assert.Empty(sptil031Hits);
     }
 
     private static bool IsLocalCorpusOptedIn() =>

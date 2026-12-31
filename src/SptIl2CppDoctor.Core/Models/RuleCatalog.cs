@@ -369,10 +369,10 @@ public static class RuleCatalog
         Create(
             RuleIds.Sptil031NullValueTypeSetter,
             "RuntimeFootgun",
-            "Assigning null/default to an instance IL2CPP ValueType field or array throws NRE.",
+            "Assigning null/default to an IL2CPP ValueType field, array element, or Harmony ref/out parameter.",
             DiagnosticSeverity.Error,
             DiagnosticCertainty.ConfirmedTrap,
-            "Assign new T() instead of null or default to instance [FieldAccessor] and Il2CppReferenceArray<T> Il2CppSystem.ValueType setters.",
+            "Assign new T() instead of null/default to instance [FieldAccessor] setters, Il2CppReferenceArray<T> indexers, and Harmony ref/out ValueType params.",
             "player.BotSettings = null;",
             "player.BotSettings = new BotControllerSettings();"),
 

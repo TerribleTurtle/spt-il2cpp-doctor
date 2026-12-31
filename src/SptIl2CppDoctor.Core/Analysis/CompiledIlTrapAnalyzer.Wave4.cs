@@ -153,7 +153,7 @@ public static partial class CompiledIlTrapAnalyzer
     }
 
     // =========================================================================
-    // SPTIL031: null/default assigned to instance [FieldAccessor] or Il2CppReferenceArray<T> ValueType setter
+    // SPTIL031: null/default assigned to instance [FieldAccessor], Il2CppReferenceArray<T>, or Harmony ref/out ValueType param
     // =========================================================================
 
     private static void AnalyzeNullValueTypeSetterCalls(
@@ -161,6 +161,9 @@ public static partial class CompiledIlTrapAnalyzer
         EcmaTypeSigProvider sigProvider,
         string assemblyName,
         string fullPath,
+        TypeDefinition typeDef,
+        MethodDefinition methodDef,
+        string rawMethodName,
         string sourceType,
         string sourceMember,
         GenericSigContext genericContext,
@@ -170,10 +173,17 @@ public static partial class CompiledIlTrapAnalyzer
         List<DoctorDiagnostic> diagnostics)
     {
         HashSet<string>? emittedKeys = null;
-        for (var i = 1; i < instructions.Count; i++)
+        var hasStindRef = false;
+        for (var i = 0; i < instructions.Count; i++)
         {
             var inst = instructions[i];
-            if (inst.OpCode != OpCodes.Call && inst.OpCode != OpCodes.Callvirt)
+            if (inst.OpCode == OpCodes.Stind_Ref)
+            {
+                hasStindRef = true;
+                continue;
+            }
+
+            if (i == 0 || (inst.OpCode != OpCodes.Call && inst.OpCode != OpCodes.Callvirt))
             {
                 continue;
             }
@@ -275,7 +285,202 @@ public static partial class CompiledIlTrapAnalyzer
                 TargetType: targetTypeFullName,
                 TargetMember: targetMethodName));
         }
+
+        // Case 3: Active Harmony / ModulePatch handler assigning null/default to ref/out non-blittable Il2CppSystem.ValueType param or __result
+        if (!hasStindRef || !IsActiveHarmonyOrModulePatchHandler(mr, typeDef, methodDef, rawMethodName))
+        {
+            return;
+        }
+
+        MethodSignature<TypeSig> handlerSig;
+        try
+        {
+            handlerSig = methodDef.DecodeSignature(sigProvider, genericContext);
+        }
+        catch (BadImageFormatException)
+        {
+            return;
+        }
+
+        if (handlerSig.ParameterTypes.Length == 0)
+        {
+            return;
+        }
+
+        Dictionary<int, (string Name, ParameterAttributes Attributes)>? paramMeta = null;
+        foreach (var paramHandle in methodDef.GetParameters())
+        {
+            var param = mr.GetParameter(paramHandle);
+            if (param.SequenceNumber <= 0)
+            {
+                continue;
+            }
+
+            paramMeta ??= new Dictionary<int, (string Name, ParameterAttributes Attributes)>();
+            paramMeta[param.SequenceNumber] = (mr.GetString(param.Name), param.Attributes);
+        }
+
+        var isInstance = handlerSig.Header.IsInstance;
+        for (var i = 2; i < instructions.Count; i++)
+        {
+            if (instructions[i].OpCode != OpCodes.Stind_Ref ||
+                instructions[i - 1].OpCode != OpCodes.Ldnull ||
+                !TryGetLoadArgIndex(instructions[i - 2], out var argIdx))
+            {
+                continue;
+            }
+
+            var paramIdx = isInstance ? argIdx - 1 : argIdx;
+            if (paramIdx < 0 || paramIdx >= handlerSig.ParameterTypes.Length)
+            {
+                continue;
+            }
+
+            var paramSig = handlerSig.ParameterTypes[paramIdx];
+            if (paramSig.Kind != TypeSigKind.ByRef ||
+                paramSig.ElementType is not { } elemSig ||
+                !IsIl2CppBoxedValueTypeSig(elemSig, localTypeMap, universe))
+            {
+                continue;
+            }
+
+            var paramName = string.Empty;
+            var paramAttrs = ParameterAttributes.None;
+            if (paramMeta is not null && paramMeta.TryGetValue(paramIdx + 1, out var info))
+            {
+                paramName = info.Name;
+                paramAttrs = info.Attributes;
+            }
+
+            if (string.Equals(paramName, "__state", StringComparison.Ordinal))
+            {
+                continue;
+            }
+
+            var paramKey = $"param:{paramIdx}";
+            emittedKeys ??= new HashSet<string>(StringComparer.Ordinal);
+            if (!emittedKeys.Add(paramKey))
+            {
+                continue;
+            }
+
+            var refKindLabel = (paramAttrs & ParameterAttributes.Out) != 0 ? "out" : "ref";
+            var displayParamName = !string.IsNullOrEmpty(paramName) ? paramName : $"arg{paramIdx}";
+            var elemDisplay = elemSig.ToDisplayString();
+
+            var message = string.Equals(paramName, "__result", StringComparison.Ordinal)
+                ? $"Assigning null/default to Harmony '{refKindLabel} __result' (type '{elemDisplay}') in '{sourceType}.{sourceMember}' leaves a null wrapper that can throw NullReferenceException in downstream Harmony postfixes or later reads (even though native return unboxing zero-initializes via Initblk/Initobj)."
+                : $"Assigning null/default to Harmony '{refKindLabel} {displayParamName}' (type '{elemDisplay}') in '{sourceType}.{sourceMember}' throws NullReferenceException in Il2CppObjectBaseToPtrNotNull when the original runs or silently drops the write-back in TrampolineHelpers.CopyBoxedStructTo.";
+
+            diagnostics.Add(new DoctorDiagnostic(
+                RuleId: RuleIds.Sptil031NullValueTypeSetter,
+                Severity: DiagnosticSeverity.Error,
+                Certainty: DiagnosticCertainty.ConfirmedTrap,
+                Message: message,
+                RecommendedFix: $"Assign 'new {elemDisplay}()' instead of null or default.",
+                AssemblyName: assemblyName,
+                AssemblyPath: fullPath,
+                SourceType: sourceType,
+                SourceMember: sourceMember,
+                TargetAssembly: elemSig.AssemblyName,
+                TargetType: elemDisplay,
+                TargetMember: displayParamName));
+        }
     }
+
+    private static bool IsActiveHarmonyOrModulePatchHandler(
+        MetadataReader mr,
+        TypeDefinition typeDef,
+        MethodDefinition methodDef,
+        string methodName)
+    {
+        var typeHasHarmonyPatch = false;
+        foreach (var caHandle in typeDef.GetCustomAttributes())
+        {
+            var fullName = TryGetCustomAttributeFullName(mr, mr.GetCustomAttribute(caHandle));
+            if (fullName is null)
+            {
+                continue;
+            }
+
+            if (IsReversePatchAttributeFullName(fullName))
+            {
+                return false;
+            }
+
+            if (fullName is "HarmonyLib.HarmonyPatch" or "HarmonyLib.HarmonyPatchAttribute")
+            {
+                typeHasHarmonyPatch = true;
+            }
+        }
+
+        var hasActiveAttr = false;
+        var methodHasHarmonyPatch = false;
+        foreach (var caHandle in methodDef.GetCustomAttributes())
+        {
+            var fullName = TryGetCustomAttributeFullName(mr, mr.GetCustomAttribute(caHandle));
+            if (fullName is null)
+            {
+                continue;
+            }
+
+            if (IsReversePatchAttributeFullName(fullName))
+            {
+                return false;
+            }
+
+            if (IsActivePatchHandlerAttributeFullName(fullName))
+            {
+                hasActiveAttr = true;
+            }
+            else if (fullName is "HarmonyLib.HarmonyPatch" or "HarmonyLib.HarmonyPatchAttribute")
+            {
+                methodHasHarmonyPatch = true;
+            }
+        }
+
+        return hasActiveAttr ||
+               ((typeHasHarmonyPatch || methodHasHarmonyPatch) &&
+                methodName is "Prefix" or "Postfix" or "Finalizer");
+    }
+
+    private static bool IsReversePatchAttributeFullName(string fullName) =>
+        fullName is
+            "HarmonyLib.HarmonyReversePatch" or
+            "HarmonyLib.HarmonyReversePatchAttribute" or
+            "SPTushonka.Reflection.Patching.PatchReverseAttribute" or
+            "SPTushonka.Reflection.Patching.PatchReverse" or
+            "SPT.Reflection.Patching.PatchReverseAttribute" or
+            "SPT.Reflection.Patching.PatchReverse" or
+            "Aki.Reflection.Patching.PatchReverseAttribute" or
+            "Aki.Reflection.Patching.PatchReverse";
+
+    private static bool IsActivePatchHandlerAttributeFullName(string fullName) =>
+        fullName is
+            "HarmonyLib.HarmonyPrefix" or
+            "HarmonyLib.HarmonyPrefixAttribute" or
+            "HarmonyLib.HarmonyPostfix" or
+            "HarmonyLib.HarmonyPostfixAttribute" or
+            "HarmonyLib.HarmonyFinalizer" or
+            "HarmonyLib.HarmonyFinalizerAttribute" or
+            "SPTushonka.Reflection.Patching.PatchPrefixAttribute" or
+            "SPTushonka.Reflection.Patching.PatchPrefix" or
+            "SPTushonka.Reflection.Patching.PatchPostfixAttribute" or
+            "SPTushonka.Reflection.Patching.PatchPostfix" or
+            "SPTushonka.Reflection.Patching.PatchFinalizerAttribute" or
+            "SPTushonka.Reflection.Patching.PatchFinalizer" or
+            "SPT.Reflection.Patching.PatchPrefixAttribute" or
+            "SPT.Reflection.Patching.PatchPrefix" or
+            "SPT.Reflection.Patching.PatchPostfixAttribute" or
+            "SPT.Reflection.Patching.PatchPostfix" or
+            "SPT.Reflection.Patching.PatchFinalizerAttribute" or
+            "SPT.Reflection.Patching.PatchFinalizer" or
+            "Aki.Reflection.Patching.PatchPrefixAttribute" or
+            "Aki.Reflection.Patching.PatchPrefix" or
+            "Aki.Reflection.Patching.PatchPostfixAttribute" or
+            "Aki.Reflection.Patching.PatchPostfix" or
+            "Aki.Reflection.Patching.PatchFinalizerAttribute" or
+            "Aki.Reflection.Patching.PatchFinalizer";
 
     private static bool IsIl2CppBoxedValueTypeSig(
         TypeSig sig,

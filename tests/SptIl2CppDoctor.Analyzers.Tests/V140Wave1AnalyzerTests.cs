@@ -38,6 +38,18 @@ public sealed class V140Wave1AnalyzerTests
                 public BotControllerSettings() : base(IntPtr.Zero) { }
             }
 
+            public class SampleIl2CppEnum : Il2CppSystem.Enum
+            {
+                private static readonly IntPtr NativeClassPtr = new IntPtr(10);
+                public SampleIl2CppEnum(IntPtr ptr) : base(ptr) { }
+            }
+
+            public struct BlittablePair
+            {
+                public int A;
+                public int B;
+            }
+
             public class OnlyIntPtrCtorType : Il2CppSystem.Object
             {
                 private static readonly IntPtr NativeClassPtr = new IntPtr(2);
@@ -361,6 +373,280 @@ public sealed class V140Wave1AnalyzerTests
         Assert.Contains("arr[1] = new BotControllerSettings();", fixedSource, StringComparison.Ordinal);
         Assert.DoesNotContain("new BotControllerSettings?()", fixedSource, StringComparison.Ordinal);
         Assert.Contains("shadow.BotSettings = null;", fixedSource, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task Sptil031_HarmonyRefOutValueTypeParamsAndResult_FlagsActiveHandlersRespectsCoexistenceAndExemptsSafePatterns()
+    {
+        const string source = """
+            #nullable enable
+            using System;
+            using System.Reflection;
+            using EFT;
+            using HarmonyLib;
+            using SPTushonka.Reflection.Patching;
+
+            namespace SPTushonka.Reflection.Patching
+            {
+                [AttributeUsage(AttributeTargets.Method)]
+                public sealed class PatchReverseAttribute : Attribute { }
+            }
+
+            namespace Mod
+            {
+                public sealed class ActiveModulePatch : ModulePatch
+                {
+                    protected override MethodBase? GetTargetMethod() => null;
+
+                    [PatchPrefix]
+                    private static bool PrefixHandler(
+                        ref BotControllerSettings? settings,
+                        out BotControllerSettings __result,
+                        out BotControllerSettings __state,
+                        ref BlittablePair pair,
+                        ref SampleIl2CppEnum enumVal,
+                        ref Player player)
+                    {
+                        settings = null;                        // 1. SPTIL031 (null, ref param)
+                        __result = default!;                    // 2. SPTIL031 (default, out __result -> deferred in auto/defer)
+                        __state = null!;                        // Exempt: __state
+                        pair = default;                         // Exempt: blittable struct
+                        enumVal = null!;                        // Exempt: Il2CppSystem.Enum
+                        player = null!;                         // Exempt: Il2CppSystem.Object
+                        return false;
+                    }
+
+                    [PatchPostfix]
+                    private static void PostfixHandler(
+                        ref BotControllerSettings __result,
+                        ref BotControllerSettings __state,
+                        ref BotControllerSettings good)
+                    {
+                        __result = null!;                       // 3. SPTIL031 (null, ref __result)
+                        __state = default!;                     // Exempt: __state
+                        good = new BotControllerSettings();     // Exempt: new T()
+                    }
+
+                    [PatchFinalizer]
+                    private static Exception? FinalizerHandler(ref BotControllerSettings? extra)
+                    {
+                        extra = default(BotControllerSettings); // 4. SPTIL031 (default(T), ref param -> deferred in auto/defer)
+                        return null;
+                    }
+
+                    [PatchReverse]
+                    private static void ReverseHandler(out BotControllerSettings? ignored)
+                    {
+                        ignored = null;                         // Exempt: [PatchReverse]
+                    }
+
+                    // Exempt: unattributed helper named Prefix inside ModulePatch (no [PatchPrefix], no [HarmonyPatch])
+                    private static void Prefix(out BotControllerSettings? ignored)
+                    {
+                        ignored = null;
+                    }
+                }
+
+                public static class ActiveHarmonyAttributeHandlers
+                {
+                    [HarmonyPrefix]
+                    public static bool Pref(out BotControllerSettings outParam)
+                    {
+                        outParam = null!;                       // 5. SPTIL031 (null, out param)
+                        return false;
+                    }
+
+                    [HarmonyPostfix]
+                    public static void Post(ref BotControllerSettings __result)
+                    {
+                        __result = default!;                    // 6. SPTIL031 (default, ref __result -> deferred in auto/defer)
+                    }
+
+                    [HarmonyFinalizer]
+                    public static Exception? Fin(ref BotControllerSettings finParam)
+                    {
+                        finParam = null!;                       // 7. SPTIL031 (null, ref param)
+                        return null;
+                    }
+
+                    [HarmonyReversePatch]
+                    public static void ReverseMethod(out BotControllerSettings? ignored)
+                    {
+                        ignored = null;                         // Exempt: [HarmonyReversePatch] on method
+                    }
+                }
+
+                [HarmonyPatch(typeof(Player), nameof(Player.SetSettings))]
+                public static class ConventionHarmonyClassPatch
+                {
+                    public static bool Prefix(ref BotControllerSettings p)
+                    {
+                        p = null!;                              // 8. SPTIL031 (null, ref param)
+                        return false;
+                    }
+
+                    public static void Postfix(ref BotControllerSettings __result)
+                    {
+                        __result = default(BotControllerSettings)!; // 9. SPTIL031 (default(T), ref __result -> deferred in auto/defer)
+                    }
+
+                    public static void Helper(out BotControllerSettings? ignored)
+                    {
+                        ignored = null;                         // Exempt: helper method inside [HarmonyPatch] class
+                    }
+                }
+
+                public static class ConventionHarmonyMethodPatch
+                {
+                    [HarmonyPatch(typeof(Player), nameof(Player.SetSettings))]
+                    public static Exception? Finalizer(out BotControllerSettings? p)
+                    {
+                        p = null;                               // 10. SPTIL031 (null, out param)
+                        return null;
+                    }
+                }
+
+                [HarmonyPatch(typeof(Player), nameof(Player.SetSettings))]
+                [HarmonyReversePatch]
+                public static class ClassLevelReversePatch
+                {
+                    public static void Prefix(out BotControllerSettings? ignored)
+                    {
+                        ignored = null;                         // Exempt: class-level [HarmonyReversePatch]
+                    }
+
+                    [HarmonyPostfix]
+                    public static void Postfix(ref BotControllerSettings __result)
+                    {
+                        __result = null!;                       // Exempt: class-level [HarmonyReversePatch]
+                    }
+                }
+
+                public static class NonPatchSerializationExtensions
+                {
+                    public static bool TryGetNullableMongoId(out BotControllerSettings? value)
+                    {
+                        value = null;                           // Exempt: non-patch method
+                        return false;
+                    }
+
+                    public static void ResetOut(out BotControllerSettings value)
+                    {
+                        value = default!;                       // Exempt: non-patch method
+                    }
+                }
+            }
+            """;
+
+        var fullComp = AnalyzerTestHarness.CreateModCompilation(
+            source,
+            includeBepInExIl2Cpp: true,
+            extraReferences: [Wave1StubRef.Value]);
+
+        var fullDiags = await AnalyzerTestHarness.RunAnalyzersAsync(
+            fullComp,
+            [new Il2CppNullValueTypeSetterAnalyzer()],
+            globalOptions: AnalyzerTestHarness.CreateCoexistenceGlobalOptions("full"));
+
+        var full031 = fullDiags.Where(static d => d.Id == "SPTIL031").ToArray();
+        Assert.Equal(10, full031.Length);
+
+        var resultDiags = full031
+            .Where(static d => d.GetMessage(CultureInfo.InvariantCulture).Contains("__result", StringComparison.Ordinal))
+            .ToArray();
+        Assert.Equal(4, resultDiags.Length);
+        Assert.All(resultDiags, static d =>
+        {
+            var msg = d.GetMessage(CultureInfo.InvariantCulture);
+            Assert.Contains("postfix", msg, StringComparison.OrdinalIgnoreCase);
+            Assert.DoesNotContain("Il2CppObjectBaseToPtrNotNull", msg, StringComparison.Ordinal);
+        });
+
+        var paramDiags = full031
+            .Where(static d => !d.GetMessage(CultureInfo.InvariantCulture).Contains("__result", StringComparison.Ordinal))
+            .ToArray();
+        Assert.Equal(6, paramDiags.Length);
+        Assert.All(paramDiags, static d =>
+        {
+            var msg = d.GetMessage(CultureInfo.InvariantCulture);
+            Assert.Contains("Il2CppObjectBaseToPtrNotNull", msg, StringComparison.Ordinal);
+            Assert.Contains("CopyBoxedStructTo", msg, StringComparison.Ordinal);
+        });
+
+        // Auto & defer modes with upstream GameClassAttribute: 6 literal null stay active, 4 default/default(T) defer to SPT0103
+        var coexistComp = AnalyzerTestHarness.CreateMultiFileModCompilation(
+            [source, AnalyzerTestHarness.UpstreamGameClassAttributesStubSource],
+            includeBepInExIl2Cpp: true,
+            extraReferences: [Wave1StubRef.Value]);
+
+        foreach (var mode in new[] { "auto", "defer" })
+        {
+            var modeDiags = await AnalyzerTestHarness.RunAnalyzersAsync(
+                coexistComp,
+                [new Il2CppNullValueTypeSetterAnalyzer()],
+                globalOptions: AnalyzerTestHarness.CreateCoexistenceGlobalOptions(mode));
+
+            var mode031 = modeDiags.Where(static d => d.Id == "SPTIL031").ToArray();
+            Assert.Equal(6, mode031.Length);
+            Assert.All(mode031, static d => Assert.Contains("'null'", d.GetMessage(CultureInfo.InvariantCulture), StringComparison.Ordinal));
+        }
+    }
+
+    [Fact]
+    public async Task Sptil031_CodeFix_ReplacesHarmonyRefOutParamAndResultNullAndDefaultWithNewValueTypeInBatch()
+    {
+        const string source = """
+            #nullable enable
+            using System.Reflection;
+            using EFT;
+            using HarmonyLib;
+            using SPTushonka.Reflection.Patching;
+
+            namespace Mod;
+
+            public sealed class FixHarmonyParamsPatch : ModulePatch
+            {
+                protected override MethodBase? GetTargetMethod() => null;
+
+                [PatchPrefix]
+                private static bool Prefix(
+                    ref BotControllerSettings? settings,
+                    out BotControllerSettings __result,
+                    out BotControllerSettings? __state)
+                {
+                    settings = null;
+                    __result = default!;
+                    __state = null;
+                    return false;
+                }
+
+                [HarmonyPostfix]
+                private static void Postfix(ref BotControllerSettings? __result)
+                {
+                    __result = default(BotControllerSettings);
+                }
+
+                public static bool TryGet(out BotControllerSettings? untouched)
+                {
+                    untouched = null;
+                    return false;
+                }
+            }
+            """;
+
+        var fixedSource = await CodeFixTestHarness.ApplyBatchFixAllAsync(
+            source,
+            new Il2CppNullValueTypeSetterAnalyzer(),
+            new NullValueTypeSetterCodeFixProvider(),
+            extraReferences: [Wave1StubRef.Value]);
+
+        Assert.Contains("settings = new BotControllerSettings();", fixedSource, StringComparison.Ordinal);
+        Assert.Contains("__result = new BotControllerSettings();", fixedSource, StringComparison.Ordinal);
+        Assert.DoesNotContain("new BotControllerSettings?()", fixedSource, StringComparison.Ordinal);
+        Assert.DoesNotContain("__result = default!", fixedSource, StringComparison.Ordinal);
+        Assert.DoesNotContain("__result = default(BotControllerSettings)", fixedSource, StringComparison.Ordinal);
+        Assert.Contains("__state = null;", fixedSource, StringComparison.Ordinal);
+        Assert.Contains("untouched = null;", fixedSource, StringComparison.Ordinal);
     }
 
     [Fact]

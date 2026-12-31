@@ -272,4 +272,150 @@ public sealed class InteropFinderTests
             }
         }
     }
+
+    [Fact]
+    public void FindByRva_UnwindsChainedPdataChunks_ForManagedColdChunkNativeAndNoDbLookups()
+    {
+        var tempRoot = Path.Combine(Path.GetTempPath(), $"spt_find_chain_{Guid.NewGuid():N}");
+        var tempNoDbRoot = Path.Combine(Path.GetTempPath(), $"spt_find_chain_nodb_{Guid.NewGuid():N}");
+        try
+        {
+            var interopDir = Path.Combine(tempRoot, "BepInEx", "interop");
+            Directory.CreateDirectory(interopDir);
+
+            const string acsSource = """
+                namespace EFT
+                {
+                    public class ItemManipulator
+                    {
+                        public void MovePathCheck() { }
+                    }
+                }
+                """;
+            var acsPath = SyntheticAssemblyCompiler.WriteAssembly(interopDir, "Assembly-CSharp", acsSource);
+            int moveToken;
+            using (var idx = InteropAssemblyIndex.Load(acsPath))
+            {
+                moveToken = Assert.Single(idx.FindType("EFT.ItemManipulator")!.FindMethods("MovePathCheck")).MetadataToken;
+            }
+
+            File.WriteAllBytes(
+                Path.Combine(interopDir, "MethodAddressToToken.db"),
+                MetadataBinaryIndexesTests.BuildSyntheticMethodAddressDb(
+                    ["Assembly-CSharp"],
+                    [(0x2000L, moveToken, 0)]));
+
+            const uint rdataRva = 0x5000u;
+            var rdata = new byte[0x400];
+            // Managed primary [0x2000, 0x2080) -> unwind 0x5000
+            MetadataBinaryIndexesTests.WriteUnwindInfo(rdata, 0x000, flags: 0x0, countOfCodes: 2);
+            // Forward chained managed chunk [0x2100, 0x2180) -> primary 0x2000
+            MetadataBinaryIndexesTests.WriteUnwindInfo(rdata, 0x020, flags: 0x4, countOfCodes: 1, parent: (0x2000u, 0x2080u, 0x5000u));
+            // Backward cold chunk [0x1800, 0x1840) -> primary 0x2000 (chunk.Begin < primary.Begin)
+            MetadataBinaryIndexesTests.WriteUnwindInfo(rdata, 0x040, flags: 0x4, countOfCodes: 0, parent: (0x2000u, 0x2080u, 0x5000u));
+            // Native primary [0x3000, 0x3080) (not in MethodAddressToToken.db) -> unwind 0x5060
+            MetadataBinaryIndexesTests.WriteUnwindInfo(rdata, 0x060, flags: 0x0, countOfCodes: 0);
+            // Chained native chunk [0x3100, 0x3180) -> primary 0x3000
+            MetadataBinaryIndexesTests.WriteUnwindInfo(rdata, 0x080, flags: 0x4, countOfCodes: 3, parent: (0x3000u, 0x3080u, 0x5060u));
+
+            var peBytes = MetadataBinaryIndexesTests.BuildSyntheticPe64WithPdataAndRdata(
+                functions:
+                [
+                    (0x1800u, 0x1840u, 0x5040u), // backward cold chunk -> 0x2000
+                    (0x2000u, 0x2080u, 0x5000u), // managed primary
+                    (0x2100u, 0x2180u, 0x5020u), // forward chained managed chunk -> 0x2000
+                    (0x3000u, 0x3080u, 0x5060u), // native primary
+                    (0x3100u, 0x3180u, 0x5080u), // forward chained native chunk -> 0x3000
+                ],
+                rdataBytes: rdata,
+                rdataRva: rdataRva);
+            File.WriteAllBytes(Path.Combine(tempRoot, "GameAssembly.dll"), peBytes);
+
+            using (var universe = InteropUniverse.Open(tempRoot, loadNativeMaps: true))
+            {
+                // 1. Forward chained managed chunk -> PdataFunctionStart resolving to primary 0x2000
+                var forward = InteropFinder.FindByRva("0x2124", universe);
+                Assert.True(forward.Found);
+                Assert.Equal(RvaMatchKind.PdataFunctionStart, forward.RvaLookup!.MatchKind);
+                Assert.Equal("0x2000", forward.RvaLookup.ResolvedRva);
+                Assert.Equal(0x124L, forward.RvaLookup.OffsetFromStart);
+                Assert.Equal("0x2100", forward.RvaLookup.PdataBegin);
+                Assert.Equal("0x2180", forward.RvaLookup.PdataEnd);
+                var matched = Assert.Single(forward.RvaLookup.Methods);
+                Assert.Equal("MovePathCheck", matched.MethodName);
+                Assert.Contains("chained", forward.Notes, StringComparison.OrdinalIgnoreCase);
+
+                // 2. Backward cold chunk (0x1810 < primary 0x2000) -> offsetFromStart must be null (schema minimum=0)
+                var backward = InteropFinder.FindByRva("0x1810", universe);
+                Assert.True(backward.Found);
+                Assert.Equal(RvaMatchKind.PdataFunctionStart, backward.RvaLookup!.MatchKind);
+                Assert.Equal("0x2000", backward.RvaLookup.ResolvedRva);
+                Assert.Null(backward.RvaLookup.OffsetFromStart);
+                Assert.Equal("0x1800", backward.RvaLookup.PdataBegin);
+                Assert.Equal("0x1840", backward.RvaLookup.PdataEnd);
+                Assert.Equal("MovePathCheck", Assert.Single(backward.RvaLookup.Methods).MethodName);
+                Assert.Contains("chained", backward.Notes, StringComparison.OrdinalIgnoreCase);
+
+                using (var textWriter = new StringWriter())
+                {
+                    FindReportRenderer.RenderText(backward, textWriter, useAnsi: false);
+                    Assert.Contains("start=0x2000", textWriter.ToString(), StringComparison.Ordinal);
+                }
+
+                using (var jsonWriter = new StringWriter())
+                {
+                    FindReportRenderer.RenderJson(backward, jsonWriter);
+                    using var doc = JsonDocument.Parse(jsonWriter.ToString());
+                    Assert.Equal(JsonValueKind.Null, doc.RootElement.GetProperty("rvaLookup").GetProperty("offsetFromStart").ValueKind);
+                    Assert.Equal("0x2000", doc.RootElement.GetProperty("rvaLookup").GetProperty("resolvedRva").GetString());
+                }
+
+                // 3. Chained native subroutine -> NativeSubroutine pointing to primary sub_3000
+                var chainedNative = InteropFinder.FindByRva("0x3134", universe);
+                Assert.True(chainedNative.Found);
+                Assert.Equal(RvaMatchKind.NativeSubroutine, chainedNative.RvaLookup!.MatchKind);
+                Assert.Equal("sub_3000", chainedNative.RvaLookup.NativeSubroutine);
+                Assert.Equal("0x3000", chainedNative.RvaLookup.ResolvedRva);
+                Assert.Equal(0x134L, chainedNative.RvaLookup.OffsetFromStart);
+                Assert.Equal("0x3100", chainedNative.RvaLookup.PdataBegin);
+                Assert.Equal("0x3180", chainedNative.RvaLookup.PdataEnd);
+                Assert.Empty(chainedNative.RvaLookup.Methods);
+                Assert.Contains("chained", chainedNative.Notes, StringComparison.OrdinalIgnoreCase);
+            }
+
+            // 4. No-DB chained lookup -> resolves to primary sub_2000 with chunk bounds
+            Directory.CreateDirectory(Path.Combine(tempNoDbRoot, "BepInEx", "interop"));
+            File.WriteAllBytes(Path.Combine(tempNoDbRoot, "GameAssembly.dll"), peBytes);
+            using (var noDbUniverse = InteropUniverse.Open(tempNoDbRoot, loadNativeMaps: true))
+            {
+                var noDbForward = InteropFinder.FindByRva("0x2124", noDbUniverse);
+                Assert.True(noDbForward.Found);
+                Assert.Equal(RvaMatchKind.NativeSubroutine, noDbForward.RvaLookup!.MatchKind);
+                Assert.Equal("sub_2000", noDbForward.RvaLookup.NativeSubroutine);
+                Assert.Equal("0x2000", noDbForward.RvaLookup.ResolvedRva);
+                Assert.Equal(0x124L, noDbForward.RvaLookup.OffsetFromStart);
+                Assert.Equal("0x2100", noDbForward.RvaLookup.PdataBegin);
+                Assert.Equal("0x2180", noDbForward.RvaLookup.PdataEnd);
+                Assert.Contains("chained", noDbForward.Notes, StringComparison.OrdinalIgnoreCase);
+
+                var noDbCold = InteropFinder.FindByRva("0x1810", noDbUniverse);
+                Assert.True(noDbCold.Found);
+                Assert.Equal("sub_2000", noDbCold.RvaLookup!.NativeSubroutine);
+                Assert.Equal("0x2000", noDbCold.RvaLookup.ResolvedRva);
+                Assert.Null(noDbCold.RvaLookup.OffsetFromStart);
+            }
+        }
+        finally
+        {
+            if (Directory.Exists(tempRoot))
+            {
+                Directory.Delete(tempRoot, recursive: true);
+            }
+
+            if (Directory.Exists(tempNoDbRoot))
+            {
+                Directory.Delete(tempNoDbRoot, recursive: true);
+            }
+        }
+    }
 }

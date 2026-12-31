@@ -235,7 +235,8 @@ public static class InteropFinder
         var db = universe.MethodAddressDb;
         var pdata = universe.PdataIndex;
         var hasPdataTable = pdata.IsAvailable;
-        var inPdata = pdata.TryGetFunctionRange(rva, out var pBegin, out var pEnd);
+        var inPdata = pdata.TryGetFunctionRange(rva, out var pBegin, out var pEnd, out var pPrimaryBegin);
+        var isChained = inPdata && pPrimaryBegin != pBegin;
         bool? hasPdataEntry = hasPdataTable ? inPdata : null;
         var isLeaf = hasPdataEntry == false;
 
@@ -243,11 +244,14 @@ public static class InteropFinder
         {
             if (inPdata)
             {
-                var offset = rva - pBegin;
-                var subName = string.Create(CultureInfo.InvariantCulture, $"sub_{pBegin:X}");
-                var subDisplay = offset > 0
-                    ? string.Create(CultureInfo.InvariantCulture, $"{subName}+0x{offset:X}")
+                long? offset = rva >= pPrimaryBegin ? rva - pPrimaryBegin : null;
+                var subName = string.Create(CultureInfo.InvariantCulture, $"sub_{pPrimaryBegin:X}");
+                var subDisplay = offset is > 0
+                    ? string.Create(CultureInfo.InvariantCulture, $"{subName}+0x{offset.Value:X}")
                     : subName;
+                var noDbNote = isChained
+                    ? $"Located .pdata function {subDisplay} via chained .pdata chunk [{FormatHex(pBegin)}, {FormatHex(pEnd)}), but MethodAddressToToken.db was not loaded so managed method mapping could not be checked."
+                    : $"Located .pdata function {subDisplay} ([{FormatHex(pBegin)}, {FormatHex(pEnd)})), but MethodAddressToToken.db was not loaded so managed method mapping could not be checked.";
                 return new FindReport(
                     Mode: FindMode.RvaLookup,
                     Query: rawRva,
@@ -259,7 +263,7 @@ public static class InteropFinder
                     RvaLookup: new FindRvaLookupResult(
                         QueriedRva: queriedHex,
                         MatchKind: RvaMatchKind.NativeSubroutine,
-                        ResolvedRva: FormatHex(pBegin),
+                        ResolvedRva: FormatHex(pPrimaryBegin),
                         OffsetFromStart: offset,
                         PdataBegin: FormatHex(pBegin),
                         PdataEnd: FormatHex(pEnd),
@@ -268,7 +272,7 @@ public static class InteropFinder
                         NativeSubroutine: subName,
                         SharedRvaCount: 0,
                         Methods: []),
-                    Notes: $"Located .pdata function {subDisplay} ([{FormatHex(pBegin)}, {FormatHex(pEnd)})), but MethodAddressToToken.db was not loaded so managed method mapping could not be checked.",
+                    Notes: noDbNote,
                     UpstreamBaseline: universe.UpstreamBaseline);
             }
 
@@ -331,19 +335,27 @@ public static class InteropFinder
                 UpstreamBaseline: universe.UpstreamBaseline);
         }
 
-        // 2 & 3. Interior RVA inside a .pdata [begin, end) function range
+        // 2 & 3. Interior RVA inside a .pdata [begin, end) function range (unwinding UNW_FLAG_CHAININFO to primaryBegin)
         if (inPdata)
         {
-            var offsetFromStart = rva - pBegin;
-            var beginCount = db.GetSharedCount(pBegin);
+            long? offsetFromStart = rva >= pPrimaryBegin ? rva - pPrimaryBegin : null;
+            var beginCount = db.GetSharedCount(pPrimaryBegin);
             if (beginCount > 0)
             {
-                var entries = limit > 0 ? db.GetSharers(pBegin, maxResults: limit) : [];
+                var entries = limit > 0 ? db.GetSharers(pPrimaryBegin, maxResults: limit) : [];
                 var methods = ResolveMatchedMethods(entries, universe, isPdataLeaf: false);
                 var omitted = beginCount - methods.Count;
-                var startNote = string.Create(
-                    CultureInfo.InvariantCulture,
-                    $"Interior RVA {queriedHex} resolves to .pdata function start {FormatHex(pBegin)}+0x{offsetFromStart:X} ([{FormatHex(pBegin)}, {FormatHex(pEnd)})).");
+                var startNote = isChained
+                    ? offsetFromStart.HasValue
+                        ? string.Create(
+                            CultureInfo.InvariantCulture,
+                            $"Interior RVA {queriedHex} resolves to primary .pdata function start {FormatHex(pPrimaryBegin)}+0x{offsetFromStart.Value:X} via chained .pdata chunk [{FormatHex(pBegin)}, {FormatHex(pEnd)}).")
+                        : string.Create(
+                            CultureInfo.InvariantCulture,
+                            $"Interior RVA {queriedHex} resolves to primary .pdata function start {FormatHex(pPrimaryBegin)} via chained .pdata chunk [{FormatHex(pBegin)}, {FormatHex(pEnd)}) (cold chunk precedes primary function start).")
+                    : string.Create(
+                        CultureInfo.InvariantCulture,
+                        $"Interior RVA {queriedHex} resolves to .pdata function start {FormatHex(pBegin)}+0x{offsetFromStart!.Value:X} ([{FormatHex(pBegin)}, {FormatHex(pEnd)})).");
 
                 return new FindReport(
                     Mode: FindMode.RvaLookup,
@@ -356,7 +368,7 @@ public static class InteropFinder
                     RvaLookup: new FindRvaLookupResult(
                         QueriedRva: queriedHex,
                         MatchKind: RvaMatchKind.PdataFunctionStart,
-                        ResolvedRva: FormatHex(pBegin),
+                        ResolvedRva: FormatHex(pPrimaryBegin),
                         OffsetFromStart: offsetFromStart,
                         PdataBegin: FormatHex(pBegin),
                         PdataEnd: FormatHex(pEnd),
@@ -369,14 +381,15 @@ public static class InteropFinder
                     UpstreamBaseline: universe.UpstreamBaseline);
             }
 
-            // Native C++ subroutine inside .pdata with no MethodAddressToToken.db entry at begin:
+            // Native C++ subroutine inside .pdata with no MethodAddressToToken.db entry at primaryBegin:
             // NEVER falsely attribute to an earlier managed method whose .pdata range already ended!
-            var subLabel = string.Create(CultureInfo.InvariantCulture, $"sub_{pBegin:X}");
-            var subWithOffset = offsetFromStart > 0
-                ? string.Create(CultureInfo.InvariantCulture, $"{subLabel}+0x{offsetFromStart:X}")
+            var subLabel = string.Create(CultureInfo.InvariantCulture, $"sub_{pPrimaryBegin:X}");
+            var subWithOffset = offsetFromStart is > 0
+                ? string.Create(CultureInfo.InvariantCulture, $"{subLabel}+0x{offsetFromStart.Value:X}")
                 : subLabel;
-            var nativeNote =
-                $"Native C++ subroutine {subWithOffset} ([{FormatHex(pBegin)}, {FormatHex(pEnd)}) in GameAssembly.dll .pdata) has no managed MethodAddressToToken.db mapping at function start {FormatHex(pBegin)}.";
+            var nativeNote = isChained
+                ? $"Native C++ subroutine {subWithOffset} (chained .pdata chunk [{FormatHex(pBegin)}, {FormatHex(pEnd)}) in GameAssembly.dll .pdata) has no managed MethodAddressToToken.db mapping at primary function start {FormatHex(pPrimaryBegin)}."
+                : $"Native C++ subroutine {subWithOffset} ([{FormatHex(pBegin)}, {FormatHex(pEnd)}) in GameAssembly.dll .pdata) has no managed MethodAddressToToken.db mapping at function start {FormatHex(pBegin)}.";
 
             return new FindReport(
                 Mode: FindMode.RvaLookup,
@@ -389,7 +402,7 @@ public static class InteropFinder
                 RvaLookup: new FindRvaLookupResult(
                     QueriedRva: queriedHex,
                     MatchKind: RvaMatchKind.NativeSubroutine,
-                    ResolvedRva: FormatHex(pBegin),
+                    ResolvedRva: FormatHex(pPrimaryBegin),
                     OffsetFromStart: offsetFromStart,
                     PdataBegin: FormatHex(pBegin),
                     PdataEnd: FormatHex(pEnd),
