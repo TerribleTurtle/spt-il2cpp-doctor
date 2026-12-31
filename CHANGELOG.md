@@ -4,7 +4,7 @@ All notable changes to `spt-il2cpp-doctor` are documented in this file.
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## [1.6.3] - 2026-12-31
 
 ### Fixed
 - **x64 `UNW_FLAG_CHAININFO` `.pdata` unwinding in `find --rva`:**
@@ -16,6 +16,9 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 - **`SPTIL008` covered-caller handler-kind compatibility & upstream baseline refresh:**
   - Required compatible non-reverse handler kinds (`Prefix`, `Postfix`, `Finalizer`) for `SPTIL008` covered-caller suppression across Engine A and Engine B CLI scans so `Postfix`/`Finalizer`-only callers never suppress `Prefix` callees (and `Postfix`-only callers never suppress `Finalizer` callees).
   - Refreshed tracked upstream `Il2CppInterop` baseline commit SHAs in `tools/upstream-baseline.json`.
+
+### Verification
+- `621/621` unit tests passing (`dotnet build -c Release -warnaserror`, `dotnet test -c Release --no-build`, `dotnet pack -c Release --no-build` emitting `1.6.3` `Cli` and `Analyzers` packages), `LocalCorpusOracleTests` (`6/6` on `D:\SPT5.0.1`), `34/34` external corpus scorecard PASS (`0` crashes, `0` Tier-1 FPs), `0` edits across all 5 `schemas/*.v1.schema.json`, and `Microsoft.CodeAnalysis.CSharp.Workspaces` kept isolated to `SptIl2CppDoctor.CodeFixes`.
 
 ## [1.6.2] - 2026-12-29
 
