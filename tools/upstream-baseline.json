@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "capturedAtUtc": "2026-12-30T19:43:27Z",
+  "capturedAtUtc": "2027-01-02T03:21:34Z",
   "description": "Pinned SPT 5.0 upstream versions, repository HEADs, and Il2CppInterop rule-surface hashes for tools/refresh-upstream.ps1.",
   "nuget": {
     "serviceIndexUrl": "https://nuget.sp-tushonka.com/v3/index.json",
@@ -35,7 +35,7 @@
       {
         "id": "BepInEx.Unity.IL2CPP",
         "versionFilterRegex": "^6\\.",
-        "latestVersion": "6.0.0-be.106",
+        "latestVersion": "6.0.0-be.111",
         "localRelativePath": "BepInEx/core/BepInEx.Unity.IL2CPP.dll",
         "localCompareMode": "nugetAndGitCommit",
         "linkedGitHubRepo": "SP-Tushonka/BepInXDX",
